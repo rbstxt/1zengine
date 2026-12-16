@@ -374,6 +374,10 @@ impl Machine {
             Op::NCopy { dst, src } => self.nw(dst, self.nr(src)),
             Op::NLoad { dst, slot } => self.nw(dst, self.get_num(slot)),
             Op::NStore { slot, src } => self.set_num(slot, self.nr(src)),
+            Op::NMove { dst, src } => {
+                let value = self.get_num(src);
+                self.set_num(dst, value);
+            }
             Op::NBinStore { kind, slot, a, b } => {
                 let value = bin_num(kind, self.nr(a), self.nr(b));
                 self.set_num(slot, value);
@@ -493,6 +497,10 @@ impl Machine {
             Op::VToNum { dst, src } => self.nw(dst, to_number(self.vref(src))),
             Op::VLoad { dst, slot } => self.vw(dst, self.get_val(slot)),
             Op::VStore { slot, src } => self.set_val(slot, self.vr(src)),
+            Op::VMove { dst, src } => {
+                let value = self.get_val(src);
+                self.set_val(dst, value);
+            }
             Op::VLoadNumAt {
                 dst,
                 base,

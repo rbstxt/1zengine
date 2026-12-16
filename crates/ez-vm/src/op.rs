@@ -32,6 +32,10 @@ pub(crate) enum Op {
         slot: u32,
         src: u16,
     },
+    NMove {
+        dst: u32,
+        src: u32,
+    },
     /// 数値の二項計算を、途中レジスタを通さず変数へ書く。
     NBinStore {
         kind: u8,
@@ -151,6 +155,10 @@ pub(crate) enum Op {
     VStore {
         slot: u32,
         src: u16,
+    },
+    VMove {
+        dst: u32,
+        src: u32,
     },
     VLoadNumAt {
         dst: u16,
@@ -497,6 +505,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::NCopy { .. } => "NCopy",
         Op::NLoad { .. } => "NLoad",
         Op::NStore { .. } => "NStore",
+        Op::NMove { .. } => "NMove",
         Op::NBinStore { .. } => "NBinStore",
         Op::NAddTo { .. } => "NAddTo",
         Op::NMulTo { .. } => "NMulTo",
@@ -521,6 +530,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::VToNum { .. } => "VToNum",
         Op::VLoad { .. } => "VLoad",
         Op::VStore { .. } => "VStore",
+        Op::VMove { .. } => "VMove",
         Op::VLoadNumAt { .. } => "VLoadNumAt",
         Op::VAddTo { .. } => "VAddTo",
         Op::VMulTo { .. } => "VMulTo",

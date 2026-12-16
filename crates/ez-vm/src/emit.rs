@@ -1225,6 +1225,17 @@ impl<'a> Emit<'a> {
     }
 
     fn transfer(&mut self, src: Slot, dest: Dest, how: Assign) {
+        match (src, dest, how) {
+            (Slot::Num(src), Dest::Num(dst), Assign::Set) => {
+                self.op(Op::NMove { dst, src });
+                return;
+            }
+            (Slot::Val(src), Dest::Val(dst), Assign::Set) => {
+                self.op(Op::VMove { dst, src });
+                return;
+            }
+            _ => {}
+        }
         match src {
             Slot::Num(slot) => {
                 let reg = self.alloc_n();
