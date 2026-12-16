@@ -224,12 +224,6 @@ impl Lowerer {
                 self.set_input(&block, "SOUND_MENU", input);
                 block
             }
-            SStmt::Wait { duration } => {
-                let block = self.add_block("control_wait", None, false);
-                let input = self.input_duration(duration, &block);
-                self.set_input(&block, "DURATION", input);
-                block
-            }
             SStmt::If { cond, then, els } => {
                 let block = self.add_block("control_if_else", None, false);
                 let cond_input = self.input_bool(cond, &block);
@@ -356,13 +350,6 @@ impl Lowerer {
         match self.expr_val(expr, parent) {
             ExprVal::Lit(text, _) => json!([1, [6, text]]),
             ExprVal::Block(id) => json!([3, id, [6, shadow]]),
-        }
-    }
-
-    fn input_duration(&mut self, expr: &SExpr, parent: &str) -> Value {
-        match self.expr_val(expr, parent) {
-            ExprVal::Lit(text, _) => json!([1, [5, text]]),
-            ExprVal::Block(id) => json!([3, id, [5, ""]]),
         }
     }
 

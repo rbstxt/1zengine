@@ -457,9 +457,6 @@ pub enum SStmt {
     PlaySound {
         name: SExpr,
     },
-    Wait {
-        duration: SExpr,
-    },
     If {
         cond: SExpr,
         then: Vec<SStmt>,

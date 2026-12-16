@@ -41,6 +41,7 @@ enum Completion {
     },
 }
 
+#[derive(Default)]
 pub struct Exporter {
     busy: bool,
     notice: Option<ExportNotice>,
@@ -48,19 +49,6 @@ pub struct Exporter {
     inbox: Inbox,
     #[cfg(target_arch = "wasm32")]
     pending: Option<PendingBuild>,
-}
-
-impl Default for Exporter {
-    fn default() -> Self {
-        Self {
-            busy: false,
-            notice: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            inbox: Inbox::default(),
-            #[cfg(target_arch = "wasm32")]
-            pending: None,
-        }
-    }
 }
 
 impl Exporter {
@@ -108,7 +96,7 @@ impl Exporter {
             self.notice = None;
             let inbox = self.inbox.clone();
             let ctx = ctx.clone();
-            std::thread::spawn(move || {
+            let _join = std::thread::spawn(move || {
                 let completion = complete(job);
                 inbox.push(completion);
                 ctx.request_repaint();

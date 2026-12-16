@@ -276,7 +276,7 @@ mod platform {
             .map_err(|error| format!("ダウンロードを始められませんでした: {error:?}"))
     }
 
-    fn download(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
+    pub(crate) fn download(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
         let document = web_sys::window()
             .and_then(|window| window.document())
             .ok_or_else(|| JsValue::from_str("documentがありません"))?;
