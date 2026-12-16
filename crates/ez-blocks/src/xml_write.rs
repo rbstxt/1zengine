@@ -51,22 +51,23 @@ pub(crate) fn workspace_xml(project: &Project, positions: &Positions) -> String 
         &[],
         &project.init,
     );
+    let frame_y = 40.0 + script_height(&project.init);
     writer.write_section(
         ROOT_FRAME,
         OP_FRAME,
-        position(positions, ROOT_FRAME, (430.0, 40.0)),
+        position(positions, ROOT_FRAME, (40.0, frame_y)),
         &[],
         &[],
         &project.frame,
     );
-    let mut user_index = 0;
+    let mut function_y = frame_y + script_height(&project.frame);
     for (index, function) in project.functions.iter().enumerate() {
         if function.role != FunctionRole::User {
             continue;
         }
         let id = root_function(index);
-        let fallback = (40.0 + user_index as f32 * 360.0, 260.0);
-        user_index += 1;
+        let fallback = (40.0, function_y);
+        function_y += script_height(&function.body);
         let params = serde_json::to_string(&function.params).unwrap_or_else(|_| "[]".to_owned());
         let outputs = serde_json::to_string(&function.outputs).unwrap_or_else(|_| "[]".to_owned());
         let locals = serde_json::to_string(&function.locals).unwrap_or_else(|_| "[]".to_owned());
@@ -92,6 +93,26 @@ pub(crate) fn workspace_xml(project: &Project, positions: &Positions) -> String 
     }
     writer.out.push_str("</xml>");
     writer.out
+}
+
+fn script_height(body: &[ProjectBlock]) -> f32 {
+    96.0 + chain_height(body)
+}
+
+fn chain_height(blocks: &[ProjectBlock]) -> f32 {
+    blocks
+        .iter()
+        .map(|block| {
+            let nested = match &block.stmt {
+                Stmt::If {
+                    then, otherwise, ..
+                } => chain_height(then) + chain_height(otherwise),
+                Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => chain_height(body),
+                _ => 0.0,
+            };
+            48.0 + nested
+        })
+        .sum()
 }
 
 fn function_signature(function: &ez_core::Function) -> String {
@@ -303,19 +324,16 @@ impl Writer<'_> {
         self.out.push_str("<value");
         push_attr(&mut self.out, "name", name);
         self.out.push('>');
+        let attrs = [
+            ("ez_none".to_owned(), "1".to_owned()),
+            ("ez_default".to_owned(), expr_key(&default)),
+        ];
         match expr {
-            Some(expr) if is_constant(expr) => {
-                self.write_expr(expr, &input_child(parent, name, "s"), true, &[]);
-            }
             Some(expr) => {
-                self.write_expr(&default, &input_child(parent, name, "s"), true, &[]);
+                self.write_expr(&default, &input_child(parent, name, "s"), true, &attrs);
                 self.write_expr(expr, &input_child(parent, name, "a"), false, &[]);
             }
             None => {
-                let attrs = [
-                    ("ez_none".to_owned(), "1".to_owned()),
-                    ("ez_default".to_owned(), expr_key(&default)),
-                ];
                 self.write_expr(&default, &input_child(parent, name, "s"), true, &attrs);
             }
         }
@@ -513,13 +531,6 @@ fn expr_text(expr: &Expr) -> Option<&str> {
         Expr::Text { value } => Some(value),
         _ => None,
     }
-}
-
-fn is_constant(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::Num { .. } | Expr::Text { .. } | Expr::Bool { .. }
-    )
 }
 
 fn input_child(parent: &str, name: &str, kind: &str) -> String {
@@ -755,7 +766,7 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
     let scalar_var = project
         .vars
         .iter()
-        .find(|var| var.kind == VarKind::Scalar)
+        .find(|var| matches!(var.kind, VarKind::Scalar))
         .map(|var| var.name.clone())
         .unwrap_or_else(|| first_var.clone());
     let array_var = project

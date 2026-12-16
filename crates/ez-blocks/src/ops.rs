@@ -11,6 +11,7 @@ pub enum EditError {
     InUse(String),
     NotFound(String),
     InvalidArrayLength,
+    ProtectedName(String),
 }
 
 impl fmt::Display for EditError {
@@ -21,6 +22,9 @@ impl fmt::Display for EditError {
             Self::InUse(name) => write!(f, "「{name}」は使われているので削除できません"),
             Self::NotFound(name) => write!(f, "「{name}」が見つかりません"),
             Self::InvalidArrayLength => write!(f, "配列の長さは 1 以上にしてください"),
+            Self::ProtectedName(name) => {
+                write!(f, "「{name}」はカメラの変数なので変更できません")
+            }
         }
     }
 }
@@ -57,6 +61,9 @@ pub fn rename_variable(
     if !project.vars.iter().any(|var| var.name == old) {
         return Err(EditError::NotFound(old.to_owned()));
     }
+    if is_camera_variable(old) {
+        return Err(EditError::ProtectedName(old.to_owned()));
+    }
     if project.vars.iter().any(|var| var.name == new) {
         return Err(EditError::DuplicateName(new));
     }
@@ -76,6 +83,9 @@ pub fn rename_variable(
 pub fn delete_variable(project: &mut Project, name: &str) -> Result<(), EditError> {
     if !project.vars.iter().any(|var| var.name == name) {
         return Err(EditError::NotFound(name.to_owned()));
+    }
+    if is_camera_variable(name) {
+        return Err(EditError::ProtectedName(name.to_owned()));
     }
     if variable_used_in_blocks(&project.init, name, false)
         || variable_used_in_blocks(&project.frame, name, false)
@@ -174,6 +184,12 @@ pub fn delete_function(project: &mut Project, name: &str) -> Result<(), EditErro
     }
     project.functions.retain(|function| function.name != name);
     Ok(())
+}
+
+fn is_camera_variable(name: &str) -> bool {
+    ez_core::builtin::CAMERA_VARS
+        .iter()
+        .any(|(camera, _)| *camera == name)
 }
 
 fn validate_name(name: &str) -> Result<(), EditError> {

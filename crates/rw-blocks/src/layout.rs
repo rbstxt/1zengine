@@ -1955,9 +1955,15 @@ impl Measure {
                                 .or_else(|| arg.name.strip_prefix("T_"))
                                 .or_else(|| arg.name.strip_prefix("C_"))
                                 .is_some_and(|name| {
-                                    block.attrs.contains_key(format!("ez_menu_none_{name}").as_str())
-                                        || block.attrs.contains_key(format!("ez_time_none_{name}").as_str())
-                                        || block.attrs.contains_key(format!("ez_color_none_{name}").as_str())
+                                    block
+                                        .attrs
+                                        .contains_key(format!("ez_menu_none_{name}").as_str())
+                                        || block
+                                            .attrs
+                                            .contains_key(format!("ez_time_none_{name}").as_str())
+                                        || block
+                                            .attrs
+                                            .contains_key(format!("ez_color_none_{name}").as_str())
                                 });
                         let field_text_color = if dimmed_default {
                             Color32::from_rgba_unmultiplied(

@@ -454,6 +454,63 @@ fn project_roundtrip_is_exact() {
 }
 
 #[test]
+fn optional_inputs_can_be_omitted_and_made_explicit() {
+    let mut project = sample_project();
+    let queue_index = project
+        .frame
+        .iter()
+        .position(|block| {
+            matches!(
+                &block.stmt,
+                Stmt::Builtin {
+                    builtin: Builtin::Queue,
+                    ..
+                }
+            )
+        })
+        .expect("Queue がある");
+    let x_index = Builtin::Queue.param_index("x").expect("x がある");
+    let Stmt::Builtin { args, .. } = &mut project.frame[queue_index].stmt else {
+        unreachable!();
+    };
+    args[x_index] = Some(num(5.0));
+
+    let document = document_for_project(&project, &BTreeMap::new());
+    let type_position = document
+        .workspace_xml
+        .find("type=\"ez_builtin_queue_")
+        .expect("Queue のブロックがある");
+    let block_start = document.workspace_xml[..type_position]
+        .rfind("<block id=\"")
+        .expect("開始タグがある");
+    let id_start = block_start + "<block id=\"".len();
+    let id_end = document.workspace_xml[id_start..]
+        .find('"')
+        .map(|end| id_start + end)
+        .expect("ID が終わる");
+    let active = format!("{}_P_x_a", &document.workspace_xml[id_start..id_end]);
+    let active_start = document
+        .workspace_xml
+        .find(&format!("<block id=\"{active}\""))
+        .expect("明示した入力がある");
+    let active_end = document.workspace_xml[active_start..]
+        .find("</block>")
+        .map(|end| active_start + end + "</block>".len())
+        .expect("入力ブロックが終わる");
+    let xml = format!(
+        "{}{}",
+        &document.workspace_xml[..active_start],
+        &document.workspace_xml[active_end..]
+    );
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let Stmt::Builtin { args, .. } = &roundtrip.frame[queue_index].stmt else {
+        unreachable!();
+    };
+    assert_eq!(args[x_index], None);
+}
+
+#[test]
 fn system_calls_are_hidden_and_preserved() {
     let project = sample_project();
     let document = document_for_project(&project, &BTreeMap::new());
@@ -562,6 +619,13 @@ fn delete_refuses_a_used_variable() {
     let mut project = sample_project();
     assert!(delete_variable(&mut project, "score").is_err());
     assert!(project.vars.iter().any(|var| var.name == "score"));
+
+    project.vars.push(Var {
+        name: "camera.x".to_owned(),
+        kind: VarKind::Scalar,
+    });
+    assert!(delete_variable(&mut project, "camera.x").is_err());
+    assert!(rename_variable(&mut project, "camera.x", "camera2.x").is_err());
 }
 
 #[test]

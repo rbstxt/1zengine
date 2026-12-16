@@ -4345,7 +4345,11 @@ impl Editor {
                                 .to_rgba_unmultiplied()
                                 .map(|v| (v * 255.0).round() as u8);
                             rgb = Color32::from_rgb(r, g, b);
-                            let alpha = if edit.value.len() == 9 { edit.value[7..9].to_owned() } else { String::new() };
+                            let alpha = if edit.value.len() == 9 {
+                                edit.value[7..9].to_owned()
+                            } else {
+                                String::new()
+                            };
                             edit.value = format!("#{r:02x}{g:02x}{b:02x}{alpha}");
                             edit.hsv = Some(hsv);
                         }
@@ -4355,7 +4359,11 @@ impl Editor {
                             )
                         }) && color != rgb
                         {
-                            let alpha = if edit.value.len() == 9 { edit.value[7..9].to_owned() } else { String::new() };
+                            let alpha = if edit.value.len() == 9 {
+                                edit.value[7..9].to_owned()
+                            } else {
+                                String::new()
+                            };
                             edit.value = format!(
                                 "#{:02x}{:02x}{:02x}{alpha}",
                                 color.r(),

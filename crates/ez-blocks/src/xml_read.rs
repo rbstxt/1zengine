@@ -141,7 +141,8 @@ fn merge_system_calls(
         } else {
             parsed.len()
         };
-        parsed.insert(insertion.min(parsed.len()), original.clone());
+        let at = insertion.min(parsed.len());
+        parsed.insert(at, original.clone());
     }
 }
 
