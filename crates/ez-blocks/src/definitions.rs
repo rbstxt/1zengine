@@ -372,13 +372,13 @@ fn builtin_rows(
     while index < params.len() {
         let param = &params[index];
         if bits & TIME_BIT != 0 && is_time_pair(params, index) {
-            args.push(field_input(&time_field(param), "4 – 8"));
+            args.push(field_input(time_field(param), "4 – 8"));
             message.push_str(&format!(" 範囲 %{} 拍", args.len()));
             index += 2;
             continue;
         }
         if bits & color_bit(params, index) != 0 && is_color_start(params, index) {
-            args.push(color_field(&color_field_name(param)));
+            args.push(color_field(color_field_name(param)));
             message.push_str(&format!(" 色 %{}", args.len()));
             index += 4;
             continue;
@@ -398,14 +398,14 @@ fn builtin_rows(
                 _ => Vec::new(),
             };
             if param.kind == ParamKind::Costume {
-                args.push(search_dropdown(&menu_field(param), options));
+                args.push(search_dropdown(menu_field(param), options));
             } else {
-                args.push(dropdown(&menu_field(param), options));
+                args.push(dropdown(menu_field(param), options));
             }
         } else if param.kind == ParamKind::Flag {
-            args.push(boolean_input(&param_input(param)));
+            args.push(boolean_input(param_input(param)));
         } else {
-            args.push(input(&param_input(param)));
+            args.push(input(param_input(param)));
         }
         index += 1;
     }

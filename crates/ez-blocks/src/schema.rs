@@ -249,16 +249,6 @@ pub(crate) fn default_expr(param: &Param) -> Expr {
     }
 }
 
-pub(crate) fn default_for_kind(kind: ParamKind) -> Expr {
-    match kind {
-        ParamKind::Flag => Expr::Bool { value: false },
-        ParamKind::Costume | ParamKind::Choice(_) => Expr::Text {
-            value: String::new(),
-        },
-        _ => Expr::Num { value: 0.0 },
-    }
-}
-
 pub(crate) fn is_time_pair(params: &[Param], index: usize) -> bool {
     params
         .get(index)

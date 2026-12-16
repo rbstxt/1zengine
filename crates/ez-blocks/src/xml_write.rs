@@ -349,10 +349,8 @@ impl Writer<'_> {
                 self.write_required_input(id, "B", b);
             }
             Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
-                if matches!(expr, Expr::Math { .. }) {
-                    if let Expr::Math { kind, .. } = expr {
-                        self.write_field("KIND", math_key(*kind));
-                    }
+                if let Expr::Math { kind, .. } = expr {
+                    self.write_field("KIND", math_key(*kind));
                 }
                 self.write_required_input(id, "A", a);
             }

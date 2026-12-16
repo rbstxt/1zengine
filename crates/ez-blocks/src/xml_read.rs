@@ -97,7 +97,7 @@ pub(crate) fn workspace_to_project(
 
 fn parse_variables(workspace: &Workspace) -> Vec<Var> {
     let mut entries: Vec<_> = workspace.variables.iter().collect();
-    entries.sort_by(|(a, _), (b, _)| variable_key(a).cmp(&variable_key(b)));
+    entries.sort_by_key(|(id, _)| variable_key(id));
     entries
         .into_iter()
         .map(|(_, variable)| Var {

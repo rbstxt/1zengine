@@ -133,13 +133,22 @@ impl BlocksEditor {
 
         let mut events = std::mem::take(&mut self.pending_events);
         if edited {
+            let signatures_before = user_function_signatures(&self.project);
             let (project, id_map) = project_from_workspace(
                 self.editor.workspace(),
                 &self.project,
                 &self.workspace_to_block,
             );
+            let signatures_changed = signatures_before != user_function_signatures(&project);
             self.project = project;
             self.workspace_to_block = id_map;
+            if signatures_changed {
+                self.editor.on_event(&Event::ToolboxUpdate {
+                    target: Some(TARGET_ID.to_owned()),
+                    xml: String::new(),
+                    blocks_json: definitions::definitions_json(&self.project),
+                });
+            }
             events.push(BlocksEvent::Edited);
         }
 
@@ -274,15 +283,16 @@ impl BlocksEditor {
 }
 
 fn target_state() -> AppState {
-    let mut state = AppState::default();
-    state.targets = vec![Target {
-        id: TARGET_ID.to_owned(),
-        name: "プロジェクト".to_owned(),
-        is_stage: true,
-        ..Target::default()
-    }];
-    state.editing_target = Some(TARGET_ID.to_owned());
-    state
+    AppState {
+        targets: vec![Target {
+            id: TARGET_ID.to_owned(),
+            name: "プロジェクト".to_owned(),
+            is_stage: true,
+            ..Target::default()
+        }],
+        editing_target: Some(TARGET_ID.to_owned()),
+        ..AppState::default()
+    }
 }
 
 #[derive(Default)]
@@ -569,6 +579,24 @@ impl ManageDialog {
         }
         changed
     }
+}
+
+fn user_function_signatures(
+    project: &Project,
+) -> Vec<(String, Vec<String>, Vec<String>, Vec<String>)> {
+    project
+        .functions
+        .iter()
+        .filter(|function| function.role == FunctionRole::User)
+        .map(|function| {
+            (
+                function.name.clone(),
+                function.params.clone(),
+                function.outputs.clone(),
+                function.locals.clone(),
+            )
+        })
+        .collect()
 }
 
 fn initial_id_map(project: &Project) -> BTreeMap<String, BlockId> {
