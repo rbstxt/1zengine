@@ -348,6 +348,8 @@ pub struct Editor {
     binary_hash: Option<u64>,
     workspace: Workspace,
     history: History,
+    /// 埋め込み側が undo/redo を受け持つとき、内部履歴の操作を止める。
+    external_history: bool,
     definitions: Definitions,
     extension_definitions: BTreeMap<Id, Definitions>,
     last_blocks_json: String,
@@ -525,6 +527,7 @@ impl Editor {
             binary_hash: None,
             workspace: Workspace::default(),
             history: History::default(),
+            external_history: false,
             definitions: Definitions::default(),
             extension_definitions: BTreeMap::new(),
             last_blocks_json: String::new(),
@@ -647,6 +650,13 @@ impl Editor {
         self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
     }
 
+    /// 履歴と変更通知を作らずに表示値だけを直す。外側の文書が正本の埋め込み向け。
+    pub fn patch_workspace(&mut self, update: impl FnOnce(&mut blocks_model::Workspace)) {
+        update(&mut self.workspace);
+        self.layout_dirty = true;
+        self.flyout_dirty = true;
+    }
+
     /// ワークスペースを 1 回の undo 単位として書き換える。
     pub fn update_workspace(
         &mut self,
@@ -660,6 +670,11 @@ impl Editor {
 
     pub fn set_hooks(&mut self, hooks: Option<Arc<dyn Hooks>>) {
         self.hooks = hooks;
+    }
+
+    /// undo/redo を埋め込み側に任せる。キーは消費せず、右クリックの履歴項目も出さない。
+    pub fn set_external_history(&mut self, external: bool) {
+        self.external_history = external;
     }
 
     pub fn take_addon_actions(&mut self) -> Vec<AddonAction> {
@@ -1854,7 +1869,9 @@ impl Editor {
         {
             self.flyout_dirty = true;
         }
-        self.history.record(before);
+        if !self.external_history {
+            self.history.record(before);
+        }
         self.binary_hash = None;
         self.layout_dirty = true;
     }

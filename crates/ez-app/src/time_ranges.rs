@@ -98,10 +98,7 @@ fn collect_rows(
                 });
             let editable =
                 editable_context && editable_arg(args, param) && editable_arg(args, param + 1);
-            let mut label = range_label(usages, *builtin, args, outputs);
-            if let Some(function) = function {
-                label = format!("{function} / {label}");
-            }
+            let label = range_label(usages, *builtin, args, outputs);
             rows.push(TimeRange {
                 id: TrackId {
                     block: block.id,
@@ -1019,7 +1016,7 @@ mod tests {
         assert!(rows[0].has_range);
         assert!(!rows[0].editable);
         assert_eq!(rows[0].group.as_deref(), Some("move"));
-        assert_eq!(rows[0].label, "move / InOut");
+        assert_eq!(rows[0].label, "InOut");
         close(rows[0].start, 4.0);
         close(rows[0].end, 6.0);
     }

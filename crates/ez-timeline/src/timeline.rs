@@ -7,9 +7,12 @@ use egui::{
     Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2,
 };
 use ez_core::project::{BlockId, Lyric, Section};
-use rw_theme::Theme;
+use rw_theme::{Theme, text as rw_text};
 
-const LABEL_WIDTH: f32 = 128.0;
+const DEFAULT_LABEL_WIDTH: f32 = 128.0;
+const MIN_LABEL_WIDTH: f32 = 56.0;
+const MAX_LABEL_WIDTH: f32 = 280.0;
+const LABEL_SPLITTER_WIDTH: f32 = 6.0;
 const SCROLLBAR_WIDTH: f32 = 8.0;
 const RULER_HEIGHT: f32 = 24.0;
 const SECTION_HEIGHT: f32 = 18.0;
@@ -98,6 +101,8 @@ pub struct TimelineInput<'a> {
     pub bpm: f64,
     /// 範囲を作成中の引数。`Some` の間は 2 回クリックで範囲を作る。
     pub pending: Option<TrackId>,
+    /// このフレームだけ、行と範囲が見える位置まで移動する引数。
+    pub reveal: Option<TrackId>,
 }
 
 impl<'a> TimelineInput<'a> {
@@ -113,6 +118,7 @@ impl<'a> TimelineInput<'a> {
             playing: false,
             bpm: 120.0,
             pending: None,
+            reveal: None,
         }
     }
 }
@@ -240,6 +246,8 @@ pub struct TimelineState {
     view_start: f64,
     pixels_per_beat: f64,
     row_scroll: f32,
+    label_width: f32,
+    label_width_drag: bool,
     drag: Option<TrackDrag>,
     seeking: bool,
     creation_press: Option<CreationPress>,
@@ -255,6 +263,8 @@ impl Default for TimelineState {
             view_start: 0.0,
             pixels_per_beat: DEFAULT_PIXELS_PER_BEAT,
             row_scroll: 0.0,
+            label_width: DEFAULT_LABEL_WIDTH,
+            label_width_drag: false,
             drag: None,
             seeking: false,
             creation_press: None,
@@ -273,6 +283,14 @@ impl TimelineState {
 
     pub fn pixels_per_beat(&self) -> f64 {
         self.pixels_per_beat
+    }
+
+    pub fn label_width(&self) -> f32 {
+        self.label_width
+    }
+
+    pub fn set_label_width(&mut self, width: f32) {
+        self.label_width = width.clamp(MIN_LABEL_WIDTH, MAX_LABEL_WIDTH);
     }
 
     pub fn set_view(&mut self, view_start: f64, pixels_per_beat: f64) {
@@ -336,11 +354,11 @@ impl<'a> Timeline<'a> {
         let width = available.x.max(240.0);
         let height = self.height.unwrap_or(220.0).min(available.y).max(120.0);
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
-        if rect.width() < LABEL_WIDTH + SCROLLBAR_WIDTH + 40.0 {
+        if rect.width() < state.label_width + SCROLLBAR_WIDTH + 40.0 {
             return events;
         }
 
-        let time_left = rect.left() + LABEL_WIDTH;
+        let time_left = rect.left() + state.label_width;
         let time_right = rect.right() - SCROLLBAR_WIDTH;
         let time_rect =
             Rect::from_min_max(pos2(time_left, rect.top()), pos2(time_right, rect.bottom()));
@@ -374,13 +392,30 @@ impl<'a> Timeline<'a> {
         );
 
         state.clamp_view(input.end);
+        if let Some(id) = input.reveal
+            && let Some(track) = input.tracks.iter().find(|track| track.id == id)
+            && let Some(group) = &track.group
+        {
+            state.collapsed_groups.remove(group);
+        }
         let rows = layout_rows(input.tracks, &state.collapsed_groups);
         let rows_height = rows.len() as f32 * ROW_HEIGHT;
         let max_scroll = (rows_height - body_rect.height()).max(0.0);
         state.row_scroll = state.row_scroll.clamp(0.0, max_scroll);
-
         if input.playing {
             follow_playback(state, input.playback_beat, time_rect.width());
+        }
+
+        if let Some(id) = input.reveal {
+            reveal_track(
+                state,
+                input.tracks,
+                &rows,
+                id,
+                body_rect.height(),
+                time_rect.width(),
+                input.end,
+            );
         }
 
         if state
@@ -406,12 +441,17 @@ impl<'a> Timeline<'a> {
             });
         let inside =
             pointer.is_some_and(|pos| rect.contains(pos)) && ui.rect_contains_pointer(rect);
+        let over_label_splitter = pointer
+            .is_some_and(|pos| inside && (pos.x - time_left).abs() <= LABEL_SPLITTER_WIDTH / 2.0);
+        if over_label_splitter || state.label_width_drag {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
 
         if escape {
             cancel_interactions(state, &mut events);
         }
 
-        if inside && state.drag.is_none() {
+        if inside && state.drag.is_none() && !state.label_width_drag {
             if zoom_delta != 1.0 {
                 if let Some(pointer) = pointer {
                     let x = pointer.x.clamp(time_left, time_right);
@@ -447,7 +487,11 @@ impl<'a> Timeline<'a> {
             && inside
             && let Some(pos) = pointer
         {
-            if let Some(drag) = scrollbar_press(state, pos, body_rect, max_scroll, rows_height) {
+            if over_label_splitter {
+                state.label_width_drag = true;
+            } else if let Some(drag) =
+                scrollbar_press(state, pos, body_rect, max_scroll, rows_height)
+            {
                 state.scrollbar_drag = Some(drag);
             } else if ruler_rect.contains(pos) {
                 state.seeking = true;
@@ -470,9 +514,7 @@ impl<'a> Timeline<'a> {
                         index: track_index, ..
                     }) => {
                         let row_track = input.tracks.get(track_index);
-                        if let Some(track) = row_track
-                            && !track.selected
-                        {
+                        if let Some(track) = row_track {
                             events.push(TimelineEvent::TrackSelected { id: track.id });
                         }
                         let creation_track = row_track.filter(|track| {
@@ -507,6 +549,11 @@ impl<'a> Timeline<'a> {
         }
 
         if down {
+            if state.label_width_drag
+                && let Some(pos) = pointer
+            {
+                state.set_label_width(pos.x - rect.left());
+            }
             if state.seeking
                 && let Some(pos) = pointer
             {
@@ -523,6 +570,7 @@ impl<'a> Timeline<'a> {
         }
 
         if released {
+            state.label_width_drag = false;
             state.seeking = false;
             state.scrollbar_drag = None;
             if let Some(drag) = state.drag.take()
@@ -602,6 +650,46 @@ fn follow_playback(state: &mut TimelineState, beat: f64, width: f32) {
     } else if x < 0.0 {
         state.view_start = beat - width * 0.12 / state.pixels_per_beat;
     }
+}
+
+fn reveal_track(
+    state: &mut TimelineState,
+    tracks: &[Track],
+    rows: &[RowEntry],
+    id: TrackId,
+    row_viewport_height: f32,
+    time_viewport_width: f32,
+    end: f64,
+) {
+    let Some(track_index) = tracks.iter().position(|track| track.id == id) else {
+        return;
+    };
+    if let Some(row_index) = rows
+        .iter()
+        .position(|entry| matches!(entry, RowEntry::Track { index, .. } if *index == track_index))
+    {
+        let top = row_index as f32 * ROW_HEIGHT;
+        let bottom = top + ROW_HEIGHT;
+        if top < state.row_scroll {
+            state.row_scroll = top;
+        } else if bottom > state.row_scroll + row_viewport_height {
+            state.row_scroll = (bottom - row_viewport_height).max(0.0);
+        }
+    }
+
+    let track = &tracks[track_index];
+    if !track.has_range {
+        return;
+    }
+    let width = f64::from(time_viewport_width).max(1.0);
+    let length = (track.end - track.start).max(MIN_RANGE_BEATS);
+    let usable = (width - 48.0).max(24.0);
+    if length * state.pixels_per_beat > usable {
+        state.pixels_per_beat = (usable / length).clamp(MIN_PIXELS_PER_BEAT, state.pixels_per_beat);
+    }
+    let center = (track.start + track.end) / 2.0;
+    state.view_start = center - width / state.pixels_per_beat / 2.0;
+    state.clamp_view(end);
 }
 
 fn zoom_at(state: &mut TimelineState, pointer_x: f32, origin_x: f32, zoom: f32) {
@@ -1284,11 +1372,13 @@ fn paint_rows(
                     theme.text_primary_transparent,
                     Stroke::NONE,
                 ));
-                row_painter.text(
-                    pos2(body_rect.left() + 18.0, row.center().y),
-                    Align2::LEFT_CENTER,
+                let x = body_rect.left() + 18.0;
+                paint_truncated_label(
+                    &row_painter,
+                    x,
+                    row.center().y,
                     group,
-                    font.clone(),
+                    time_left - x - 6.0,
                     theme.text_primary,
                 );
             }
@@ -1299,14 +1389,13 @@ fn paint_rows(
                 if track.selected {
                     row_painter.rect_filled(row, 0.0, theme.looks_light_transparent);
                 }
-                row_painter.text(
-                    pos2(
-                        body_rect.left() + if indented { 18.0 } else { 6.0 },
-                        row.center().y,
-                    ),
-                    Align2::LEFT_CENTER,
+                let label_x = body_rect.left() + if indented { 18.0 } else { 6.0 };
+                paint_truncated_label(
+                    &row_painter,
+                    label_x,
+                    row.center().y,
                     &track.label,
-                    font.clone(),
+                    time_left - label_x - 6.0,
                     if track.editable {
                         theme.text_primary
                     } else {
@@ -1382,6 +1471,26 @@ fn paint_rows(
             }
         }
     }
+}
+
+fn paint_truncated_label(
+    painter: &egui::Painter,
+    x: f32,
+    center_y: f32,
+    label: &str,
+    max_width: f32,
+    color: Color32,
+) {
+    if max_width < 8.0 {
+        return;
+    }
+    let layout = rw_text::cached_gui_layout(
+        painter.ctx(),
+        label,
+        rw_text::TextStyle::gui(10.0),
+        rw_text::Overflow::Ellipsis(max_width),
+    );
+    layout.paint(painter, pos2(x, center_y - layout.size.y / 2.0), color);
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -1545,6 +1654,7 @@ mod tests {
                         playing: timeline_input.playing,
                         bpm: timeline_input.bpm,
                         pending: timeline_input.pending,
+                        reveal: timeline_input.reveal,
                     },
                     theme,
                 )
@@ -1604,7 +1714,7 @@ mod tests {
         let mut state = TimelineState::default();
         run_frame(&ctx, &theme, &mut state, &timeline_input, vec![]);
 
-        let end_x = LABEL_WIDTH + 3.0 * DEFAULT_PIXELS_PER_BEAT as f32;
+        let end_x = DEFAULT_LABEL_WIDTH + 3.0 * DEFAULT_PIXELS_PER_BEAT as f32;
         let pos = row_pos(end_x);
         assert!(
             run_frame(
@@ -1658,7 +1768,7 @@ mod tests {
         let tracks = [track(1.0, 3.0)];
         let timeline_input = input(&tracks);
         let mut state = TimelineState::default();
-        let end_x = LABEL_WIDTH + 3.0 * DEFAULT_PIXELS_PER_BEAT as f32;
+        let end_x = DEFAULT_LABEL_WIDTH + 3.0 * DEFAULT_PIXELS_PER_BEAT as f32;
         run_frame(
             &ctx,
             &theme,
@@ -1712,7 +1822,7 @@ mod tests {
         let mut state = TimelineState::default();
         run_frame(&ctx, &theme, &mut state, &timeline_input, vec![]);
 
-        let first = row_pos(LABEL_WIDTH + 4.0 * DEFAULT_PIXELS_PER_BEAT as f32);
+        let first = row_pos(DEFAULT_LABEL_WIDTH + 4.0 * DEFAULT_PIXELS_PER_BEAT as f32);
         let events = run_frame(
             &ctx,
             &theme,
@@ -1734,7 +1844,7 @@ mod tests {
         assert_eq!(state.creation_first.map(|(created, _)| created), Some(id));
 
         timeline_input.pending = Some(id);
-        let second = row_pos(LABEL_WIDTH + 2.0 * DEFAULT_PIXELS_PER_BEAT as f32);
+        let second = row_pos(DEFAULT_LABEL_WIDTH + 2.0 * DEFAULT_PIXELS_PER_BEAT as f32);
         run_frame(
             &ctx,
             &theme,
@@ -1777,7 +1887,7 @@ mod tests {
         let mut state = TimelineState::default();
         run_frame(&ctx, &theme, &mut state, &timeline_input, vec![]);
 
-        let first = row_pos(LABEL_WIDTH + 4.0 * DEFAULT_PIXELS_PER_BEAT as f32);
+        let first = row_pos(DEFAULT_LABEL_WIDTH + 4.0 * DEFAULT_PIXELS_PER_BEAT as f32);
         run_frame(
             &ctx,
             &theme,
@@ -1799,7 +1909,7 @@ mod tests {
         assert_eq!(created_id, id);
         assert!((first_beat - 4.0).abs() < 1e-9);
 
-        let second = row_pos(LABEL_WIDTH + 2.0 * DEFAULT_PIXELS_PER_BEAT as f32);
+        let second = row_pos(DEFAULT_LABEL_WIDTH + 2.0 * DEFAULT_PIXELS_PER_BEAT as f32);
         run_frame(
             &ctx,
             &theme,

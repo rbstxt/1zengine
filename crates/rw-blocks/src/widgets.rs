@@ -2396,18 +2396,20 @@ impl Editor {
                 );
             }
         } else {
-            push_entry(
-                !self.history.undo.is_empty(),
-                definitions::block_msg_or("UNDO", "Undo").into_owned(),
-                MenuAction::Undo,
-                &mut next_separator,
-            );
-            push_entry(
-                !self.history.redo.is_empty(),
-                definitions::block_msg_or("REDO", "Redo").into_owned(),
-                MenuAction::Redo,
-                &mut next_separator,
-            );
+            if !self.external_history {
+                push_entry(
+                    !self.history.undo.is_empty(),
+                    definitions::block_msg_or("UNDO", "Undo").into_owned(),
+                    MenuAction::Undo,
+                    &mut next_separator,
+                );
+                push_entry(
+                    !self.history.redo.is_empty(),
+                    definitions::block_msg_or("REDO", "Redo").into_owned(),
+                    MenuAction::Redo,
+                    &mut next_separator,
+                );
+            }
             let use_clean_plus = settings.as_deref().is_some_and(|s| {
                 s.enabled("editor-devtools")
                     && s.bool_setting("editor-devtools", "enableCleanUpPlus")
@@ -5127,7 +5129,9 @@ impl Editor {
                         .and_then(|settings| settings.rename_broadcast_in_vm(id, raw_name))
                 {
                     let limit = (80_000 / self.workspace.blocks.len().max(1)).clamp(4, 64);
-                    self.history.push_undo(UndoEntry::Broadcast(token), limit);
+                    if !self.external_history {
+                        self.history.push_undo(UndoEntry::Broadcast(token), limit);
+                    }
                     return true;
                 }
                 // §6.5: Creating a "New message" with an existing broadcast name selects that

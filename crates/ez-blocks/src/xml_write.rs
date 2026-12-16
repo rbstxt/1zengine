@@ -7,6 +7,7 @@ use ez_core::{
     Output, Param, ParamKind, Place, Project, Stmt, VarKind,
 };
 
+use crate::BlockSection;
 use crate::definitions::{color_field_name, menu_field, param_input, time_field};
 use crate::schema::{
     OP_FRAME, OP_FUNCTION, OP_INIT, ROOT_FRAME, ROOT_INIT, TIME_BIT, assign_key, assign_opcode,
@@ -23,26 +24,7 @@ struct Writer<'a> {
 }
 
 pub(crate) fn workspace_xml(project: &Project, positions: &Positions) -> String {
-    let mut writer = Writer {
-        project: Some(project),
-        out: String::from("<xml>"),
-    };
-    writer.out.push_str("<variables>");
-    for (index, var) in project.vars.iter().enumerate() {
-        let kind = match var.kind {
-            VarKind::Scalar => "scalar".to_owned(),
-            VarKind::Array { len } => format!("array:{len}"),
-            VarKind::List => "list".to_owned(),
-        };
-        writer.out.push_str("<variable");
-        push_attr(&mut writer.out, "id", &format!("v{index}"));
-        push_attr(&mut writer.out, "type", &kind);
-        writer.out.push('>');
-        escape_into(&mut writer.out, &var.name);
-        writer.out.push_str("</variable>");
-    }
-    writer.out.push_str("</variables>");
-
+    let mut writer = workspace_writer(project);
     writer.write_section(
         ROOT_INIT,
         OP_INIT,
@@ -68,31 +50,112 @@ pub(crate) fn workspace_xml(project: &Project, positions: &Positions) -> String 
         let id = root_function(index);
         let fallback = (40.0, function_y);
         function_y += script_height(&function.body);
-        let params = serde_json::to_string(&function.params).unwrap_or_else(|_| "[]".to_owned());
-        let outputs = serde_json::to_string(&function.outputs).unwrap_or_else(|_| "[]".to_owned());
-        let locals = serde_json::to_string(&function.locals).unwrap_or_else(|_| "[]".to_owned());
-        let attrs = [
-            ("ez_index".to_owned(), index.to_string()),
-            ("ez_name".to_owned(), function.name.clone()),
-            ("ez_params".to_owned(), params),
-            ("ez_outputs".to_owned(), outputs),
-            ("ez_locals".to_owned(), locals),
-        ];
-        let fields = [
-            ("NAME".to_owned(), function.name.clone()),
-            ("PARAMS".to_owned(), function_signature(function)),
-        ];
-        writer.write_section(
-            &id,
-            OP_FUNCTION,
+        write_function_section(
+            &mut writer,
+            project,
+            index,
             position(positions, &id, fallback),
-            &attrs,
-            &fields,
-            &function.body,
         );
     }
     writer.out.push_str("</xml>");
     writer.out
+}
+
+pub(crate) fn section_workspace_xml(
+    project: &Project,
+    section: BlockSection,
+    positions: &Positions,
+) -> String {
+    let mut writer = workspace_writer(project);
+    match section {
+        BlockSection::Init => writer.write_section(
+            ROOT_INIT,
+            OP_INIT,
+            position(positions, ROOT_INIT, (40.0, 40.0)),
+            &[],
+            &[],
+            &project.init,
+        ),
+        BlockSection::Frame => writer.write_section(
+            ROOT_FRAME,
+            OP_FRAME,
+            position(positions, ROOT_FRAME, (40.0, 40.0)),
+            &[],
+            &[],
+            &project.frame,
+        ),
+        BlockSection::Function(index) => {
+            let id = root_function(index);
+            write_function_section(
+                &mut writer,
+                project,
+                index,
+                position(positions, &id, (40.0, 40.0)),
+            );
+        }
+    }
+    writer.out.push_str("</xml>");
+    writer.out
+}
+
+fn workspace_writer(project: &Project) -> Writer<'_> {
+    let mut writer = Writer {
+        project: Some(project),
+        out: String::from("<xml>"),
+    };
+    writer.out.push_str("<variables>");
+    for (index, var) in project.vars.iter().enumerate() {
+        let kind = match var.kind {
+            VarKind::Scalar => "scalar".to_owned(),
+            VarKind::Array { len } => format!("array:{len}"),
+            VarKind::List => "list".to_owned(),
+        };
+        writer.out.push_str("<variable");
+        push_attr(&mut writer.out, "id", &format!("v{index}"));
+        push_attr(&mut writer.out, "type", &kind);
+        writer.out.push('>');
+        escape_into(&mut writer.out, &var.name);
+        writer.out.push_str("</variable>");
+    }
+    writer.out.push_str("</variables>");
+    writer
+}
+
+fn write_function_section(
+    writer: &mut Writer<'_>,
+    project: &Project,
+    index: usize,
+    position: (f32, f32),
+) {
+    let Some(function) = project
+        .functions
+        .get(index)
+        .filter(|function| function.role == FunctionRole::User)
+    else {
+        return;
+    };
+    let params = serde_json::to_string(&function.params).unwrap_or_else(|_| "[]".to_owned());
+    let outputs = serde_json::to_string(&function.outputs).unwrap_or_else(|_| "[]".to_owned());
+    let locals = serde_json::to_string(&function.locals).unwrap_or_else(|_| "[]".to_owned());
+    let attrs = [
+        ("ez_index".to_owned(), index.to_string()),
+        ("ez_name".to_owned(), function.name.clone()),
+        ("ez_params".to_owned(), params),
+        ("ez_outputs".to_owned(), outputs),
+        ("ez_locals".to_owned(), locals),
+    ];
+    let fields = [
+        ("NAME".to_owned(), function.name.clone()),
+        ("PARAMS".to_owned(), function_signature(function)),
+    ];
+    writer.write_section(
+        &root_function(index),
+        OP_FUNCTION,
+        position,
+        &attrs,
+        &fields,
+        &function.body,
+    );
 }
 
 fn script_height(body: &[ProjectBlock]) -> f32 {

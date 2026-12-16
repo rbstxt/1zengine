@@ -10,6 +10,8 @@ use ez_timeline::{
 };
 use rw_theme::Theme;
 
+pub use crate::blocks_panel::BlocksPanel;
+
 use crate::{
     document::Document,
     layout,
@@ -36,12 +38,12 @@ pub struct PanelContext<'a> {
     pub selected_block: &'a mut Option<BlockId>,
     /// 時刻範囲を取る引数。ブロックIDと引数番号の組。
     pub selected_time_arg: &'a mut Option<(BlockId, usize)>,
+    /// タイムラインで一度だけ表示位置まで移動する行。
+    pub timeline_reveal: &'a mut Option<TrackId>,
     /// 開き直した `Document` を区別する番号。
     pub document_generation: u64,
     pub theme: &'a Theme,
 }
-
-pub struct BlocksPanel;
 
 pub struct StagePanel {
     render_state: Arc<Mutex<StageRenderState>>,
@@ -82,71 +84,6 @@ impl StagePanel {
     pub fn set_frame_source(&mut self, source: Box<dyn FrameSource>) {
         self.frame_source = source;
         self.frame_key = None;
-    }
-}
-
-fn paint_panel_label(ui: &Ui, rect: Rect, label: &str, theme: &Theme) {
-    text::paint(
-        ui.painter(),
-        pos2(rect.left() + 8.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        text::NORMAL,
-        true,
-        theme.text_primary,
-    );
-}
-
-impl Panel for BlocksPanel {
-    fn ui(&mut self, ui: &mut Ui, ctx: &mut PanelContext) {
-        let rect = ui.max_rect();
-        let theme = ctx.theme;
-        ui.painter().rect_filled(rect, 0.0, theme.ui_white);
-
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), 28.0));
-        ui.painter().rect_filled(header, 0.0, theme.ui_tertiary);
-        paint_panel_label(ui, header, "ブロック", theme);
-
-        let project = ctx.document.project();
-        let rows = [
-            ("init", project.init.len(), theme.control_primary),
-            ("frame", project.frame.len(), theme.motion_primary),
-        ];
-        for (index, (name, count, color)) in rows.into_iter().enumerate() {
-            let top = header.bottom() + 12.0 + index as f32 * 54.0;
-            if top + 44.0 > rect.bottom() {
-                break;
-            }
-            text::paint(
-                ui.painter(),
-                pos2(rect.left() + 10.0, top),
-                Align2::LEFT_TOP,
-                name,
-                text::SMALL,
-                true,
-                theme.text_primary_transparent,
-            );
-            let block = Rect::from_min_size(
-                pos2(rect.left() + 10.0, top + 18.0),
-                vec2((rect.width() - 20.0).max(24.0), 24.0),
-            );
-            ui.painter().rect_filled(block, 4.0, color);
-            ui.painter().rect_stroke(
-                block,
-                4.0,
-                Stroke::new(1.0, theme.ui_black_transparent),
-                StrokeKind::Inside,
-            );
-            text::paint(
-                ui.painter(),
-                pos2(block.left() + 8.0, block.center().y),
-                Align2::LEFT_CENTER,
-                &format!("{count} 個"),
-                text::SMALL,
-                false,
-                Color32::WHITE,
-            );
-        }
     }
 }
 
@@ -380,6 +317,7 @@ impl Panel for TimelinePanel {
             input.playing = ctx.transport.is_playing();
             input.bpm = project.timeline.bpm;
             input.pending = pending;
+            input.reveal = ctx.timeline_reveal.take();
             Timeline::new(input, ctx.theme)
                 .height(ui.available_height())
                 .show(ui, &mut self.state)

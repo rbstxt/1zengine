@@ -41,6 +41,7 @@ pub struct EditorApp {
     dark: bool,
     selected_block: Option<ez_core::BlockId>,
     selected_time_arg: Option<(ez_core::BlockId, usize)>,
+    timeline_reveal: Option<ez_timeline::TrackId>,
     document_generation: u64,
     status: Option<String>,
     pending_open: Option<Loaded>,
@@ -80,7 +81,11 @@ impl EditorApp {
             transport: Transport::default(),
             files: Files::default(),
             archive: Box::new(EzFileFormat),
-            blocks_panel: Box::new(BlocksPanel),
+            blocks_panel: Box::new(BlocksPanel::new(
+                cc.wgpu_render_state
+                    .as_ref()
+                    .map(|state| state.target_format),
+            )),
             stage_panel: Box::new(StagePanel::new(
                 cc.wgpu_render_state
                     .as_ref()
@@ -93,6 +98,7 @@ impl EditorApp {
             dark,
             selected_block: None,
             selected_time_arg: None,
+            timeline_reveal: None,
             document_generation: 0,
             status: None,
             pending_open: None,
@@ -129,6 +135,7 @@ impl EditorApp {
                 self.transport = Transport::default();
                 self.selected_block = None;
                 self.selected_time_arg = None;
+                self.timeline_reveal = None;
                 self.document_generation = self.document_generation.wrapping_add(1);
                 self.status = None;
             }
@@ -547,6 +554,7 @@ impl eframe::App for EditorApp {
                 transport: &mut self.transport,
                 selected_block: &mut self.selected_block,
                 selected_time_arg: &mut self.selected_time_arg,
+                timeline_reveal: &mut self.timeline_reveal,
                 document_generation: self.document_generation,
                 theme: &self.theme,
             };

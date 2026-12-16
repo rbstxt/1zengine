@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use ez_blocks::{
-    delete_function, delete_variable, document_for_project, format_time_range, parse_time_range,
-    project_from_workspace, rename_function, rename_variable,
+    BlockSection, delete_function, delete_variable, document_for_project, document_for_section,
+    format_time_range, parse_time_range, project_from_section_workspace, project_from_workspace,
+    rename_function, rename_variable,
 };
 use ez_core::{
     Assign, BinaryOp, Block, BlockId, Builtin, Clock, Expr, FORMAT, Function, FunctionRole, MathOp,
@@ -750,4 +751,55 @@ fn new_internal_ids_get_fresh_stable_project_ids() {
 
     let (second, _) = project_from_workspace(&workspace, &first, &ids);
     assert_eq!(second.init[0].id, assigned);
+}
+
+#[test]
+fn section_roundtrip_preserves_the_sections_that_are_not_open() {
+    let project = sample_project();
+    for section in [
+        BlockSection::Init,
+        BlockSection::Frame,
+        BlockSection::Function(1),
+    ] {
+        let document = document_for_section(&project, section, &BTreeMap::new());
+        let workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
+        let (roundtrip, _) =
+            project_from_section_workspace(&workspace, &project, &BTreeMap::new(), section);
+        assert_eq!(roundtrip, project);
+    }
+
+    let init = document_for_section(&project, BlockSection::Init, &BTreeMap::new());
+    assert!(init.workspace_xml.contains("ez_init"));
+    assert!(!init.workspace_xml.contains("ez_frame"));
+    assert!(!init.workspace_xml.contains("ez_function"));
+}
+
+#[test]
+fn renaming_a_function_in_its_section_updates_calls_elsewhere() {
+    let project = sample_project();
+    let section = BlockSection::Function(1);
+    let document = document_for_section(&project, section, &BTreeMap::new());
+    let xml = document.workspace_xml.replace(
+        r#"<field name="NAME">user fn</field>"#,
+        r#"<field name="NAME">section rename</field>"#,
+    );
+    assert_ne!(xml, document.workspace_xml);
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (changed, _) =
+        project_from_section_workspace(&workspace, &project, &BTreeMap::new(), section);
+    assert!(
+        changed
+            .functions
+            .iter()
+            .any(|function| function.name == "section rename")
+    );
+    let calls_renamed = changed.init.iter().any(|block| {
+        let Stmt::If { then, .. } = &block.stmt else {
+            return false;
+        };
+        then.iter().any(
+            |block| matches!(&block.stmt, Stmt::Call { function, .. } if function == "section rename"),
+        )
+    });
+    assert!(calls_renamed);
 }
