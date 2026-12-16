@@ -436,12 +436,17 @@ fn variable_options(project: &Project, include_empty: bool) -> Vec<(String, Stri
     if include_empty {
         options.push((String::new(), String::new()));
     }
-    options.extend(
+    let mut seen = std::collections::BTreeSet::new();
+    for name in project.vars.iter().map(|var| &var.name).chain(
         project
-            .vars
+            .functions
             .iter()
-            .map(|var| (var.name.clone(), var.name.clone())),
-    );
+            .flat_map(|function| function.outputs.iter().chain(&function.locals)),
+    ) {
+        if seen.insert(name) {
+            options.push((name.clone(), name.clone()));
+        }
+    }
     options
 }
 
