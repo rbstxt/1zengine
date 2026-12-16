@@ -6,7 +6,6 @@ use std::ops::Range;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum FillMode {
     Original,
-    Shaders,
     #[default]
     Full,
 }
@@ -29,6 +28,7 @@ pub(super) struct Coverage {
     solid: Option<[u8; 4]>,
     opaque: bool,
     strips: Vec<[f32; 4]>,
+    outer: f32,
     core: Option<(f32, [u8; 4])>,
 }
 
@@ -64,6 +64,24 @@ impl Coverage {
             }
         }
         self.core = Some((radius2.sqrt(), color));
+        // 端の画素は切り抜く前の絵の端まで引き伸ばされる。
+        let far = |i: usize, n: usize, center: f32, step: f32| {
+            if i == 0 || i + 1 == n {
+                1.
+            } else {
+                ((i as f32 + 0.5 - center).abs() + 1.5) * step
+            }
+        };
+        let mut outer2 = 0.0_f32;
+        for (j, row) in pixels.chunks_exact(w).enumerate() {
+            if let Some(l) = row.iter().position(|p| p[3] != 0) {
+                let r = row.iter().rposition(|p| p[3] != 0).unwrap();
+                let u = far(l, w, cx, dx).max(far(r, w, cx, dx));
+                let v = far(j, h, cy, dy);
+                outer2 = outer2.max(u * u + v * v);
+            }
+        }
+        self.outer = outer2.sqrt();
     }
 
     pub fn new(image: &Decoded, crop: [f32; 4]) -> Self {
@@ -104,6 +122,7 @@ impl Coverage {
             solid,
             opaque,
             strips,
+            outer: 2.,
             core: None,
         }
     }
@@ -127,6 +146,72 @@ fn covers(atlas: &Atlas, c: &DrawCommand) -> bool {
         && axis(y + (cy - t * h) * s, y + (cy - b * h) * s, 180.)
 }
 
+fn fish(c: &DrawCommand) -> bool {
+    c.kind == DrawKind::Costume as u32
+        && c.costume < 0x8000_0000
+        && c.b[0] == 0.
+        && c.b[1] != 0.
+        && c.b[2..] == [0.; 2]
+        && c.c[..2] == [0.; 2]
+}
+
+fn core_radius(radius: f32, effect: f32) -> f32 {
+    (radius.powf(100. / (effect + 100.)) - 0.001).max(0.)
+}
+
+// 同心で向きが同じなら、手前の単色の楕円に内接する範囲を省ける。
+fn hidden_radius(atlas: &Atlas, c: &DrawCommand, front: &[DrawCommand]) -> f32 {
+    let [cx, cy, w, h] = atlas.items()[c.costume as usize].center_size;
+    let centered = |x: f32, y: f32, w: f32, h: f32| {
+        (x / w - 0.5).abs() < 0.00001 && (y / h - 0.5).abs() < 0.00001
+    };
+    if !centered(cx, cy, w, h) {
+        return 0.;
+    }
+    let mut hole = 0.0_f32;
+    for f in front.iter().take(16) {
+        if !fish(f)
+            || f.a[..2] != c.a[..2]
+            || f.a[3] != c.a[3]
+            || f.c[2] > 0.
+            || !(0.0..=10000.).contains(&f.b[1])
+        {
+            continue;
+        }
+        let Some((radius, [_, _, _, 255])) = atlas.coverage(f.costume).core else {
+            continue;
+        };
+        let [x, y, fw, fh] = atlas.items()[f.costume as usize].center_size;
+        if centered(x, y, fw, fh) {
+            let scale = (f.a[2] / c.a[2]).abs() * (fw / w).min(fh / h);
+            hole = hole.max((core_radius(radius, f.b[1]) - 0.001) * scale);
+        }
+    }
+    (hole.min(1.) - 0.002).max(0.)
+}
+
+// 隣り合う台形が同じ頂点を使うように、外周の点を順に渡す。
+// (1, 0.5) と (0.8, 0.8) を結ぶ辺は原点から 1.10 以上離れている。
+fn fish_ring(mut c: DrawCommand, inner: f32, outer: f32, output: &mut Vec<DrawCommand>) {
+    let d = if outer <= 1.08 { 0.8 } else { 1. };
+    let mut a = [1., 0.];
+    c.c[3] = inner;
+    for _ in 0..4 {
+        let [x, y] = a;
+        for b in [
+            [x - y * 0.5, y + x * 0.5],
+            [(x - y) * d, (y + x) * d],
+            [x * 0.5 - y, y * 0.5 + x],
+            [-y, x],
+        ] {
+            c.b[2..].copy_from_slice(&a);
+            c.c[..2].copy_from_slice(&b);
+            output.push(c);
+            a = b;
+        }
+    }
+}
+
 pub(super) fn compile(
     mode: FillMode,
     atlas: &Atlas,
@@ -141,42 +226,40 @@ pub(super) fn compile(
         0
     };
     let start = batches.len();
-    for mut c in input[skip..].iter().copied() {
+    for (i, mut c) in input[skip..].iter().copied().enumerate() {
         let mut shader = Shader::General;
         let mut strips = &[][..];
-        if mode != FillMode::Original && simple(&c) {
+        let index = output.len() as u32;
+        if mode == FillMode::Full && simple(&c) {
             shader = Shader::Image;
             let coverage = atlas.coverage(c.costume);
             c.b = atlas.items()[c.costume as usize].crop;
-            if mode == FillMode::Full {
-                if let Some(color) = coverage.solid {
-                    shader = Shader::Solid;
-                    let alpha = 1. - (c.c[2] * 0.01).clamp(0., 1.);
-                    c.c = color.map(|v| f32::from(v) / 255. * alpha);
-                } else if c.a[3] == 90.
-                    && coverage.strips.len() > 1
-                    && coverage.strips.len() - 1 <= *extra
-                {
-                    strips = &coverage.strips;
-                    *extra -= strips.len() - 1;
-                }
-            }
-        } else if mode != FillMode::Original
-            && c.kind == DrawKind::Costume as u32
-            && c.costume < 0x8000_0000
-            && c.b[0] == 0.
-            && c.b[1] != 0.
-            && c.b[2..] == [0.; 2]
-            && c.c[..2] == [0.; 2]
-        {
-            shader = Shader::Fish;
-            if mode == FillMode::Full
-                && (0.0..=10000.).contains(&c.b[1])
-                && let Some((radius, color)) = atlas.coverage(c.costume).core
+            if let Some(color) = coverage.solid {
+                shader = Shader::Solid;
+                let alpha = 1. - (c.c[2] * 0.01).clamp(0., 1.);
+                c.c = color.map(|v| f32::from(v) / 255. * alpha);
+            } else if c.a[3] == 90.
+                && coverage.strips.len() > 1
+                && coverage.strips.len() - 1 <= *extra
             {
-                let power = (c.b[1] + 100.) / 100.;
-                c.b[0] = (radius.powf(1. / power) - 0.001).max(0.).powi(2);
+                strips = &coverage.strips;
+                *extra -= strips.len() - 1;
+            }
+        } else if mode == FillMode::Full && fish(&c) {
+            shader = Shader::Fish;
+            let coverage = atlas.coverage(c.costume);
+            let mut hole = 0.;
+            if (0.0..=10000.).contains(&c.b[1])
+                && let Some((radius, color)) = coverage.core
+            {
+                c.b[0] = core_radius(radius, c.b[1]).powi(2);
                 c.block = u32::from_le_bytes(color);
+                hole = hidden_radius(atlas, &c, &input[skip + i + 1..]);
+            }
+            c.c[3] = 0.;
+            if hole > 0.25 && *extra >= 15 {
+                fish_ring(c, hole, coverage.outer, output);
+                *extra -= 15;
             }
         } else if mode == FillMode::Full
             && c.kind == DrawKind::Costume as u32
@@ -185,13 +268,12 @@ pub(super) fn compile(
         {
             shader = Shader::Bright;
         }
-        let index = output.len() as u32;
-        if strips.is_empty() {
-            output.push(c);
-        } else {
+        if !strips.is_empty() {
             for &b in strips {
                 output.push(DrawCommand { b, ..c });
             }
+        } else if output.len() as u32 == index {
+            output.push(c);
         }
         if batches.len() == start || batches.last().unwrap().shader != shader {
             batches.push(Batch {

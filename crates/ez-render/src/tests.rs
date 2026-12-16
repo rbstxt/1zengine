@@ -526,11 +526,13 @@ fn svg_edges_and_eviction() {
         .plan(&device, view, frames.iter().map(|f| f.as_slice()))
         .unwrap();
     assert!(!renderer.prepare_pending(&device, &queue, || false).unwrap());
-    assert!(renderer.select_frame(0).is_err());
+    assert!(renderer.prepare_frame(&device, &queue, &frames[0]).is_err());
     let before = renderer.images_created();
     assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
     for index in [2, 1, 2] {
-        renderer.select_frame(index).unwrap();
+        renderer
+            .prepare_frame(&device, &queue, &frames[index])
+            .unwrap();
         let encoder = device.create_command_encoder(&Default::default());
         let frame = renderer
             .read_frame(&device, &queue, encoder, view[0], view[1])
@@ -586,7 +588,9 @@ fn svg_edges_and_eviction() {
     assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
     assert!(renderer.stats().atlas_capacity <= 2 * 16 * 16);
     for (index, r) in [20, 100, 220].into_iter().enumerate() {
-        renderer.select_frame(index).unwrap();
+        renderer
+            .prepare_frame(&device, &queue, &frames[index])
+            .unwrap();
         let encoder = device.create_command_encoder(&Default::default());
         let frame = renderer
             .read_frame(&device, &queue, encoder, view[0], view[1])
@@ -655,9 +659,9 @@ fn planned_fish_and_brightness_match_original() {
     renderer.set_costumes(vec![CostumeSource {
         bytes: png(128, 128, |x, y| {
             if x.abs_diff(64) + y.abs_diff(64) < 44 {
-                [33, 150, 211, 204]
+                [33, 150, 211, 255]
             } else {
-                [150, 50, 120, 80]
+                [0; 4]
             }
         }),
         format: CostumeFormat::Png,
@@ -669,14 +673,22 @@ fn planned_fish_and_brightness_match_original() {
     fish.c[2] = 25.;
     let mut bright = DrawCommand::costume(0, 45., 0., 180., 90.);
     bright.c[1] = 45.;
-    let commands = [fish, bright];
+    let mut front = fish;
+    front.a[2] = 240.;
+    front.c[2] = 0.;
+    let mut offset = front;
+    offset.a[0] += 120.;
+    offset.a[2] = 320.;
+    let mut translucent = fish;
+    translucent.a[2] = 330.;
+    let commands = [fish, front, offset, translucent, bright];
     let mut draw = |mode| {
         renderer.set_fill_mode(mode);
         renderer
             .plan(&device, [480, 360], [commands.as_slice()])
             .unwrap();
         renderer.prepare_pending(&device, &queue, || true).unwrap();
-        renderer.select_frame(0).unwrap();
+        renderer.prepare_frame(&device, &queue, &commands).unwrap();
         let encoder = device.create_command_encoder(&Default::default());
         renderer
             .read_frame(&device, &queue, encoder, 480, 360)
@@ -684,6 +696,7 @@ fn planned_fish_and_brightness_match_original() {
     };
     let before = draw(crate::FillMode::Original);
     let after = draw(crate::FillMode::Full);
+    assert_eq!(renderer.drawn.len(), commands.len() + 15);
     let diff = before
         .pixels
         .iter()
@@ -692,4 +705,53 @@ fn planned_fish_and_brightness_match_original() {
         .max()
         .unwrap();
     assert!(diff <= 1, "最大差 {diff}");
+}
+
+#[test]
+fn pixelate_uses_nominal_size() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: png(128, 128, |x, _| {
+            if x < 48 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        }),
+        format: CostumeFormat::Png,
+        center: [32.; 2],
+        size: [64.; 2],
+    }]);
+    let frames = [100., 200.].map(|scale| {
+        let mut cmd = DrawCommand::costume(0, 0., 0., scale, 90.);
+        cmd.b[3] = 320.;
+        [cmd]
+    });
+    let view = [480, 360];
+    let check = |frame: &crate::FrameRgba| {
+        assert_eq!(at(frame, -2., 0.), [255, 0, 0, 255]);
+        assert_eq!(at(frame, 2., 0.), [0, 0, 255, 255]);
+    };
+    for commands in frames {
+        check(
+            &renderer
+                .render_to_rgba(&device, &queue, view, &commands)
+                .unwrap(),
+        );
+    }
+    renderer
+        .plan(&device, view, frames.into_iter().map(Vec::from))
+        .unwrap();
+    renderer.prepare_pending(&device, &queue, || true).unwrap();
+    for commands in frames {
+        renderer.prepare_frame(&device, &queue, &commands).unwrap();
+        let encoder = device.create_command_encoder(&Default::default());
+        check(
+            &renderer
+                .read_frame(&device, &queue, encoder, 480, 360)
+                .unwrap(),
+        );
+    }
 }

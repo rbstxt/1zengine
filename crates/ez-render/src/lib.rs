@@ -400,6 +400,7 @@ impl Renderer {
             if geom::discard(cmd, costume.radius, pixel) {
                 continue;
             }
+            let cmd = &with_skin(*cmd, costume.source.size);
             let level = geom::mip_bucket(cmd.a[2], pixel);
             let mut fallback = level;
             if costume.source.format == CostumeFormat::Svg {
@@ -441,12 +442,24 @@ impl Renderer {
             }
         }
         self.sync_items(device, queue, viewport, *self.atlas.texture() != texture);
+        self.upload_frame(device, queue);
+        let (atlas_texels, atlas_capacity) = self.atlas.texels();
+        self.stats = RenderStats {
+            received: commands.len() as u32,
+            discarded: (commands.len() - accepted) as u32,
+            draw_calls: self.range.len() as u32,
+            atlas_texels,
+            atlas_capacity,
+        };
+    }
+
+    fn upload_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
         self.batches.clear();
         self.compiled.clear();
         let mut extra = (device.limits().max_buffer_size as usize / 64)
             .saturating_sub(self.drawn.len())
-            .min(self.drawn.len());
-        fill::compile(
+            .min(self.drawn.len().max(16));
+        let skipped = fill::compile(
             self.mode,
             &self.atlas,
             &self.drawn,
@@ -463,14 +476,7 @@ impl Renderer {
         if !bytes.is_empty() && self.previous != self.drawn {
             queue.write_buffer(&self.instances, 0, bytes);
         }
-        let (atlas_texels, atlas_capacity) = self.atlas.texels();
-        self.stats = RenderStats {
-            received: commands.len() as u32,
-            discarded: (commands.len() - accepted) as u32,
-            draw_calls: self.range.len() as u32,
-            atlas_texels,
-            atlas_capacity,
-        };
+        skipped
     }
 
     fn sync_items(
@@ -833,6 +839,14 @@ impl Costume {
     }
 }
 
+// 転送用の命令ではブロック番号と予備欄に公称寸法を入れる。
+fn with_skin(mut cmd: DrawCommand, size: [f32; 2]) -> DrawCommand {
+    if cmd.kind == DrawKind::Costume as u32 && cmd.b[3] != 0. {
+        [cmd.block, cmd.reserved] = size.map(f32::to_bits);
+    }
+    cmd
+}
+
 fn warped(cmd: &DrawCommand) -> bool {
     cmd.kind == DrawKind::Costume as u32 && (cmd.b[1..] != [0.; 3] || cmd.c[0] != 0.)
 }
@@ -859,13 +873,8 @@ impl Renderer {
         let unit = 2f32.powi(-i32::from(level));
         let span = STEP as f32 * unit;
         let warp = warped(cmd);
-        let fit = 2048. / w.max(h);
-        let skin = [
-            (w * fit).round().max(1.) as u32,
-            (h * fit).round().max(1.) as u32,
-        ];
         let [mx, my, dx, dy] = if warp {
-            geom::warped_bounds(cmd, costume.bounds, [mx, my, dx, dy], skin)
+            geom::warped_bounds(cmd, costume.bounds, [mx, my, dx, dy], costume.source.size)
         } else {
             [mx, my, dx, dy]
         };
@@ -884,7 +893,7 @@ impl Renderer {
         if warp {
             // 効果をかけた後の座標から、参照するタイルを選ぶ。
             self.pages.push(AtlasItem {
-                place: [1, skin[0], skin[1], (right - left) as u32],
+                place: [1, 0, 0, (right - left) as u32],
                 center_size: [cx - x, cy - y, w, h],
                 crop: [
                     x / span - left as f32,

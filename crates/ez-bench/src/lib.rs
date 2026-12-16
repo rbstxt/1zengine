@@ -29,7 +29,6 @@ thread_local! {
 pub fn variant(name: &str) {
     FILL.set(match name {
         "original" => ez_render::FillMode::Original,
-        "shaders" => ez_render::FillMode::Shaders,
         _ => ez_render::FillMode::Full,
     });
 }
@@ -170,12 +169,12 @@ fn encode_frame(
 fn draw_frame(
     gpu: &Gpu,
     renderer: &mut Renderer,
-    index: usize,
+    commands: &[DrawCommand],
     timestamp: Option<(&wgpu::QuerySet, u32)>,
 ) -> Result<(f64, f64), Error> {
     let (target, view) = current_target(&gpu.surface)?;
     let started = now();
-    renderer.select_frame(index)?;
+    renderer.prepare_frame(&gpu.device, &gpu.queue, commands)?;
     let buffer = encode_frame(gpu, renderer, &view, timestamp);
     gpu.queue.submit([buffer]);
     let submitted = now();
@@ -241,11 +240,11 @@ async fn read_timestamps(set: &TimestampSet, gpu: &Gpu) -> Result<Vec<f64>, Erro
 async fn prepare_frames(
     gpu: &Gpu,
     renderer: &mut Renderer,
-    frames: &[Vec<DrawCommand>],
+    frames: &[&[DrawCommand]],
 ) -> Result<(f64, f64, u64), Error> {
     let start = now();
     renderer.set_fill_mode(FILL.get());
-    renderer.plan(&gpu.device, gpu.size, frames.iter().map(Vec::as_slice))?;
+    renderer.plan(&gpu.device, gpu.size, frames)?;
     let planned = now();
     loop {
         let deadline = now() + 8.;
@@ -262,11 +261,11 @@ async fn prepare_frames(
 async fn measure_batched(
     gpu: &Gpu,
     renderer: &mut Renderer,
-    frames: &[Vec<DrawCommand>],
+    frames: &[&[DrawCommand]],
 ) -> Result<f64, Error> {
     let started = now();
-    for index in 0..frames.len() {
-        draw_frame(gpu, renderer, index, None)?;
+    for commands in frames {
+        draw_frame(gpu, renderer, commands, None)?;
     }
     finish(&gpu.queue).await?;
     Ok((now() - started) / frames.len() as f64)
@@ -315,6 +314,7 @@ async fn measure_replay(
     let mut pass_gpu_ms = Vec::with_capacity(measured);
     let mut most = 0;
     let mut calls = 0u64;
+    let mut fill = [0.; 5];
     for round in 0..rounds {
         let measuring = round != 0;
         for (index, commands) in frames.iter().enumerate() {
@@ -322,9 +322,12 @@ async fn measure_replay(
                 Timestamps::Ready(set) if measuring => Some((&set.query_set, index as u32)),
                 _ => None,
             };
-            let (frame_started, cpu) = draw_frame(&gpu, &mut renderer, index, timestamp)?;
+            let (frame_started, cpu) = draw_frame(&gpu, &mut renderer, commands, timestamp)?;
             if !measuring {
                 calls += u64::from(renderer.stats().draw_calls);
+                for (sum, area) in fill.iter_mut().zip(renderer.frame_fill()) {
+                    *sum += area;
+                }
             }
             most = most.max(commands.len());
             if measuring {
@@ -350,7 +353,7 @@ async fn measure_replay(
     };
     Ok(serde_json::json!({
         "mode": "replay",
-        "fillGeneralImageFishSolidBright":renderer.mean_fill(),
+        "fillGeneralImageFishSolidBright":fill.map(|n|n/frames.len() as f64),
         "meanDrawCalls": calls as f64 / frames.len() as f64,
         "frames": frames.len(),
         "rounds": rounds,
@@ -407,7 +410,7 @@ async fn measure_shot(
     renderer.set_costumes(costumes);
     let (plan_ms, prepare_ms, created) =
         prepare_frames(&gpu, &mut renderer, std::slice::from_ref(commands)).await?;
-    draw_frame(&gpu, &mut renderer, 0, None)?;
+    draw_frame(&gpu, &mut renderer, commands, None)?;
     finish(&gpu.queue).await?;
     Ok(serde_json::json!({
         "shot": index,
@@ -425,7 +428,7 @@ async fn measure_shot(
 }
 
 /// 記録形式: u32 のフレーム数、フレームごとの u32 の命令数、全命令。
-fn read_frames(bytes: &[u8]) -> Result<Vec<Vec<DrawCommand>>, Error> {
+fn read_frames(bytes: &[u8]) -> Result<Vec<&[DrawCommand]>, Error> {
     let frame_count = read_u32(bytes, 0)? as usize;
     if frame_count > bytes.len().saturating_sub(4) / 4 {
         return Err("記録ファイルが短すぎます".into());
@@ -442,12 +445,13 @@ fn read_frames(bytes: &[u8]) -> Result<Vec<Vec<DrawCommand>>, Error> {
     if expected != bytes.len() as u64 {
         return Err("記録ファイルの長さが合いません".into());
     }
-    let commands: Vec<DrawCommand> = bytemuck::pod_collect_to_vec(&bytes[data_start..]);
+    let commands: &[DrawCommand] =
+        bytemuck::try_cast_slice(&bytes[data_start..]).map_err(|_| "命令の位置が合いません")?;
     let mut frames = Vec::with_capacity(frame_count);
     let mut at = 0;
     for count in counts {
         let end = at + count;
-        frames.push(commands[at..end].to_vec());
+        frames.push(&commands[at..end]);
         at = end;
     }
     Ok(frames)
