@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>1zengineの計測</title>
+<style>body{margin:0;font:14px system-ui}canvas{width:960px;height:720px;display:block}</style>
+<canvas id="stage" width="1920" height="1440"></canvas>
+<pre id="out">準備中</pre>
+<script type="module">
+// ?file=x.1z&seconds=10
+import init, {run} from './ez_bench.js';
+const q = new URLSearchParams(location.search), out = document.getElementById('out');
+try {
+  await init();
+  const bytes = new Uint8Array(await (await fetch(q.get('file'))).arrayBuffer());
+  window.result = JSON.parse(await run(bytes, document.getElementById('stage'), +(q.get('seconds') || 10)));
+  out.textContent = JSON.stringify(window.result, null, 1);
+} catch (e) { window.result = {error: String(e.stack || e)}; out.textContent = window.result.error; }
+</script>
