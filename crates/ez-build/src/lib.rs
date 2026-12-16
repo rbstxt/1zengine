@@ -898,7 +898,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|error| error.message.contains("ブロック1")
+                .any(|error| error.message.contains("ブロック 1")
                     && error.message.contains("関数が見つかりません")),
             "原因のブロックがエラーに出ていません: {errors:?}"
         );
