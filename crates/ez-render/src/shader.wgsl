@@ -168,37 +168,37 @@ fn line_corner(corner: vec2<f32>, a: vec4<f32>, reach: f32, pad: f32) -> vec2<f3
 }
 
 @vertex
-fn vs_main(in: VsIn) -> VsOut {
-    var out: VsOut;
-    out.a = in.a;
-    out.b = in.b;
-    out.c = in.c;
-    out.info = in.info;
-    out.uv = in.corner;
-    let kind = in.info.x;
+fn vs_main(input_data: VsIn) -> VsOut {
+    var result_data: VsOut;
+    result_data.a = input_data.a;
+    result_data.b = input_data.b;
+    result_data.c = input_data.c;
+    result_data.info = input_data.info;
+    result_data.uv = input_data.corner;
+    let kind = input_data.info.x;
     let margin = px();
     var stage = vec2<f32>(0.0);
     if (kind == KIND_COSTUME || kind == KIND_TINT) {
-        let item = items[in.info.y];
-        stage = costume_corner(in.corner, in.a, item);
+        let item = items[input_data.info.y];
+        stage = costume_corner(input_data.corner, input_data.a, item);
     } else if (kind == KIND_LINE) {
-        let width = max(abs(in.b.x), margin);
-        stage = line_corner(in.corner, in.a, width * 0.5 + margin, margin);
+        let width = max(abs(input_data.b.x), margin);
+        stage = line_corner(input_data.corner, input_data.a, width * 0.5 + margin, margin);
     } else if (kind == KIND_SOFT) {
-        let radius = select(abs(in.b.x) * 0.5, abs(in.b.y), abs(in.b.y) > 0.0);
+        let radius = select(abs(input_data.b.x) * 0.5, abs(input_data.b.y), abs(input_data.b.y) > 0.0);
         let reach = max(radius, margin) + margin;
-        stage = line_corner(in.corner, in.a, reach, reach);
+        stage = line_corner(input_data.corner, input_data.a, reach, reach);
     } else if (kind == KIND_ARC) {
-        let outer = max(max(in.a.z, 0.0), max(in.a.w, 0.0)) + margin;
-        let mn = in.a.xy - vec2<f32>(outer);
-        let mx = in.a.xy + vec2<f32>(outer);
-        stage = mix(mn, mx, in.corner);
+        let outer = max(max(input_data.a.z, 0.0), max(input_data.a.w, 0.0)) + margin;
+        let mn = input_data.a.xy - vec2<f32>(outer);
+        let mx = input_data.a.xy + vec2<f32>(outer);
+        stage = mix(mn, mx, input_data.corner);
     } else if (kind == KIND_SHAPE) {
-        stage = shape_corner(in.corner, in.a, in.b, margin);
+        stage = shape_corner(input_data.corner, input_data.a, input_data.b, margin);
     }
-    out.stage = stage;
-    out.clip = vec4<f32>(stage.x / STAGE_HALF_W, stage.y / STAGE_HALF_H, 0.0, 1.0);
-    return out;
+    result_data.stage = stage;
+    result_data.clip = vec4<f32>(stage.x / STAGE_HALF_W, stage.y / STAGE_HALF_H, 0.0, 1.0);
+    return result_data;
 }
 
 fn sd_box(along: f32, across: f32, len: f32, half_w: f32) -> f32 {
@@ -278,8 +278,8 @@ fn sd_arc(p: vec2<f32>, inner: f32, outer: f32, start: f32, end: f32) -> f32 {
     }
     let start_n = wrap360(start);
     let delta = wrap360(ang - start_n);
-    let half = span * 0.5;
-    let wedge = radians(abs(delta - half) - half) * r;
+    let half_span = span * 0.5;
+    let wedge = radians(abs(delta - half_span) - half_span) * r;
     return max(radial, wedge);
 }
 
@@ -473,44 +473,44 @@ fn apply_color(color_in: vec4<f32>, raw_color: f32, raw_brightness: f32) -> vec4
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let kind = in.info.x;
+fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
+    let kind = input_data.info.x;
     let pixel = px();
     if (kind == KIND_COSTUME || kind == KIND_TINT) {
-        let item = items[in.info.y];
-        var uv = in.uv;
-        if (kind == KIND_COSTUME && (is_set(in.b.y) || is_set(in.b.z) || is_set(in.b.w) || is_set(in.c.x))) {
+        let item = items[input_data.info.y];
+        var uv = input_data.uv;
+        if (kind == KIND_COSTUME && (is_set(input_data.b.y) || is_set(input_data.b.z) || is_set(input_data.b.w) || is_set(input_data.c.x))) {
             let skin = vec2<f32>(f32(item.place.y), f32(item.place.z));
-            uv = distort_uv(uv, in.b, in.c, skin);
+            uv = distort_uv(uv, input_data.b, input_data.c, skin);
         }
         var color = sample_atlas(uv, item);
         if (kind == KIND_TINT) {
-            let a = color.a * in.c.a;
-            return premul(in.c.rgb, a);
+            let a = color.a * input_data.c.a;
+            return premul(input_data.c.rgb, a);
         }
-        if (is_set(in.b.x) || is_set(in.c.y)) {
-            color = apply_color(color, in.b.x, in.c.y);
+        if (is_set(input_data.b.x) || is_set(input_data.c.y)) {
+            color = apply_color(color, input_data.b.x, input_data.c.y);
         }
-        if (is_set(in.c.z)) {
-            color = color * (1.0 - clamp(in.c.z, 0.0, 100.0) / 100.0);
+        if (is_set(input_data.c.z)) {
+            color = color * (1.0 - clamp(input_data.c.z, 0.0, 100.0) / 100.0);
         }
         return color;
     }
     if (kind == KIND_LINE) {
-        let width = abs(in.b.x);
-        let half = max(width, pixel) * 0.5;
-        let cover = aa(sd_line(in.stage, in.a, half), pixel) * min(width / pixel, 1.0);
-        return premul(in.c.rgb, in.c.a * cover);
+        let width = abs(input_data.b.x);
+        let half_span = max(width, pixel) * 0.5;
+        let cover = aa(sd_line(input_data.stage, input_data.a, half_span), pixel) * min(width / pixel, 1.0);
+        return premul(input_data.c.rgb, input_data.c.a * cover);
     }
     if (kind == KIND_SOFT) {
-        let radius = select(abs(in.b.x) * 0.5, abs(in.b.y), abs(in.b.y) > 0.0);
+        let radius = select(abs(input_data.b.x) * 0.5, abs(input_data.b.y), abs(input_data.b.y) > 0.0);
         let draw_r = max(radius, pixel);
-        let cover = soft_profile(dist_segment(in.stage, in.a), draw_r) * min(radius / pixel, 1.0);
-        return premul(in.c.rgb, in.c.a * cover);
+        let cover = soft_profile(dist_segment(input_data.stage, input_data.a), draw_r) * min(radius / pixel, 1.0);
+        return premul(input_data.c.rgb, input_data.c.a * cover);
     }
     if (kind == KIND_ARC) {
-        var inn = max(in.a.z, 0.0);
-        var outr = max(in.a.w, 0.0);
+        var inn = max(input_data.a.z, 0.0);
+        var outr = max(input_data.a.w, 0.0);
         if (inn > outr) {
             let tmp = inn;
             inn = outr;
@@ -521,15 +521,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let thick_draw = max(thick, pixel);
         let inn_d = max(mid - thick_draw * 0.5, 0.0);
         let out_d = mid + thick_draw * 0.5;
-        let sd = sd_arc(in.stage - in.a.xy, inn_d, out_d, in.b.x, in.b.y);
+        let sd = sd_arc(input_data.stage - input_data.a.xy, inn_d, out_d, input_data.b.x, input_data.b.y);
         let cover = aa(sd, pixel) * min(thick / max(pixel, 1e-4), 1.0)
-            * stripes(local_of(in.stage, in.a.xy, in.b.w), in.b.z, pixel);
-        return premul(in.c.rgb, in.c.a * cover);
+            * stripes(local_of(input_data.stage, input_data.a.xy, input_data.b.w), input_data.b.z, pixel);
+        return premul(input_data.c.rgb, input_data.c.a * cover);
     }
     if (kind == KIND_SHAPE) {
-        let cover = aa(sd_shape(in.stage, in.a, in.b), pixel)
-            * stripes(local_of(in.stage, in.a.xy, in.b.x), in.b.z, pixel);
-        return premul(in.c.rgb, in.c.a * cover);
+        let cover = aa(sd_shape(input_data.stage, input_data.a, input_data.b), pixel)
+            * stripes(local_of(input_data.stage, input_data.a.xy, input_data.b.x), input_data.b.z, pixel);
+        return premul(input_data.c.rgb, input_data.c.a * cover);
     }
     return vec4<f32>(0.0);
 }
