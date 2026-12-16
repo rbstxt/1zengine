@@ -13,4 +13,5 @@ ez-core.workspace = true
 ez-curve = { path = "../ez-curve" }
 
 [dev-dependencies]
+ez-workloads = { path = "../ez-workloads" }
 serde_json.workspace = true

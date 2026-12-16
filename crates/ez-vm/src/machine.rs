@@ -19,8 +19,9 @@ use crate::op::{
 use crate::program::ClockNow;
 use crate::program::{NameKind, Program, lookup_prefix};
 use crate::value::{
-    Cell, UN_ROUND, bin_num, cmp_flag, compare, compare_nums, finite_i64, join_cells, list_index,
-    num, number_string, scratch_atan_deg, scratch_mod, to_number, truth, truth_num, un_num,
+    BIN_ADD, Cell, UN_ROUND, bin_num, cmp_flag, compare, compare_nums, finite_i64, join_cells,
+    list_index, num, number_string, scratch_atan_deg, scratch_mod, to_number, truth, truth_num,
+    un_num,
 };
 use ez_curve::{BatchOrder, CurveKind};
 
