@@ -366,8 +366,22 @@ impl<'a> Emit<'a> {
                 then,
                 otherwise,
             } => {
-                let cond = self.emit_cond(cond);
-                let else_at = self.jump_if_not(cond);
+                if let Some(value) = self.const_cond(cond) {
+                    if value {
+                        self.emit_blocks(then);
+                    } else {
+                        self.emit_blocks(otherwise);
+                    }
+                    return;
+                }
+                let else_at = if let Some((kind, a, b)) = self.cmp_branch(cond) {
+                    let at = self.code.ops.len();
+                    self.op(Op::JumpCmpIfNot { kind, a, b, ip: 0 });
+                    at
+                } else {
+                    let cond = self.emit_cond(cond);
+                    self.jump_if_not(cond)
+                };
                 self.emit_blocks(then);
                 let end_at = self.jump();
                 self.patch(else_at);
@@ -378,8 +392,14 @@ impl<'a> Emit<'a> {
             Stmt::RepeatUntil { cond, body } => {
                 let loop_ip = self.code.ops.len() as u32;
                 self.mark_block(id.0);
-                let cond = self.emit_cond(cond);
-                let end_at = self.jump_if(cond);
+                let end_at = if let Some((kind, a, b)) = self.cmp_branch(cond) {
+                    let at = self.code.ops.len();
+                    self.op(Op::JumpCmpIf { kind, a, b, ip: 0 });
+                    at
+                } else {
+                    let cond = self.emit_cond(cond);
+                    self.jump_if(cond)
+                };
                 self.emit_blocks(body);
                 self.op(Op::Jump(loop_ip));
                 self.patch(end_at);
@@ -453,7 +473,11 @@ impl<'a> Emit<'a> {
 
     fn patch_to(&mut self, at: usize, ip: u32) {
         match &mut self.code.ops[at] {
-            Op::Jump(slot) | Op::JumpIf { ip: slot, .. } | Op::JumpIfNot { ip: slot, .. } => {
+            Op::Jump(slot)
+            | Op::JumpIf { ip: slot, .. }
+            | Op::JumpIfNot { ip: slot, .. }
+            | Op::JumpCmpIf { ip: slot, .. }
+            | Op::JumpCmpIfNot { ip: slot, .. } => {
                 *slot = ip;
             }
             _ => {}
@@ -689,6 +713,24 @@ impl<'a> Emit<'a> {
             self.op(Op::VCmp { kind, dst, a, b });
         }
         dst
+    }
+
+    fn cmp_branch(&mut self, expr: &Expr) -> Option<(u8, u16, u16)> {
+        let Expr::Binary { kind, a, b } = expr else {
+            return None;
+        };
+        let kind = match kind {
+            BinaryOp::Lt => CMP_LT,
+            BinaryOp::Gt => CMP_GT,
+            BinaryOp::Eq => CMP_EQ,
+            _ => return None,
+        };
+        if !self.numish(a) || !self.numish(b) || self.const_num(expr).is_some() {
+            return None;
+        }
+        let a = self.emit_num(a);
+        let b = self.emit_num(b);
+        Some((kind, a, b))
     }
 
     fn emit_cond(&mut self, expr: &Expr) -> u16 {

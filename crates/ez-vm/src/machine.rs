@@ -490,6 +490,16 @@ impl Machine {
                     *pc = ip;
                 }
             }
+            Op::JumpCmpIf { kind, a, b, ip } => {
+                if cmp_flag(kind, compare_nums(self.nr(a), self.nr(b))) != 0.0 {
+                    *pc = ip;
+                }
+            }
+            Op::JumpCmpIfNot { kind, a, b, ip } => {
+                if cmp_flag(kind, compare_nums(self.nr(a), self.nr(b))) == 0.0 {
+                    *pc = ip;
+                }
+            }
             Op::VImm { dst, s } => self.vw(dst, Cell::Text(self.str_at(s))),
             Op::VBool { dst, v } => self.vw(dst, Cell::Bool(v != 0)),
             Op::VFromNum { dst, src } => self.vw(dst, Cell::Num(self.nr(src))),
