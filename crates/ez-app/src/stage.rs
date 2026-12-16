@@ -295,19 +295,21 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
         let desired = state.desired_plan_key(self.viewport);
         let commands = Arc::clone(&state.commands);
         let active_plan = state.active_plan;
-        let mut invalidate_plan = false;
+        let mut plan_error = None;
         if let Some(renderer) = state.renderer.as_mut() {
             if desired.is_some() && active_plan == desired {
-                if renderer.prepare_frame(device, queue, &commands).is_err() {
-                    invalidate_plan = true;
+                if let Err(error) = renderer.prepare_frame(device, queue, &commands) {
+                    plan_error = Some(error.to_owned());
                     renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
                 }
             } else {
                 renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
             }
         }
-        if invalidate_plan {
+        if let Some(error) = plan_error {
+            state.failed_plan = active_plan;
             state.active_plan = None;
+            state.set_vm_plan_error(Some(error));
         }
         Vec::new()
     }
