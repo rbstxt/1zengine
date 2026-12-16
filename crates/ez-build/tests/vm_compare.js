@@ -1,15 +1,9 @@
 // TurboWarp の scratch-vm で sb3 を動かし、ペンのスタンプを比べる。
 // 実行方法: node vm_compare.js <file.sb3> <expected.json>
 
-if (!global.window) global.window = global;
+// window を置くと Node 用の依存選択が変わるため置かない。
 if (!global.navigator) global.navigator = { userAgent: 'Node.js' };
 if (!global.document) global.document = { hidden: false };
-if (!global.requestAnimationFrame) {
-  global.requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 16);
-}
-if (!global.cancelAnimationFrame) {
-  global.cancelAnimationFrame = (id) => clearTimeout(id);
-}
 if (!global.AudioContext) {
   global.AudioContext = class {
     constructor() { this.currentTime = 0; this.destination = {}; this.state = 'running'; }
