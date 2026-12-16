@@ -7,7 +7,7 @@ use egui::{
 use rw_theme::{Accent, Mode, Theme, blocks::BlockTheme};
 
 use crate::{
-    archive::{ArchiveFormat, Unavailable},
+    archive::{ArchiveFormat, EzFileFormat},
     document::Document,
     files::{FileEvent, Files, Saved, is_project_name},
     layout::{self, Layout},
@@ -70,7 +70,7 @@ impl EditorApp {
             document: Document::empty(),
             transport: Transport::default(),
             files: Files::default(),
-            archive: Box::new(Unavailable),
+            archive: Box::new(EzFileFormat),
             blocks_panel: Box::new(BlocksPanel),
             stage_panel: Box::new(StagePanel),
             curve_panel: Box::new(CurvePanel::default()),

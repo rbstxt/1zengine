@@ -26,7 +26,7 @@ Elastic : k = Out を 1 から 0 へ（同じ start, length, offset, power）
           結果 = cos(p) * (from - to) * k + to
 ```
 
-- `length` が 0 のときは Scratch の割り算に従います。正なら `t = 1`、負なら `t = 0`、0 / 0 は NaN で、比較と `toNumber` を通った結果になります。
+- `length` が 0 のときは、`start` で値が切り替わります。分子が負なら `t = 0`、0 以上なら `t = 1` です。0 / 0 は NaN ですが、Scratch の比較では `1 < NaN` が真になるため 1 に丸められます。
 - `InOut` を `Mul` で代入するときは、元のエンジンと同じく前半を掛けて後半を足します。
 
 ## Batch Easing
