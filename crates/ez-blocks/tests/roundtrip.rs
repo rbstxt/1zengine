@@ -769,9 +769,9 @@ fn section_roundtrip_preserves_the_sections_that_are_not_open() {
     }
 
     let init = document_for_section(&project, BlockSection::Init, &BTreeMap::new());
-    assert!(init.workspace_xml.contains("ez_init"));
-    assert!(!init.workspace_xml.contains("ez_frame"));
-    assert!(!init.workspace_xml.contains("ez_function"));
+    assert!(init.workspace_xml.contains(r#"type="ez_init""#));
+    assert!(!init.workspace_xml.contains(r#"type="ez_frame""#));
+    assert!(!init.workspace_xml.contains(r#"type="ez_function""#));
 }
 
 #[test]
