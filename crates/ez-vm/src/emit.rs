@@ -397,7 +397,7 @@ impl<'a> Emit<'a> {
         });
         let counter = self.alloc_n();
         let c = self.code.consts.len() as u32;
-        self.code.consts.push(0.0);
+        self.code.consts.push(-1.0);
         self.op(Op::NImm { dst: counter, c });
         let skip = self.jump();
         let body_ip = self.code.ops.len() as u32;

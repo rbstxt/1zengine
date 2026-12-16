@@ -1036,6 +1036,7 @@ version = "0.1.0"
 dependencies = [
  "ez-core",
  "ez-curve",
+ "ez-workloads",
  "serde_json",
 ]
 
