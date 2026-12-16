@@ -398,7 +398,7 @@ impl Hooks for EzHooks {
         }) {
             items.push(MenuItem {
                 id: "ez_expand_inputs".to_owned(),
-                label: "式の入力にする".to_owned(),
+                label: "時間・色・選択肢を式の入力にする".to_owned(),
                 enabled: true,
             });
         }
