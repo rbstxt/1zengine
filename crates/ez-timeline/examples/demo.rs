@@ -48,6 +48,7 @@ impl Default for Demo {
                     color: egui::Color32::from_rgb(255, 76, 76),
                     start: 4.0,
                     end: 8.0,
+                    has_range: true,
                     editable: true,
                     selected: true,
                 },
@@ -60,6 +61,7 @@ impl Default for Demo {
                     color: egui::Color32::from_rgb(76, 151, 255),
                     start: 10.0,
                     end: 13.5,
+                    has_range: true,
                     editable: true,
                     selected: false,
                 },
@@ -107,6 +109,11 @@ impl Demo {
     fn apply_timeline_event(&mut self, event: TimelineEvent) {
         match event {
             TimelineEvent::Seek { beat } => self.playback = beat,
+            TimelineEvent::TrackSelected { id } => {
+                for track in &mut self.tracks {
+                    track.selected = track.id == id;
+                }
+            }
             TimelineEvent::TrackDragged { id, start, end }
             | TimelineEvent::TrackCommitted { id, start, end }
             | TimelineEvent::TrackCancelled { id, start, end } => {
@@ -126,6 +133,7 @@ impl Demo {
                     color: egui::Color32::from_rgb(15, 189, 140),
                     start,
                     end,
+                    has_range: true,
                     editable: true,
                     selected: true,
                 });

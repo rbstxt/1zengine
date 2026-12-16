@@ -37,6 +37,8 @@ pub struct Track {
     pub color: Color32,
     pub start: f64,
     pub end: f64,
+    /// 範囲が確定しているか。false の行は、これから範囲を作る場所としてだけ出す。
+    pub has_range: bool,
     pub editable: bool,
     pub selected: bool,
 }
@@ -86,6 +88,8 @@ pub struct TimelineInput<'a> {
     pub waveform: &'a [&'a [(f32, f32)]],
     pub playback_beat: f64,
     pub playing: bool,
+    /// 表示用の曲の速さ。拍と秒の換算はアプリ側で行う。
+    pub bpm: f64,
     /// 範囲を作成中の引数。`Some` の間は 2 回クリックで範囲を作る。
     pub pending: Option<TrackId>,
 }
@@ -101,6 +105,7 @@ impl<'a> TimelineInput<'a> {
             waveform: &[],
             playback_beat: 0.0,
             playing: false,
+            bpm: 120.0,
             pending: None,
         }
     }
@@ -111,6 +116,10 @@ impl<'a> TimelineInput<'a> {
 pub enum TimelineEvent {
     Seek {
         beat: f64,
+    },
+    /// 行を押した。選択が変わるときだけ出す。
+    TrackSelected {
+        id: TrackId,
     },
     TrackDragged {
         id: TrackId,
@@ -343,8 +352,21 @@ impl<'a> Timeline<'a> {
             } else if ruler_rect.contains(pos) {
                 state.seeking = true;
             } else if body_rect.contains(pos) {
+                let row = ((pos.y - body_rect.top() + state.row_scroll) / ROW_HEIGHT).floor();
+                let row_track = if row >= 0.0 {
+                    input.tracks.get(row as usize)
+                } else {
+                    None
+                };
+                if let Some(track) = row_track
+                    && !track.selected
+                {
+                    events.push(TimelineEvent::TrackSelected { id: track.id });
+                }
                 if input.pending.is_some() {
-                    state.creation_press = Some(CreationPress { pos });
+                    if row_track.is_some_and(|track| Some(track.id) == input.pending) {
+                        state.creation_press = Some(CreationPress { pos });
+                    }
                 } else if let Some((track, target, grab_offset)) = hit_track(
                     input.tracks,
                     pos,
@@ -521,6 +543,9 @@ fn hit_track(
         return None;
     }
     let track = tracks.get(row as usize)?;
+    if !track.has_range {
+        return None;
+    }
     let start_x = transform.beat_to_x(track.start);
     let end_x = transform.beat_to_x(track.end);
     let target = hit_range(pos.x, start_x, end_x)?;
@@ -710,6 +735,13 @@ fn paint_timeline(
     paint_sections(&painter, section_rect, transform, input.sections, theme);
     paint_waveform(&painter, wave_rect, transform, input, state, theme);
     paint_ruler(&painter, ruler_rect, transform, input.end, theme);
+    painter.text(
+        pos2(ruler_rect.right() - 5.0, ruler_rect.center().y),
+        Align2::RIGHT_CENTER,
+        format!("{} BPM", input.bpm),
+        FontId::proportional(10.0),
+        theme.text_primary_transparent,
+    );
     paint_marks(&painter, section_rect, wave_rect, transform, input, theme);
     paint_rows(
         &painter,
@@ -725,6 +757,8 @@ fn paint_timeline(
         &painter,
         body_rect,
         transform,
+        input.tracks,
+        state.row_scroll,
         input.pending,
         state.creation_first,
         pointer,
@@ -848,10 +882,15 @@ fn paint_sections(
             theme.ui_secondary
         };
         section_painter.rect_filled(band, 0.0, fill);
+        let label = if let Some(fps) = section.fps {
+            format!("{}: {} {}fps", index + 1, section.name, fps)
+        } else {
+            format!("{}: {}", index + 1, section.name)
+        };
         section_painter.text(
             pos2(band.left() + 4.0, band.center().y),
             Align2::LEFT_CENTER,
-            format!("{}: {}", index + 1, section.name),
+            label,
             FontId::proportional(10.0),
             theme.text_primary,
         );
@@ -1101,6 +1140,9 @@ fn paint_rows(
                 theme.text_primary_transparent
             },
         );
+        if !track.has_range {
+            continue;
+        }
 
         let mut start = track.start;
         let mut end = track.end;
@@ -1163,6 +1205,8 @@ fn paint_pending(
     painter: &egui::Painter,
     body_rect: Rect,
     transform: BeatTransform,
+    tracks: &[Track],
+    row_scroll: f32,
     pending: Option<TrackId>,
     creation_first: Option<(TrackId, f64)>,
     pointer: Option<Pos2>,
@@ -1184,13 +1228,14 @@ fn paint_pending(
     let second = snapped_or_plain(transform.x_to_beat(pointer.x), disable_snap);
     let x0 = transform.beat_to_x(first.min(second));
     let x1 = transform.beat_to_x(first.max(second));
-    let y = if body_rect.contains(pointer) {
-        pointer.y
-    } else {
-        body_rect.top() + ROW_HEIGHT / 2.0
-    };
+    let row = tracks.iter().position(|track| track.id == pending);
+    let y = row.map_or(body_rect.top() + ROW_HEIGHT / 2.0, |row| {
+        body_rect.top() + row as f32 * ROW_HEIGHT - row_scroll + ROW_HEIGHT / 2.0
+    });
     let line_color = theme.looks_secondary.gamma_multiply(0.75);
-    painter.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(2.0, line_color));
+    painter
+        .with_clip_rect(body_rect)
+        .line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(2.0, line_color));
     for x in [x0, x1] {
         painter.line_segment(
             [pos2(x, body_rect.top()), pos2(x, body_rect.bottom())],
@@ -1258,6 +1303,7 @@ mod tests {
             color: Color32::RED,
             start,
             end,
+            has_range: true,
             editable: true,
             selected: true,
         }
@@ -1304,6 +1350,7 @@ mod tests {
                         waveform: timeline_input.waveform,
                         playback_beat: timeline_input.playback_beat,
                         playing: timeline_input.playing,
+                        bpm: timeline_input.bpm,
                         pending: timeline_input.pending,
                     },
                     theme,

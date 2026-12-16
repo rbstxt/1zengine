@@ -52,6 +52,8 @@ pub struct Document {
     saved_at: Option<usize>,
     /// ドラッグ中など、同じグループの変更を1つの履歴にまとめている間の識別子。
     open_group: Option<u64>,
+    /// 内容が変わるたびに増える番号。表示側の集計キャッシュに使う。
+    revision: u64,
 }
 
 impl Document {
@@ -64,6 +66,7 @@ impl Document {
             redo: Vec::new(),
             saved_at: Some(0),
             open_group: None,
+            revision: 0,
         }
     }
 
@@ -130,8 +133,26 @@ impl Document {
         self.open_group = None;
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// 直前の変更を、やり直しの履歴に残さず取り消す。ドラッグの中断だけに使う。
+    pub(crate) fn rollback_last(&mut self) -> bool {
+        self.open_group = None;
+        let Some(mut entry) = self.undo.pop() else {
+            return false;
+        };
+        for edit in entry.iter_mut().rev() {
+            edit.revert(&mut self.project);
+        }
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
     fn push(&mut self, group: Option<u64>, mut edit: Box<dyn Edit>) {
         edit.apply(&mut self.project);
+        self.revision = self.revision.wrapping_add(1);
         self.redo.clear();
         if self.saved_at.is_some_and(|saved| saved > self.undo.len()) {
             self.saved_at = None;
@@ -162,6 +183,7 @@ impl Document {
             edit.revert(&mut self.project);
         }
         self.redo.push(entry);
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -174,6 +196,7 @@ impl Document {
             edit.apply(&mut self.project);
         }
         self.undo.push(entry);
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 }
