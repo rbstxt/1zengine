@@ -28,6 +28,7 @@ jobs:
           cargo run --manifest-path "$RUNNER_TEMP/base/Cargo.toml" -p ez-vm --release --example bench | tee "$RUNNER_TEMP/base-bench.txt"
           echo '--- current ---'
           cargo run -p ez-vm --release --example bench | tee "$RUNNER_TEMP/current-bench.txt"
+          cargo run -p ez-vm --release --example bench --features op-counts | tee "$RUNNER_TEMP/current-counts.txt"
       - run: cargo build -p ez-bench --release --target wasm32-unknown-unknown --features vm
       - run: |
           curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz | tar xz -C "$RUNNER_TEMP"

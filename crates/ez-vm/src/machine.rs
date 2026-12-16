@@ -71,6 +71,8 @@ pub struct Machine {
     init_miss_names: HashSet<String>,
     init_miss_prefix: HashSet<(u32, i64)>,
     reused_init: bool,
+    #[cfg(feature = "op-counts")]
+    op_counts: std::collections::BTreeMap<&'static str, u64>,
     empty: Arc<str>,
 }
 
@@ -119,6 +121,16 @@ impl Machine {
     /// 直前の `with_program` で `init` を使い回したか。
     pub fn reused_init(&self) -> bool {
         self.reused_init
+    }
+
+    #[cfg(feature = "op-counts")]
+    pub fn clear_op_counts(&mut self) {
+        self.op_counts.clear();
+    }
+
+    #[cfg(feature = "op-counts")]
+    pub fn op_counts(&self) -> &std::collections::BTreeMap<&'static str, u64> {
+        &self.op_counts
     }
 
     /// `out` を空にして、`init` 直後の変数から `frame` を 1 回実行する。
@@ -230,6 +242,8 @@ impl Machine {
             init_miss_names: HashSet::new(),
             init_miss_prefix: HashSet::new(),
             reused_init: false,
+            #[cfg(feature = "op-counts")]
+            op_counts: std::collections::BTreeMap::new(),
             empty: Arc::from(""),
             program,
         }
@@ -293,6 +307,10 @@ impl Machine {
             let Some(op) = self.program.code.ops.get(pc as usize).copied() else {
                 return Err(self.internal(ip));
             };
+            #[cfg(feature = "op-counts")]
+            {
+                *self.op_counts.entry(crate::op::op_name(op)).or_insert(0) += 1;
+            }
             pc += 1;
             self.exec(op, &mut pc, out, ip)?;
             if matches!(op, Op::Stop) {
