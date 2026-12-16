@@ -303,7 +303,7 @@ fn polygon_ring_path(
         return String::new();
     }
     let mut path = String::new();
-    let mut push_polygon = |scale: f64, angle: f64, path: &mut String| {
+    let push_polygon = |scale: f64, angle: f64, path: &mut String| {
         for (i, p) in kind.points().iter().enumerate() {
             let (mut x, mut y) = (f64::from(p[0]) * scale, f64::from(p[1]) * scale);
             if angle != 0.0 {

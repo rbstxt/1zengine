@@ -883,7 +883,7 @@ mod tests {
                 num(0.0),
                 num(0.0),
                 num(0.0),
-                num(90.0),
+                num(60.0),
                 num(0.0),
                 num(100.0),
                 num(0.0),
@@ -920,7 +920,7 @@ mod tests {
         let names = costume_names(&unzip_project(&output.sb3));
         assert!(names.iter().any(|name| name == "Shapes//Line1"));
         assert!(!names.iter().any(|name| name == "Shapes//Line0"));
-        assert!(names.iter().any(|name| name == "Shapes//ArcA2"));
+        assert!(names.iter().any(|name| name == "Shapes//ArcA3"));
         assert!(!names.iter().any(|name| name.starts_with("Shapes//ArcB")));
         assert!(names.iter().any(|name| name == "Shapes//Rect9"));
         assert_eq!(
