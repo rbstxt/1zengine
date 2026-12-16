@@ -782,35 +782,17 @@ impl Machine {
             return;
         }
         let width = width0 * scale;
-        let mut alpha = num(self.nr(inst.r[8]));
         let shadow = truth_num(self.nr(inst.r[10]));
-        if shadow && width0 < 5.0 {
-            alpha = (5.0 - width0) * 20.0;
-        }
-        let Some(color) = self.rgba(
-            self.nr(inst.r[5]),
-            self.nr(inst.r[6]),
-            self.nr(inst.r[7]),
-            alpha,
-        ) else {
-            return;
-        };
         let weighted = truth_num(self.nr(inst.r[9]));
-        if shadow {
-            let blur = (width0 + 5.0) / 2.0 * scale;
-            self.push_draw(
-                out,
-                Paint {
-                    block: inst.block,
-                    kind: DrawKind::SoftLine,
-                    costume: 0,
-                    a: [x1, y1, x2, y2],
-                    b: [width, blur, 0.0, 0.0],
-                    c: color,
-                },
-            );
-        }
         if weighted {
+            let Some(color) = self.rgba(
+                self.nr(inst.r[5]),
+                self.nr(inst.r[6]),
+                self.nr(inst.r[7]),
+                self.nr(inst.r[8]),
+            ) else {
+                return;
+            };
             let open = scratch_atan_deg(width / len);
             let radius = width.hypot(len) / 2.0;
             let dir = (x2 - x1).atan2(y2 - y1).to_degrees();
@@ -829,7 +811,32 @@ impl Machine {
                 [dir2 - open, dir2 + open, 0.0, 0.0],
                 color,
             );
-        } else if !shadow {
+        } else if shadow {
+            let ghost = if width0 < 5.0 {
+                (5.0 - width0) * 20.0
+            } else {
+                0.0
+            };
+            self.push_draw(
+                out,
+                Paint {
+                    block: inst.block,
+                    kind: DrawKind::SoftLine,
+                    costume: 0,
+                    a: [x1, y1, x2, y2],
+                    b: [(width0 + 5.0) * scale, 0.0, 0.0, 0.0],
+                    c: [0.0, 0.0, 0.0, (100.0 - ghost) / 100.0],
+                },
+            );
+        } else {
+            let Some(color) = self.rgba(
+                self.nr(inst.r[5]),
+                self.nr(inst.r[6]),
+                self.nr(inst.r[7]),
+                self.nr(inst.r[8]),
+            ) else {
+                return;
+            };
             self.push_draw(
                 out,
                 Paint {

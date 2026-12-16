@@ -12,6 +12,12 @@ use crate::error::Diagnostic;
 type FlowCache = HashMap<(usize, bool, Vec<bool>), Vec<bool>>;
 const FLOW_DEPTH_LIMIT: usize = 32;
 
+#[derive(Default)]
+struct FlowState {
+    stack: Vec<usize>,
+    cache: FlowCache,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ty {
     Unknown,
@@ -523,26 +529,24 @@ fn flow(project: &Project, sem: &mut Sem) {
         .iter()
         .map(|global| global.preassigned)
         .collect::<Vec<_>>();
-    let mut cache = FlowCache::new();
+    let mut state = FlowState::default();
     walk_flow(
         &project.init,
         None,
         &mut assigned,
         false,
-        &mut Vec::new(),
         project,
         sem,
-        &mut cache,
+        &mut state,
     );
     walk_flow(
         &project.frame,
         None,
         &mut assigned,
         true,
-        &mut Vec::new(),
         project,
         sem,
-        &mut cache,
+        &mut state,
     );
 }
 
@@ -551,13 +555,12 @@ fn walk_flow(
     func: Option<usize>,
     assigned: &mut Vec<bool>,
     in_frame: bool,
-    stack: &mut Vec<usize>,
     project: &Project,
     sem: &mut Sem,
-    cache: &mut FlowCache,
+    state: &mut FlowState,
 ) {
     for block in blocks {
-        flow_stmt(block, func, assigned, in_frame, stack, project, sem, cache);
+        flow_stmt(block, func, assigned, in_frame, project, sem, state);
     }
 }
 
@@ -566,10 +569,9 @@ fn flow_stmt(
     func: Option<usize>,
     assigned: &mut Vec<bool>,
     in_frame: bool,
-    stack: &mut Vec<usize>,
     project: &Project,
     sem: &mut Sem,
-    cache: &mut FlowCache,
+    state: &mut FlowState,
 ) {
     let id = block.id;
     match &block.stmt {
@@ -589,26 +591,16 @@ fn flow_stmt(
         } => {
             flow_expr(cond, func, assigned, in_frame, id, sem);
             let mut then_set = assigned.clone();
-            walk_flow(
-                then,
-                func,
-                &mut then_set,
-                in_frame,
-                stack,
-                project,
-                sem,
-                cache,
-            );
+            walk_flow(then, func, &mut then_set, in_frame, project, sem, state);
             let mut else_set = assigned.clone();
             walk_flow(
                 otherwise,
                 func,
                 &mut else_set,
                 in_frame,
-                stack,
                 project,
                 sem,
-                cache,
+                state,
             );
             for index in 0..assigned.len() {
                 assigned[index] = then_set[index] && else_set[index];
@@ -617,34 +609,16 @@ fn flow_stmt(
         Stmt::Repeat { times, body } => {
             flow_expr(times, func, assigned, in_frame, id, sem);
             if positive_repeat(times) {
-                walk_flow(body, func, assigned, in_frame, stack, project, sem, cache);
+                walk_flow(body, func, assigned, in_frame, project, sem, state);
             } else {
                 let mut body_set = assigned.clone();
-                walk_flow(
-                    body,
-                    func,
-                    &mut body_set,
-                    in_frame,
-                    stack,
-                    project,
-                    sem,
-                    cache,
-                );
+                walk_flow(body, func, &mut body_set, in_frame, project, sem, state);
             }
         }
         Stmt::RepeatUntil { cond, body } => {
             flow_expr(cond, func, assigned, in_frame, id, sem);
             let mut body_set = assigned.clone();
-            walk_flow(
-                body,
-                func,
-                &mut body_set,
-                in_frame,
-                stack,
-                project,
-                sem,
-                cache,
-            );
+            walk_flow(body, func, &mut body_set, in_frame, project, sem, state);
         }
         Stmt::Call {
             function,
@@ -655,32 +629,31 @@ fn flow_stmt(
                 flow_expr(arg, func, assigned, in_frame, id, sem);
             }
             if let Some(callee) = sem.func_names.get(function).copied()
-                && !stack.contains(&callee)
+                && !state.stack.contains(&callee)
             {
                 let key = (callee, in_frame, assigned.clone());
-                if let Some(result) = cache.get(&key).cloned() {
+                if let Some(result) = state.cache.get(&key).cloned() {
                     assigned.clone_from_slice(&result);
-                } else if stack.len() >= FLOW_DEPTH_LIMIT {
+                } else if state.stack.len() >= FLOW_DEPTH_LIMIT {
                     let message = "関数の呼び出しが深すぎます".to_string();
                     if !sem.diags.iter().any(|diag| diag.message == message) {
                         sem.diag(id, message);
                     }
                 } else {
-                    stack.push(callee);
+                    state.stack.push(callee);
                     let mut result = assigned.clone();
                     walk_flow(
                         &project.functions[callee].body,
                         Some(callee),
                         &mut result,
                         in_frame,
-                        stack,
                         project,
                         sem,
-                        cache,
+                        state,
                     );
-                    stack.pop();
+                    state.stack.pop();
                     assigned.clone_from_slice(&result);
-                    cache.insert(key, result);
+                    state.cache.insert(key, result);
                 }
             }
             for output in outputs {
