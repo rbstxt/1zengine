@@ -6,8 +6,8 @@ use crate::generate::{
     Ctx, EFF_BRIGHT, EFF_COLOR, EFF_FISHEYE, EFF_GHOST, EffectOverride, FlagSpec, Gen, Track,
 };
 use crate::ir::{
-    ConstVal, SExpr, SStmt, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt,
-    s_math, s_mod, s_mul, s_not, s_or, s_pow, s_sub,
+    ConstVal, SExpr, SStmt, s_add, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt, s_math,
+    s_mod, s_mul, s_not, s_or, s_pow, s_sub,
 };
 
 const LN2: f64 = 0.6931471805599453;
@@ -303,7 +303,7 @@ impl<'a> Gen<'a> {
             ),
             "CircOut" => s_math(
                 MathOp::Sqrt,
-                s_sub(one, s_pow(s_sub(one, t.clone()), power.clone())),
+                s_sub(one.clone(), s_pow(s_sub(one, t.clone()), power.clone())),
             ),
             _ => s_pow(t.clone(), power.clone()),
         };
@@ -1929,10 +1929,10 @@ impl<'a> Gen<'a> {
                 ctx,
                 track,
                 (
-                    s_sub(x2.clone(), dxf_t),
+                    s_sub(x2.clone(), dxf_t.clone()),
                     s_sub(y2.clone(), dyf_t.clone()),
-                    ang_t,
-                    w2_t,
+                    ang_t.clone(),
+                    w2_t.clone(),
                 ),
                 costume_s,
                 &hp,

@@ -1344,7 +1344,7 @@ impl<'a> Gen<'a> {
         func_order.sort_unstable();
         for &idx in &func_order {
             let function = &project.functions[idx];
-            let plan = &self.func_plans[idx];
+            let plan = self.func_plans[idx].clone();
             let sanitized: String = function
                 .name
                 .chars()
