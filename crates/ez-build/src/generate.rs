@@ -10,7 +10,7 @@ use ez_file::EzFile;
 
 use crate::ir::{
     ConstVal, DefInfo, SExpr, SStmt, const_binary, const_math, s_add, s_and, s_div, s_eq, s_gt,
-    s_join, s_length, s_lt, s_math, s_mod, s_mul, s_not, s_or, s_pow, s_sub,
+    s_join, s_length, s_lt, s_math, s_mod, s_mul, s_not, s_or, s_sub,
 };
 use crate::shapes::ShapeNeeds;
 use crate::{BuildError, BuildOptions};
@@ -19,9 +19,9 @@ pub const EFF_COLOR: usize = 0;
 pub const EFF_BRIGHT: usize = 1;
 pub const EFF_GHOST: usize = 2;
 pub const EFF_FISHEYE: usize = 3;
-pub const EFF_WHIRL: usize = 4;
-pub const EFF_PIXEL: usize = 5;
-pub const EFF_MOSAIC: usize = 6;
+type BatchScans = HashMap<String, Vec<(Option<f64>, Option<f64>)>>;
+type VarScans = HashMap<String, VarScan>;
+
 pub const EFF_NAMES: [&str; 7] = [
     "COLOR",
     "BRIGHTNESS",
@@ -42,7 +42,6 @@ pub struct BuiltProgram {
     pub costume_exact: HashSet<String>,
     pub costume_prefixes: Vec<String>,
     pub costume_unknown: bool,
-    pub music_sound: Option<String>,
     pub warnings: Vec<String>,
 }
 
@@ -229,10 +228,6 @@ fn const_bool(expr: &Expr) -> Option<bool> {
     const_eval(expr).map(|v| v.to_bool())
 }
 
-fn const_string(expr: &Expr) -> Option<String> {
-    const_eval(expr).map(|v| v.to_string())
-}
-
 /// 式の中の場所を集める。
 fn places_in_expr(expr: &Expr, out: &mut Vec<Place>) {
     match expr {
@@ -252,9 +247,8 @@ fn places_in_expr(expr: &Expr, out: &mut Vec<Place>) {
             places_in_expr(index, out);
         }
     }
-    match expr {
-        Expr::Read { place } => scan_place(place, out),
-        _ => {}
+    if let Expr::Read { place } = expr {
+        scan_place(place, out);
     }
 }
 
@@ -326,10 +320,10 @@ fn collect_arg_calls(stmts: &[Block], func_name: &str, param_index: usize, out: 
     for block in stmts {
         match &block.stmt {
             Stmt::Call { function, args, .. } => {
-                if function == func_name {
-                    if let Some(arg) = args.get(param_index) {
-                        out.push(arg.clone());
-                    }
+                if function == func_name
+                    && let Some(arg) = args.get(param_index)
+                {
+                    out.push(arg.clone());
                 }
             }
             Stmt::If {
@@ -441,13 +435,6 @@ impl<'a> Gen<'a> {
         SExpr::var(&id, &name, numeric)
     }
 
-    fn temp_var(&mut self, key: &str, desired: &str, numeric: bool) -> (String, String) {
-        match self.temp(key, desired, numeric) {
-            SExpr::Var { id, name, .. } => (id, name),
-            _ => unreachable!(),
-        }
-    }
-
     pub fn temp_list_pub(&mut self, key: &str, desired: &str) -> (String, String) {
         self.temp_list(key, desired)
     }
@@ -531,19 +518,19 @@ impl<'a> Gen<'a> {
         &mut self,
         stmts: &[Block],
         func: Option<usize>,
-        scans: &mut HashMap<String, VarScan>,
-        batches: &mut HashMap<String, Vec<(Option<f64>, Option<f64>)>>,
+        scans: &mut VarScans,
+        batches: &mut BatchScans,
         needs_camera: &mut bool,
     ) {
         for block in stmts {
             match &block.stmt {
                 Stmt::Assign { to, value, .. } => {
                     self.scan_place(to, func, scans);
-                    self.scan_expr(value, func, scans, batches, needs_camera);
+                    self.scan_expr(value, func, scans);
                 }
                 Stmt::Push { list, value } => {
                     self.scan_list_name(list, func, scans);
-                    self.scan_expr(value, func, scans, batches, needs_camera);
+                    self.scan_expr(value, func, scans);
                 }
                 Stmt::Clear { list } => {
                     self.scan_list_name(list, func, scans);
@@ -553,21 +540,21 @@ impl<'a> Gen<'a> {
                     then,
                     otherwise,
                 } => {
-                    self.scan_expr(cond, func, scans, batches, needs_camera);
-                    self.scan_context(then, func, scans, batches, needs_camera);
-                    self.scan_context(otherwise, func, scans, batches, needs_camera);
+                    self.scan_expr(cond, func, scans);
+                    self.scan_context(then, func, scans);
+                    self.scan_context(otherwise, func, scans);
                 }
                 Stmt::Repeat { times, body } => {
-                    self.scan_expr(times, func, scans, batches, needs_camera);
-                    self.scan_context(body, func, scans, batches, needs_camera);
+                    self.scan_expr(times, func, scans);
+                    self.scan_context(body, func, scans);
                 }
                 Stmt::RepeatUntil { cond, body } => {
-                    self.scan_expr(cond, func, scans, batches, needs_camera);
-                    self.scan_context(body, func, scans, batches, needs_camera);
+                    self.scan_expr(cond, func, scans);
+                    self.scan_context(body, func, scans);
                 }
                 Stmt::Call { args, outputs, .. } => {
                     for arg in args {
-                        self.scan_expr(arg, func, scans, batches, needs_camera);
+                        self.scan_expr(arg, func, scans);
                     }
                     for output in outputs {
                         self.scan_place(&output.to, func, scans);
@@ -595,10 +582,7 @@ impl<'a> Gen<'a> {
                     }
                     if *builtin == Builtin::BatchEasing {
                         let arg_exprs = self.builtin_args(*builtin, args);
-                        let count = const_eval(&arg_exprs[0]).and_then(|v| match v {
-                            ConstVal::Num(n) => Some(n),
-                            other => Some(other.to_number()),
-                        });
+                        let count = const_eval(&arg_exprs[0]).map(|v| v.to_number());
                         let first = outputs.first().and_then(|o| match &o.to.index {
                             None => Some(1.0),
                             Some(index) => const_eval(index).map(|v| v.to_number()),
@@ -611,7 +595,7 @@ impl<'a> Gen<'a> {
                         }
                     }
                     for arg in args.iter().flatten() {
-                        self.scan_expr(arg, func, scans, batches, needs_camera);
+                        self.scan_expr(arg, func, scans);
                     }
                 }
                 _ => {}
@@ -619,23 +603,16 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn scan_expr(
-        &mut self,
-        expr: &Expr,
-        func: Option<usize>,
-        scans: &mut HashMap<String, VarScan>,
-        batches: &mut HashMap<String, Vec<(Option<f64>, Option<f64>)>>,
-        needs_camera: &mut bool,
-    ) {
+    fn scan_expr(&mut self, expr: &Expr, func: Option<usize>, scans: &mut VarScans) {
         match expr {
             Expr::Read { place } => self.scan_place(place, func, scans),
             Expr::Binary { a, b, .. } => {
-                self.scan_expr(a, func, scans, batches, needs_camera);
-                self.scan_expr(b, func, scans, batches, needs_camera);
+                self.scan_expr(a, func, scans);
+                self.scan_expr(b, func, scans);
             }
-            Expr::Not { a } => self.scan_expr(a, func, scans, batches, needs_camera),
-            Expr::Math { a, .. } => self.scan_expr(a, func, scans, batches, needs_camera),
-            Expr::Length { a } => self.scan_expr(a, func, scans, batches, needs_camera),
+            Expr::Not { a } => self.scan_expr(a, func, scans),
+            Expr::Math { a, .. } => self.scan_expr(a, func, scans),
+            Expr::Length { a } => self.scan_expr(a, func, scans),
             Expr::ListLength { list } => {
                 self.scan_list_name(list, func, scans);
             }
@@ -643,12 +620,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn scan_place(
-        &mut self,
-        place: &Place,
-        func: Option<usize>,
-        scans: &mut HashMap<String, VarScan>,
-    ) {
+    fn scan_place(&mut self, place: &Place, func: Option<usize>, scans: &mut VarScans) {
         // 添字の式の中の読み込みも記録する。
         if let Some(index) = &place.index {
             let mut inner = Vec::new();
@@ -696,24 +668,21 @@ impl<'a> Gen<'a> {
                 },
             },
             Some(ez_core::VarKind::List) => {
-                if let Some(index) = &place.index {
-                    if let Some(v) = const_eval(index) {
-                        let n = v.to_number();
-                        if n.fract() == 0.0 && n >= 1.0 {
-                            scan.max_const = scan.max_const.max(n as usize);
-                        }
-                    }
+                if let Some(n) = place
+                    .index
+                    .as_ref()
+                    .and_then(|idx| const_eval(idx))
+                    .map(|v| v.to_number())
+                    && n.fract() == 0.0
+                    && n >= 1.0
+                {
+                    scan.max_const = scan.max_const.max(n as usize);
                 }
             }
         }
     }
 
-    fn scan_list_name(
-        &mut self,
-        name: &str,
-        func: Option<usize>,
-        scans: &mut HashMap<String, VarScan>,
-    ) {
+    fn scan_list_name(&mut self, name: &str, func: Option<usize>, scans: &mut VarScans) {
         if self.is_shadowed(func, name) {
             return;
         }
@@ -1063,10 +1032,10 @@ impl<'a> Gen<'a> {
     /// 全体の入口。
     pub fn run(mut self, options: &BuildOptions) -> Result<BuiltProgram, Vec<BuildError>> {
         let project = self.project().clone();
-        if !(project.timeline.bpm > 0.0) || !project.timeline.bpm.is_finite() {
+        if !project.timeline.bpm.is_finite() || project.timeline.bpm <= 0.0 {
             self.error("タイムラインの bpm が正しくありません");
         }
-        if !(project.stage.fps > 0.0) || !project.stage.fps.is_finite() {
+        if !project.stage.fps.is_finite() || project.stage.fps <= 0.0 {
             self.error("フレームレートが正しくありません");
         }
         if project.stage.width != 480 || project.stage.height != 360 {
@@ -1186,8 +1155,8 @@ impl<'a> Gen<'a> {
         self.summarize_functions();
 
         // 全体変数の走査。
-        let mut scans: HashMap<String, VarScan> = HashMap::new();
-        let mut batches: HashMap<String, Vec<(Option<f64>, Option<f64>)>> = HashMap::new();
+        let mut scans: VarScans = HashMap::new();
+        let mut batches: BatchScans = HashMap::new();
         let mut needs_camera = false;
         self.scan_context(
             &project.init,
@@ -1429,7 +1398,6 @@ impl<'a> Gen<'a> {
             costume_exact: std::mem::take(&mut self.costume_exact),
             costume_prefixes: std::mem::take(&mut self.costume_prefixes),
             costume_unknown: self.costume_unknown,
-            music_sound: self.music_sound.clone(),
             warnings: std::mem::take(&mut self.warnings),
         })
     }
@@ -1457,10 +1425,8 @@ impl<'a> Gen<'a> {
                 Expr::Not { a } => walk_expr(a, func, g, out),
                 Expr::Math { a, .. } => walk_expr(a, func, g, out),
                 Expr::Length { a } => walk_expr(a, func, g, out),
-                Expr::ListLength { list } => {
-                    if !g.is_shadowed(func, list) {
-                        out.insert(list.clone());
-                    }
+                Expr::ListLength { list } if !g.is_shadowed(func, list) => {
+                    out.insert(list.clone());
                 }
                 _ => {}
             }
@@ -1561,8 +1527,7 @@ impl<'a> Gen<'a> {
         let sec_var = self.clock_temp_pub(Clock::Seconds);
         let beat_var = self.clock_temp_pub(Clock::Beat);
         let lyric_var = self.clock_temp_pub(Clock::Lyric);
-        let mut out = Vec::new();
-        out.push(self.set_temp(&sec_raw, s_div(counter, SExpr::Num(fps))));
+        let mut out = vec![self.set_temp(&sec_raw, s_div(counter, SExpr::Num(fps)))];
         out.push(self.set_temp(
             &beat_raw,
             s_div(
@@ -1629,21 +1594,21 @@ impl<'a> Gen<'a> {
         let mut out = Vec::new();
         // 計画の順序を保つため、プロジェクトの変数の順に見る。
         for var in &self.project().vars {
-            if let Some(GlobalPlan::List { id, name, init_len }) = self.plans.get(&var.name) {
-                if *init_len > 0 {
-                    out.push(SStmt::ClearList {
+            if let Some(GlobalPlan::List { id, name, init_len }) = self.plans.get(&var.name)
+                && *init_len > 0
+            {
+                out.push(SStmt::ClearList {
+                    id: id.clone(),
+                    name: name.clone(),
+                });
+                out.push(SStmt::Repeat {
+                    times: SExpr::Num(*init_len as f64),
+                    body: vec![SStmt::AddToList {
                         id: id.clone(),
                         name: name.clone(),
-                    });
-                    out.push(SStmt::Repeat {
-                        times: SExpr::Num(*init_len as f64),
-                        body: vec![SStmt::AddToList {
-                            id: id.clone(),
-                            name: name.clone(),
-                            item: SExpr::Text(String::new()),
-                        }],
-                    });
-                }
+                        item: SExpr::Text(String::new()),
+                    }],
+                });
             }
         }
         out
@@ -2377,6 +2342,7 @@ impl<'a> Gen<'a> {
     }
 
     /// 1回のスタンプを出す。効果の設定は「前回と同じ定数なら出さない」。
+    #[allow(clippy::too_many_arguments)]
     pub fn stamp_once(
         &mut self,
         ctx: &Ctx,
@@ -2481,10 +2447,9 @@ impl<'a> Gen<'a> {
             .clone()
             .or_else(|| track.ez[EFF_GHOST].clone());
         if let Some(ConstVal::Num(g)) = ghost_target.as_ref().map(|e| e.const_val()).unwrap_or(None)
+            && g >= 100.0
         {
-            if g >= 100.0 {
-                return Vec::new();
-            }
+            return Vec::new();
         }
         let ghost_dynamic = matches!(ghost_target, Some(ref e) if e.const_val().is_none());
         let entry = track.clone();
@@ -2533,15 +2498,13 @@ impl<'a> Gen<'a> {
                 }]
             }
         };
-        if ghost_dynamic {
-            if let Some(ghost_expr) = ghost_target {
-                *track = Track::merge(&entry, &inner_track);
-                return vec![SStmt::If {
-                    cond: s_lt(ghost_expr, SExpr::Num(100.0)),
-                    then: stmts,
-                    els: Vec::new(),
-                }];
-            }
+        if ghost_dynamic && let Some(ghost_expr) = ghost_target {
+            *track = Track::merge(&entry, &inner_track);
+            return vec![SStmt::If {
+                cond: s_lt(ghost_expr, SExpr::Num(100.0)),
+                then: stmts,
+                els: Vec::new(),
+            }];
         }
         *track = inner_track;
         stmts

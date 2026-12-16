@@ -13,6 +13,7 @@ pub enum ConstVal {
     Bool(bool),
 }
 
+#[allow(clippy::to_string_trait_impl)]
 impl ConstVal {
     pub fn to_number(&self) -> f64 {
         match self {
@@ -231,18 +232,6 @@ pub enum SExpr {
 }
 
 impl SExpr {
-    pub fn num(value: f64) -> Self {
-        Self::Num(value)
-    }
-
-    pub fn text(value: impl Into<String>) -> Self {
-        Self::Text(value.into())
-    }
-
-    pub fn boolean(value: bool) -> Self {
-        Self::Bool(value)
-    }
-
     pub fn var(id: &str, name: &str, numeric: bool) -> Self {
         Self::Var {
             id: id.to_owned(),
@@ -300,10 +289,8 @@ fn binary(op: BinaryOp, a: SExpr, b: SExpr) -> SExpr {
                 return a;
             }
         }
-        BinaryOp::Sub => {
-            if b.is_const_num(0.0) && a.is_numeric() {
-                return a;
-            }
+        BinaryOp::Sub if b.is_const_num(0.0) && a.is_numeric() => {
+            return a;
         }
         BinaryOp::Mul => {
             if a.is_const_num(1.0) && b.is_numeric() {
@@ -313,10 +300,8 @@ fn binary(op: BinaryOp, a: SExpr, b: SExpr) -> SExpr {
                 return a;
             }
         }
-        BinaryOp::Div => {
-            if b.is_const_num(1.0) && a.is_numeric() {
-                return a;
-            }
+        BinaryOp::Div if b.is_const_num(1.0) && a.is_numeric() => {
+            return a;
         }
         _ => {}
     }
@@ -383,10 +368,8 @@ pub fn s_not(a: SExpr) -> SExpr {
 }
 
 pub fn s_math(op: MathOp, a: SExpr) -> SExpr {
-    if let Some(v) = a.const_val() {
-        if let ConstVal::Num(n) = const_math(op, &v) {
-            return SExpr::Num(n);
-        }
+    if let Some(ConstVal::Num(n)) = a.const_val().map(|v| const_math(op, &v)) {
+        return SExpr::Num(n);
     }
     SExpr::Math { op, a: Box::new(a) }
 }

@@ -203,24 +203,23 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
         );
     }
     for name in &program.costume_exact {
-        if !project.costumes.iter().any(|c| c.name == *name)
+        if !name.is_empty()
+            && !project.costumes.iter().any(|c| c.name == *name)
             && !generated_names.contains(name.as_str())
         {
-            if !name.is_empty() {
-                let message = format!("コスチュームが見つかりません: {name}");
-                if !warnings.contains(&message) {
-                    warnings.push(message);
-                }
+            let message = format!("コスチュームが見つかりません: {name}");
+            if !warnings.contains(&message) {
+                warnings.push(message);
             }
         }
     }
 
     // 音を決める。曲だけを残す。
     let mut kept_sounds: Vec<&ez_core::Sound> = Vec::new();
-    if let Some(m_idx) = project.timeline.music {
-        if let Some(sound) = project.sounds.get(m_idx) {
-            kept_sounds.push(sound);
-        }
+    if let Some(m_idx) = project.timeline.music
+        && let Some(sound) = project.sounds.get(m_idx)
+    {
+        kept_sounds.push(sound);
     }
 
     // 素材を取りそろえる。

@@ -119,7 +119,7 @@ fn shape_costume(kind_name: &str, kind: ShapeKind, n: u32) -> GeneratedCostume {
             point(p.0, p.1)
         ));
     }
-    path.push_str("Z");
+    path.push('Z');
     let svg = format!(
         "<svg id=\"{n}\" height=\"{}\" width=\"{}\" viewBox=\"0 0 {} {}\" xmlns=\"http://www.w3.org/2000/svg\">\n<g transform=\"translate({} {}) scale(3) translate(-100 -100)\">\n  <path d=\"{}\" fill=\"#ff0000\"></path>\n</g>\n</svg>",
         svg_num(view_h),

@@ -81,6 +81,7 @@ fn builtin(id: u32, b: Builtin, args: Vec<Option<Expr>>, outputs: Vec<Output>) -
         },
     )
 }
+#[allow(clippy::too_many_arguments)]
 fn queue(
     id: u32,
     x: Expr,
@@ -859,6 +860,7 @@ enum Value {
     Bool(bool),
 }
 
+#[allow(clippy::to_string_trait_impl)]
 impl Value {
     fn to_number(&self) -> f64 {
         match self {
@@ -1039,7 +1041,6 @@ enum Flow {
     Return,
 }
 
-const LN2: f64 = 0.6931471805599453;
 const LOG2_10: f64 = 3.321928094887363;
 
 struct Interp {
@@ -1356,6 +1357,7 @@ impl Interp {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn queue_stamp(
         &mut self,
         x: f64,
@@ -1393,6 +1395,7 @@ impl Interp {
         self.record(x, y, dir, size, costume, eff);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn hsva_stamp(
         &mut self,
         x: f64,
@@ -1447,7 +1450,7 @@ impl Interp {
         let b = channel(2.0, m, c, xch, sector);
         let alpha = (100.0 - a) * 0.01;
 
-        let (mut v163, mut v164, mut v165, mut v166);
+        let (v163, v164, v165, v166);
         let mut v167 = self.hv167;
         if r < g || r < b {
             if g < r || g < b {
@@ -1537,6 +1540,7 @@ impl Interp {
         self.record(x, y, dir, size, costume, eff2);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn exec_arc(
         &mut self,
         x: f64,
@@ -1564,16 +1568,16 @@ impl Interp {
         }
         let n = (360.0 / (e2 - s2)).log10() * LOG2_10;
         let n_ceil = n.ceil();
-        let end2 = (e2 + 90.0) - 360.0 / (n_ceil * LN2).exp();
+        let end2 = (e2 + 90.0) - 360.0 / (n_ceil * std::f64::consts::LN_2).exp();
         let (prefix, fish) = if inn2 > 0.0 {
-            let f = ((-LN2) / (inn2 / out2).ln()).abs();
+            let f = ((-std::f64::consts::LN_2) / (inn2 / out2).ln()).abs();
             ("Shapes//ArcB", Some((f - 1.0) * 100.0))
         } else {
             ("Shapes//ArcA", Some(0.0))
         };
         let _ = fish;
         let fish_val = if inn2 > 0.0 {
-            (((-LN2) / (inn2 / out2).ln()).abs() - 1.0) * 100.0
+            (((-std::f64::consts::LN_2) / (inn2 / out2).ln()).abs() - 1.0) * 100.0
         } else {
             0.0
         };
@@ -1610,6 +1614,7 @@ impl Interp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn exec_shape(
         &mut self,
         shape: String,
@@ -1667,7 +1672,8 @@ impl Interp {
                 false,
                 None,
             );
-            let inner_size = (inn / (0.999f64.ln() * (n * LN2).exp()).exp()) * 0.3333;
+            let inner_size =
+                (inn / (0.999f64.ln() * (n * std::f64::consts::LN_2).exp()).exp()) * 0.3333;
             self.hsva_stamp(
                 x, y, dir, inner_size, costume, hp.0, hp.1, hp.2, hp.3, no_cam, false, None,
             );
@@ -1709,6 +1715,7 @@ impl Interp {
         e * (to - from) + from
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn assign_with_easing(
         &mut self,
         env: Option<&mut Env>,
@@ -1966,13 +1973,13 @@ impl Interp {
                 } else {
                     let n = (len / w).log10().floor();
                     if n < 10.0 {
-                        let f = w * (LN2 * (n - 1.0)).exp() / len;
+                        let f = w * (std::f64::consts::LN_2 * (n - 1.0)).exp() / len;
                         let dxf = (x2 - x1) * f;
                         let dyf = (y2 - y1) * f;
                         let ang = atan_deg((x2 - x1) / (y2 - y1));
                         let mut w2 = w;
                         if n > 5.0 {
-                            w2 *= (LN2 * (n - 5.0)).exp();
+                            w2 *= (std::f64::consts::LN_2 * (n - 5.0)).exp();
                         }
                         let costume = format!("Shapes//Line{}", format_num(n));
                         self.hsva_stamp(
@@ -2223,7 +2230,7 @@ impl Interp {
     }
 }
 
-fn env_opt(env: &mut Option<&mut Env>) -> Option<&mut Env> {
+fn env_opt<'a>(env: &'a mut Option<&'a mut Env>) -> Option<&'a mut Env> {
     env.as_mut().map(|e| *e)
 }
 

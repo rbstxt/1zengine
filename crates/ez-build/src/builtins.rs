@@ -10,7 +10,6 @@ use crate::ir::{
     s_mod, s_mul, s_not, s_or, s_pow, s_sub,
 };
 
-const LN2: f64 = 0.6931471805599453;
 const LOG2_10: f64 = 3.321928094887363;
 
 #[derive(Clone, Debug)]
@@ -954,6 +953,7 @@ impl<'a> Gen<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn hsva_once(
         &mut self,
         ctx: &Ctx,
@@ -1278,11 +1278,11 @@ impl<'a> Gen<'a> {
         let term = self.temp("hv_term", "~hv_term", true);
         let mut current = vec![self.set_temp_pub(&term, c_var.clone())];
         for (num_value, var) in [
-            ((4.0, Some(x_var.clone()))),
-            ((3.0, None)),
-            ((2.0, None)),
-            ((1.0, Some(x_var.clone()))),
-            ((0.0, Some(c_var.clone()))),
+            (4.0, Some(x_var.clone())),
+            (3.0, None),
+            (2.0, None),
+            (1.0, Some(x_var.clone())),
+            (0.0, Some(c_var.clone())),
         ] {
             let value_expr = match var {
                 Some(v) => v,
@@ -1398,7 +1398,10 @@ impl<'a> Gen<'a> {
                 s_add(tend.clone(), SExpr::Num(90.0)),
                 s_div(
                     SExpr::Num(360.0),
-                    s_math(MathOp::Exp, s_mul(tn.clone(), SExpr::Num(LN2))),
+                    s_math(
+                        MathOp::Exp,
+                        s_mul(tn.clone(), SExpr::Num(std::f64::consts::LN_2)),
+                    ),
                 ),
             ),
         ));
@@ -1407,7 +1410,7 @@ impl<'a> Gen<'a> {
                 s_math(
                     MathOp::Abs,
                     s_div(
-                        SExpr::Num(-LN2),
+                        SExpr::Num(-std::f64::consts::LN_2),
                         s_math(MathOp::Ln, s_div(tinn.clone(), tout.clone())),
                     ),
                 ),
@@ -1594,7 +1597,10 @@ impl<'a> Gen<'a> {
                     MathOp::Exp,
                     s_mul(
                         s_math(MathOp::Ln, SExpr::Num(0.999)),
-                        s_math(MathOp::Exp, s_mul(tn.clone(), SExpr::Num(LN2))),
+                        s_math(
+                            MathOp::Exp,
+                            s_mul(tn.clone(), SExpr::Num(std::f64::consts::LN_2)),
+                        ),
                     ),
                 ),
             ),
@@ -1799,11 +1805,10 @@ impl<'a> Gen<'a> {
         };
         let build_shadow = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
             g.needs.shadow = true;
-            let mut stmts: Vec<SStmt> = Vec::new();
-            stmts.push(g.set_temp_pub(
+            let mut stmts: Vec<SStmt> = vec![g.set_temp_pub(
                 &dir_t,
                 direction_s(x1.clone(), y1.clone(), x2.clone(), y2.clone()),
-            ));
+            )];
             stmts.push(g.set_temp_pub(
                 &ghost_t,
                 s_mul(
@@ -1862,28 +1867,29 @@ impl<'a> Gen<'a> {
         };
         let build_normal = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
             g.needs.line = true;
-            let mut stmts: Vec<SStmt> = Vec::new();
-            stmts.push(g.set_temp_pub(
+            let mut stmts: Vec<SStmt> = vec![g.set_temp_pub(
                 &n_t,
                 s_math(
                     MathOp::Floor,
                     s_math(MathOp::Log, s_div(len.clone(), w.clone())),
                 ),
-            ));
-            let mut inner: Vec<SStmt> = Vec::new();
-            inner.push(g.set_temp_pub(
+            )];
+            let mut inner: Vec<SStmt> = vec![g.set_temp_pub(
                 &f_t,
                 s_div(
                     s_mul(
                         w.clone(),
                         s_math(
                             MathOp::Exp,
-                            s_mul(SExpr::Num(LN2), s_sub(n_t.clone(), SExpr::Num(1.0))),
+                            s_mul(
+                                SExpr::Num(std::f64::consts::LN_2),
+                                s_sub(n_t.clone(), SExpr::Num(1.0)),
+                            ),
                         ),
                     ),
                     len.clone(),
                 ),
-            ));
+            )];
             inner.push(g.set_temp_pub(&dxf_t, s_mul(s_sub(x2.clone(), x1.clone()), f_t.clone())));
             inner.push(g.set_temp_pub(&dyf_t, s_mul(s_sub(y2.clone(), y1.clone()), f_t.clone())));
             inner.push(g.set_temp_pub(
@@ -1902,7 +1908,10 @@ impl<'a> Gen<'a> {
                         w2_t.clone(),
                         s_math(
                             MathOp::Exp,
-                            s_mul(SExpr::Num(LN2), s_sub(n_t.clone(), SExpr::Num(5.0))),
+                            s_mul(
+                                SExpr::Num(std::f64::consts::LN_2),
+                                s_sub(n_t.clone(), SExpr::Num(5.0)),
+                            ),
                         ),
                     ),
                 )],
