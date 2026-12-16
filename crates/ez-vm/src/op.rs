@@ -443,6 +443,10 @@ pub(crate) struct Compiled {
     pub num_reg_slots: Vec<(u32, u16)>,
     /// 先頭の文字列定数レジスタの数。初期化の最初に一度だけ読み込む。
     pub text_count: u16,
+    /// 値スロットから固定レジスタへの対応。配列の要素や置ききれない変数は `u16::MAX`。
+    pub val_to_reg: Vec<u16>,
+    /// 固定レジスタへ置いた値スロットとレジスタ。フレームのたびに初期値へ戻す。
+    pub val_reg_slots: Vec<(u32, u16)>,
     pub strs: Vec<std::sync::Arc<str>>,
     pub eases: Vec<EaseInst>,
     pub batches: Vec<BatchInst>,

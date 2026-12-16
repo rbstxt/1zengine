@@ -90,6 +90,16 @@ impl<'a> Emit<'a> {
         let scalar_count = scalar_slots.len().min(available);
         let (text_regs, text_values) = collect_text_consts(project);
         let text_count = text_values.len().min(usize::from(u16::MAX)) as u16;
+        let val_slots = collect_val_slots(sem);
+        let val_available = usize::from(u16::MAX).saturating_sub(text_count as usize);
+        let val_count = val_slots.len().min(val_available);
+        let mut val_to_reg = vec![u16::MAX; sem.val_text.len()];
+        let mut val_reg_slots = Vec::with_capacity(val_count);
+        for (index, slot) in val_slots.iter().take(val_count).enumerate() {
+            let reg = text_count + index as u16;
+            val_to_reg[*slot as usize] = reg;
+            val_reg_slots.push((*slot, reg));
+        }
         let mut num_to_reg = vec![u16::MAX; sem.num_init.len()];
         let mut num_reg_slots = Vec::with_capacity(scalar_count);
         for (index, slot) in scalar_slots.iter().take(scalar_count).enumerate() {
@@ -108,6 +118,8 @@ impl<'a> Emit<'a> {
                 num_to_reg,
                 num_reg_slots,
                 text_count,
+                val_to_reg,
+                val_reg_slots,
                 strs: text_values,
                 eases: Vec::new(),
                 batches: Vec::new(),
@@ -134,7 +146,7 @@ impl<'a> Emit<'a> {
             v_base: 0,
             v_top: 0,
             v_max: 0,
-            v_total: u64::from(text_count),
+            v_total: u64::from(text_count) + val_count as u64,
             reg_overflow: false,
             const_regs,
             const_values,
@@ -291,6 +303,11 @@ impl<'a> Emit<'a> {
 
     fn scalar_reg(&self, slot: u32) -> Option<u16> {
         let reg = self.code.num_to_reg.get(slot as usize).copied()?;
+        (reg != u16::MAX).then_some(reg)
+    }
+
+    fn scalar_val_reg(&self, slot: u32) -> Option<u16> {
+        let reg = self.code.val_to_reg.get(slot as usize).copied()?;
         (reg != u16::MAX).then_some(reg)
     }
 
@@ -853,6 +870,11 @@ impl<'a> Emit<'a> {
         let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
             return self.imm_text("");
         };
+        if let Slot::Val(slot) = slot
+            && let Some(reg) = self.scalar_val_reg(slot)
+        {
+            return reg;
+        }
         let dst = self.alloc_v();
         match slot {
             Slot::Num(slot) => {
@@ -933,6 +955,11 @@ impl<'a> Emit<'a> {
         let Some(slot) = crate::analyze::param_slot(self.sem, func, name) else {
             return self.imm_text("");
         };
+        if let Slot::Val(slot) = slot
+            && let Some(reg) = self.scalar_val_reg(slot)
+        {
+            return reg;
+        }
         let dst = self.alloc_v();
         match slot {
             Slot::Num(slot) => {
@@ -1989,6 +2016,23 @@ fn collect_scalar_slots(sem: &Sem) -> Vec<u32> {
     for locals in &sem.func_locals {
         for local in locals {
             if let Slot::Num(slot) = local.slot {
+                slots.push(slot);
+            }
+        }
+    }
+    slots
+}
+
+fn collect_val_slots(sem: &Sem) -> Vec<u32> {
+    let mut slots = Vec::new();
+    for global in &sem.globals {
+        if let Slot::Val(slot) = global.slot {
+            slots.push(slot);
+        }
+    }
+    for locals in &sem.func_locals {
+        for local in locals {
+            if let Slot::Val(slot) = local.slot {
                 slots.push(slot);
             }
         }

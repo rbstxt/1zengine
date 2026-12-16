@@ -116,6 +116,7 @@ impl Machine {
         for (reg, text) in texts.into_iter().enumerate() {
             machine.vw(reg as u16, Cell::Text(text));
         }
+        machine.sync_val_regs();
         machine.effects = Effects::default();
         machine.bezier_cache = None;
         machine.diags = machine.init_diags.clone();
@@ -175,7 +176,7 @@ impl Machine {
                 if index.is_some() {
                     return None;
                 }
-                self.vals.get(slot as usize).map(Cell::to_value)
+                Some(self.get_val(slot).to_value())
             }
             NameKind::Vals { base, len } => {
                 let index = index?;
@@ -255,6 +256,7 @@ impl Machine {
             program,
         };
         machine.sync_num_regs();
+        machine.sync_val_regs();
         machine
     }
 
@@ -267,6 +269,12 @@ impl Machine {
             num_base[slot as usize] = nreg[reg as usize];
         }
         self.val_base.clone_from(&self.vals);
+        let val_reg_slots = &self.program.code.val_reg_slots;
+        let vreg = &self.vreg;
+        let val_base = &mut self.val_base;
+        for &(slot, reg) in val_reg_slots {
+            val_base[slot as usize] = vreg[reg as usize].clone();
+        }
         self.dirty_nums.clear();
         self.dirty_vals.clear();
         self.dirty_lists.clear();
@@ -293,9 +301,15 @@ impl Machine {
             self.num_stamp[index] = 0;
         }
         self.dirty_nums.clear();
-        for &slot in &self.dirty_vals {
+        for dirty_index in 0..self.dirty_vals.len() {
+            let slot = self.dirty_vals[dirty_index];
             let index = slot as usize;
-            self.vals[index] = self.val_base[index].clone();
+            let value = self.val_base[index].clone();
+            if let Some(reg) = self.val_reg(slot) {
+                self.vw(reg, value);
+            } else {
+                self.vals[index] = value;
+            }
             self.val_stamp[index] = 0;
         }
         self.dirty_vals.clear();
@@ -1796,15 +1810,28 @@ impl Machine {
         }
     }
 
+    fn val_reg(&self, slot: u32) -> Option<u16> {
+        let reg = *self.program.code.val_to_reg.get(slot as usize)?;
+        (reg != u16::MAX).then_some(reg)
+    }
+
     fn get_val(&self, slot: u32) -> Cell {
-        self.vals
-            .get(slot as usize)
-            .cloned()
-            .unwrap_or_else(|| Cell::num(0.0))
+        if let Some(reg) = self.val_reg(slot) {
+            self.vr(reg)
+        } else {
+            self.vals
+                .get(slot as usize)
+                .cloned()
+                .unwrap_or_else(|| Cell::num(0.0))
+        }
     }
 
     fn val_ref(&self, slot: u32) -> &Cell {
-        self.vals.get(slot as usize).unwrap_or(&ZERO_CELL)
+        if let Some(reg) = self.val_reg(slot) {
+            self.vref(reg)
+        } else {
+            self.vals.get(slot as usize).unwrap_or(&ZERO_CELL)
+        }
     }
 
     fn set_val(&mut self, slot: u32, cell: Cell) {
@@ -1813,8 +1840,21 @@ impl Machine {
             self.val_stamp[index] = 1;
             self.dirty_vals.push(slot);
         }
-        if let Some(dest) = self.vals.get_mut(index) {
+        if let Some(reg) = self.val_reg(slot) {
+            self.vw(reg, cell);
+        } else if let Some(dest) = self.vals.get_mut(index) {
             *dest = cell;
+        }
+    }
+
+    fn sync_val_regs(&mut self) {
+        let val_reg_slots = &self.program.code.val_reg_slots;
+        let val_base = &self.val_base;
+        let vreg = &mut self.vreg;
+        for &(slot, reg) in val_reg_slots {
+            if let Some(dest) = vreg.get_mut(reg as usize) {
+                *dest = val_base[slot as usize].clone();
+            }
         }
     }
 
