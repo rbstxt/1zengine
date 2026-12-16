@@ -323,7 +323,21 @@ impl Renderer {
                 let item = self.atlas.items()[cmd.costume as usize];
                 let [cx, cy, w, h] = item.center_size;
                 let [l, t, r, b] = if batch.shader == super::fill::Shader::Fish {
-                    [cmd.b[2], cmd.b[3], cmd.c[0], cmd.c[1]]
+                    if cmd.c[3] > 0. {
+                        let [u, v] = [cmd.b[2], cmd.b[3]];
+                        let [x, y] = [cmd.c[0], cmd.c[1]];
+                        let a = cmd.c[3] / u.hypot(v);
+                        let b = cmd.c[3] / x.hypot(y);
+                        [
+                            u.min(x).min(u * a).min(x * b),
+                            v.min(y).min(v * a).min(y * b),
+                            u.max(x).max(u * a).max(x * b),
+                            v.max(y).max(v * a).max(y * b),
+                        ]
+                        .map(|n| n * 0.5 + 0.5)
+                    } else {
+                        [0., 0., 1., 1.]
+                    }
                 } else if batch.shader == super::fill::Shader::General && warped(cmd) {
                     [0., 0., 1., 1.]
                 } else if matches!(
