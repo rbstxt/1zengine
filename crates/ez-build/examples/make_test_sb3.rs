@@ -2240,7 +2240,7 @@ impl Interp {
                         t += 1.0 / count;
                     }
                 } else {
-                    let n = scratch_log10(len / w).floor();
+                    let n = (scratch_log10(len / w) * LOG2_10).floor();
                     if n < 10.0 {
                         let f = w * (std::f64::consts::LN_2 * (n - 1.0)).exp() / len;
                         let dxf = (x2 - x1) * f;

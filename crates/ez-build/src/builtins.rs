@@ -1381,7 +1381,7 @@ impl<'a> Gen<'a> {
         if width <= 0.0 || len <= 0.0 {
             return Some(None);
         }
-        let n = crate::ir::scratch_log10(len / width).floor();
+        let n = (crate::ir::scratch_log10(len / width) * LOG2_10).floor();
         if !n.is_finite() || n < 0.0 || n >= 10.0 {
             Some(None)
         } else {
@@ -2672,7 +2672,10 @@ impl<'a> Gen<'a> {
                 &n_t,
                 s_math(
                     MathOp::Floor,
-                    s_math(MathOp::Log, s_div(len.clone(), w.clone())),
+                    s_mul(
+                        s_math(MathOp::Log, s_div(len.clone(), w.clone())),
+                        SExpr::Num(LOG2_10),
+                    ),
                 ),
             )];
             let mut inner: Vec<SStmt> = vec![g.set_temp_pub(

@@ -759,9 +759,13 @@ mod tests {
         let output = build(&sample_file(frame), &BuildOptions::default()).unwrap();
         let json = unzip_project(&output.sb3);
         assert!(json.contains("\"pen\""), "pen 拡張機能がない");
+        let parsed: Value = serde_json::from_str(&json).unwrap();
+        let config = parsed["targets"][0]["comments"]["0"]["text"]
+            .as_str()
+            .unwrap_or("");
         assert!(
-            json.contains("\"fencing\":false"),
-            "座標フェンスが残っている"
+            config.contains("\"fencing\":false"),
+            "座標フェンスが残っている: {config}"
         );
         assert!(json.contains("pen_stamp"), "スタンプがない");
         assert!(!json.contains("\"exp\""), "累乗が掛け算になっていない");
@@ -936,8 +940,8 @@ mod tests {
         )
         .unwrap();
         let names = costume_names(&unzip_project(&output.sb3));
-        assert!(names.iter().any(|name| name == "Shapes//Line1"));
-        assert!(!names.iter().any(|name| name == "Shapes//Line0"));
+        assert!(names.iter().any(|name| name == "Shapes//Line3"));
+        assert!(!names.iter().any(|name| name == "Shapes//Line1"));
         assert!(names.iter().any(|name| name == "Shapes//ArcA3"));
         assert!(!names.iter().any(|name| name.starts_with("Shapes//ArcB")));
         assert!(names.iter().any(|name| name == "Shapes//Rect9"));
