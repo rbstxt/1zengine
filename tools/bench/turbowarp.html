@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>TurboWarpの計測</title>
-<style>body{margin:0;font:14px system-ui}#stage{width:960px;height:720px}</style>
+<style>body{margin:0;font:14px system-ui}#stage{width:960px;height:720px}pre{white-space:pre-wrap}</style>
 <div id="stage"></div>
 <pre id="out">準備中</pre>
 <script src="scaffolding.js"></script>
@@ -34,11 +34,12 @@ const out = document.getElementById('out');
   const gl = renderer.gl, px = new Uint8Array(4);
   const sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
   const step = () => { now += 1000 / fps; rt._step(); renderer.draw(); };
+  const frames = Math.floor(seconds * fps);
   // 1 周目はコンパイルと素材の読み込みのため捨てる
   const pass = async () => {
     vm.greenFlag();
     const times = [];
-    for (let i = 0; i < seconds * fps; i++) {
+    for (let i = 0; i < frames; i++) {
       const a = real(); step(); const b = real(); sync(); times.push([b - a, real() - a]);
       if (i % 120 === 0) { out.textContent = `${i}`; await new Promise(r => setTimeout(r)); }
     }
@@ -46,9 +47,21 @@ const out = document.getElementById('out');
   };
   await pass(); await new Promise(r => setTimeout(r, 1500));
   const t = await pass();
+  // 毎フレームの待ち合わせを外し、最後の readPixels だけで GPU を待つ
+  vm.greenFlag();
+  const batchStart = real();
+  for (let i = 0; i < frames; i++) step();
+  sync();
+  const batched = (real() - batchStart) / frames;
   const stat = k => { const v = t.map(x => x[k]).sort((a, b) => a - b); const at = p => +v[Math.floor(v.length * p)].toFixed(3);
-    return {mean: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3), p50: at(.5), p95: at(.95), p99: at(.99), max: at(.9999)}; };
-  window.result = {frames: t.length, resolution: [gl.canvas.width, gl.canvas.height], cpu: stat(0), withGpu: stat(1)};
-  out.textContent = JSON.stringify(window.result, null, 1);
-})().catch(e => { window.result = {error: String(e.stack)}; out.textContent = e.stack; });
+    return {mean: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3), p50: at(.5), p95: at(.95), p99: at(.99), max: +v[v.length - 1].toFixed(3)}; };
+  window.benchResult = {
+    frames: t.length,
+    resolution: [gl.canvas.width, gl.canvas.height],
+    cpu: stat(0),
+    withGpu: stat(1),
+    batched: {frames, mean: +batched.toFixed(3)}
+  };
+  out.textContent = JSON.stringify(window.benchResult, null, 1);
+})().catch(e => { window.benchResult = {error: String(e.stack)}; console.error(e); out.textContent = e.stack; });
 </script>

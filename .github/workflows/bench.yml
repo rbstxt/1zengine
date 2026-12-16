@@ -2,7 +2,7 @@ name: 計測ページ
 on:
   workflow_dispatch:
   push:
-    branches: [bench]
+    branches: [bench, "bench-*"]
 permissions:
   contents: read
 jobs:
@@ -22,8 +22,11 @@ jobs:
           curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz | tar xz -C "$RUNNER_TEMP"
           mkdir out && wasm-bindgen --target web --out-dir out target/wasm32-unknown-unknown/release/ez_bench.wasm
           "$RUNNER_TEMP/binaryen-version_133/bin/wasm-opt" -O3 --all-features out/ez_bench_bg.wasm -o out/ez_bench_bg.wasm
-          cp tools/bench/*.html out/ && ls -la out
+          cp tools/bench/*.html out/
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@turbowarp/scaffolding@0.4.0/dist/scaffolding-min.js" -o out/scaffolding.js
+          ls -la out
       - uses: actions/upload-artifact@v4
         with:
           name: bench
           path: out
+          if-no-files-found: error

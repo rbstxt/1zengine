@@ -8,11 +8,16 @@ description = "VMとレンダラーの速さを、TurboWarpと同じ条件で測
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+vm = []
+
 [dependencies]
+bytemuck = "1"
 ez-core.workspace = true
-ez-vm.workspace = true
-ez-render.workspace = true
-ez-file.workspace = true
+ez-render = { path = "../ez-render" }
+ez-file = { path = "../ez-file" }
+# ez-vm が main に入ったら optional 依存を足し、vm = ["dep:ez-vm"] にする
 wgpu.workspace = true
 serde_json.workspace = true
 
@@ -20,4 +25,4 @@ serde_json.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["HtmlCanvasElement", "Performance", "Window"] }
+web-sys = { workspace = true, features = ["HtmlCanvasElement", "Performance", "Window", "console"] }
