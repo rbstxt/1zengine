@@ -1,7 +1,11 @@
 use egui::{Align2, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rw_theme::Theme;
 
-const GRAPH_MIN_HEIGHT: f32 = 110.0;
+const CONTROL_HEIGHT: f32 = 24.0;
+const INPUT_HEIGHT: f32 = 22.0;
+const CONTROL_GAP: f32 = 4.0;
+const GRAPH_MIN_HEIGHT: f32 = 20.0;
+const MODE_BUTTON_WIDTH: f32 = 34.0;
 const ENDPOINT_HIT_RADIUS: f32 = 10.0;
 const CURVE_HIT_DISTANCE: f32 = 9.0;
 const MIN_LENGTH: f64 = 1.0 / 64.0;
@@ -320,24 +324,40 @@ impl<'a> CurveEditor<'a> {
 
     pub fn show(self, ui: &mut Ui, state: &mut CurveEditorState) -> Vec<CurveEvent> {
         let mut events = Vec::new();
-        ui.horizontal_wrapped(|ui| {
+        let width = ui.available_width().max(1.0);
+        let height = self.height.unwrap_or(270.0).min(ui.available_height());
+        let mode_width = MODE_BUTTON_WIDTH * 3.0 + 6.0;
+        let kind_width = ((width - mode_width - 24.0) / 6.0 - 3.0).clamp(22.0, 44.0);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
             for kind in EasingKind::ALL {
-                if kind_button(ui, kind, self.args.kind == kind, self.theme) {
+                if kind_button(
+                    ui,
+                    kind,
+                    self.args.kind == kind,
+                    self.theme,
+                    kind_width,
+                    CONTROL_HEIGHT,
+                ) {
                     events.push(CurveEvent::KindChanged { kind });
                 }
             }
-            ui.add_space(8.0);
-            ui.label("グラフ");
-            let mut mode = state.mode;
-            ui.selectable_value(&mut mode, GraphMode::Position, "位置");
-            ui.selectable_value(&mut mode, GraphMode::Velocity, "速度");
-            ui.selectable_value(&mut mode, GraphMode::Both, "両方");
-            state.mode = mode;
+            ui.add_space(5.0);
+            for (mode, label) in [
+                (GraphMode::Position, "位置"),
+                (GraphMode::Velocity, "速度"),
+                (GraphMode::Both, "両方"),
+            ] {
+                if mode_button(ui, label, state.mode == mode, self.theme) {
+                    state.mode = mode;
+                }
+            }
         });
+        ui.add_space(CONTROL_GAP);
 
-        let width = ui.available_width().max(240.0);
-        let height = self.height.unwrap_or(270.0);
-        let graph_height = (height - 92.0).max(GRAPH_MIN_HEIGHT);
+        let graph_height = (height - CONTROL_HEIGHT - INPUT_HEIGHT - CONTROL_GAP * 2.0)
+            .max(GRAPH_MIN_HEIGHT.min(height));
         let (graph_rect, _) = ui.allocate_exact_size(vec2(width, graph_height), Sense::hover());
 
         process_curve_input(ui, state, graph_rect, self.args, self.math, &mut events);
@@ -364,72 +384,40 @@ impl<'a> CurveEditor<'a> {
             self.theme,
         );
 
-        ui.horizontal_wrapped(|ui| {
-            number_input(
-                ui,
-                "開始",
-                displayed.start,
-                CurveField::Start,
-                0.1,
-                &mut events,
-            );
-            number_input(
-                ui,
-                "長さ",
-                displayed.length,
-                CurveField::Length,
-                0.1,
-                &mut events,
-            );
-            number_input(
-                ui,
-                "始めの値",
-                displayed.from,
-                CurveField::From,
-                0.1,
-                &mut events,
-            );
-            number_input(
-                ui,
-                "終わりの値",
-                displayed.to,
-                CurveField::To,
-                0.1,
-                &mut events,
-            );
-            number_input(
-                ui,
-                "ずらす拍",
-                displayed.offset,
-                CurveField::Offset,
-                0.1,
-                &mut events,
-            );
-            number_input(
-                ui,
-                "強さ",
-                displayed.power,
-                CurveField::Power,
-                0.1,
-                &mut events,
-            );
-            if displayed.kind == EasingKind::Elastic {
-                number_input(
-                    ui,
-                    "揺れの速さ",
-                    displayed.speed,
-                    CurveField::Speed,
-                    0.1,
-                    &mut events,
-                );
+        ui.add_space(CONTROL_GAP);
+        let mut fields = vec![
+            ("開始", displayed.start, CurveField::Start),
+            ("長さ", displayed.length, CurveField::Length),
+            ("始値", displayed.from, CurveField::From),
+            ("終値", displayed.to, CurveField::To),
+            ("ずらし", displayed.offset, CurveField::Offset),
+            ("強さ", displayed.power, CurveField::Power),
+        ];
+        if displayed.kind == EasingKind::Elastic {
+            fields.push(("速さ", displayed.speed, CurveField::Speed));
+        }
+        let input_width = ((width - 3.0 * (fields.len() as f32 - 1.0)) / fields.len() as f32)
+            .min(72.0)
+            .max(28.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for (label, value, field) in fields {
+                number_input(ui, label, value, field, 0.1, input_width, &mut events);
             }
         });
         events
     }
 }
 
-fn kind_button(ui: &mut Ui, kind: EasingKind, selected: bool, theme: &Theme) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(44.0, 32.0), Sense::click());
+fn kind_button(
+    ui: &mut Ui,
+    kind: EasingKind,
+    selected: bool,
+    theme: &Theme,
+    width: f32,
+    height: f32,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let fill = if selected {
         theme.looks_transparent
     } else if response.hovered() {
@@ -449,7 +437,7 @@ fn kind_button(ui: &mut Ui, kind: EasingKind, selected: bool, theme: &Theme) -> 
         Stroke::new(if selected { 1.5 } else { 1.0 }, stroke_color),
         egui::StrokeKind::Inside,
     );
-    let curve_rect = Rect::from_min_max(rect.min + vec2(5.0, 4.0), rect.max - vec2(5.0, 13.0));
+    let curve_rect = Rect::from_min_max(rect.min + vec2(4.0, 3.0), rect.max - vec2(4.0, 11.0));
     let mut points = Vec::new();
     for index in 0..=16 {
         let t = index as f64 / 16.0;
@@ -462,10 +450,44 @@ fn kind_button(ui: &mut Ui, kind: EasingKind, selected: bool, theme: &Theme) -> 
     ui.painter()
         .line(points, Stroke::new(1.4, theme.looks_secondary));
     ui.painter().text(
-        pos2(rect.center().x, rect.bottom() - 6.0),
+        pos2(rect.center().x, rect.bottom() - 5.0),
         Align2::CENTER_CENTER,
         kind.as_str(),
         FontId::proportional(8.0),
+        theme.text_primary,
+    );
+    response.clicked()
+}
+
+fn mode_button(ui: &mut Ui, label: &str, selected: bool, theme: &Theme) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(MODE_BUTTON_WIDTH, CONTROL_HEIGHT), Sense::click());
+    let fill = if selected {
+        theme.looks_transparent
+    } else if response.hovered() {
+        theme.ui_tertiary
+    } else {
+        theme.input_background
+    };
+    ui.painter().rect(
+        rect,
+        4.0,
+        fill,
+        Stroke::new(
+            if selected { 1.5 } else { 1.0 },
+            if selected {
+                theme.looks_secondary
+            } else {
+                theme.ui_black_transparent
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(10.0),
         theme.text_primary,
     );
     response.clicked()
@@ -494,13 +516,15 @@ fn number_input(
     value: f64,
     field: CurveField,
     speed: f64,
+    width: f32,
     events: &mut Vec<CurveEvent>,
 ) {
-    ui.label(label);
     let mut edited = value;
     let response = ui.add_sized(
-        vec2(72.0, 20.0),
-        egui::DragValue::new(&mut edited).speed(speed),
+        vec2(width, INPUT_HEIGHT),
+        egui::DragValue::new(&mut edited)
+            .speed(speed)
+            .prefix(format!("{label} ")),
     );
     if response.changed() {
         if response.dragged() {
@@ -521,7 +545,6 @@ fn number_input(
             value: edited,
         });
     }
-    ui.add_space(6.0);
 }
 
 fn process_curve_input(
@@ -786,6 +809,7 @@ fn paint_curve_graph(
         egui::StrokeKind::Inside,
     );
     paint_grid(&painter, scale, theme);
+    paint_small_ticks(&painter, scale, args, mode, theme);
 
     if mode != GraphMode::Velocity {
         let points = curve_points(math, args, scale, false);
@@ -840,6 +864,72 @@ fn paint_curve_graph(
             );
         }
     }
+}
+
+fn paint_small_ticks(
+    painter: &egui::Painter,
+    scale: CurveScale,
+    args: &EasingArgs,
+    mode: GraphMode,
+    theme: &Theme,
+) {
+    let rect = scale.rect;
+    let font = FontId::proportional(8.0);
+    let color = theme.text_primary_transparent;
+    let velocity = mode == GraphMode::Velocity;
+    for (value, label) in [(0.0, "0"), (1.0, "1")] {
+        let y = scale.y(value, velocity);
+        if y < rect.top() + 3.0 || y > rect.bottom() - 3.0 {
+            continue;
+        }
+        painter.line_segment(
+            [pos2(rect.left(), y), pos2(rect.left() + 5.0, y)],
+            Stroke::new(1.0, color),
+        );
+        painter.text(
+            pos2(rect.left() + 7.0, y),
+            Align2::LEFT_CENTER,
+            label,
+            font.clone(),
+            color,
+        );
+    }
+
+    let start = args.start + args.offset;
+    let end = start + args.length;
+    for (beat, align, x) in [
+        (start, Align2::LEFT_BOTTOM, scale.x(start) + 3.0),
+        (end, Align2::RIGHT_BOTTOM, scale.x(end) - 3.0),
+    ] {
+        painter.line_segment(
+            [
+                pos2(scale.x(beat), rect.bottom() - 5.0),
+                pos2(scale.x(beat), rect.bottom()),
+            ],
+            Stroke::new(1.0, color),
+        );
+        painter.text(
+            pos2(
+                x.clamp(rect.left() + 3.0, rect.right() - 3.0),
+                rect.bottom() - 2.0,
+            ),
+            align,
+            compact_number(beat),
+            font.clone(),
+            color,
+        );
+    }
+}
+
+fn compact_number(value: f64) -> String {
+    let mut text = format!("{value:.2}");
+    while text.contains('.') && text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    text
 }
 
 fn paint_grid(painter: &egui::Painter, scale: CurveScale, theme: &Theme) {

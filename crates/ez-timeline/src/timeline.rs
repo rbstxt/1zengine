@@ -1,4 +1,7 @@
-use std::hash::{Hash, Hasher};
+use std::{
+    collections::HashSet,
+    hash::{Hash, Hasher},
+};
 
 use egui::{
     Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2,
@@ -6,12 +9,11 @@ use egui::{
 use ez_core::project::{BlockId, Lyric, Section};
 use rw_theme::Theme;
 
-const LABEL_WIDTH: f32 = 112.0;
+const LABEL_WIDTH: f32 = 128.0;
 const SCROLLBAR_WIDTH: f32 = 8.0;
 const RULER_HEIGHT: f32 = 24.0;
 const SECTION_HEIGHT: f32 = 18.0;
 const WAVE_HEIGHT: f32 = 46.0;
-const HEADER_HEIGHT: f32 = RULER_HEIGHT + SECTION_HEIGHT + WAVE_HEIGHT;
 const ROW_HEIGHT: f32 = 24.0;
 const KEYFRAME_HIT_HALF_WIDTH: f32 = 5.0;
 const SHORT_RANGE_HIT_WIDTH: f32 = 30.0;
@@ -34,11 +36,15 @@ pub struct TrackId {
 pub struct Track {
     pub id: TrackId,
     pub label: String,
+    /// 折りたたみできる関数の名前。同じ名前が続く行を1つにまとめる。
+    pub group: Option<String>,
     pub color: Color32,
     pub start: f64,
     pub end: f64,
     /// 範囲が確定しているか。false の行は、これから範囲を作る場所としてだけ出す。
     pub has_range: bool,
+    /// 範囲が実行時の式で決まり、キーフレームにできない。
+    pub expression_range: bool,
     pub editable: bool,
     pub selected: bool,
 }
@@ -186,6 +192,49 @@ struct WaveformCache {
     channels: Vec<Vec<WaveformChunk>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowEntry {
+    /// `tracks[start]` から続く同じ関数の行をまとめる見出し。
+    Group {
+        start: usize,
+    },
+    Track {
+        index: usize,
+        indented: bool,
+    },
+}
+
+fn layout_rows(tracks: &[Track], collapsed: &HashSet<String>) -> Vec<RowEntry> {
+    let mut rows = Vec::new();
+    let mut index = 0;
+    while index < tracks.len() {
+        let Some(group) = tracks[index].group.as_deref() else {
+            rows.push(RowEntry::Track {
+                index,
+                indented: false,
+            });
+            index += 1;
+            continue;
+        };
+        let start = index;
+        let mut end = index + 1;
+        while end < tracks.len() && tracks[end].group.as_deref() == Some(group) {
+            end += 1;
+        }
+        rows.push(RowEntry::Group { start });
+        if !collapsed.contains(group) {
+            for track_index in start..end {
+                rows.push(RowEntry::Track {
+                    index: track_index,
+                    indented: true,
+                });
+            }
+        }
+        index = end;
+    }
+    rows
+}
+
 /// 表示位置、ドラッグ、波形の Mesh を保持する状態。
 pub struct TimelineState {
     view_start: f64,
@@ -197,6 +246,7 @@ pub struct TimelineState {
     creation_first: Option<(TrackId, f64)>,
     scrollbar_drag: Option<ScrollbarDrag>,
     waveform_cache: Option<WaveformCache>,
+    collapsed_groups: HashSet<String>,
 }
 
 impl Default for TimelineState {
@@ -211,6 +261,7 @@ impl Default for TimelineState {
             creation_first: None,
             scrollbar_drag: None,
             waveform_cache: None,
+            collapsed_groups: HashSet::new(),
         }
     }
 }
@@ -233,6 +284,28 @@ impl TimelineState {
         let end = end.max(0.0) + 4.0;
         self.view_start = self.view_start.clamp(-4.0, end);
     }
+}
+
+fn show_section_strip(input: &TimelineInput<'_>) -> bool {
+    !input.sections.is_empty() || !input.lyrics.is_empty()
+}
+
+fn show_wave_strip(input: &TimelineInput<'_>) -> bool {
+    !input.waveform.is_empty() || !input.sync.is_empty()
+}
+
+fn header_height(input: &TimelineInput<'_>) -> f32 {
+    RULER_HEIGHT
+        + if show_section_strip(input) {
+            SECTION_HEIGHT
+        } else {
+            0.0
+        }
+        + if show_wave_strip(input) {
+            WAVE_HEIGHT
+        } else {
+            0.0
+        }
 }
 
 /// egui のタイムラインウィジェット。
@@ -273,22 +346,36 @@ impl<'a> Timeline<'a> {
             Rect::from_min_max(pos2(time_left, rect.top()), pos2(time_right, rect.bottom()));
         let ruler_rect =
             Rect::from_min_max(time_rect.min, pos2(time_right, rect.top() + RULER_HEIGHT));
+        let section_height = if show_section_strip(&input) {
+            SECTION_HEIGHT
+        } else {
+            0.0
+        };
+        let wave_height = if show_wave_strip(&input) {
+            WAVE_HEIGHT
+        } else {
+            0.0
+        };
         let section_rect = Rect::from_min_max(
             pos2(time_left, ruler_rect.bottom()),
-            pos2(time_right, ruler_rect.bottom() + SECTION_HEIGHT),
+            pos2(time_right, ruler_rect.bottom() + section_height),
         );
         let wave_rect = Rect::from_min_max(
             pos2(time_left, section_rect.bottom()),
-            pos2(time_right, section_rect.bottom() + WAVE_HEIGHT),
+            pos2(time_right, section_rect.bottom() + wave_height),
         );
-        let body_rect = Rect::from_min_max(pos2(rect.left(), rect.top() + HEADER_HEIGHT), rect.max);
+        let body_rect = Rect::from_min_max(
+            pos2(rect.left(), rect.top() + header_height(&input)),
+            rect.max,
+        );
         let time_body_rect = Rect::from_min_max(
             pos2(time_left, body_rect.top()),
             pos2(time_right, body_rect.bottom()),
         );
 
         state.clamp_view(input.end);
-        let rows_height = input.tracks.len() as f32 * ROW_HEIGHT;
+        let rows = layout_rows(input.tracks, &state.collapsed_groups);
+        let rows_height = rows.len() as f32 * ROW_HEIGHT;
         let max_scroll = (rows_height - body_rect.height()).max(0.0);
         state.row_scroll = state.row_scroll.clamp(0.0, max_scroll);
 
@@ -326,12 +413,24 @@ impl<'a> Timeline<'a> {
 
         if inside && state.drag.is_none() {
             if zoom_delta != 1.0 {
-                if let Some(pointer) = pointer.filter(|pos| time_rect.contains(*pos)) {
-                    zoom_at(state, pointer.x, time_left, zoom_delta);
+                if let Some(pointer) = pointer {
+                    let x = pointer.x.clamp(time_left, time_right);
+                    zoom_at(state, x, time_left, zoom_delta);
                 }
             } else if wheel != egui::Vec2::ZERO {
-                state.view_start -= f64::from(wheel.x + wheel.y) / state.pixels_per_beat;
-                state.clamp_view(input.end);
+                let horizontal = if modifiers.shift {
+                    wheel.x + wheel.y
+                } else {
+                    wheel.x
+                };
+                let vertical = if modifiers.shift { 0.0 } else { wheel.y };
+                if horizontal != 0.0 {
+                    state.view_start -= f64::from(horizontal) / state.pixels_per_beat;
+                    state.clamp_view(input.end);
+                }
+                if vertical != 0.0 {
+                    state.row_scroll = (state.row_scroll - vertical).clamp(0.0, max_scroll);
+                }
             }
             if zoom_delta != 1.0 || wheel != egui::Vec2::ZERO {
                 ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
@@ -354,39 +453,55 @@ impl<'a> Timeline<'a> {
                 state.seeking = true;
             } else if body_rect.contains(pos) {
                 let row = ((pos.y - body_rect.top() + state.row_scroll) / ROW_HEIGHT).floor();
-                let row_track = if row >= 0.0 {
-                    input.tracks.get(row as usize)
+                let entry = if row >= 0.0 {
+                    rows.get(row as usize).copied()
                 } else {
                     None
                 };
-                if let Some(track) = row_track
-                    && !track.selected
-                {
-                    events.push(TimelineEvent::TrackSelected { id: track.id });
-                }
-                let creation_track = row_track.filter(|track| {
-                    Some(track.id) == input.pending
-                        || (input.pending.is_none() && !track.has_range && track.editable)
-                });
-                if let Some(track) = creation_track {
-                    state.creation_press = Some(CreationPress { pos, id: track.id });
-                } else if let Some((track, target, grab_offset)) = hit_track(
-                    input.tracks,
-                    pos,
-                    transform,
-                    body_rect.top(),
-                    state.row_scroll,
-                ) && track.editable
-                {
-                    state.drag = Some(TrackDrag {
-                        id: track.id,
-                        target,
-                        grab_offset,
-                        original_start: track.start,
-                        original_end: track.end,
-                        current_start: track.start,
-                        current_end: track.end,
-                    });
+                match entry {
+                    Some(RowEntry::Group { start }) => {
+                        if let Some(group) = input.tracks[start].group.clone()
+                            && !state.collapsed_groups.remove(&group)
+                        {
+                            state.collapsed_groups.insert(group);
+                        }
+                    }
+                    Some(RowEntry::Track {
+                        index: track_index, ..
+                    }) => {
+                        let row_track = input.tracks.get(track_index);
+                        if let Some(track) = row_track
+                            && !track.selected
+                        {
+                            events.push(TimelineEvent::TrackSelected { id: track.id });
+                        }
+                        let creation_track = row_track.filter(|track| {
+                            Some(track.id) == input.pending
+                                || (input.pending.is_none() && !track.has_range && track.editable)
+                        });
+                        if let Some(track) = creation_track {
+                            state.creation_press = Some(CreationPress { pos, id: track.id });
+                        } else if let Some((track, target, grab_offset)) = hit_track(
+                            input.tracks,
+                            &rows,
+                            pos,
+                            transform,
+                            body_rect.top(),
+                            state.row_scroll,
+                        ) && track.editable
+                        {
+                            state.drag = Some(TrackDrag {
+                                id: track.id,
+                                target,
+                                grab_offset,
+                                original_start: track.start,
+                                original_end: track.end,
+                                current_start: track.start,
+                                current_end: track.end,
+                            });
+                        }
+                    }
+                    None => {}
                 }
             }
         }
@@ -446,6 +561,7 @@ impl<'a> Timeline<'a> {
             body_rect,
             transform,
             &input,
+            &rows,
             state,
             self.theme,
             pointer,
@@ -533,18 +649,25 @@ fn hit_range(x: f32, start_x: f32, end_x: f32) -> Option<DragTarget> {
     }
 }
 
-fn hit_track(
-    tracks: &[Track],
+fn hit_track<'a>(
+    tracks: &'a [Track],
+    rows: &[RowEntry],
     pos: Pos2,
     transform: BeatTransform,
     body_top: f32,
     row_scroll: f32,
-) -> Option<(&Track, DragTarget, f64)> {
+) -> Option<(&'a Track, DragTarget, f64)> {
     let row = ((pos.y - body_top + row_scroll) / ROW_HEIGHT).floor();
     if row < 0.0 {
         return None;
     }
-    let track = tracks.get(row as usize)?;
+    let Some(RowEntry::Track {
+        index: track_index, ..
+    }) = rows.get(row as usize).copied()
+    else {
+        return None;
+    };
+    let track = tracks.get(track_index)?;
     if !track.has_range {
         return None;
     }
@@ -713,6 +836,7 @@ fn paint_timeline(
     body_rect: Rect,
     transform: BeatTransform,
     input: &TimelineInput<'_>,
+    rows: &[RowEntry],
     state: &mut TimelineState,
     theme: &Theme,
     pointer: Option<Pos2>,
@@ -752,6 +876,7 @@ fn paint_timeline(
         time_right,
         transform,
         input.tracks,
+        rows,
         state,
         theme,
     );
@@ -760,6 +885,7 @@ fn paint_timeline(
         body_rect,
         transform,
         input.tracks,
+        rows,
         state.row_scroll,
         input.pending,
         state.creation_first,
@@ -779,7 +905,7 @@ fn paint_timeline(
     paint_scrollbar(
         &painter,
         body_rect,
-        input.tracks.len() as f32 * ROW_HEIGHT,
+        rows.len() as f32 * ROW_HEIGHT,
         state.row_scroll,
         theme,
     );
@@ -1102,6 +1228,7 @@ fn paint_rows(
     time_right: f32,
     transform: BeatTransform,
     tracks: &[Track],
+    rows: &[RowEntry],
     state: &TimelineState,
     theme: &Theme,
 ) {
@@ -1111,93 +1238,148 @@ fn paint_rows(
         .max(0.0) as usize;
     let row_painter = painter.with_clip_rect(body_rect);
     let font = FontId::proportional(10.0);
-    for (index, track) in tracks
+    for (row_index, entry) in rows
         .iter()
         .enumerate()
-        .take(last.min(tracks.len()))
+        .take(last.min(rows.len()))
         .skip(first)
     {
-        let top = body_rect.top() + index as f32 * ROW_HEIGHT - state.row_scroll;
+        let top = body_rect.top() + row_index as f32 * ROW_HEIGHT - state.row_scroll;
         let row = Rect::from_min_max(
             pos2(body_rect.left(), top),
             pos2(body_rect.right(), top + ROW_HEIGHT),
         );
-        if track.selected {
-            row_painter.rect_filled(row, 0.0, theme.looks_light_transparent);
-        } else if index % 2 == 1 {
+        if row_index % 2 == 1 {
             row_painter.rect_filled(row, 0.0, theme.ui_primary.gamma_multiply(0.45));
         }
         row_painter.line_segment(
             [row.left_bottom(), row.right_bottom()],
             Stroke::new(1.0, theme.ui_black_transparent),
         );
-        row_painter.text(
-            pos2(body_rect.left() + 6.0, row.center().y),
-            Align2::LEFT_CENTER,
-            &track.label,
-            font.clone(),
-            if track.editable {
-                theme.text_primary
-            } else {
-                theme.text_primary_transparent
-            },
-        );
-        if !track.has_range {
-            continue;
-        }
 
-        let mut start = track.start;
-        let mut end = track.end;
-        if let Some(drag) = state.drag
-            && drag.id == track.id
-        {
-            start = drag.current_start;
-            end = drag.current_end;
-        }
-        let x0 = transform.beat_to_x(start);
-        let x1 = transform.beat_to_x(end);
-        let left = x0.min(x1);
-        let right = x0.max(x1);
-        if right < time_left || left > time_right {
-            continue;
-        }
-        let bar_left = left.max(time_left);
-        let bar_right = right.min(time_right);
-        let bar = Rect::from_min_max(
-            pos2(bar_left, row.top() + 6.0),
-            pos2(bar_right.max(bar_left + 1.5), row.bottom() - 6.0),
-        );
-        let alpha = if track.editable { 0.48 } else { 0.25 };
-        row_painter.rect_filled(bar, 3.0, track.color.gamma_multiply(alpha));
-        row_painter.rect_stroke(
-            bar,
-            3.0,
-            Stroke::new(
-                if track.selected { 2.0 } else { 1.0 },
-                if track.selected {
-                    theme.looks_secondary
+        match *entry {
+            RowEntry::Group { start } => {
+                let Some(group) = tracks[start].group.as_deref() else {
+                    continue;
+                };
+                row_painter.rect_filled(row, 0.0, theme.ui_tertiary.gamma_multiply(0.7));
+                let collapsed = state.collapsed_groups.contains(group);
+                let x = body_rect.left() + 9.0;
+                let y = row.center().y;
+                let points = if collapsed {
+                    vec![
+                        pos2(x - 2.0, y - 4.0),
+                        pos2(x - 2.0, y + 4.0),
+                        pos2(x + 3.0, y),
+                    ]
                 } else {
-                    track.color
-                },
-            ),
-            egui::StrokeKind::Inside,
-        );
-        for x in [x0, x1] {
-            if x < time_left - 7.0 || x > time_right + 7.0 {
-                continue;
+                    vec![
+                        pos2(x - 4.0, y - 2.0),
+                        pos2(x + 4.0, y - 2.0),
+                        pos2(x, y + 3.0),
+                    ]
+                };
+                row_painter.add(Shape::convex_polygon(
+                    points,
+                    theme.text_primary_transparent,
+                    Stroke::NONE,
+                ));
+                row_painter.text(
+                    pos2(body_rect.left() + 18.0, row.center().y),
+                    Align2::LEFT_CENTER,
+                    group,
+                    font.clone(),
+                    theme.text_primary,
+                );
             }
-            let center = pos2(x, row.center().y);
-            let radius = 5.0;
-            row_painter.add(Shape::convex_polygon(
-                vec![
-                    pos2(center.x, center.y - radius),
-                    pos2(center.x + radius, center.y),
-                    pos2(center.x, center.y + radius),
-                    pos2(center.x - radius, center.y),
-                ],
-                track.color,
-                Stroke::new(1.0, theme.text_primary),
-            ));
+            RowEntry::Track { index, indented } => {
+                let Some(track) = tracks.get(index) else {
+                    continue;
+                };
+                if track.selected {
+                    row_painter.rect_filled(row, 0.0, theme.looks_light_transparent);
+                }
+                row_painter.text(
+                    pos2(
+                        body_rect.left() + if indented { 18.0 } else { 6.0 },
+                        row.center().y,
+                    ),
+                    Align2::LEFT_CENTER,
+                    &track.label,
+                    font.clone(),
+                    if track.editable {
+                        theme.text_primary
+                    } else {
+                        theme.text_primary_transparent
+                    },
+                );
+                if !track.has_range {
+                    if track.expression_range {
+                        row_painter.text(
+                            pos2(time_right - 6.0, row.center().y),
+                            Align2::RIGHT_CENTER,
+                            "式で決まる範囲",
+                            font.clone(),
+                            theme.text_primary_transparent,
+                        );
+                    }
+                    continue;
+                }
+
+                let mut start = track.start;
+                let mut end = track.end;
+                if let Some(drag) = state.drag
+                    && drag.id == track.id
+                {
+                    start = drag.current_start;
+                    end = drag.current_end;
+                }
+                let x0 = transform.beat_to_x(start);
+                let x1 = transform.beat_to_x(end);
+                let left = x0.min(x1);
+                let right = x0.max(x1);
+                if right < time_left || left > time_right {
+                    continue;
+                }
+                let bar_left = left.max(time_left);
+                let bar_right = right.min(time_right);
+                let bar = Rect::from_min_max(
+                    pos2(bar_left, row.top() + 6.0),
+                    pos2(bar_right.max(bar_left + 1.5), row.bottom() - 6.0),
+                );
+                let alpha = if track.editable { 0.48 } else { 0.25 };
+                row_painter.rect_filled(bar, 3.0, track.color.gamma_multiply(alpha));
+                row_painter.rect_stroke(
+                    bar,
+                    3.0,
+                    Stroke::new(
+                        if track.selected { 2.0 } else { 1.0 },
+                        if track.selected {
+                            theme.looks_secondary
+                        } else {
+                            track.color
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                for x in [x0, x1] {
+                    if x < time_left - 7.0 || x > time_right + 7.0 {
+                        continue;
+                    }
+                    let center = pos2(x, row.center().y);
+                    let radius = 5.0;
+                    row_painter.add(Shape::convex_polygon(
+                        vec![
+                            pos2(center.x, center.y - radius),
+                            pos2(center.x + radius, center.y),
+                            pos2(center.x, center.y + radius),
+                            pos2(center.x - radius, center.y),
+                        ],
+                        track.color,
+                        Stroke::new(1.0, theme.text_primary),
+                    ));
+                }
+            }
         }
     }
 }
@@ -1208,6 +1390,7 @@ fn paint_pending(
     body_rect: Rect,
     transform: BeatTransform,
     tracks: &[Track],
+    rows: &[RowEntry],
     row_scroll: f32,
     pending: Option<TrackId>,
     creation_first: Option<(TrackId, f64)>,
@@ -1230,10 +1413,16 @@ fn paint_pending(
     let second = snapped_or_plain(transform.x_to_beat(pointer.x), disable_snap);
     let x0 = transform.beat_to_x(first.min(second));
     let x1 = transform.beat_to_x(first.max(second));
-    let row = tracks.iter().position(|track| track.id == pending);
-    let y = row.map_or(body_rect.top() + ROW_HEIGHT / 2.0, |row| {
-        body_rect.top() + row as f32 * ROW_HEIGHT - row_scroll + ROW_HEIGHT / 2.0
+    let row = rows.iter().position(|entry| {
+        matches!(
+            entry,
+            RowEntry::Track { index, .. } if tracks.get(*index).is_some_and(|track| track.id == pending)
+        )
     });
+    let Some(row) = row else {
+        return;
+    };
+    let y = body_rect.top() + row as f32 * ROW_HEIGHT - row_scroll + ROW_HEIGHT / 2.0;
     let line_color = theme.looks_secondary.gamma_multiply(0.75);
     painter
         .with_clip_rect(body_rect)
@@ -1302,10 +1491,12 @@ mod tests {
                 param: 2,
             },
             label: "範囲".into(),
+            group: None,
             color: Color32::RED,
             start,
             end,
             has_range: true,
+            expression_range: false,
             editable: true,
             selected: true,
         }
@@ -1366,7 +1557,7 @@ mod tests {
     }
 
     fn row_pos(x: f32) -> Pos2 {
-        pos2(x, HEADER_HEIGHT + ROW_HEIGHT / 2.0)
+        pos2(x, RULER_HEIGHT + ROW_HEIGHT / 2.0)
     }
 
     #[test]

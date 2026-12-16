@@ -1,15 +1,15 @@
 //! エディターの外枠。配置、ファイル操作、ショートカット、再生時計をつなぐ。
 
 use egui::{
-    Align2, CursorIcon, Key, Layout as EguiLayout, Modifiers, Rect, Sense, Stroke, Ui, UiBuilder,
-    pos2, vec2,
+    Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Modifiers, Rect, Sense, Stroke, Ui,
+    UiBuilder, pos2, vec2,
 };
 use rw_theme::{Mode, Theme};
 
 use crate::{
     archive::{ArchiveFormat, EzFileFormat},
     document::Document,
-    files::{FileEvent, Files, Saved, is_project_name},
+    files::{FileEvent, Files, Loaded, Saved, is_project_name},
     layout::{self, Layout},
     panels::{BlocksPanel, CurvePanel, Panel, PanelContext, StagePanel, TimelinePanel},
     text,
@@ -43,6 +43,7 @@ pub struct EditorApp {
     selected_time_arg: Option<(ez_core::BlockId, usize)>,
     document_generation: u64,
     status: Option<String>,
+    pending_open: Option<Loaded>,
 }
 
 impl EditorApp {
@@ -94,6 +95,7 @@ impl EditorApp {
             selected_time_arg: None,
             document_generation: 0,
             status: None,
+            pending_open: None,
         }
     }
 
@@ -120,6 +122,20 @@ impl EditorApp {
         name
     }
 
+    fn load_project(&mut self, loaded: Loaded) {
+        match self.archive.read(&loaded.bytes) {
+            Ok(archive) => {
+                self.document = Document::new(archive.project, archive.assets, loaded.path);
+                self.transport = Transport::default();
+                self.selected_block = None;
+                self.selected_time_arg = None;
+                self.document_generation = self.document_generation.wrapping_add(1);
+                self.status = None;
+            }
+            Err(error) => self.status = Some(error),
+        }
+    }
+
     fn handle_file_events(&mut self) {
         for event in self.files.take_events() {
             match event {
@@ -128,21 +144,21 @@ impl EditorApp {
                         self.status = Some("開けるのは `.1z` だけです".into());
                         continue;
                     }
-                    match self.archive.read(&loaded.bytes) {
-                        Ok(archive) => {
-                            self.document =
-                                Document::new(archive.project, archive.assets, loaded.path);
-                            self.transport = Transport::default();
-                            self.selected_block = None;
-                            self.selected_time_arg = None;
-                            self.document_generation = self.document_generation.wrapping_add(1);
-                            self.status = None;
-                        }
-                        Err(error) => self.status = Some(error),
+                    if self.document.is_dirty() {
+                        self.pending_open = Some(loaded);
+                    } else {
+                        self.load_project(loaded);
                     }
                 }
                 FileEvent::Failed(error) => self.status = Some(error),
             }
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+        if !dropped.is_empty() {
+            self.files.drop_open(dropped, ctx);
         }
     }
 
@@ -352,6 +368,87 @@ impl EditorApp {
         }
     }
 
+    fn dialog_button(ui: &mut Ui, rect: Rect, label: &str, primary: bool, theme: &Theme) -> bool {
+        let response = ui.allocate_rect(rect, Sense::click());
+        let fill = if primary {
+            theme.looks_transparent
+        } else if response.hovered() {
+            theme.ui_tertiary
+        } else {
+            theme.input_background
+        };
+        ui.painter().rect(
+            rect,
+            4.0,
+            fill,
+            Stroke::new(
+                if primary { 1.5 } else { 1.0 },
+                if primary {
+                    theme.looks_secondary
+                } else {
+                    theme.ui_black_transparent
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        text::paint(
+            ui.painter(),
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            text::NORMAL,
+            primary,
+            theme.text_primary,
+        );
+        response.clicked()
+    }
+
+    fn open_confirm_ui(&mut self, ui: &mut Ui, full: Rect) {
+        if self.pending_open.is_none() {
+            return;
+        }
+        ui.allocate_rect(full, Sense::click());
+        ui.painter()
+            .rect_filled(full, 0.0, Color32::from_black_alpha(70));
+
+        let width = 292.0_f32.min(full.width() - 16.0);
+        let height = 86.0;
+        let dialog = Rect::from_center_size(full.center(), vec2(width, height));
+        ui.painter().rect(
+            dialog,
+            5.0,
+            self.theme.ui_secondary,
+            Stroke::new(1.0, self.theme.ui_black_transparent),
+            egui::StrokeKind::Inside,
+        );
+        text::paint(
+            ui.painter(),
+            pos2(dialog.left() + 14.0, dialog.top() + 23.0),
+            Align2::LEFT_CENTER,
+            "未保存の変更があります",
+            text::NORMAL,
+            true,
+            self.theme.text_primary,
+        );
+
+        let cancel = Rect::from_min_size(
+            pos2(dialog.right() - 172.0, dialog.bottom() - 36.0),
+            vec2(64.0, 24.0),
+        );
+        let open = Rect::from_min_size(
+            pos2(dialog.right() - 102.0, dialog.bottom() - 36.0),
+            vec2(92.0, 24.0),
+        );
+        let cancel_clicked = Self::dialog_button(ui, cancel, "やめる", false, &self.theme);
+        let open_clicked = Self::dialog_button(ui, open, "破棄して開く", true, &self.theme);
+        let escape = ui.input(|input| input.key_pressed(Key::Escape));
+        if cancel_clicked || escape {
+            self.pending_open = None;
+        } else if open_clicked && let Some(loaded) = self.pending_open.take() {
+            self.load_project(loaded);
+        }
+    }
+
     fn splitter_ui(&mut self, ui: &mut Ui, areas: &layout::Areas) {
         let splitters = [
             (areas.split_blocks, CursorIcon::ResizeHorizontal, 0),
@@ -434,6 +531,7 @@ impl eframe::App for EditorApp {
         let now = ctx.input(|input| input.time);
         let end_seconds = self.end_seconds();
         self.transport.tick(&EguiClock(now), end_seconds);
+        self.handle_dropped_files(&ctx);
         self.handle_file_events();
         self.handle_shortcuts(&ctx);
 
@@ -483,6 +581,7 @@ impl eframe::App for EditorApp {
         }
         self.splitter_ui(ui, &areas);
         self.status_ui(ui, areas.blocks);
+        self.open_confirm_ui(ui, full);
 
         if self.transport.is_playing() {
             ctx.request_repaint();
