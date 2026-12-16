@@ -26,7 +26,8 @@ use crate::value::{
 use ez_curve::{BatchOrder, CurveKind};
 
 /// 1 フレームで実行できる命令数。これを超えたら無限ループとみなす。
-const STEP_LIMIT: u32 = 1_000_000;
+const INIT_STEP_LIMIT: u32 = 200_000_000;
+const FRAME_STEP_LIMIT: u32 = 1_000_000;
 const SHOCK_RB: u8 = 8;
 
 #[derive(Default)]
@@ -72,7 +73,7 @@ impl Machine {
     /// `init` を 1 回実行し、その時点の変数を基準にする。
     pub fn new(program: Arc<Program>) -> Result<Self, RuntimeError> {
         let mut machine = Self::blank(program);
-        machine.steps = STEP_LIMIT;
+        machine.steps = INIT_STEP_LIMIT;
         machine.run(machine.program.code.init_ip, &mut Vec::new())?;
         machine.snapshot();
         Ok(machine)
@@ -84,7 +85,7 @@ impl Machine {
         self.restore();
         self.effects = Effects::default();
         self.clock = self.program.clock.at(seconds);
-        self.steps = STEP_LIMIT;
+        self.steps = FRAME_STEP_LIMIT;
         self.block = None;
         self.run(self.program.code.frame_ip, out)
     }
@@ -789,9 +790,13 @@ impl Machine {
             return;
         }
         let no_camera = truth_num(self.nr(inst.r[11]));
-        let (x1, y1, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
-        let (x2, y2, _) = self.map_xy(self.nr(inst.r[2]), self.nr(inst.r[3]), no_camera);
-        let len = distance(x1, y1, x2, y2);
+        let raw_x1 = num(self.nr(inst.r[0]));
+        let raw_y1 = num(self.nr(inst.r[1]));
+        let raw_x2 = num(self.nr(inst.r[2]));
+        let raw_y2 = num(self.nr(inst.r[3]));
+        let (x1, y1, scale) = self.map_xy(raw_x1, raw_y1, no_camera);
+        let (x2, y2, _) = self.map_xy(raw_x2, raw_y2, no_camera);
+        let len = distance(raw_x1, raw_y1, raw_x2, raw_y2);
         if len == 0.0 {
             return;
         }
@@ -807,9 +812,16 @@ impl Machine {
             ) else {
                 return;
             };
-            let open = scratch_atan_deg(width / len);
-            let radius = width.hypot(len) / 2.0;
-            let dir = (x2 - x1).atan2(y2 - y1).to_degrees();
+            let open = scratch_atan_deg(width0 / len);
+            let radius = width0.hypot(len) / 2.0 * scale;
+            let mut dir = scratch_atan_deg((raw_x2 - raw_x1) / (raw_y2 - raw_y1));
+            if raw_y1 > raw_y2 {
+                dir += 180.0;
+            }
+            if !no_camera {
+                let cam = self.cam();
+                dir += cam.direction + cam.sdir;
+            }
             self.push_arc(
                 out,
                 inst.block,
@@ -817,12 +829,11 @@ impl Machine {
                 [dir - open, dir + open, 0.0, 0.0],
                 color,
             );
-            let dir2 = (x1 - x2).atan2(y1 - y2).to_degrees();
             self.push_arc(
                 out,
                 inst.block,
                 [x2, y2, 0.0, radius],
-                [dir2 - open, dir2 + open, 0.0, 0.0],
+                [dir + 180.0 - open, dir + 180.0 + open, 0.0, 0.0],
                 color,
             );
         } else if shadow {
@@ -874,7 +885,16 @@ impl Machine {
         if inner == outer {
             return;
         }
-        let (start, end) = ordered(num(self.nr(inst.r[2])), num(self.nr(inst.r[3])));
+        let (mut start, mut end) = ordered(num(self.nr(inst.r[2])), num(self.nr(inst.r[3])));
+        if end - start > 360.0 {
+            start = 0.0;
+            end = 360.0;
+        }
+        if !no_camera {
+            let cam = self.cam();
+            start += cam.direction + cam.sdir;
+            end += cam.direction + cam.sdir;
+        }
         let Some(color) = self.rgba(
             self.nr(inst.r[6]),
             self.nr(inst.r[7]),
