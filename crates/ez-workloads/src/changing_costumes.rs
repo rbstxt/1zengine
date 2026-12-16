@@ -8,64 +8,43 @@ use crate::builder::*;
 use crate::{ezfile, scaled, skeleton};
 
 pub fn build(scale: f64) -> EzFile {
-    let count = scaled(60, scale);
+    build_rate(scale, "changing_costumes", 1.0)
+}
+
+/// `rate` は1フレームで進むコマ数。1.0 が毎フレーム、0.4 が24fpsの連番。
+pub(crate) fn build_rate(scale: f64, name: &str, rate: f64) -> EzFile {
+    let count = scaled(96, scale);
     let mut t = Tree::new();
 
     // フレーム番号。120BPM・60fps なので拍は1フレームに 1/30 進む。
     // 量子化の誤差で1コマ戻らないよう 0.5 を足してから切り捨てる。
     let frame_index = floor(add(mul(clock(Clock::Beat), num(30.0)), num(0.5)));
 
-    // 3枚を横に並べ、縦は少しずらす。コスチュームは3枚ずつ進み、600フレームで一周する。
-    const Y_BASE: [f64; 3] = [-60.0, 40.0, -20.0];
-    let mut frame = vec![t.set("f", frame_index)];
-    for (slot, &y_base) in Y_BASE.iter().enumerate() {
-        let slot = slot as f64;
-        let costume = join(
-            text("c"),
-            md(add(mul(var("f"), num(3.0)), num(slot)), num(count as f64)),
-        );
-        let x = add(
-            num(-158.0 + 158.0 * slot),
-            mul(
-                num(10.0),
-                sin(add(
-                    mul(clock(Clock::Beat), num(40.0)),
-                    num(slot * 120.0 + 30.0),
-                )),
-            ),
-        );
-        let y = add(
-            num(y_base),
-            mul(
-                num(8.0),
-                cos(add(mul(clock(Clock::Beat), num(33.0)), num(slot * 90.0))),
-            ),
-        );
-        let direction = add(
-            num(90.0),
-            mul(
-                num(2.0),
-                sin(add(mul(clock(Clock::Beat), num(25.0)), num(slot * 140.0))),
-            ),
-        );
-        frame.push(queue(
+    // 時刻だけでコマを決める。シークや逆再生でも同じ結果になる。
+    let seq = floor(add(mul(var("f"), num(rate)), num(0.000001)));
+    let costume = join(text("c"), md(seq, num(count as f64)));
+
+    // 1440x1080 の絵を100/3%で出し、ステージ全体の480x360に合わせる。1画面に1枚。
+    let frame = vec![
+        t.set("f", frame_index),
+        queue(
             &mut t,
-            x,
-            y,
-            direction,
-            num(28.0),
+            num(0.0),
+            num(0.0),
+            num(90.0),
+            num(100.0 / 3.0),
             costume,
             boolean(false),
             boolean(false),
-        ));
-    }
+        ),
+    ];
 
-    let mut project = skeleton("changing_costumes");
+    let mut project = skeleton(name);
     project.vars = vec![Var {
         name: "f".to_owned(),
         kind: VarKind::Scalar,
     }];
     project.frame = frame;
 
-    ezfile(project, assets::photo_costumes(count))
+    ezfile(project, assets::large_costumes(count))
 }

@@ -1,0 +1,665 @@
+//! VM とレンダラーの速さを測る Web ページの中身。
+//!
+//! `replay` は記録済みの描画命令を流す。1 周目はウォームアップとして捨て、2 周目以降の
+//! CPU 時間と GPU が描き終えるまでの時間を返す。
+
+#![cfg(target_arch = "wasm32")]
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use ez_core::DrawCommand;
+use ez_file::EzFile;
+use ez_render::Renderer;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+#[cfg(feature = "vm")]
+use ez_vm::{Machine, Program};
+
+type Error = Box<dyn std::error::Error>;
+
+thread_local! {
+    static FILL: Cell<ez_render::FillMode> = Cell::new(ez_render::FillMode::Full);
+    static GPU_ERRORS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+}
+
+#[wasm_bindgen]
+pub fn variant(name: &str) {
+    FILL.set(match name {
+        "original" => ez_render::FillMode::Original,
+        _ => ez_render::FillMode::Full,
+    });
+}
+
+struct Gpu {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
+    size: [u32; 2],
+}
+
+struct TimestampSet {
+    query_set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    buffer: wgpu::Buffer,
+    frames: u32,
+    period: f32,
+}
+
+enum Timestamps {
+    Ready(TimestampSet),
+    Unavailable(&'static str),
+}
+
+fn now() -> f64 {
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map_or(0.0, |clock| clock.now())
+}
+
+fn clear_gpu_errors() {
+    GPU_ERRORS.with(|errors| errors.borrow_mut().clear());
+}
+
+fn gpu_errors() -> Vec<String> {
+    GPU_ERRORS.with(|errors| errors.borrow().clone())
+}
+
+fn install_error_hook(device: &wgpu::Device) {
+    device.on_uncaptured_error(Arc::new(|error: wgpu::Error| {
+        let text = format!("WebGPU: {error}");
+        web_sys::console::error_1(&JsValue::from_str(&text));
+        GPU_ERRORS.with(|errors| errors.borrow_mut().push(text));
+    }));
+}
+
+async fn setup_gpu(canvas: web_sys::HtmlCanvasElement) -> Result<Gpu, Error> {
+    let size = [canvas.width(), canvas.height()];
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas))?;
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        })
+        .await?;
+    let timestamp = wgpu::Features::TIMESTAMP_QUERY;
+    let required_features = if adapter.features().contains(timestamp) {
+        timestamp
+    } else {
+        wgpu::Features::empty()
+    };
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            required_features,
+            required_limits: adapter.limits(),
+            ..Default::default()
+        })
+        .await?;
+    install_error_hook(&device);
+    let config = surface
+        .get_default_config(&adapter, size[0], size[1])
+        .ok_or("この画面には描けません")?;
+    surface.configure(&device, &config);
+    Ok(Gpu {
+        surface,
+        device,
+        queue,
+        format: config.format,
+        size,
+    })
+}
+
+fn current_target(
+    surface: &wgpu::Surface<'_>,
+) -> Result<(wgpu::SurfaceTexture, wgpu::TextureView), Error> {
+    let target = match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(target)
+        | wgpu::CurrentSurfaceTexture::Suboptimal(target) => target,
+        _ => return Err("画面を取得できません".into()),
+    };
+    let view = target.texture.create_view(&Default::default());
+    Ok((target, view))
+}
+
+fn encode_frame(
+    gpu: &Gpu,
+    renderer: &Renderer,
+    view: &wgpu::TextureView,
+    timestamp: Option<(&wgpu::QuerySet, u32)>,
+) -> wgpu::CommandBuffer {
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ez-bench/frame"),
+        });
+
+    let timestamp_writes = timestamp.map(|(query_set, frame)| wgpu::RenderPassTimestampWrites {
+        query_set,
+        beginning_of_pass_write_index: Some(frame * 2),
+        end_of_pass_write_index: Some(frame * 2 + 1),
+    });
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ez-bench/pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        renderer.paint(&mut pass);
+    }
+    encoder.finish()
+}
+
+/// 戻り値は、計測を始めた時刻と、submit までの CPU 時間。
+fn draw_frame(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    commands: &[DrawCommand],
+    timestamp: Option<(&wgpu::QuerySet, u32)>,
+) -> Result<(f64, f64), Error> {
+    let (target, view) = current_target(&gpu.surface)?;
+    let started = now();
+    renderer.prepare_frame(&gpu.device, &gpu.queue, commands)?;
+    let buffer = encode_frame(gpu, renderer, &view, timestamp);
+    gpu.queue.submit([buffer]);
+    let submitted = now();
+    gpu.queue.present(target);
+    Ok((started, submitted - started))
+}
+
+fn make_timestamps(gpu: &Gpu, frames: usize) -> Timestamps {
+    if !gpu
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        return Timestamps::Unavailable("ブラウザーが timestamp-query に対応していません");
+    }
+    let queries = frames.saturating_mul(2);
+    if frames == 0 || queries > wgpu::QUERY_SET_MAX_QUERIES as usize {
+        return Timestamps::Unavailable("フレーム数が timestamp-query の上限を超えています");
+    }
+    Timestamps::Ready(TimestampSet {
+        query_set: gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("ez-bench/timestamps"),
+            ty: wgpu::QueryType::Timestamp,
+            count: queries as u32,
+        }),
+        resolve: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ez-bench/timestamp-resolve"),
+            size: (frames * 16) as u64,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        }),
+        buffer: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ez-bench/timestamp-buffer"),
+            size: (frames * 16) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        }),
+        frames: frames as u32,
+        period: gpu.queue.get_timestamp_period(),
+    })
+}
+
+async fn read_timestamps(set: &TimestampSet, gpu: &Gpu) -> Result<Vec<f64>, Error> {
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ez-bench/resolve-timestamps"),
+        });
+    encoder.resolve_query_set(&set.query_set, 0..set.frames * 2, &set.resolve, 0);
+    encoder.copy_buffer_to_buffer(&set.resolve, 0, &set.buffer, 0, set.buffer.size());
+    gpu.queue.submit([encoder.finish()]);
+    let bytes = read_buffer(&set.buffer).await?;
+    let mut values = Vec::with_capacity(set.frames as usize);
+    for frame in 0..set.frames as usize {
+        let at = frame * 16;
+        let start = u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8バイト"));
+        let end = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().expect("8バイト"));
+        values.push(end.wrapping_sub(start) as f64 * f64::from(set.period) / 1_000_000.0);
+    }
+    Ok(values)
+}
+
+async fn prepare_frames(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    frames: &[&[DrawCommand]],
+) -> Result<(f64, f64, u64), Error> {
+    let start = now();
+    renderer.set_fill_mode(FILL.get());
+    renderer.plan(&gpu.device, gpu.size, frames)?;
+    let planned = now();
+    loop {
+        let deadline = now() + 8.;
+        let ready = renderer.prepare_pending(&gpu.device, &gpu.queue, || now() < deadline)?;
+        gpu.queue.submit([]);
+        finish(&gpu.queue).await?;
+        if ready {
+            break;
+        }
+    }
+    Ok((planned - start, now() - planned, renderer.images_created()))
+}
+
+async fn measure_batched(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    frames: &[&[DrawCommand]],
+) -> Result<f64, Error> {
+    let started = now();
+    for commands in frames {
+        draw_frame(gpu, renderer, commands, None)?;
+    }
+    finish(&gpu.queue).await?;
+    Ok((now() - started) / frames.len() as f64)
+}
+
+/// `bytes` は `.1z`、`frames` は記録した描画命令。結果は JSON。
+#[wasm_bindgen]
+pub async fn replay(
+    bytes: Vec<u8>,
+    frames: Vec<u8>,
+    canvas: web_sys::HtmlCanvasElement,
+    rounds: u32,
+) -> Result<String, JsValue> {
+    measure_replay(&bytes, &frames, canvas, rounds)
+        .await
+        .map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+async fn measure_replay(
+    bytes: &[u8],
+    recording: &[u8],
+    canvas: web_sys::HtmlCanvasElement,
+    rounds: u32,
+) -> Result<String, Error> {
+    if rounds < 2 {
+        return Err("rounds は 2 以上にしてください".into());
+    }
+    clear_gpu_errors();
+    let started = now();
+    let file = EzFile::read(bytes)?;
+    let frames = read_frames(recording)?;
+    if frames.is_empty() {
+        return Err("記録ファイルにフレームがありません".into());
+    }
+    let costumes = ez_bench_costumes(&file)?;
+    let gpu = setup_gpu(canvas).await?;
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
+    renderer.set_costumes(costumes);
+    let loaded = now();
+    let (plan_ms, prepare_ms, created) = prepare_frames(&gpu, &mut renderer, &frames).await?;
+
+    let timestamps = make_timestamps(&gpu, frames.len());
+    let measured = frames.len() * (rounds as usize - 1);
+    let mut cpu_ms = Vec::with_capacity(measured);
+    let mut gpu_ms = Vec::with_capacity(measured);
+    let mut pass_gpu_ms = Vec::with_capacity(measured);
+    let mut most = 0;
+    let mut calls = 0u64;
+    let mut fill = [0.; 5];
+    for round in 0..rounds {
+        let measuring = round != 0;
+        for (index, commands) in frames.iter().enumerate() {
+            let timestamp = match &timestamps {
+                Timestamps::Ready(set) if measuring => Some((&set.query_set, index as u32)),
+                _ => None,
+            };
+            let (frame_started, cpu) = draw_frame(&gpu, &mut renderer, commands, timestamp)?;
+            if !measuring {
+                calls += u64::from(renderer.stats().draw_calls);
+                for (sum, area) in fill.iter_mut().zip(renderer.frame_fill()) {
+                    *sum += area;
+                }
+            }
+            most = most.max(commands.len());
+            if measuring {
+                cpu_ms.push(cpu);
+                finish(&gpu.queue).await?;
+                gpu_ms.push(now() - frame_started);
+            }
+        }
+        if measuring {
+            if let Timestamps::Ready(set) = &timestamps {
+                pass_gpu_ms.extend(read_timestamps(set, &gpu).await?);
+            }
+        } else {
+            finish(&gpu.queue).await?;
+        }
+    }
+
+    let batched = measure_batched(&gpu, &mut renderer, &frames).await?;
+    let pass_gpu_available = matches!(&timestamps, Timestamps::Ready(_));
+    let pass_gpu_note = match &timestamps {
+        Timestamps::Ready(_) => None,
+        Timestamps::Unavailable(reason) => Some(*reason),
+    };
+    Ok(serde_json::json!({
+        "mode": "replay",
+        "fillGeneralImageFishSolidBright":fill.map(|n|n/frames.len() as f64),
+        "meanDrawCalls": calls as f64 / frames.len() as f64,
+        "frames": frames.len(),
+        "rounds": rounds,
+        "measuredRounds": rounds - 1,
+        "resolution": gpu.size,
+        "planMs":plan_ms,
+        "prepareMs":prepare_ms,
+        "preparedImages":created,
+        "atlasBytes":renderer.stats().atlas_capacity*4,
+        "atlasUsedBytes":renderer.stats().atlas_texels*4,
+        "newImages":renderer.images_created()-created,
+        "loadMs": loaded - started,
+        "mostCommands": most,
+        "stats": format!("{:?}", renderer.stats()),
+        "cpu": summary(&mut cpu_ms),
+        "withGpu": summary(&mut gpu_ms),
+        "passGpu": if pass_gpu_available { summary(&mut pass_gpu_ms) } else { serde_json::Value::Null },
+        "passGpuAvailable": pass_gpu_available,
+        "passGpuNote": pass_gpu_note,
+        "batched": { "frames": frames.len(), "mean": batched },
+        "gpuErrors": gpu_errors(),
+    })
+    .to_string())
+}
+
+/// `index` のフレームだけを描く。見た目の確認用。
+#[wasm_bindgen]
+pub async fn shot(
+    bytes: Vec<u8>,
+    frames: Vec<u8>,
+    canvas: web_sys::HtmlCanvasElement,
+    index: u32,
+) -> Result<String, JsValue> {
+    measure_shot(&bytes, &frames, canvas, index)
+        .await
+        .map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+async fn measure_shot(
+    bytes: &[u8],
+    recording: &[u8],
+    canvas: web_sys::HtmlCanvasElement,
+    index: u32,
+) -> Result<String, Error> {
+    clear_gpu_errors();
+    let file = EzFile::read(bytes)?;
+    let frames = read_frames(recording)?;
+    let commands = frames
+        .get(index as usize)
+        .ok_or("その番号のフレームはありません")?;
+    let costumes = ez_bench_costumes(&file)?;
+    let gpu = setup_gpu(canvas).await?;
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
+    renderer.set_costumes(costumes);
+    let (plan_ms, prepare_ms, created) =
+        prepare_frames(&gpu, &mut renderer, std::slice::from_ref(commands)).await?;
+    draw_frame(&gpu, &mut renderer, commands, None)?;
+    finish(&gpu.queue).await?;
+    Ok(serde_json::json!({
+        "shot": index,
+        "commands": commands.len(),
+        "resolution": gpu.size,
+        "planMs":plan_ms,
+        "prepareMs":prepare_ms,
+        "preparedImages":created,
+        "atlasBytes":renderer.stats().atlas_capacity*4,
+        "atlasUsedBytes":renderer.stats().atlas_texels*4,
+        "newImages":renderer.images_created()-created,
+        "gpuErrors": gpu_errors(),
+    })
+    .to_string())
+}
+
+/// 記録形式: u32 のフレーム数、フレームごとの u32 の命令数、全命令。
+fn read_frames(bytes: &[u8]) -> Result<Vec<&[DrawCommand]>, Error> {
+    let frame_count = read_u32(bytes, 0)? as usize;
+    if frame_count > bytes.len().saturating_sub(4) / 4 {
+        return Err("記録ファイルが短すぎます".into());
+    }
+    let mut counts = Vec::with_capacity(frame_count);
+    let mut total = 0_u64;
+    for frame in 0..frame_count {
+        let count = read_u32(bytes, 4 + frame * 4)?;
+        total += u64::from(count);
+        counts.push(count as usize);
+    }
+    let data_start = 4 + frame_count * 4;
+    let expected = data_start as u64 + total * 64;
+    if expected != bytes.len() as u64 {
+        return Err("記録ファイルの長さが合いません".into());
+    }
+    let commands: &[DrawCommand] =
+        bytemuck::try_cast_slice(&bytes[data_start..]).map_err(|_| "命令の位置が合いません")?;
+    let mut frames = Vec::with_capacity(frame_count);
+    let mut at = 0;
+    for count in counts {
+        let end = at + count;
+        frames.push(&commands[at..end]);
+        at = end;
+    }
+    Ok(frames)
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, Error> {
+    let end = offset.checked_add(4).ok_or("記録ファイルが短すぎます")?;
+    let bytes = bytes.get(offset..end).ok_or("記録ファイルが短すぎます")?;
+    Ok(u32::from_le_bytes(bytes.try_into().expect("4バイト")))
+}
+
+fn ez_bench_costumes(file: &EzFile) -> Result<Vec<ez_render::CostumeSource>, Error> {
+    file.project
+        .costumes
+        .iter()
+        .map(|costume| {
+            let bytes = file.assets.get(&costume.file).ok_or("素材がありません")?;
+            let extension = costume.file.rsplit('.').next().unwrap_or_default();
+            Ok(ez_render::CostumeSource {
+                bytes: bytes.clone(),
+                format: match extension {
+                    "svg" => ez_render::CostumeFormat::Svg,
+                    "png" => ez_render::CostumeFormat::Png,
+                    _ => ez_render::CostumeFormat::Jpeg,
+                },
+                center: costume.center.map(|v| v as f32),
+                size: costume.size.map(|v| v as f32),
+            })
+        })
+        .collect()
+}
+
+/// 送った仕事を GPU が終えるまで待つ。
+async fn finish(queue: &wgpu::Queue) -> Result<(), Error> {
+    let done = Rc::new(Cell::new(false));
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let done = SendCell(done.clone());
+        let resolve = SendCell(resolve);
+        queue.on_submitted_work_done(move || {
+            let (done, resolve) = (done, resolve);
+            done.0.set(true);
+            let _ = resolve.0.call0(&JsValue::NULL);
+        });
+    });
+    JsFuture::from(promise)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    if done.get() {
+        Ok(())
+    } else {
+        Err("GPU の完了を待てません".into())
+    }
+}
+
+async fn read_buffer(buffer: &wgpu::Buffer) -> Result<Vec<u8>, Error> {
+    let slice = buffer.slice(..);
+    let done = Rc::new(Cell::new(false));
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let done = SendCell(done.clone());
+        let resolve = SendCell(resolve);
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let (done, resolve) = (done, resolve);
+            done.0.set(result.is_ok());
+            let _ = resolve.0.call0(&JsValue::NULL);
+        });
+    });
+    JsFuture::from(promise)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    if !done.get() {
+        return Err("GPU の結果を読めません".into());
+    }
+    let bytes = {
+        let data = slice
+            .get_mapped_range()
+            .map_err(|error| format!("mapped range: {error}"))?;
+        data.to_vec()
+    };
+    buffer.unmap();
+    Ok(bytes)
+}
+
+/// wasm32 はスレッドを使わないので、`on_submitted_work_done` の `Send` を満たすためだけに包む。
+struct SendCell<T>(T);
+// SAFETY: このcrateは共有メモリーのない wasm32 だけで動き、値が別のスレッドへ渡ることはない。
+unsafe impl<T> Send for SendCell<T> {}
+
+fn summary(values: &mut [f64]) -> serde_json::Value {
+    values.sort_by(f64::total_cmp);
+    let at = |p: f64| {
+        values
+            .get((values.len() as f64 * p) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
+    let max = values.last().copied().unwrap_or(0.0);
+    serde_json::json!({ "mean": mean, "p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "max": max })
+}
+
+/// `bytes` は `.1z`。結果は JSON。
+#[cfg(feature = "vm")]
+#[wasm_bindgen]
+pub async fn run(
+    bytes: Vec<u8>,
+    canvas: web_sys::HtmlCanvasElement,
+    seconds: f64,
+) -> Result<String, JsValue> {
+    measure_vm(&bytes, canvas, seconds)
+        .await
+        .map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+#[cfg(feature = "vm")]
+async fn measure_vm(
+    bytes: &[u8],
+    canvas: web_sys::HtmlCanvasElement,
+    seconds: f64,
+) -> Result<String, Error> {
+    clear_gpu_errors();
+    let started = now();
+    let file = EzFile::read(bytes)?;
+    let project = &file.project;
+    let program = Program::compile(project).map_err(|errors| {
+        errors
+            .iter()
+            .map(|e| e.message.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    let mut machine = Machine::new(Arc::new(program)).map_err(|error| format!("{error:?}"))?;
+    let compiled = now();
+
+    let gpu = setup_gpu(canvas).await?;
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
+    renderer.set_costumes(ez_bench_costumes(&file)?);
+
+    let fps = project.stage.fps;
+    let frames = (seconds * fps) as u32;
+    let mut commands = Vec::new();
+    let mut vm_ms = Vec::with_capacity(frames as usize);
+    let mut cpu_ms = Vec::with_capacity(frames as usize);
+    let mut gpu_ms = Vec::with_capacity(frames as usize);
+    let mut most = 0;
+    let mut total = 0.0;
+    for pass in 0..2 {
+        vm_ms.clear();
+        cpu_ms.clear();
+        gpu_ms.clear();
+        let pass_started = now();
+        for frame in 0..frames {
+            let start = now();
+            machine
+                .frame(f64::from(frame) / fps, &mut commands)
+                .map_err(|error| format!("{error:?}"))?;
+            let computed = now();
+            most = most.max(commands.len());
+            let (target, view) = current_target(&gpu.surface)?;
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("ez-bench/vm-frame"),
+                });
+            renderer.prepare(&gpu.device, &gpu.queue, &mut encoder, gpu.size, &commands);
+            {
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ez-bench/vm-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                renderer.paint(&mut render_pass);
+            }
+            gpu.queue.submit([encoder.finish()]);
+            gpu.queue.present(target);
+            let submitted = now();
+            finish(&gpu.queue).await?;
+            vm_ms.push(computed - start);
+            cpu_ms.push(submitted - start);
+            gpu_ms.push(now() - start);
+        }
+        if pass == 1 {
+            total = now() - pass_started;
+        }
+    }
+
+    Ok(serde_json::json!({
+        "mode": "vm",
+        "frames": frames,
+        "resolution": gpu.size,
+        "loadMs": compiled - started,
+        "mostCommands": most,
+        "stats": format!("{:?}", renderer.stats()),
+        "vm": summary(&mut vm_ms),
+        "cpu": summary(&mut cpu_ms),
+        "withGpu": summary(&mut gpu_ms),
+        "total": total,
+        "gpuErrors": gpu_errors(),
+    })
+    .to_string())
+}

@@ -11,3 +11,6 @@ ez-core.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
 wgpu.workspace = true
+
+[features]
+measure-fill = []
