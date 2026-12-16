@@ -673,18 +673,13 @@ impl<'a> Gen<'a> {
                     self.error(format!("1つの値の変数に添字は使えません: {}", place.var));
                 }
             }
-            Some(ez_core::VarKind::Array { len }) => match &place.index {
+            Some(ez_core::VarKind::Array { .. }) => match &place.index {
                 None => {
                     scan.dynamic = true;
                 }
                 Some(index) => match const_eval(index) {
                     Some(v) => {
-                        let n = v.to_number();
-                        if n.fract() == 0.0 && n >= 1.0 && (n as usize) <= len {
-                            scan.max_const = scan.max_const.max(n as usize);
-                        } else {
-                            scan.max_const = scan.max_const.max(n as usize);
-                        }
+                        scan.max_const = scan.max_const.max(v.to_number() as usize);
                     }
                     None => {
                         scan.dynamic = true;
