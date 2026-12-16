@@ -147,10 +147,12 @@ impl Writer<'_> {
         let Some((first, rest)) = blocks.split_first() else {
             return;
         };
-        let (opcode, attrs) = stmt_opcode_attrs(
-            self.project.expect("文の書き出しには Project が必要"),
-            first,
-        );
+        let project = self.project.expect("文の書き出しには Project が必要");
+        if is_system_call(project, first) {
+            self.write_chain(rest);
+            return;
+        }
+        let (opcode, attrs) = stmt_opcode_attrs(project, first);
         let id = block_ref(first.id);
         self.out.push_str("<block");
         push_attr(&mut self.out, "id", &id);
@@ -369,6 +371,16 @@ impl Writer<'_> {
         escape_into(&mut self.out, value);
         self.out.push_str("</field>");
     }
+}
+
+fn is_system_call(project: &Project, block: &ProjectBlock) -> bool {
+    let Stmt::Call { function, .. } = &block.stmt else {
+        return false;
+    };
+    project
+        .functions
+        .iter()
+        .any(|candidate| candidate.name == *function && candidate.role == FunctionRole::System)
 }
 
 fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(String, String)>) {
@@ -740,12 +752,30 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
         .first()
         .map(|var| var.name.clone())
         .unwrap_or_default();
+    let scalar_var = project
+        .vars
+        .iter()
+        .find(|var| var.kind == VarKind::Scalar)
+        .map(|var| var.name.clone())
+        .unwrap_or_else(|| first_var.clone());
+    let array_var = project
+        .vars
+        .iter()
+        .find(|var| matches!(var.kind, VarKind::Array { .. }))
+        .map(|var| var.name.clone())
+        .unwrap_or_else(|| first_var.clone());
+    let list_var = project
+        .vars
+        .iter()
+        .find(|var| var.kind == VarKind::List)
+        .map(|var| var.name.clone())
+        .unwrap_or_else(|| first_var.clone());
     let scalar_place = Place {
-        var: first_var.clone(),
+        var: scalar_var,
         index: None,
     };
     let indexed_place = Place {
-        var: first_var.clone(),
+        var: array_var,
         index: Some(Box::new(Expr::Num { value: 1.0 })),
     };
     let mut variables = Vec::new();
@@ -762,11 +792,11 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
         }));
     }
     variables.push(sampler.stmt(Stmt::Push {
-        list: first_var.clone(),
+        list: list_var.clone(),
         value: Expr::Num { value: 0.0 },
     }));
     variables.push(sampler.stmt(Stmt::Clear {
-        list: first_var.clone(),
+        list: list_var.clone(),
     }));
     for expr in [
         Expr::Read {
@@ -775,7 +805,7 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
         Expr::Read {
             place: indexed_place,
         },
-        Expr::ListLength { list: first_var },
+        Expr::ListLength { list: list_var },
     ] {
         variables.push(sampler.expr(expr));
     }

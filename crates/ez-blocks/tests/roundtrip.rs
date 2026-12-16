@@ -186,7 +186,14 @@ fn sample_project() -> Project {
         then: vec![
             block(Stmt::Repeat {
                 times: num(2.0),
-                body: vec![block(Stmt::Return)],
+                body: vec![
+                    block(Stmt::Return),
+                    block(Stmt::Call {
+                        function: "system fn".to_owned(),
+                        args: Vec::new(),
+                        outputs: Vec::new(),
+                    }),
+                ],
             }),
             block(Stmt::Call {
                 function: "user fn".to_owned(),
@@ -314,6 +321,11 @@ fn sample_project() -> Project {
                 binary(BinaryOp::Or, every_expr[12].clone(), bool_expr(false)),
             ),
         }),
+        block(Stmt::Call {
+            function: "system fn".to_owned(),
+            args: Vec::new(),
+            outputs: Vec::new(),
+        }),
     ];
 
     let user_body = vec![
@@ -439,6 +451,20 @@ fn project_roundtrip_is_exact() {
     let project = sample_project();
     let (roundtrip, _, _) = roundtrip(&project);
     assert_eq!(roundtrip, project);
+}
+
+#[test]
+fn system_calls_are_hidden_and_preserved() {
+    let project = sample_project();
+    let document = document_for_project(&project, &BTreeMap::new());
+    assert!(!document.workspace_xml.contains("system fn"));
+    let workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
+    let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    assert_eq!(roundtrip, project);
+    assert!(matches!(
+        roundtrip.frame.last().map(|block| &block.stmt),
+        Some(Stmt::Call { function, .. }) if function == "system fn"
+    ));
 }
 
 #[test]
