@@ -800,10 +800,10 @@ impl<'a> Emit<'a> {
         let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
             return self.imm_n(0.0);
         };
-        if let Slot::Num(slot) = slot {
-            if let Some(reg) = self.scalar_reg(slot) {
-                return reg;
-            }
+        if let Slot::Num(slot) = slot
+            && let Some(reg) = self.scalar_reg(slot)
+        {
+            return reg;
         }
         let dst = self.alloc_n();
         match slot {
@@ -907,10 +907,10 @@ impl<'a> Emit<'a> {
         let Some(slot) = crate::analyze::param_slot(self.sem, func, name) else {
             return self.imm_n(0.0);
         };
-        if let Slot::Num(slot) = slot {
-            if let Some(reg) = self.scalar_reg(slot) {
-                return reg;
-            }
+        if let Slot::Num(slot) = slot
+            && let Some(reg) = self.scalar_reg(slot)
+        {
+            return reg;
         }
         let dst = self.alloc_n();
         match slot {

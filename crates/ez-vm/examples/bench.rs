@@ -60,13 +60,13 @@ fn measure(name: &str, project: &Project) {
                 .expect("命令数用のフレーム");
         }
         let total: u64 = machine.op_counts().values().sum();
-        let average = total as f64 / f64::from(times);
+        let average = total as f64 / times as f64;
         let mut entries: Vec<_> = machine.op_counts().iter().collect();
         entries.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
         let top = entries
             .iter()
             .take(8)
-            .map(|(name, count)| format!("{name}:{}", *count as f64 / f64::from(times)))
+            .map(|(name, count)| format!("{name}:{}", **count as f64 / times as f64))
             .collect::<Vec<_>>()
             .join(",");
         println!("{name} frame_op_avg={average:.1} frame_op_top={top}");

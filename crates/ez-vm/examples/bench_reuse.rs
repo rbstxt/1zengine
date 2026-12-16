@@ -68,7 +68,7 @@ fn change_stmt(stmt: &mut Stmt) -> bool {
 }
 
 fn change_place(place: &mut Place) -> bool {
-    place.index.as_mut().is_some_and(change_expr)
+    place.index.as_mut().is_some_and(|index| change_expr(index))
 }
 
 fn change_expr(expr: &mut Expr) -> bool {

@@ -1760,10 +1760,10 @@ impl Machine {
         let nums = &self.nums;
         let nreg = &mut self.nreg;
         for (slot, &reg) in num_to_reg.iter().enumerate() {
-            if reg != u16::MAX {
-                if let Some(dest) = nreg.get_mut(reg as usize) {
-                    *dest = nums[slot];
-                }
+            if reg != u16::MAX
+                && let Some(dest) = nreg.get_mut(reg as usize)
+            {
+                *dest = nums[slot];
             }
         }
     }
