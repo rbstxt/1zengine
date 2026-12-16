@@ -1,0 +1,21 @@
+name: workloads
+on:
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: "量の倍率（1.0 が標準）"
+        default: "1.0"
+        required: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - name: .1z を書き出す
+        run: cargo run -p ez-workloads --example write -- workloads "${{ inputs.scale }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workloads
+          path: workloads/

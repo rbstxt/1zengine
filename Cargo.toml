@@ -31,6 +31,7 @@ rw-gui = { path = "crates/rw-gui" }
 rw-i18n = { path = "crates/rw-i18n" }
 rw-addons = { path = "crates/rw-addons" }
 ez-core = { path = "crates/ez-core" }
+ez-file = { path = "crates/ez-file" }
 ez-blocks = { path = "crates/ez-blocks" }
 
 [profile.dev]
