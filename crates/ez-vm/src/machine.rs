@@ -63,7 +63,7 @@ pub struct Machine {
     block: Option<BlockId>,
     steps: u32,
     step_kind: &'static str,
-    bezier_cache: Option<(String, Arc<Vec<Cubic>>)>,
+    bezier_cache: Option<(String, Arc<[Cubic]>)>,
     diags: Vec<Diagnostic>,
     miss_names: HashSet<String>,
     miss_prefix: HashSet<(u32, i64)>,
@@ -709,13 +709,13 @@ impl Machine {
         self.apply_num(inst.y, inst.y_how, y);
     }
 
-    fn bezier_segments(&mut self, text: &str) -> Arc<Vec<Cubic>> {
+    fn bezier_segments(&mut self, text: &str) -> Arc<[Cubic]> {
         if let Some((cached, segments)) = &self.bezier_cache
             && cached == text
         {
             return Arc::clone(segments);
         }
-        let segments = Arc::new(parse_points(text));
+        let segments: Arc<[Cubic]> = Arc::from(parse_points(text));
         self.bezier_cache = Some((text.to_owned(), Arc::clone(&segments)));
         segments
     }
