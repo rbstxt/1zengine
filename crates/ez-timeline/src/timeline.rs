@@ -165,6 +165,7 @@ struct TrackDrag {
 #[derive(Clone, Copy, Debug)]
 struct CreationPress {
     pos: Pos2,
+    id: TrackId,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -363,10 +364,12 @@ impl<'a> Timeline<'a> {
                 {
                     events.push(TimelineEvent::TrackSelected { id: track.id });
                 }
-                if input.pending.is_some() {
-                    if row_track.is_some_and(|track| Some(track.id) == input.pending) {
-                        state.creation_press = Some(CreationPress { pos });
-                    }
+                let creation_track = row_track.filter(|track| {
+                    Some(track.id) == input.pending
+                        || (input.pending.is_none() && !track.has_range && track.editable)
+                });
+                if let Some(track) = creation_track {
+                    state.creation_press = Some(CreationPress { pos, id: track.id });
                 } else if let Some((track, target, grab_offset)) = hit_track(
                     input.tracks,
                     pos,
@@ -421,11 +424,10 @@ impl<'a> Timeline<'a> {
                 && let Some(pos) = pointer
                 && (pos - press.pos).length() <= 6.0
                 && time_body_rect.contains(pos)
-                && let Some(id) = input.pending
             {
                 creation_click(
                     state,
-                    id,
+                    press.id,
                     transform.x_to_beat(pos.x),
                     modifiers.alt,
                     &mut events,
@@ -1503,6 +1505,67 @@ mod tests {
             }]
         );
         assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn selecting_a_row_can_be_the_first_creation_click() {
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        theme.install(&ctx);
+        let mut row = track(0.0, 0.0);
+        row.has_range = false;
+        row.selected = false;
+        let tracks = [row];
+        let mut timeline_input = input(&tracks);
+        let id = tracks[0].id;
+        let mut state = TimelineState::default();
+        run_frame(&ctx, &theme, &mut state, &timeline_input, vec![]);
+
+        let first = row_pos(LABEL_WIDTH + 4.0 * DEFAULT_PIXELS_PER_BEAT as f32);
+        let events = run_frame(
+            &ctx,
+            &theme,
+            &mut state,
+            &timeline_input,
+            vec![button(first, true)],
+        );
+        assert_eq!(events, vec![TimelineEvent::TrackSelected { id }]);
+        assert!(
+            run_frame(
+                &ctx,
+                &theme,
+                &mut state,
+                &timeline_input,
+                vec![button(first, false)]
+            )
+            .is_empty()
+        );
+        assert_eq!(state.creation_first.map(|(created, _)| created), Some(id));
+
+        timeline_input.pending = Some(id);
+        let second = row_pos(LABEL_WIDTH + 2.0 * DEFAULT_PIXELS_PER_BEAT as f32);
+        run_frame(
+            &ctx,
+            &theme,
+            &mut state,
+            &timeline_input,
+            vec![button(second, true)],
+        );
+        let events = run_frame(
+            &ctx,
+            &theme,
+            &mut state,
+            &timeline_input,
+            vec![button(second, false)],
+        );
+        assert_eq!(
+            events,
+            vec![TimelineEvent::RangeCreated {
+                id,
+                start: 2.0,
+                end: 4.0,
+            }]
+        );
     }
 
     #[test]
