@@ -1728,7 +1728,7 @@ impl<'a> Gen<'a> {
         grid: f64,
         frames: u32,
         stroke_ratio: f64,
-        fps: f64,
+        _fps: f64,
     ) -> Vec<SStmt> {
         let need = ShockwaveNeed::new(kind, grid, frames, stroke_ratio);
         if !self.needs.shockwaves.contains(&need) {
@@ -1767,6 +1767,9 @@ impl<'a> Gen<'a> {
         let size_key = format!("sw_size_{block_id}");
         let size_name = format!("~swsize{block_id}");
         let size_store = self.temp(&size_key, &size_name, true);
+        let size_set_key = format!("sw_size_set_{block_id}");
+        let size_set_name = format!("~swsizeset{block_id}");
+        let size_set = self.temp(&size_set_key, &size_set_name, true);
         let beat = self.clock_temp_pub(Clock::Beat);
 
         let idx_expr = s_math(
@@ -1857,15 +1860,7 @@ impl<'a> Gen<'a> {
             els: Vec::new(),
         });
 
-        let frame_beat = if fps > 0.0 {
-            self.project().timeline.bpm / (60.0 * fps)
-        } else {
-            0.0
-        };
-        let first_frame = s_not(s_gt(
-            beat.clone(),
-            s_add(start_s.clone(), SExpr::Num(frame_beat)),
-        ));
+        let first_frame = s_eq(size_set.clone(), SExpr::Num(0.0));
         let mut inner_stmts = vec![
             self.set_temp_pub(
                 &t_temp,
@@ -1916,7 +1911,10 @@ impl<'a> Gen<'a> {
             },
             SStmt::If {
                 cond: first_frame,
-                then: vec![self.set_temp_pub(&size_store, size_s)],
+                then: vec![
+                    self.set_temp_pub(&size_store, size_s),
+                    self.set_temp_pub(&size_set, SExpr::Num(1.0)),
+                ],
                 els: Vec::new(),
             },
         ];

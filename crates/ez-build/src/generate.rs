@@ -2099,6 +2099,30 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// 関数に入る前に、効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
+    fn effect_catchup(&mut self, ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        let mut out = Vec::new();
+        for i in 0..7 {
+            let Some(target) = track.ez[i].clone() else {
+                continue;
+            };
+            let const_value = match target.const_val() {
+                Some(ConstVal::Num(n)) => Some(n),
+                Some(other) => Some(other.to_number()),
+                None => None,
+            };
+            let skip = ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value;
+            if !skip {
+                out.push(SStmt::SetEffect {
+                    effect: EFF_NAMES[i],
+                    value: target,
+                });
+            }
+            track.emitted[i] = const_value;
+        }
+        out
+    }
+
     fn gen_call(
         &mut self,
         function: &str,
@@ -2172,6 +2196,7 @@ impl<'a> Gen<'a> {
                 value,
             });
         }
+        out.extend(self.effect_catchup(ctx, track));
         out.push(SStmt::Call {
             def: def_idx,
             args: direct_args,

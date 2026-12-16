@@ -127,6 +127,12 @@ impl Lowerer {
                     "warp": if def.warp { "true" } else { "false" },
                 }),
             );
+            for (arg_id, arg_name) in def.arg_ids.iter().zip(&def.direct_params) {
+                let reporter =
+                    self.add_block("argument_reporter_string_number", Some(&proto), true);
+                self.set_field(&reporter, "VALUE", json!([arg_name, null]));
+                self.set_input(&proto, arg_id, json!([1, reporter]));
+            }
             self.set_input(&def_block, "custom_block", json!([2, proto]));
             def_ids.push((def_block, proto));
         }
