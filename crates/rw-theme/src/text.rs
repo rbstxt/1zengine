@@ -19,6 +19,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(target_arch = "wasm32")]
+use egui::Rect;
 use egui::{
     Align2, Color32, Context, Painter, Pos2, Response, Sense, Ui, Vec2, Widget, pos2, vec2,
 };
@@ -81,7 +83,7 @@ pub fn lcd_text_enabled(ctx: &Context) -> bool {
 pub fn paint_opaque(
     ctx: &Context,
     painter: &Painter,
-    rect: egui::Rect,
+    rect: Rect,
     layout: &TextLayout,
     foreground: Color32,
     background: Color32,
