@@ -57,8 +57,7 @@ fn change_stmt(stmt: &mut Stmt) -> bool {
         }
         Stmt::Builtin { args, outputs, .. } => {
             args.iter_mut()
-                .flat_map(|args| args.iter_mut())
-                .flatten()
+                .filter_map(|arg| arg.as_mut())
                 .any(change_expr)
                 || outputs
                     .iter_mut()
