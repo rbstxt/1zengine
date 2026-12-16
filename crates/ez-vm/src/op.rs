@@ -70,6 +70,14 @@ pub(crate) enum Op {
         a: u16,
         b: u16,
     },
+    /// `NBin` の入力のうち、slots の bit に応じた側を変数から直接読む。
+    NBinVar {
+        kind: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        slots: u8,
+    },
     NUn {
         kind: u8,
         dst: u16,
@@ -80,6 +88,14 @@ pub(crate) enum Op {
         dst: u16,
         a: u16,
         b: u16,
+    },
+    /// `NCmp` の入力のうち、slots の bit に応じた側を変数から直接読む。
+    NCmpVar {
+        kind: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        slots: u8,
     },
     NTruth {
         dst: u16,
@@ -448,8 +464,10 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::NAddAt { .. } => "NAddAt",
         Op::NMulAt { .. } => "NMulAt",
         Op::NBin { .. } => "NBin",
+        Op::NBinVar { .. } => "NBinVar",
         Op::NUn { .. } => "NUn",
         Op::NCmp { .. } => "NCmp",
+        Op::NCmpVar { .. } => "NCmpVar",
         Op::NTruth { .. } => "NTruth",
         Op::Jump(_) => "Jump",
         Op::JumpIf { .. } => "JumpIf",

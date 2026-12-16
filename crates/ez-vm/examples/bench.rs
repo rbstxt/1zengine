@@ -43,26 +43,35 @@ fn measure(name: &str, project: &Project) {
 
     let mut machine = Machine::new(program).expect("初期化");
     let mut out = Vec::new();
-    machine.frame(0.0, &mut out).expect("準備");
     #[cfg(feature = "op-counts")]
     {
         let init_total: u64 = machine.op_counts().values().sum();
         println!("{name} init_op_total={init_total}");
         machine.clear_op_counts();
-        machine.frame(0.0, &mut out).expect("命令数用のフレーム");
+    }
+    machine.frame(0.0, &mut out).expect("準備");
+    let times = 120;
+    #[cfg(feature = "op-counts")]
+    {
+        machine.clear_op_counts();
+        for index in 0..times {
+            machine
+                .frame(index as f64 * 0.05, &mut out)
+                .expect("命令数用のフレーム");
+        }
         let total: u64 = machine.op_counts().values().sum();
+        let average = total as f64 / f64::from(times);
         let mut entries: Vec<_> = machine.op_counts().iter().collect();
         entries.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
         let top = entries
             .iter()
             .take(8)
-            .map(|(name, count)| format!("{name}:{count}"))
+            .map(|(name, count)| format!("{name}:{}", *count as f64 / f64::from(times)))
             .collect::<Vec<_>>()
             .join(",");
-        println!("{name} frame_op_total={total} frame_op_top={top}");
+        println!("{name} frame_op_avg={average:.1} frame_op_top={top}");
         machine.clear_op_counts();
     }
-    let times = 120;
     let mut frames = Vec::with_capacity(times);
     let mut draws = 0_usize;
     for index in 0..times {

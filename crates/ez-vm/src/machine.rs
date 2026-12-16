@@ -383,9 +383,47 @@ impl Machine {
                 }
             }
             Op::NBin { kind, dst, a, b } => self.nw(dst, bin_num(kind, self.nr(a), self.nr(b))),
+            Op::NBinVar {
+                kind,
+                dst,
+                a,
+                b,
+                slots,
+            } => {
+                let a = if slots & 1 != 0 {
+                    self.get_num(a)
+                } else {
+                    self.nr(a)
+                };
+                let b = if slots & 2 != 0 {
+                    self.get_num(b)
+                } else {
+                    self.nr(b)
+                };
+                self.nw(dst, bin_num(kind, a, b));
+            }
             Op::NUn { kind, dst, a } => self.nw(dst, un_num(kind, self.nr(a))),
             Op::NCmp { kind, dst, a, b } => {
                 self.nw(dst, cmp_flag(kind, compare_nums(self.nr(a), self.nr(b))))
+            }
+            Op::NCmpVar {
+                kind,
+                dst,
+                a,
+                b,
+                slots,
+            } => {
+                let a = if slots & 1 != 0 {
+                    self.get_num(a)
+                } else {
+                    self.nr(a)
+                };
+                let b = if slots & 2 != 0 {
+                    self.get_num(b)
+                } else {
+                    self.nr(b)
+                };
+                self.nw(dst, cmp_flag(kind, compare_nums(a, b)));
             }
             Op::NTruth { dst, src } => self.nw(dst, f64::from(truth_num(self.nr(src)))),
             Op::Jump(ip) => *pc = ip,
