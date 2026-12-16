@@ -959,6 +959,7 @@ dependencies = [
  "ez-file",
  "ez-render",
  "ez-timeline",
+ "ez-vm",
  "js-sys",
  "rfd",
  "rw-theme",

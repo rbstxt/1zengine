@@ -13,6 +13,27 @@ use crate::archive::Assets;
 /// 時刻から描画命令を作る境界。`ez-vm` へつなぐときは、この trait を実装した側だけ差し替える。
 pub trait FrameSource {
     fn frame(&mut self, seconds: f64, out: &mut Vec<DrawCommand>) -> Result<(), String>;
+
+    /// 毎回の描画前に文書を知らせる。返り値が true なら、待つ処理がある。
+    fn update_document(
+        &mut self,
+        _project: &Project,
+        _generation: u64,
+        _revision: u64,
+        _now: f64,
+    ) -> bool {
+        false
+    }
+
+    /// 実行や変換で出した最新の問題。
+    fn error(&self) -> Option<&str> {
+        None
+    }
+
+    /// 中身が変わるたびに増える番号。描画キャッシュを無効にする。
+    fn version(&self) -> u64 {
+        0
+    }
 }
 
 /// VM が入るまでの空の実装。
@@ -26,12 +47,32 @@ impl FrameSource for EmptyFrameSource {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PlanKey {
+    machine: u64,
+    costumes: u64,
+    viewport: [u32; 2],
+}
+
+struct RenderPlanner {
+    renderer: Renderer,
+    key: PlanKey,
+}
+
 /// egui のコールバックとエディター本体で共有する描画状態。
 pub struct StageRenderState {
     target_format: Option<wgpu::TextureFormat>,
     renderer: Option<Renderer>,
+    active_plan: Option<PlanKey>,
+    planner: Option<RenderPlanner>,
+    failed_plan: Option<PlanKey>,
     commands: Arc<[DrawCommand]>,
     costumes: Option<Vec<CostumeSource>>,
+    costume_sources: Vec<CostumeSource>,
+    costumes_generation: u64,
+    vm: Option<Arc<Mutex<crate::stage_vm::VmShared>>>,
+    viewport_seen: Option<[u32; 2]>,
+    viewport_changed_at: f64,
 }
 
 impl StageRenderState {
@@ -39,8 +80,16 @@ impl StageRenderState {
         Self {
             target_format,
             renderer: None,
+            active_plan: None,
+            planner: None,
+            failed_plan: None,
             commands: Arc::from(Vec::<DrawCommand>::new()),
             costumes: None,
+            costume_sources: Vec::new(),
+            costumes_generation: 0,
+            vm: None,
+            viewport_seen: None,
+            viewport_changed_at: 0.0,
         }
     }
 
@@ -50,7 +99,161 @@ impl StageRenderState {
 
     pub fn set_costumes(&mut self, costumes: Vec<CostumeSource>) {
         self.costumes = Some(costumes);
+        self.costumes_generation = self.costumes_generation.wrapping_add(1);
     }
+
+    pub fn set_vm(&mut self, vm: Arc<Mutex<crate::stage_vm::VmShared>>) {
+        self.vm = Some(vm);
+    }
+
+    fn desired_plan_key(&self, viewport: [u32; 2]) -> Option<PlanKey> {
+        let vm = self.vm.as_ref()?;
+        let shared = crate::stage_vm::lock_vm(vm);
+        shared.machine.as_ref()?;
+        Some(PlanKey {
+            machine: shared.machine_version,
+            costumes: self.costumes_generation,
+            viewport,
+        })
+    }
+
+    fn set_vm_preparing(&self, preparing: bool) {
+        if let Some(vm) = &self.vm {
+            crate::stage_vm::lock_vm(vm).preparing = preparing;
+        }
+    }
+
+    fn set_vm_plan_error(&self, error: Option<String>) {
+        if let Some(vm) = &self.vm {
+            let mut shared = crate::stage_vm::lock_vm(vm);
+            shared.preparing = false;
+            shared.plan_error = error;
+        }
+    }
+
+    fn start_planner(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: PlanKey) {
+        let (Some(vm), Some(format)) = (self.vm.clone(), self.target_format) else {
+            return;
+        };
+        let outcome = {
+            let mut shared = crate::stage_vm::lock_vm(&vm);
+            if shared.machine_version != key.machine {
+                None
+            } else if let Some(machine) = shared.machine.as_mut() {
+                let mut renderer = Renderer::new(device, queue, format);
+                renderer.set_costumes(self.costume_sources.clone());
+                let result = crate::stage_vm::plan_machine_frames(
+                    &mut renderer,
+                    device,
+                    key.viewport,
+                    machine,
+                    shared.end_seconds,
+                    shared.fps,
+                );
+                Some((result, renderer))
+            } else {
+                None
+            }
+        };
+        match outcome {
+            Some((Ok(()), renderer)) => {
+                self.planner = Some(RenderPlanner { renderer, key });
+                if let Some(vm) = &self.vm {
+                    let mut shared = crate::stage_vm::lock_vm(vm);
+                    shared.preparing = true;
+                    shared.plan_error = None;
+                }
+            }
+            Some((Err(error), _)) => {
+                self.failed_plan = Some(key);
+                self.set_vm_plan_error(Some(error));
+            }
+            None => {}
+        }
+    }
+
+    fn advance_planner(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, viewport: [u32; 2]) {
+        let now = clock_seconds();
+        let viewport_stable = if self.viewport_seen == Some(viewport) {
+            now - self.viewport_changed_at >= 0.1
+        } else {
+            let first = self.viewport_seen.is_none();
+            self.viewport_seen = Some(viewport);
+            self.viewport_changed_at = now;
+            first
+        };
+        let desired = self.desired_plan_key(viewport);
+        if self
+            .planner
+            .as_ref()
+            .is_some_and(|planner| Some(planner.key) != desired)
+        {
+            self.planner = None;
+            self.set_vm_preparing(false);
+        }
+        let needs_plan =
+            desired.is_some() && self.active_plan != desired && self.failed_plan != desired;
+        self.set_vm_preparing(needs_plan);
+        if self.planner.is_none()
+            && viewport_stable
+            && needs_plan
+            && let Some(key) = desired
+        {
+            self.start_planner(device, queue, key);
+        }
+
+        enum Step {
+            Working,
+            Ready,
+            Failed(String),
+        }
+        let step = match self.planner.as_mut() {
+            Some(planner) => {
+                let deadline = clock_seconds() + 0.004;
+                match planner
+                    .renderer
+                    .prepare_pending(device, queue, || clock_seconds() < deadline)
+                {
+                    Ok(true) => Step::Ready,
+                    Ok(false) => Step::Working,
+                    Err(error) => Step::Failed(error.to_owned()),
+                }
+            }
+            None => Step::Working,
+        };
+        match step {
+            Step::Ready => {
+                if let Some(planner) = self.planner.take() {
+                    self.renderer = Some(planner.renderer);
+                    self.active_plan = Some(planner.key);
+                }
+                self.set_vm_preparing(false);
+            }
+            Step::Failed(error) => {
+                if let Some(planner) = self.planner.take() {
+                    self.failed_plan = Some(planner.key);
+                }
+                self.set_vm_plan_error(Some(error));
+            }
+            Step::Working => {}
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clock_seconds() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn clock_seconds() -> f64 {
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map_or(0.0, |clock| clock.now() / 1000.0)
 }
 
 struct StageCallback {
@@ -76,14 +279,28 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
         {
             state.renderer = Some(Renderer::new(device, queue, format));
         }
-        if let Some(costumes) = state.costumes.take()
-            && let Some(renderer) = state.renderer.as_mut()
-        {
-            renderer.set_costumes(costumes);
+        if let Some(costumes) = state.costumes.take() {
+            state.costume_sources = costumes.clone();
+            if let Some(renderer) = state.renderer.as_mut() {
+                renderer.set_costumes(costumes);
+            }
+            state.planner = None;
+            state.active_plan = None;
+            state.set_vm_preparing(false);
         }
+
+        state.advance_planner(device, queue, self.viewport);
+        let desired = state.desired_plan_key(self.viewport);
         let commands = Arc::clone(&state.commands);
         if let Some(renderer) = state.renderer.as_mut() {
-            renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
+            if desired.is_some() && state.active_plan == desired {
+                if renderer.prepare_frame(device, queue, &commands).is_err() {
+                    state.active_plan = None;
+                    renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
+                }
+            } else {
+                renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
+            }
         }
         Vec::new()
     }
