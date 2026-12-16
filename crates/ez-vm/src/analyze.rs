@@ -874,9 +874,9 @@ fn expr_ty(expr: &Expr, func: Option<usize>, sem: &Sem) -> Ty {
         Expr::Read { place } => read_ty(place, func, sem),
         Expr::Arg { name } => func
             .and_then(|func| {
-                sem.func_locals[func]
-                    .iter()
-                    .find(|local| local.name == name && matches!(local.kind, LocalKind::Param))
+                sem.func_locals[func].iter().find(|local| {
+                    local.name == name.as_str() && matches!(local.kind, LocalKind::Param)
+                })
             })
             .map(|local| local.ty)
             .unwrap_or(Ty::Unknown),

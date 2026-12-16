@@ -579,7 +579,7 @@ impl<'a> Emit<'a> {
             Expr::Read { place } => self.read_val(place),
             Expr::Arg { name } => self.arg_val(name),
             Expr::Binary {
-                kind: BinaryOp::Join | BinaryOp::LetterOf,
+                kind: kind @ (BinaryOp::Join | BinaryOp::LetterOf),
                 a,
                 b,
             } => self.emit_val_bin(*kind, a, b),
@@ -700,10 +700,10 @@ impl<'a> Emit<'a> {
                 });
                 self.op(Op::VToNum { dst, src });
             }
-            Slot::Empty => self.op(Op::NImm {
-                dst,
-                c: self.zero_const(),
-            }),
+            Slot::Empty => {
+                let c = self.zero_const();
+                self.op(Op::NImm { dst, c });
+            }
         }
         dst
     }
@@ -772,10 +772,10 @@ impl<'a> Emit<'a> {
                 self.op(Op::VLoad { dst: src, slot });
                 self.op(Op::VToNum { dst, src });
             }
-            _ => self.op(Op::NImm {
-                dst,
-                c: self.zero_const(),
-            }),
+            _ => {
+                let c = self.zero_const();
+                self.op(Op::NImm { dst, c });
+            }
         }
         dst
     }
@@ -1252,29 +1252,47 @@ impl<'a> Emit<'a> {
             TextArg::Const(value) => (easing::shock_code(&value).unwrap_or(0), 0),
             TextArg::Dyn(reg) => (DYN, reg),
         };
+        let start = self.num_arg(Builtin::Shockwave, args, "start");
+        let length = self.num_arg(Builtin::Shockwave, args, "length");
+        let x = self.num_arg(Builtin::Shockwave, args, "x");
+        let y = self.num_arg(Builtin::Shockwave, args, "y");
+        let direction = self.num_arg(Builtin::Shockwave, args, "direction");
+        let size = self.num_arg(Builtin::Shockwave, args, "size");
+        let grid = self.num_arg(Builtin::Shockwave, args, "grid");
+        let h = self.num_arg(Builtin::Shockwave, args, "h");
+        let s = self.num_arg(Builtin::Shockwave, args, "s");
+        let v = self.num_arg(Builtin::Shockwave, args, "v");
+        let a = self.num_arg(Builtin::Shockwave, args, "a");
+        let no_shadow = self.flag_arg(Builtin::Shockwave, args, "no_shadow");
+        let stroke_width = self.num_arg(Builtin::Shockwave, args, "stroke_width");
+        let stroke_h = self.num_arg(Builtin::Shockwave, args, "stroke_h");
+        let stroke_s = self.num_arg(Builtin::Shockwave, args, "stroke_s");
+        let stroke_v = self.num_arg(Builtin::Shockwave, args, "stroke_v");
+        let stroke_a = self.num_arg(Builtin::Shockwave, args, "stroke_a");
+        let no_camera = self.flag_arg(Builtin::Shockwave, args, "no_camera");
         let index = self.code.shocks.len() as u16;
         self.code.shocks.push(ShockInst {
             block: id.0,
             shape,
             shape_reg,
-            start: self.num_arg(Builtin::Shockwave, args, "start"),
-            length: self.num_arg(Builtin::Shockwave, args, "length"),
-            x: self.num_arg(Builtin::Shockwave, args, "x"),
-            y: self.num_arg(Builtin::Shockwave, args, "y"),
-            direction: self.num_arg(Builtin::Shockwave, args, "direction"),
-            size: self.num_arg(Builtin::Shockwave, args, "size"),
-            grid: self.num_arg(Builtin::Shockwave, args, "grid"),
-            h: self.num_arg(Builtin::Shockwave, args, "h"),
-            s: self.num_arg(Builtin::Shockwave, args, "s"),
-            v: self.num_arg(Builtin::Shockwave, args, "v"),
-            a: self.num_arg(Builtin::Shockwave, args, "a"),
-            no_shadow: self.flag_arg(Builtin::Shockwave, args, "no_shadow"),
-            stroke_width: self.num_arg(Builtin::Shockwave, args, "stroke_width"),
-            stroke_h: self.num_arg(Builtin::Shockwave, args, "stroke_h"),
-            stroke_s: self.num_arg(Builtin::Shockwave, args, "stroke_s"),
-            stroke_v: self.num_arg(Builtin::Shockwave, args, "stroke_v"),
-            stroke_a: self.num_arg(Builtin::Shockwave, args, "stroke_a"),
-            no_camera: self.flag_arg(Builtin::Shockwave, args, "no_camera"),
+            start,
+            length,
+            x,
+            y,
+            direction,
+            size,
+            grid,
+            h,
+            s,
+            v,
+            a,
+            no_shadow,
+            stroke_width,
+            stroke_h,
+            stroke_s,
+            stroke_v,
+            stroke_a,
+            no_camera,
         });
         self.op(Op::Shock(index));
     }
@@ -1303,12 +1321,16 @@ impl<'a> Emit<'a> {
 
     fn emit_rotate(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
         let (x, y, x_how, y_how) = self.pair_outs(outputs);
+        let a = self.num_arg(Builtin::Rotate, args, "x");
+        let b = self.num_arg(Builtin::Rotate, args, "y");
+        let c = self.num_arg(Builtin::Rotate, args, "angle");
+        let d = self.num_arg(Builtin::Rotate, args, "scale");
         let index = self.code.rotates.len() as u16;
         self.code.rotates.push(PairInst {
-            a: self.num_arg(Builtin::Rotate, args, "x"),
-            b: self.num_arg(Builtin::Rotate, args, "y"),
-            c: self.num_arg(Builtin::Rotate, args, "angle"),
-            d: self.num_arg(Builtin::Rotate, args, "scale"),
+            a,
+            b,
+            c,
+            d,
             x,
             y,
             x_how,
@@ -1321,13 +1343,18 @@ impl<'a> Emit<'a> {
         let Some(output) = outputs.first() else {
             return;
         };
+        let a = self.num_arg(Builtin::Distance, args, "x1");
+        let b = self.num_arg(Builtin::Distance, args, "y1");
+        let c = self.num_arg(Builtin::Distance, args, "x2");
+        let d = self.num_arg(Builtin::Distance, args, "y2");
+        let dest = self.dest_of(&output.to);
         let index = self.code.distances.len() as u16;
         self.code.distances.push(OneInst {
-            a: self.num_arg(Builtin::Distance, args, "x1"),
-            b: self.num_arg(Builtin::Distance, args, "y1"),
-            c: self.num_arg(Builtin::Distance, args, "x2"),
-            d: self.num_arg(Builtin::Distance, args, "y2"),
-            dest: self.dest_of(&output.to),
+            a,
+            b,
+            c,
+            d,
+            dest,
             how: how_u8(output.how),
         });
         self.op(Op::Distance(index));
@@ -1337,13 +1364,18 @@ impl<'a> Emit<'a> {
         let Some(output) = outputs.first() else {
             return;
         };
+        let a = self.num_arg(Builtin::Direction, args, "x1");
+        let b = self.num_arg(Builtin::Direction, args, "y1");
+        let c = self.num_arg(Builtin::Direction, args, "x2");
+        let d = self.num_arg(Builtin::Direction, args, "y2");
+        let dest = self.dest_of(&output.to);
         let index = self.code.directions.len() as u16;
         self.code.directions.push(OneInst {
-            a: self.num_arg(Builtin::Direction, args, "x1"),
-            b: self.num_arg(Builtin::Direction, args, "y1"),
-            c: self.num_arg(Builtin::Direction, args, "x2"),
-            d: self.num_arg(Builtin::Direction, args, "y2"),
-            dest: self.dest_of(&output.to),
+            a,
+            b,
+            c,
+            d,
+            dest,
             how: how_u8(output.how),
         });
         self.op(Op::Direction(index));
@@ -1353,13 +1385,17 @@ impl<'a> Emit<'a> {
         let Some(output) = outputs.first() else {
             return;
         };
+        let a = self.num_arg(Builtin::Clamp, args, "value");
+        let b = self.num_arg(Builtin::Clamp, args, "min");
+        let c = self.num_arg(Builtin::Clamp, args, "max");
+        let dest = self.dest_of(&output.to);
         let index = self.code.clamps.len() as u16;
         self.code.clamps.push(OneInst {
-            a: self.num_arg(Builtin::Clamp, args, "value"),
-            b: self.num_arg(Builtin::Clamp, args, "min"),
-            c: self.num_arg(Builtin::Clamp, args, "max"),
+            a,
+            b,
+            c,
             d: 0,
-            dest: self.dest_of(&output.to),
+            dest,
             how: how_u8(output.how),
         });
         self.op(Op::ClampB(index));
@@ -1368,11 +1404,12 @@ impl<'a> Emit<'a> {
     fn emit_bezier(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
         let (x, y, x_how, y_how) = self.pair_outs(outputs);
         let (points_const, points) = self.points_arg(args);
+        let t = self.num_arg(Builtin::Bezier, args, "t");
         let index = self.code.beziers.len() as u16;
         self.code.beziers.push(BezierInst {
             points_const,
             points,
-            t: self.num_arg(Builtin::Bezier, args, "t"),
+            t,
             x,
             y,
             x_how,

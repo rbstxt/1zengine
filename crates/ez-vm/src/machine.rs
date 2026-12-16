@@ -714,7 +714,7 @@ impl Machine {
         };
         let no_camera = truth_num(self.nr(inst.r[4]));
         let (x, y, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
-        let mut size = num(self.nr(inst.r[3])) * scale;
+        let size = num(self.nr(inst.r[3])) * scale;
         let mut direction = num(self.nr(inst.r[2]));
         if !no_camera {
             let cam = self.cam();
@@ -1336,7 +1336,7 @@ impl Machine {
 
     fn dest_set_cell(&mut self, dest: Dest, cell: Cell) {
         match dest {
-            Dest::Num(slot) | Dest::NumAt { .. } => self.dest_set_num(dest, to_number(&cell)),
+            Dest::Num(_) | Dest::NumAt { .. } => self.dest_set_num(dest, to_number(&cell)),
             Dest::Val(slot) => self.set_val(slot, cell),
             Dest::ValAt { base, len, idx } => {
                 if let Some(slot) = self.elem(base, len, idx) {
