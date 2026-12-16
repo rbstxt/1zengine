@@ -3,7 +3,6 @@
 use super::{Renderer, geom, raster, textured, warped};
 use ez_core::{DrawCommand, DrawKind};
 use std::collections::HashMap;
-use std::ops::Range;
 
 struct Picture {
     costume: u32,
@@ -12,7 +11,7 @@ struct Picture {
     scale: f32,
     weight: f64,
     size: [u32; 2],
-    skin: Option<[u32; 2]>,
+    warp: bool,
 }
 
 impl Picture {
@@ -26,21 +25,32 @@ impl Picture {
     }
 }
 
-struct Frame {
-    range: Range<u32>,
-    received: u32,
-    discarded: u32,
-}
-
 pub(super) struct Plan {
     viewport: [u32; 2],
-    frames: Vec<Frame>,
-    commands: Vec<DrawCommand>,
+    slots: HashMap<(u32, i16, bool), u32>,
     pictures: Vec<Picture>,
     next: usize,
     ready: bool,
-    #[cfg(feature = "measure-fill")]
-    fill: [f64; 5],
+    rebind: bool,
+}
+
+fn selection(
+    c: &super::Costume,
+    cmd: &DrawCommand,
+    pixel: [f32; 2],
+) -> Option<([f32; 4], f32, i16)> {
+    if geom::discard(cmd, c.radius, pixel) || cmd.a[2] == 0. {
+        return None;
+    }
+    let rect = visible(cmd, c.source.center, c.bounds)?;
+    let [_, _, w, h] = c.bounds;
+    let mut scale = cmd.a[2].abs() / 100. / pixel[0].min(pixel[1]);
+    match c.image.as_ref()? {
+        raster::Image::Bitmap(bw, bh) => scale = scale.min((*bw as f32 / w).max(*bh as f32 / h)),
+        raster::Image::Svg(_) => (),
+        raster::Image::Broken => return None,
+    }
+    Some((rect, scale, geom::mip_bucket(scale * 100., [1., 1.])))
 }
 
 fn visible(cmd: &DrawCommand, center: [f32; 2], bounds: [f32; 4]) -> Option<[f32; 4]> {
@@ -61,31 +71,25 @@ fn visible(cmd: &DrawCommand, center: [f32; 2], bounds: [f32; 4]) -> Option<[f32
 
 impl Renderer {
     /// 同じ画面寸法で再生する全フレームを登録する。通常の prepare に戻ると計画を破棄する。
-    pub fn plan<'a>(
+    pub fn plan(
         &mut self,
         device: &wgpu::Device,
         viewport: [u32; 2],
-        frames: impl IntoIterator<Item = &'a [DrawCommand]>,
+        frames: impl IntoIterator<Item = impl AsRef<[DrawCommand]>>,
     ) -> Result<(), &'static str> {
         let pixel = geom::pixel_stage(viewport);
         let mut plan = Plan {
             viewport,
-            frames: Vec::new(),
-            commands: Vec::new(),
+            slots: HashMap::new(),
             pictures: Vec::new(),
             next: 0,
             ready: false,
-            #[cfg(feature = "measure-fill")]
-            fill: [0.; 5],
+            rebind: false,
         };
         let mut ids = HashMap::new();
         for commands in frames {
-            let start = plan.commands.len() as u32;
-            for &cmd in commands {
+            for &cmd in commands.as_ref() {
                 if !textured(&cmd) {
-                    if !geom::discard(&cmd, 0., pixel) {
-                        plan.commands.push(cmd);
-                    }
                     continue;
                 }
                 let Some(c) = self.costumes.get_mut(cmd.costume as usize) else {
@@ -95,42 +99,27 @@ impl Renderer {
                     continue;
                 }
                 c.open(&self.fonts);
-                if geom::discard(&cmd, c.radius, pixel) {
-                    continue;
-                }
-                let Some(mut rect) = visible(&cmd, c.source.center, c.bounds) else {
+                let Some((mut rect, scale, level)) = selection(c, &cmd, pixel) else {
                     continue;
                 };
                 let [x, y, w, h] = c.bounds;
-                let mut scale = cmd.a[2].abs() / 100. / pixel[0].min(pixel[1]);
-                let area = (rect[2] - rect[0]) * (rect[3] - rect[1]) * scale * scale;
+                let screen_scale = cmd.a[2].abs() / 100. / pixel[0].min(pixel[1]);
+                let area = (rect[2] - rect[0]) * (rect[3] - rect[1]) * screen_scale * screen_scale;
                 let opacity = if cmd.kind == DrawKind::Tint as u32 {
                     cmd.c[3]
                 } else {
                     1. - cmd.c[2] / 100.
                 };
-                let bitmap = match c.image.as_ref() {
-                    Some(raster::Image::Bitmap(bw, bh)) => {
-                        scale = scale.min((*bw as f32 / w).max(*bh as f32 / h));
-                        true
-                    }
-                    Some(raster::Image::Svg(_)) => false,
-                    _ => continue,
-                };
-                let level = geom::mip_bucket(scale * 100., [1., 1.]);
-                let skin = warped(&cmd).then(|| {
-                    let fit = 2f32.powi(level.into()).min(2048. / w.max(h));
-                    [w, h].map(|n| (n * fit).round().max(1.) as u32)
-                });
-                if bitmap {
+                let warp = warped(&cmd);
+                if matches!(c.image, Some(raster::Image::Bitmap(..))) {
                     rect = [x, y, x + w, y + h];
-                } else if let Some(skin) = skin {
+                } else if warp {
                     let [l, t, r, b] = rect;
                     let [mx, my, dx, dy] = geom::warped_bounds(
                         &cmd,
                         c.bounds,
                         [(l + r) * 0.5, (t + b) * 0.5, (r - l) * 0.5, (b - t) * 0.5],
-                        skin,
+                        c.source.size,
                     );
                     rect = [
                         (mx - dx).max(x),
@@ -139,7 +128,7 @@ impl Renderer {
                         (my + dy).min(y + h),
                     ];
                 }
-                let id = *ids.entry((cmd.costume, level, skin)).or_insert_with(|| {
+                let id = *ids.entry((cmd.costume, level, warp)).or_insert_with(|| {
                     plan.pictures.push(Picture {
                         costume: cmd.costume,
                         level,
@@ -148,7 +137,7 @@ impl Renderer {
                         // 小さい絵を何枚も縮めても棚はほとんど空かない。
                         weight: 256. * 256.,
                         size: [0; 2],
-                        skin,
+                        warp,
                     });
                     plan.pictures.len() - 1
                 });
@@ -159,20 +148,7 @@ impl Renderer {
                     pic.rect[i] = pic.rect[i].min(rect[i]);
                     pic.rect[i + 2] = pic.rect[i + 2].max(rect[i + 2]);
                 }
-                plan.commands.push(DrawCommand {
-                    costume: id as u32,
-                    ..cmd
-                });
             }
-            plan.frames.push(Frame {
-                range: start..plan.commands.len() as u32,
-                discarded: commands.len() as u32 - (plan.commands.len() as u32 - start),
-                received: commands.len() as u32,
-            });
-        }
-        if std::mem::size_of_val(plan.commands.as_slice()) as u64 > device.limits().max_buffer_size
-        {
-            return Err("全フレームの命令がバッファーの上限を超えました");
         }
         for pic in &mut plan.pictures {
             let c = &self.costumes[pic.costume as usize];
@@ -214,14 +190,10 @@ impl Renderer {
             };
             pic.reduce();
         };
-        let mut slots = vec![0; order.len()];
         for (slot, &id) in order.iter().enumerate() {
-            slots[id] = slot as u32;
-        }
-        for cmd in &mut plan.commands {
-            if textured(cmd) {
-                cmd.costume = slots[cmd.costume as usize];
-            }
+            let pic = &plan.pictures[id];
+            plan.slots
+                .insert((pic.costume, pic.level, pic.warp), slot as u32);
         }
         let mut pictures = plan.pictures.into_iter().map(Some).collect::<Vec<_>>();
         plan.pictures = order
@@ -270,6 +242,7 @@ impl Renderer {
                 pic.rect,
             )
             .ok_or("素材を描けません")?;
+            let texture = self.atlas.texture().clone();
             let slot = self
                 .atlas
                 .insert(
@@ -281,14 +254,15 @@ impl Renderer {
                     &image,
                 )
                 .ok_or("絵が入りません")?;
+            p.rebind |= *self.atlas.texture() != texture;
             debug_assert_eq!(slot as usize, p.next);
-            if let Some([sw, sh]) = pic.skin {
+            if pic.warp {
                 // 効果の座標系は切り抜く前のままにし、最後に参照位置だけを変換する。
                 let item = self.atlas.item_mut(slot);
                 let [l, t, bw, bh] = c.bounds;
                 item.center_size = [cx - l, cy - t, bw, bh];
                 item.crop = [(l - x) / w, (t - y) / h, bw / w, bh / h];
-                item.place[3] = 0x8000_0000 | (sw << 16) | sh;
+                item.place[3] = 0x8000_0000;
                 if self.mode == super::FillMode::Full {
                     self.atlas.find_core(slot, &image);
                 }
@@ -296,27 +270,77 @@ impl Renderer {
             self.created += 1;
             p.next += 1;
         }
-        self.batches.clear();
-        let mut output = Vec::with_capacity(p.commands.len());
-        let mut extra = (device.limits().max_buffer_size as usize / 64)
-            .saturating_sub(p.commands.len())
-            .min(p.commands.len());
-        for frame in &mut p.frames {
-            let start = self.batches.len() as u32;
-            let input = &p.commands[frame.range.start as usize..frame.range.end as usize];
-            frame.discarded += super::fill::compile(
-                self.mode,
-                &self.atlas,
-                input,
-                &mut output,
-                &mut self.batches,
-                &mut extra,
-            ) as u32;
-            frame.range = start..self.batches.len() as u32;
+        p.pictures = Vec::new();
+        p.ready = true;
+        let viewport = p.viewport;
+        let rebind = p.rebind;
+        self.sync_items(device, queue, viewport, rebind);
+        let (used, capacity) = self.atlas.texels();
+        self.stats = super::RenderStats {
+            atlas_texels: used,
+            atlas_capacity: capacity,
+            ..Default::default()
+        };
+        Ok(true)
+    }
+
+    /// 計画に渡したフレームの命令を再び受け取り、次の paint 用に転送する。
+    pub fn prepare_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        commands: &[DrawCommand],
+    ) -> Result<(), &'static str> {
+        let p = self
+            .plan
+            .as_ref()
+            .filter(|p| p.ready)
+            .ok_or("準備が終わっていません")?;
+        let pixel = geom::pixel_stage(p.viewport);
+        std::mem::swap(&mut self.previous, &mut self.drawn);
+        self.drawn.clear();
+        for &cmd in commands {
+            if !textured(&cmd) {
+                if !geom::discard(&cmd, 0., pixel) {
+                    self.drawn.push(cmd);
+                }
+                continue;
+            }
+            let Some(c) = self.costumes.get(cmd.costume as usize) else {
+                continue;
+            };
+            let Some((_, _, level)) = selection(c, &cmd, pixel) else {
+                continue;
+            };
+            let slot = *p
+                .slots
+                .get(&(cmd.costume, level, warped(&cmd)))
+                .ok_or("計画にない絵です")?;
+            self.drawn.push(super::with_skin(
+                DrawCommand {
+                    costume: slot,
+                    ..cmd
+                },
+                c.source.size,
+            ));
         }
-        #[cfg(feature = "measure-fill")]
+        let discarded = commands.len() - self.drawn.len();
+        if std::mem::size_of_val(self.drawn.as_slice()) as u64 > device.limits().max_buffer_size {
+            return Err("1フレームの命令がバッファーの上限を超えました");
+        }
+        let skipped = self.upload_frame(device, queue);
+        self.stats.received = commands.len() as u32;
+        self.stats.discarded = (discarded + skipped) as u32;
+        self.stats.draw_calls = self.range.len() as u32;
+        Ok(())
+    }
+
+    /// 直前の画像の塗り面積。画面と各台形を画像座標の外接矩形で近似する。
+    #[cfg(feature = "measure-fill")]
+    pub fn frame_fill(&self) -> [f64; 5] {
+        let mut fill = [0.; 5];
         for batch in &self.batches {
-            for cmd in &output[batch.instances.start as usize..batch.instances.end as usize] {
+            for cmd in &self.drawn[batch.instances.start as usize..batch.instances.end as usize] {
                 if !textured(cmd) {
                     continue;
                 }
@@ -352,62 +376,15 @@ impl Renderer {
                     visible(cmd, [cx, cy], [l * w, t * h, (r - l) * w, (b - t) * h])
                 {
                     let scale = cmd.a[2] / 100.;
-                    p.fill[batch.shader as usize] +=
+                    fill[batch.shader as usize] +=
                         f64::from(((u - x) * (v - y) * scale * scale / (480. * 360.)).min(1.));
                 }
             }
         }
-        p.commands = output;
-        if !p.commands.is_empty() {
-            self.instances = instance_buffer_for_plan(device, &p.commands);
-        }
-        p.commands = Vec::new();
-        p.pictures = Vec::new();
-        p.ready = true;
-        let viewport = p.viewport;
-        self.sync_items(device, queue, viewport, false);
-        let (used, capacity) = self.atlas.texels();
-        self.stats = super::RenderStats {
-            atlas_texels: used,
-            atlas_capacity: capacity,
-            ..Default::default()
-        };
-        Ok(true)
-    }
-
-    /// 準備済みの命令の範囲を選ぶ。続けて paint を呼ぶ。
-    pub fn select_frame(&mut self, index: usize) -> Result<(), &'static str> {
-        let p = self
-            .plan
-            .as_ref()
-            .filter(|p| p.ready)
-            .ok_or("準備が終わっていません")?;
-        let f = p.frames.get(index).ok_or("フレームがありません")?;
-        self.range = f.range.clone();
-        self.stats.received = f.received;
-        self.stats.discarded = f.discarded;
-        self.stats.draw_calls = self.range.len() as u32;
-        Ok(())
-    }
-
-    /// 計画中の画像の塗り面積。画面を画像座標の外接矩形で近似する。
-    #[cfg(feature = "measure-fill")]
-    pub fn mean_fill(&self) -> [f64; 5] {
-        self.plan.as_ref().map_or([0.; 5], |p| {
-            p.fill.map(|n| n / p.frames.len().max(1) as f64)
-        })
+        fill
     }
 
     pub fn images_created(&self) -> u64 {
         self.created
     }
-}
-
-fn instance_buffer_for_plan(device: &wgpu::Device, commands: &[DrawCommand]) -> wgpu::Buffer {
-    use wgpu::util::DeviceExt;
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("ez-render/plan"),
-        contents: bytemuck::cast_slice(commands),
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-    })
 }

@@ -509,9 +509,7 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
         let item = items[input_data.info.y];
         var uv = input_data.uv;
         if (kind == KIND_COSTUME && (is_set(input_data.b.y) || is_set(input_data.b.z) || is_set(input_data.b.w) || is_set(input_data.c.x))) {
-            let skin = select(vec2<f32>(item.place.yz),
-                vec2<f32>(f32((item.place.w >> 16u) & 0x7fffu), f32(item.place.w & 0xffffu)),
-                (item.place.w & 0x80000000u) != 0u);
+            let skin = bitcast<vec2<f32>>(input_data.info.zw);
             uv = distort_uv(uv, input_data.b, input_data.c, skin);
         }
         var color: vec4<f32>;
