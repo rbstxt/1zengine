@@ -384,27 +384,14 @@ impl<'a> Emit<'a> {
         let c = self.code.consts.len() as u32;
         self.code.consts.push(0.0);
         self.op(Op::NImm { dst: counter, c });
-        let one = self.imm_n(1.0);
         let skip = self.jump();
         let body_ip = self.code.ops.len() as u32;
-        self.op(Op::NBin {
-            kind: BIN_ADD,
-            dst: counter,
-            a: counter,
-            b: one,
-        });
         self.emit_blocks(body);
         let check = self.code.ops.len() as u32;
         self.patch_to(skip, check);
-        let cond = self.alloc_n();
-        self.op(Op::NCmp {
-            kind: CMP_LT,
-            dst: cond,
-            a: counter,
-            b: rounded,
-        });
-        self.op(Op::JumpIf {
-            r: cond,
+        self.op(Op::NRepeat {
+            counter,
+            limit: rounded,
             ip: body_ip,
         });
     }

@@ -441,6 +441,13 @@ impl Machine {
                 };
                 self.nw(dst, cmp_flag(kind, compare_nums(a, b)));
             }
+            Op::NRepeat { counter, limit, ip } => {
+                let next = bin_num(BIN_ADD, self.nr(counter), 1.0);
+                self.nw(counter, next);
+                if compare_nums(next, self.nr(limit)) < 0 {
+                    *pc = ip;
+                }
+            }
             Op::NTruth { dst, src } => self.nw(dst, f64::from(truth_num(self.nr(src)))),
             Op::Jump(ip) => *pc = ip,
             Op::JumpIf { r, ip } => {

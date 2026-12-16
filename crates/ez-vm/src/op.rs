@@ -97,6 +97,12 @@ pub(crate) enum Op {
         b: u16,
         slots: u8,
     },
+    /// 繰り返しのカウンタを進め、まだ回るなら本体の先頭へ戻る。
+    NRepeat {
+        counter: u16,
+        limit: u16,
+        ip: u32,
+    },
     NTruth {
         dst: u16,
         src: u16,
@@ -472,6 +478,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::NUn { .. } => "NUn",
         Op::NCmp { .. } => "NCmp",
         Op::NCmpVar { .. } => "NCmpVar",
+        Op::NRepeat { .. } => "NRepeat",
         Op::NTruth { .. } => "NTruth",
         Op::Jump(_) => "Jump",
         Op::JumpIf { .. } => "JumpIf",
