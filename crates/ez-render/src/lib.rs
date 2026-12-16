@@ -88,6 +88,7 @@ pub struct Renderer {
     previous: Vec<DrawCommand>,
     viewport: [u32; 2],
     export: bool,
+    incomplete: bool,
     budget: usize,
     stats: RenderStats,
 }
@@ -278,6 +279,7 @@ impl Renderer {
             previous: Vec::new(),
             viewport: [0; 2],
             export: false,
+            incomplete: false,
             budget: 0,
             stats: RenderStats::default(),
         }
@@ -332,6 +334,7 @@ impl Renderer {
         std::mem::swap(&mut self.previous, &mut self.drawn);
         self.drawn.clear();
         self.budget = if self.export { usize::MAX } else { 2 };
+        self.incomplete = false;
         let mut accepted = 0;
         for cmd in commands {
             if !textured(cmd) {
@@ -363,6 +366,14 @@ impl Renderer {
                         accepted += 1;
                         continue;
                     }
+                    if self.export {
+                        self.incomplete = true;
+                        break;
+                    }
+                    if level > -6 && self.tiles(device, queue, cmd, level - 1) {
+                        accepted += 1;
+                        continue;
+                    }
                     fallback = ((512. / side).log2().floor() as i16).clamp(-6, level);
                 }
             }
@@ -374,24 +385,28 @@ impl Renderer {
                 });
             }
         }
-        while let Some(index) = self.preload.pop() {
-            let before = self.atlas.items().len();
-            self.slot(device, queue, index, geom::mip_bucket(100., pixel));
-            if self.atlas.items().len() != before {
-                break;
+        if !self.export || commands.is_empty() {
+            while let Some(index) = self.preload.pop() {
+                self.slot(device, queue, index, geom::mip_bucket(100., pixel));
+                if self.atlas.changed() {
+                    break;
+                }
             }
         }
-
         let mut rebind = *self.atlas.texture() != texture;
-        if self.atlas.take_items_dirty() {
-            let bytes: &[u8] = bytemuck::cast_slice(self.atlas.items());
-            if bytes.len() as u64 > self.items.size() {
-                self.items = items_buffer(device, self.atlas.items().len().next_power_of_two());
+        let mut dirty = self.atlas.take_dirty();
+        if !dirty.is_empty() {
+            let items = self.atlas.items();
+            if std::mem::size_of_val(items) as u64 > self.items.size() {
+                self.items = items_buffer(device, items.len().next_power_of_two());
+                dirty = 0..items.len();
                 rebind = true;
             }
-            if !bytes.is_empty() {
-                queue.write_buffer(&self.items, 0, bytes);
-            }
+            queue.write_buffer(
+                &self.items,
+                (dirty.start * size_of::<AtlasItem>()) as u64,
+                bytemuck::cast_slice(&items[dirty]),
+            );
         }
         if rebind {
             self.bind = bind_group(
@@ -441,7 +456,7 @@ impl Renderer {
         pass.draw_indexed(0..6, 0, 0..self.drawn.len() as u32);
     }
 
-    /// `size` で描くのに合う段の絵を載せ、その場所の番号を返す。
+    /// 表示倍率に合う段の絵を載せる。
     fn slot(
         &mut self,
         device: &wgpu::Device,
@@ -520,6 +535,9 @@ impl Renderer {
         self.export = true;
         self.prepare(device, queue, &mut encoder, [width, height], commands);
         self.export = false;
+        if self.incomplete {
+            return Err("拡大した SVG がアトラスの上限を超えました".into());
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ez-render/readback-pass"),

@@ -64,7 +64,7 @@ pub struct Atlas {
     free: Vec<u32>,
     table: Vec<[u32; LEVELS]>,
     frame: u64,
-    items_dirty: bool,
+    dirty: std::ops::Range<usize>,
     tiles: HashMap<(u32, usize, [i32; 2]), u32>,
 }
 
@@ -88,7 +88,7 @@ impl Atlas {
             free: Vec::new(),
             table: Vec::new(),
             frame: 1,
-            items_dirty: true,
+            dirty: 0..0,
             tiles: HashMap::new(),
         }
     }
@@ -106,13 +106,16 @@ impl Atlas {
         &self.texture
     }
 
+    pub fn changed(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
     pub fn items(&self) -> &[AtlasItem] {
         &self.items
     }
 
-    /// 前に聞いてから、載せた場所の情報が変わったか。
-    pub fn take_items_dirty(&mut self) -> bool {
-        std::mem::take(&mut self.items_dirty)
+    pub fn take_dirty(&mut self) -> std::ops::Range<usize> {
+        std::mem::take(&mut self.dirty)
     }
 
     /// コスチュームが入れ替わったので、全部を空にする。
@@ -126,7 +129,7 @@ impl Atlas {
         self.tiles.clear();
         self.table.clear();
         self.table.resize(costumes, [NONE; LEVELS]);
-        self.items_dirty = true;
+        self.dirty = 0..0;
     }
 
     pub fn begin_frame(&mut self) {
@@ -229,7 +232,13 @@ impl Atlas {
         entry.slots.push(slot);
         entry.last_used = self.frame;
         entry.texels += u64::from(w) * u64::from(h);
-        self.items_dirty = true;
+        let i = slot as usize;
+        if self.dirty.is_empty() {
+            self.dirty = i..i + 1;
+        } else {
+            self.dirty.start = self.dirty.start.min(i);
+            self.dirty.end = self.dirty.end.max(i + 1);
+        }
         Some(slot)
     }
 
