@@ -28,8 +28,7 @@ impl ConstVal {
         }
     }
 
-    #[allow(clippy::to_string_trait_impl)]
-    pub fn to_string(&self) -> String {
+    pub fn to_scratch_string(&self) -> String {
         match self {
             Self::Num(n) => format_num(*n),
             Self::Bool(b) => {
@@ -123,9 +122,9 @@ pub fn scratch_cmp(a: &ConstVal, b: &ConstVal) -> std::cmp::Ordering {
     if let (Some(x), Some(y)) = (as_compare_number(a), as_compare_number(b)) {
         return x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal);
     }
-    a.to_string()
+    a.to_scratch_string()
         .to_lowercase()
-        .cmp(&b.to_string().to_lowercase())
+        .cmp(&b.to_scratch_string().to_lowercase())
 }
 
 /// Scratch の剰余。符号は割る数に合わせる。
@@ -150,15 +149,19 @@ pub fn const_binary(op: BinaryOp, a: &ConstVal, b: &ConstVal) -> ConstVal {
         BinaryOp::Eq => ConstVal::Bool(scratch_cmp(a, b) == std::cmp::Ordering::Equal),
         BinaryOp::And => ConstVal::Bool(a.to_bool() && b.to_bool()),
         BinaryOp::Or => ConstVal::Bool(a.to_bool() || b.to_bool()),
-        BinaryOp::Join => ConstVal::Text(format!("{}{}", a.to_string(), b.to_string())),
+        BinaryOp::Join => ConstVal::Text(format!(
+            "{}{}",
+            a.to_scratch_string(),
+            b.to_scratch_string()
+        )),
         BinaryOp::Contains => {
             // `a` が `b` を含むか。ez-core の定義はこの向き。
-            let hay = a.to_string().to_lowercase();
-            let needle = b.to_string().to_lowercase();
+            let hay = a.to_scratch_string().to_lowercase();
+            let needle = b.to_scratch_string().to_lowercase();
             ConstVal::Bool(hay.contains(&needle))
         }
         BinaryOp::LetterOf => {
-            let text = b.to_string();
+            let text = b.to_scratch_string();
             let chars: Vec<char> = text.chars().collect();
             let index = na as i64;
             let value = if index >= 1 && (index as usize) <= chars.len() {
@@ -376,7 +379,7 @@ pub fn s_math(op: MathOp, a: SExpr) -> SExpr {
 
 pub fn s_length(a: SExpr) -> SExpr {
     if let Some(v) = a.const_val() {
-        let text = v.to_string();
+        let text = v.to_scratch_string();
         return SExpr::Num(text.encode_utf16().count() as f64);
     }
     SExpr::Length(Box::new(a))

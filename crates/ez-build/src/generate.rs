@@ -218,7 +218,9 @@ pub fn const_eval(expr: &Expr) -> Option<ConstVal> {
         }
         Expr::Length { a } => {
             let x = const_eval(a)?;
-            Some(ConstVal::Num(x.to_string().encode_utf16().count() as f64))
+            Some(ConstVal::Num(
+                x.to_scratch_string().encode_utf16().count() as f64
+            ))
         }
         _ => None,
     }
@@ -2212,7 +2214,7 @@ impl<'a> Gen<'a> {
             } => {
                 match const_eval(a) {
                     Some(prefix) => {
-                        let prefix = prefix.to_string();
+                        let prefix = prefix.to_scratch_string();
                         self.costume_prefixes.push(prefix);
                         // 右側が定数なら、その部分も接頭辞にできる場合がある。
                         let _ = b;
@@ -2270,7 +2272,7 @@ impl<'a> Gen<'a> {
                     for arg in &call_args {
                         match const_eval(arg) {
                             Some(v) => {
-                                self.costume_exact.insert(v.to_string());
+                                self.costume_exact.insert(v.to_scratch_string());
                             }
                             None => {
                                 // 接頭辞だけ分かる形なら、その範囲を残す。
@@ -2285,7 +2287,7 @@ impl<'a> Gen<'a> {
             _ => {
                 if const_eval(expr).is_some() {
                     if let Some(v) = const_eval(expr) {
-                        self.costume_exact.insert(v.to_string());
+                        self.costume_exact.insert(v.to_scratch_string());
                     }
                 } else {
                     self.costume_unknown = true;

@@ -860,7 +860,6 @@ enum Value {
     Bool(bool),
 }
 
-#[allow(clippy::to_string_trait_impl)]
 impl Value {
     fn to_number(&self) -> f64 {
         match self {
@@ -947,9 +946,9 @@ fn scratch_cmp_text(a: &Value, b: &Value) -> std::cmp::Ordering {
     if let (Some(x), Some(y)) = (as_num(a), as_num(b)) {
         return x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal);
     }
-    a.to_string()
+    a.to_scratch_string()
         .to_lowercase()
-        .cmp(&b.to_string().to_lowercase())
+        .cmp(&b.to_scratch_string().to_lowercase())
 }
 
 fn scratch_mod(a: f64, b: f64) -> f64 {
@@ -973,14 +972,18 @@ fn eval_binary(op: BinaryOp, a: &Value, b: &Value) -> Value {
         BinaryOp::Eq => Value::Bool(scratch_cmp_text(a, b) == std::cmp::Ordering::Equal),
         BinaryOp::And => Value::Bool(a.to_bool() && b.to_bool()),
         BinaryOp::Or => Value::Bool(a.to_bool() || b.to_bool()),
-        BinaryOp::Join => Value::Text(format!("{}{}", a.to_string(), b.to_string())),
+        BinaryOp::Join => Value::Text(format!(
+            "{}{}",
+            a.to_scratch_string(),
+            b.to_scratch_string()
+        )),
         BinaryOp::Contains => Value::Bool(
-            a.to_string()
+            a.to_scratch_string()
                 .to_lowercase()
-                .contains(&b.to_string().to_lowercase()),
+                .contains(&b.to_scratch_string().to_lowercase()),
         ),
         BinaryOp::LetterOf => {
-            let chars: Vec<char> = b.to_string().chars().collect();
+            let chars: Vec<char> = b.to_scratch_string().chars().collect();
             let idx = na as i64;
             if idx >= 1 && (idx as usize) <= chars.len() {
                 Value::Text(chars[(idx - 1) as usize].to_string())
@@ -1165,7 +1168,11 @@ impl Interp {
             Assign::Set => value,
             Assign::Add => Value::Num(current.to_number() + value.to_number()),
             Assign::Mul => Value::Num(current.to_number() * value.to_number()),
-            Assign::Join => Value::Text(format!("{}{}", current.to_string(), value.to_string())),
+            Assign::Join => Value::Text(format!(
+                "{}{}",
+                current.to_scratch_string(),
+                value.to_scratch_string()
+            )),
         };
         if let Some(env) = env {
             if place.index.is_none() {
@@ -1231,7 +1238,11 @@ impl Interp {
             Assign::Set => value,
             Assign::Add => Value::Num(current.to_number() + value.to_number()),
             Assign::Mul => Value::Num(current.to_number() * value.to_number()),
-            Assign::Join => Value::Text(format!("{}{}", current.to_string(), value.to_string())),
+            Assign::Join => Value::Text(format!(
+                "{}{}",
+                current.to_scratch_string(),
+                value.to_scratch_string()
+            )),
         };
         let idx = index.unwrap_or(1.0) as usize;
         let vec = self.arrays.entry(place.var.clone()).or_default();
@@ -1275,7 +1286,7 @@ impl Interp {
             }
             Expr::Length { a } => {
                 let x = self.eval(a, env);
-                Value::Num(x.to_string().encode_utf16().count() as f64)
+                Value::Num(x.to_scratch_string().encode_utf16().count() as f64)
             }
             Expr::ListLength { list } => {
                 Value::Num(self.arrays.get(list).map(|v| v.len() as f64).unwrap_or(0.0))
@@ -1784,7 +1795,7 @@ impl Interp {
             self.eval_args(raw_args, builtin, env_ref)
         };
         let num = |i: usize| args[i].to_number();
-        let txt = |i: usize| args[i].to_string();
+        let txt = |i: usize| args[i].to_scratch_string();
         let boo = |i: usize| args[i].to_bool();
         let write_out = |interp: &mut Interp, env: Option<&mut Env>, idx: usize, value: Value| {
             if let Some(output) = outputs.get(idx) {
@@ -2062,7 +2073,7 @@ impl Interp {
         }
     }
 
-    fn exec_stmts(&mut self, stmts: &[Block], env: Option<&mut Env>) -> Flow {
+    fn exec_stmts(&mut self, stmts: &[Block], mut env: Option<&mut Env>) -> Flow {
         for block in stmts {
             self.steps += 1;
             if self.steps > 2_000_000 {

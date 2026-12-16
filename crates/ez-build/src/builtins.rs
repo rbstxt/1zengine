@@ -69,7 +69,7 @@ impl<'a> Gen<'a> {
 
     /// 定数コスチューム名の検査。描かない場合は `Some(())` を返す。
     fn costume_const_skip(&mut self, expr: &Expr) -> Option<()> {
-        let name = crate::generate::const_eval(expr).map(|v| v.to_string());
+        let name = crate::generate::const_eval(expr).map(|v| v.to_scratch_string());
         if let Some(name) = name {
             if name.is_empty() {
                 self.warn("コスチューム名が空のため、スタンプを飛ばしました");
@@ -427,7 +427,7 @@ impl<'a> Gen<'a> {
         let Some(output) = outputs.first() else {
             return Vec::new();
         };
-        let kind_const = crate::generate::const_eval(&args[0]).map(|v| v.to_string());
+        let kind_const = crate::generate::const_eval(&args[0]).map(|v| v.to_scratch_string());
         let kind_owned = kind_const.clone();
         let params = EaseParams {
             start: self.lower_ez(&args[1], ctx),
@@ -572,8 +572,8 @@ impl<'a> Gen<'a> {
         };
         let place = output.to.clone();
         let how = output.how;
-        let kind_const = crate::generate::const_eval(&args[1]).map(|v| v.to_string());
-        let order_const = crate::generate::const_eval(&args[10]).map(|v| v.to_string());
+        let kind_const = crate::generate::const_eval(&args[1]).map(|v| v.to_scratch_string());
+        let order_const = crate::generate::const_eval(&args[10]).map(|v| v.to_scratch_string());
         let count_s = self.lower_ez(&args[0], ctx);
         let base_params = EaseParams {
             start: self.lower_ez(&args[2], ctx),
@@ -1517,7 +1517,7 @@ impl<'a> Gen<'a> {
 
     fn gen_shape(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
         self.needs.shape = true;
-        let shape_const = crate::generate::const_eval(&args[0]).map(|v| v.to_string());
+        let shape_const = crate::generate::const_eval(&args[0]).map(|v| v.to_scratch_string());
         if let Some(name) = shape_const.as_deref() {
             if ["Rect", "Hex", "StarA", "StarB", "Arrow"].contains(&name) {
                 if !self.needs.shape_kinds.contains(&name.to_owned()) {
