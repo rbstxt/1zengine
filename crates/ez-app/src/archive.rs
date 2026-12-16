@@ -48,7 +48,7 @@ pub struct EzFileFormat;
 
 impl ArchiveFormat for EzFileFormat {
     fn read(&self, bytes: &[u8]) -> Result<Archive, String> {
-        let file = ez_file::EzFile::read(bytes).map_err(ToString::to_string)?;
+        let file = ez_file::EzFile::read(bytes).map_err(|error| error.to_string())?;
         let mut assets = Assets::default();
         for (name, data) in file.assets {
             assets.insert(name, data);
@@ -69,6 +69,6 @@ impl ArchiveFormat for EzFileFormat {
             assets,
         }
         .write()
-        .map_err(ToString::to_string)
+        .map_err(|error| error.to_string())
     }
 }
