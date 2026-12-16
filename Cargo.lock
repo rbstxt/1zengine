@@ -909,6 +909,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
+name = "ez-build"
+version = "0.1.0"
+dependencies = [
+ "ez-core",
+ "ez-file",
+ "md5",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "ez-core"
 version = "0.1.0"
 dependencies = [
@@ -1618,6 +1630,12 @@ name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "md5"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "490cc448043f947bae3cbee9c203358d62dbee0db12107a74be5c30ccfd09771"
 
 [[package]]
 name = "memchr"

@@ -1,0 +1,46 @@
+name: sb3 ビルドの検証
+on:
+  pull_request:
+    paths:
+      - "crates/ez-build/**"
+      - "crates/ez-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/build-sb3.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/ez-build/**"
+      - "crates/ez-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/build-sb3.yml"
+concurrency:
+  group: build-sb3-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+jobs:
+  vm-compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt && rustup default 1.100.0
+      - name: テスト
+        run: cargo test -p ez-build -p ez-core
+      - name: テスト用の sb3 を作る
+        run: cargo run -p ez-build --example make_test_sb3 -- /tmp/sb3test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: TurboWarp の VM を入れる
+        run: npm install --prefix /tmp/vmtest @turbowarp/scratch-vm
+      - name: スタンプを比べる
+        run: |
+          for f in /tmp/sb3test/*.sb3; do
+            name="$(basename "$f" .sb3)"
+            NODE_PATH=/tmp/vmtest/node_modules node crates/ez-build/tests/vm_compare.js "$f" "/tmp/sb3test/$name.expected.json"
+          done
