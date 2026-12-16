@@ -92,11 +92,11 @@ pub(crate) fn un_num(kind: u8, value: f64) -> f64 {
         UN_SIN => scratch_sin(value),
         UN_COS => scratch_cos(value),
         UN_TAN => scratch_tan(value),
-        UN_ASIN => value.asin().to_degrees(),
-        UN_ACOS => value.acos().to_degrees(),
-        UN_ATAN => value.atan().to_degrees(),
+        UN_ASIN => (value.asin() * 180.0) / std::f64::consts::PI,
+        UN_ACOS => (value.acos() * 180.0) / std::f64::consts::PI,
+        UN_ATAN => (value.atan() * 180.0) / std::f64::consts::PI,
         UN_LN => value.ln(),
-        UN_LOG => value.log10(),
+        UN_LOG => value.ln() / std::f64::consts::LN_10,
         UN_EXP => value.exp(),
         UN_EXP10 => 10.0_f64.powf(value),
         _ => 0.0,
@@ -114,26 +114,47 @@ pub(crate) fn scratch_mod(n: f64, modulus: f64) -> f64 {
 
 pub(crate) fn scratch_round(value: f64) -> f64 {
     let value = num(value);
-    (value + 0.5).floor()
+    let floor = value.floor();
+    let result = if value - floor >= 0.5 {
+        floor + 1.0
+    } else {
+        floor
+    };
+    if result == 0.0 && value < 0.0 {
+        -0.0
+    } else {
+        result
+    }
 }
 
 fn round10(value: f64) -> f64 {
     if !value.is_finite() {
         return value;
     }
-    (value * 1e10).round() / 1e10
+    let scaled = value * 1e10;
+    let fast = scaled.round() / 1e10;
+    let fraction = (scaled - scaled.trunc()).abs();
+    if (fraction - 0.5).abs() > 4e-6 {
+        return fast;
+    }
+    // 丸めの境目では、二進数の値を十進数へ正確に写してから丸める。
+    format!("{value:.10}").parse().unwrap_or(fast)
+}
+
+fn radians(deg: f64) -> f64 {
+    (std::f64::consts::PI * num(deg)) / 180.0
 }
 
 pub(crate) fn scratch_atan_deg(value: f64) -> f64 {
-    value.atan().to_degrees()
+    (value.atan() * 180.0) / std::f64::consts::PI
 }
 
 pub(crate) fn scratch_sin(deg: f64) -> f64 {
-    round10(num(deg).to_radians().sin())
+    round10(radians(deg).sin())
 }
 
 pub(crate) fn scratch_cos(deg: f64) -> f64 {
-    round10(num(deg).to_radians().cos())
+    round10(radians(deg).cos())
 }
 
 pub(crate) fn scratch_tan(deg: f64) -> f64 {
@@ -144,7 +165,7 @@ pub(crate) fn scratch_tan(deg: f64) -> f64 {
     if angle == -90.0 || angle == 270.0 {
         return f64::NEG_INFINITY;
     }
-    round10(angle.to_radians().tan())
+    round10(radians(angle).tan())
 }
 
 pub(crate) fn scratch_clamp(value: f64, min: f64, max: f64) -> f64 {
@@ -209,7 +230,7 @@ pub(crate) fn truth(cell: &Cell) -> bool {
         Cell::Bool(value) => *value,
         Cell::Num(value) => truth_num(*value),
         Cell::Text(value) => {
-            !(value.is_empty() || value.as_ref() == "0" || value.to_lowercase() == "false")
+            !(value.is_empty() || value.as_ref() == "0" || value.eq_ignore_ascii_case("false"))
         }
     }
 }
@@ -232,10 +253,24 @@ fn not_actually_zero(cell: &Cell) -> bool {
     let Cell::Text(value) = cell else {
         return false;
     };
-    !value.chars().any(|ch| ch.is_ascii_digit() || ch == '\t')
+    value.trim().is_empty()
 }
 
 fn cmp_ignore_case(a: &str, b: &str) -> i32 {
+    if a.is_ascii() && b.is_ascii() {
+        for (left, right) in a.bytes().zip(b.bytes()) {
+            let left = left.to_ascii_lowercase();
+            let right = right.to_ascii_lowercase();
+            if left != right {
+                return if left < right { -1 } else { 1 };
+            }
+        }
+        return match a.len().cmp(&b.len()) {
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Greater => 1,
+            std::cmp::Ordering::Equal => 0,
+        };
+    }
     let a = a.to_lowercase();
     let b = b.to_lowercase();
     match a.cmp(&b) {
@@ -267,10 +302,22 @@ pub(crate) fn number_string(value: f64) -> String {
     if value == 0.0 {
         return "0".to_string();
     }
-    if value.is_finite() && value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
-        return format!("{}", value as i64);
+    let abs = value.abs();
+    if (1e-6..1e21).contains(&abs) {
+        if value.fract() == 0.0 && abs < 9_007_199_254_740_992.0 {
+            return format!("{}", value as i64);
+        }
+        return format!("{value}");
     }
-    format!("{value}")
+    let text = format!("{value:e}");
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return text;
+    };
+    if exponent.starts_with('-') {
+        format!("{mantissa}e{exponent}")
+    } else {
+        format!("{mantissa}e+{exponent}")
+    }
 }
 
 pub(crate) fn join_cells(a: &Cell, b: &Cell) -> Cell {
@@ -299,6 +346,9 @@ fn parse_js_number(value: &str) -> f64 {
     if lower == "-infinity" {
         return f64::NEG_INFINITY;
     }
+    if lower == "inf" || lower == "+inf" || lower == "-inf" {
+        return f64::NAN;
+    }
     if lower.starts_with("0x")
         || lower.starts_with("+0x")
         || lower.starts_with("-0x")
@@ -326,6 +376,17 @@ pub(crate) fn letter_of(index: f64, value: &str) -> Cell {
 }
 
 pub(crate) fn contains(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle.is_ascii() {
+        let hay = hay.as_bytes();
+        let needle = needle.as_bytes();
+        return hay.len() >= needle.len()
+            && hay
+                .windows(needle.len())
+                .any(|part| part.eq_ignore_ascii_case(needle));
+    }
     hay.to_lowercase().contains(&needle.to_lowercase())
 }
 

@@ -1191,11 +1191,15 @@ impl Machine {
                 if let Some(index) = found {
                     return Some(index);
                 }
+                let prefix_text = self.str_at(prefix);
+                let joined = format!("{prefix_text}{}", number_string(number));
+                if let Some(index) = self.program.costumes.by_name.get(&joined).copied() {
+                    return Some(index);
+                }
                 if let Some(integer) = finite_i64(number) {
                     self.note_missing_prefix(prefix, integer, block);
                 } else {
-                    let prefix = self.str_at(prefix);
-                    self.note_missing_name(format!("{prefix}{}", number_string(number)), block);
+                    self.note_missing_name(joined, block);
                 }
                 None
             }

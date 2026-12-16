@@ -9,7 +9,7 @@ use ez_core::{
     Assign, BinaryOp, Block, BlockId, Builtin, Clock, Expr, MathOp, Place, Project, Stmt,
 };
 
-use crate::analyze::{Sem, Slot, Ty, slot_named, ty_of};
+use crate::analyze::{Sem, Slot, Ty, global_list_slot, slot_named, ty_of};
 use crate::easing::{self, DYN};
 use crate::error::Diagnostic;
 use crate::geom::{parse_points, shape_kind};
@@ -35,11 +35,12 @@ struct Emit<'a> {
     n_base: u16,
     n_top: u16,
     n_max: u16,
-    n_total: u32,
+    n_total: u64,
     v_base: u16,
     v_top: u16,
     v_max: u16,
-    v_total: u32,
+    v_total: u64,
+    reg_overflow: bool,
 }
 
 pub(crate) fn emit(project: &Project, sem: Sem) -> Result<Program, Vec<Diagnostic>> {
@@ -108,10 +109,14 @@ impl<'a> Emit<'a> {
             v_top: 0,
             v_max: 0,
             v_total: 0,
+            reg_overflow: false,
         }
     }
 
     fn lower(&mut self) {
+        if self.project.functions.len() > usize::from(u16::MAX) + 1 {
+            self.diags.push(Diagnostic::new(None, "関数が多すぎます"));
+        }
         for index in 0..self.project.functions.len() {
             self.emit_func(index);
         }
@@ -125,6 +130,12 @@ impl<'a> Emit<'a> {
         self.emit_blocks(&self.project.frame);
         self.op(Op::Stop);
         self.end_frame();
+        if self.reg_overflow
+            || self.n_total > u64::from(u16::MAX)
+            || self.v_total > u64::from(u16::MAX)
+        {
+            self.diags.push(Diagnostic::new(None, "式が大きすぎます"));
+        }
         self.code.nregs = u16::try_from(self.n_total).unwrap_or(u16::MAX);
         self.code.vregs = u16::try_from(self.v_total).unwrap_or(u16::MAX);
     }
@@ -159,11 +170,8 @@ impl<'a> Emit<'a> {
     }
 
     fn begin_frame(&mut self) {
-        if self.n_total > u32::from(u16::MAX) || self.v_total > u32::from(u16::MAX) {
-            self.diags.push(Diagnostic::new(None, "式が大きすぎます"));
-        }
-        self.n_base = self.n_total.min(u32::from(u16::MAX)) as u16;
-        self.v_base = self.v_total.min(u32::from(u16::MAX)) as u16;
+        self.n_base = self.n_total.min(u64::from(u16::MAX)) as u16;
+        self.v_base = self.v_total.min(u64::from(u16::MAX)) as u16;
         self.n_top = 0;
         self.v_top = 0;
         self.n_max = 0;
@@ -171,22 +179,39 @@ impl<'a> Emit<'a> {
     }
 
     fn end_frame(&mut self) {
-        self.n_total += u32::from(self.n_max);
-        self.v_total += u32::from(self.v_max);
+        self.n_total += u64::from(self.n_max);
+        self.v_total += u64::from(self.v_max);
     }
 
     fn alloc_n(&mut self) -> u16 {
+        if self.n_top == u16::MAX {
+            self.reg_overflow = true;
+            return u16::MAX;
+        }
         let rel = self.n_top;
-        self.n_top = self.n_top.saturating_add(1);
+        self.n_top += 1;
         self.n_max = self.n_max.max(self.n_top);
         self.n_base.saturating_add(rel)
     }
 
     fn alloc_v(&mut self) -> u16 {
+        if self.v_top == u16::MAX {
+            self.reg_overflow = true;
+            return u16::MAX;
+        }
         let rel = self.v_top;
-        self.v_top = self.v_top.saturating_add(1);
+        self.v_top += 1;
         self.v_max = self.v_max.max(self.v_top);
         self.v_base.saturating_add(rel)
+    }
+
+    fn table_index(&mut self, len: usize, label: &str) -> u16 {
+        if len > usize::from(u16::MAX) {
+            self.diags
+                .push(Diagnostic::new(None, format!("{label}が多すぎます")));
+            return u16::MAX;
+        }
+        len as u16
     }
 
     fn op(&mut self, op: Op) {
@@ -237,13 +262,13 @@ impl<'a> Emit<'a> {
         match stmt {
             Stmt::Assign { to, how, value } => self.emit_assign(to, *how, value),
             Stmt::Push { list, value } => {
-                if let Some(Slot::List(slot)) = slot_named(self.sem, self.func, list) {
+                if let Some(slot) = global_list_slot(self.sem, list) {
                     let src = self.emit_val(value);
                     self.op(Op::LPush { list: slot, src });
                 }
             }
             Stmt::Clear { list } => {
-                if let Some(Slot::List(slot)) = slot_named(self.sem, self.func, list) {
+                if let Some(slot) = global_list_slot(self.sem, list) {
                     self.op(Op::LClear { list: slot });
                 }
             }
@@ -405,9 +430,7 @@ impl<'a> Emit<'a> {
             }
             Expr::ListLength { list } => {
                 let dst = self.alloc_n();
-                let list = slot_named(self.sem, self.func, list)
-                    .and_then(list_id)
-                    .unwrap_or(0);
+                let list = global_list_slot(self.sem, list).unwrap_or(0);
                 self.op(Op::LLen { dst, list });
                 dst
             }
@@ -1108,7 +1131,7 @@ impl<'a> Emit<'a> {
             dest: self.dest_of(&output.to),
             how: how_u8(output.how),
         };
-        let index = self.code.eases.len() as u16;
+        let index = self.table_index(self.code.eases.len(), "Easing");
         self.code.eases.push(inst);
         self.op(Op::Ease(index));
     }
@@ -1152,7 +1175,7 @@ impl<'a> Emit<'a> {
             how: how_u8(output.how),
             store,
         };
-        let index = self.code.batches.len() as u16;
+        let index = self.table_index(self.code.batches.len(), "Batch Easing");
         self.code.batches.push(inst);
         self.op(Op::Batch(index));
     }
@@ -1235,7 +1258,7 @@ impl<'a> Emit<'a> {
             Builtin::Arc => DRAW_ARC,
             _ => DRAW_SHAPE,
         };
-        let index = self.code.draws.len() as u16;
+        let index = self.table_index(self.code.draws.len(), "描画ブロック");
         self.code.draws.push(DrawInst {
             block: id.0,
             op,
@@ -1270,7 +1293,7 @@ impl<'a> Emit<'a> {
         let stroke_v = self.num_arg(Builtin::Shockwave, args, "stroke_v");
         let stroke_a = self.num_arg(Builtin::Shockwave, args, "stroke_a");
         let no_camera = self.flag_arg(Builtin::Shockwave, args, "no_camera");
-        let index = self.code.shocks.len() as u16;
+        let index = self.table_index(self.code.shocks.len(), "Shockwave");
         self.code.shocks.push(ShockInst {
             block: id.0,
             shape,
@@ -1325,7 +1348,7 @@ impl<'a> Emit<'a> {
         let b = self.num_arg(Builtin::Rotate, args, "y");
         let c = self.num_arg(Builtin::Rotate, args, "angle");
         let d = self.num_arg(Builtin::Rotate, args, "scale");
-        let index = self.code.rotates.len() as u16;
+        let index = self.table_index(self.code.rotates.len(), "Rotate2D");
         self.code.rotates.push(PairInst {
             a,
             b,
@@ -1348,7 +1371,7 @@ impl<'a> Emit<'a> {
         let c = self.num_arg(Builtin::Distance, args, "x2");
         let d = self.num_arg(Builtin::Distance, args, "y2");
         let dest = self.dest_of(&output.to);
-        let index = self.code.distances.len() as u16;
+        let index = self.table_index(self.code.distances.len(), "Distance2D");
         self.code.distances.push(OneInst {
             a,
             b,
@@ -1369,7 +1392,7 @@ impl<'a> Emit<'a> {
         let c = self.num_arg(Builtin::Direction, args, "x2");
         let d = self.num_arg(Builtin::Direction, args, "y2");
         let dest = self.dest_of(&output.to);
-        let index = self.code.directions.len() as u16;
+        let index = self.table_index(self.code.directions.len(), "Direction2D");
         self.code.directions.push(OneInst {
             a,
             b,
@@ -1389,7 +1412,7 @@ impl<'a> Emit<'a> {
         let b = self.num_arg(Builtin::Clamp, args, "min");
         let c = self.num_arg(Builtin::Clamp, args, "max");
         let dest = self.dest_of(&output.to);
-        let index = self.code.clamps.len() as u16;
+        let index = self.table_index(self.code.clamps.len(), "Clamp");
         self.code.clamps.push(OneInst {
             a,
             b,
@@ -1405,7 +1428,7 @@ impl<'a> Emit<'a> {
         let (x, y, x_how, y_how) = self.pair_outs(outputs);
         let (points_const, points) = self.points_arg(args);
         let t = self.num_arg(Builtin::Bezier, args, "t");
-        let index = self.code.beziers.len() as u16;
+        let index = self.table_index(self.code.beziers.len(), "Bezier");
         self.code.beziers.push(BezierInst {
             points_const,
             points,
@@ -1504,7 +1527,7 @@ impl<'a> Emit<'a> {
             a,
             b,
         } = expr
-            && let (Expr::Text { value }, true) = (a.as_ref(), self.numish(b))
+            && let (Expr::Text { value }, Ty::Num) = (a.as_ref(), self.ty(b))
         {
             let num = self.emit_num(b);
             return CostumeSrc::Prefix {
@@ -1608,11 +1631,4 @@ fn math_kind(op: MathOp) -> u8 {
 
 fn is_num_slot(slot: Slot) -> bool {
     matches!(slot, Slot::Num(_) | Slot::Nums { .. })
-}
-
-fn list_id(slot: Slot) -> Option<u32> {
-    match slot {
-        Slot::List(id) => Some(id),
-        _ => None,
-    }
 }

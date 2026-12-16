@@ -9,6 +9,9 @@ use ez_core::{
 
 use crate::error::Diagnostic;
 
+type FlowCache = HashMap<(usize, bool, Vec<bool>), Vec<bool>>;
+const FLOW_DEPTH_LIMIT: usize = 32;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ty {
     Unknown,
@@ -106,7 +109,17 @@ fn build_symbols(project: &Project, sem: &mut Sem) {
         }
         let kind = match var.kind {
             VarKind::Scalar => GKind::Scalar,
-            VarKind::Array { len } => GKind::Array(len as u32),
+            VarKind::Array { len } => {
+                if len > u32::MAX as usize {
+                    sem.diags.push(Diagnostic::new(
+                        None,
+                        format!("配列「{}」が大きすぎます", var.name),
+                    ));
+                    GKind::Array(0)
+                } else {
+                    GKind::Array(len as u32)
+                }
+            }
             VarKind::List => GKind::List,
         };
         let index = sem.globals.len();
@@ -510,6 +523,7 @@ fn flow(project: &Project, sem: &mut Sem) {
         .iter()
         .map(|global| global.preassigned)
         .collect::<Vec<_>>();
+    let mut cache = FlowCache::new();
     walk_flow(
         &project.init,
         None,
@@ -518,6 +532,7 @@ fn flow(project: &Project, sem: &mut Sem) {
         &mut Vec::new(),
         project,
         sem,
+        &mut cache,
     );
     walk_flow(
         &project.frame,
@@ -527,6 +542,7 @@ fn flow(project: &Project, sem: &mut Sem) {
         &mut Vec::new(),
         project,
         sem,
+        &mut cache,
     );
 }
 
@@ -538,9 +554,10 @@ fn walk_flow(
     stack: &mut Vec<usize>,
     project: &Project,
     sem: &mut Sem,
+    cache: &mut FlowCache,
 ) {
     for block in blocks {
-        flow_stmt(block, func, assigned, in_frame, stack, project, sem);
+        flow_stmt(block, func, assigned, in_frame, stack, project, sem, cache);
     }
 }
 
@@ -552,6 +569,7 @@ fn flow_stmt(
     stack: &mut Vec<usize>,
     project: &Project,
     sem: &mut Sem,
+    cache: &mut FlowCache,
 ) {
     let id = block.id;
     match &block.stmt {
@@ -571,7 +589,16 @@ fn flow_stmt(
         } => {
             flow_expr(cond, func, assigned, in_frame, id, sem);
             let mut then_set = assigned.clone();
-            walk_flow(then, func, &mut then_set, in_frame, stack, project, sem);
+            walk_flow(
+                then,
+                func,
+                &mut then_set,
+                in_frame,
+                stack,
+                project,
+                sem,
+                cache,
+            );
             let mut else_set = assigned.clone();
             walk_flow(
                 otherwise,
@@ -581,15 +608,43 @@ fn flow_stmt(
                 stack,
                 project,
                 sem,
+                cache,
             );
             for index in 0..assigned.len() {
                 assigned[index] = then_set[index] && else_set[index];
             }
         }
-        Stmt::Repeat { times, body } | Stmt::RepeatUntil { cond: times, body } => {
+        Stmt::Repeat { times, body } => {
             flow_expr(times, func, assigned, in_frame, id, sem);
+            if positive_repeat(times) {
+                walk_flow(body, func, assigned, in_frame, stack, project, sem, cache);
+            } else {
+                let mut body_set = assigned.clone();
+                walk_flow(
+                    body,
+                    func,
+                    &mut body_set,
+                    in_frame,
+                    stack,
+                    project,
+                    sem,
+                    cache,
+                );
+            }
+        }
+        Stmt::RepeatUntil { cond, body } => {
+            flow_expr(cond, func, assigned, in_frame, id, sem);
             let mut body_set = assigned.clone();
-            walk_flow(body, func, &mut body_set, in_frame, stack, project, sem);
+            walk_flow(
+                body,
+                func,
+                &mut body_set,
+                in_frame,
+                stack,
+                project,
+                sem,
+                cache,
+            );
         }
         Stmt::Call {
             function,
@@ -602,17 +657,31 @@ fn flow_stmt(
             if let Some(callee) = sem.func_names.get(function).copied()
                 && !stack.contains(&callee)
             {
-                stack.push(callee);
-                walk_flow(
-                    &project.functions[callee].body,
-                    Some(callee),
-                    assigned,
-                    in_frame,
-                    stack,
-                    project,
-                    sem,
-                );
-                stack.pop();
+                let key = (callee, in_frame, assigned.clone());
+                if let Some(result) = cache.get(&key).cloned() {
+                    assigned.clone_from_slice(&result);
+                } else if stack.len() >= FLOW_DEPTH_LIMIT {
+                    let message = "関数の呼び出しが深すぎます".to_string();
+                    if !sem.diags.iter().any(|diag| diag.message == message) {
+                        sem.diag(id, message);
+                    }
+                } else {
+                    stack.push(callee);
+                    let mut result = assigned.clone();
+                    walk_flow(
+                        &project.functions[callee].body,
+                        Some(callee),
+                        &mut result,
+                        in_frame,
+                        stack,
+                        project,
+                        sem,
+                        cache,
+                    );
+                    stack.pop();
+                    assigned.clone_from_slice(&result);
+                    cache.insert(key, result);
+                }
             }
             for output in outputs {
                 mark_write(&output.to, func, assigned, sem);
@@ -667,6 +736,13 @@ fn flow_expr(
             }
         }
     }
+}
+
+fn positive_repeat(expr: &Expr) -> bool {
+    let Expr::Num { value } = expr else {
+        return false;
+    };
+    *value >= 0.5
 }
 
 fn global_read(place: &Place, func: Option<usize>, sem: &Sem) -> bool {
@@ -947,6 +1023,33 @@ fn lit_index(expr: &Expr) -> Option<i64> {
 }
 
 fn allocate(sem: &mut Sem) {
+    let mut num_need = 0_u64;
+    let mut val_need = 0_u64;
+    for global in &sem.globals {
+        let count = match global.kind {
+            GKind::Scalar => 1,
+            GKind::Array(len) => u64::from(len),
+            GKind::List => 0,
+        };
+        if global.ty == Ty::Num {
+            num_need += count;
+        } else if !matches!(global.kind, GKind::List) {
+            val_need += count;
+        }
+    }
+    for locals in &sem.func_locals {
+        for local in locals {
+            if local.ty == Ty::Num {
+                num_need += 1;
+            } else {
+                val_need += 1;
+            }
+        }
+    }
+    if num_need > u64::from(u32::MAX) || val_need > u64::from(u32::MAX) {
+        sem.diags.push(Diagnostic::new(None, "変数が多すぎます"));
+        return;
+    }
     let mut nums = 0_u32;
     let mut vals = 0_u32;
     for global in &mut sem.globals {
@@ -1051,6 +1154,14 @@ pub(crate) fn slot_named(sem: &Sem, func: Option<usize>, name: &str) -> Option<S
         Some(Loc::Global(index)) => Some(sem.globals[index].slot),
         Some(Loc::Local(func, index)) => Some(sem.func_locals[func][index].slot),
         None => None,
+    }
+}
+
+pub(crate) fn global_list_slot(sem: &Sem, name: &str) -> Option<u32> {
+    let index = sem.global_names.get(name).copied()?;
+    match sem.globals[index].slot {
+        Slot::List(slot) => Some(slot),
+        _ => None,
     }
 }
 

@@ -58,7 +58,7 @@ pub(crate) struct ClockData {
     pub bpm: f64,
     pub offset: f64,
     pub sections: Vec<SectionClock>,
-    pub lyrics: Vec<f64>,
+    pub lyrics: Vec<(f64, f64)>,
 }
 
 pub(crate) struct SectionClock {
@@ -87,7 +87,7 @@ impl Program {
 
 impl ClockData {
     pub(crate) fn from_timeline(timeline: &Timeline) -> Self {
-        Self {
+        let mut data = Self {
             bpm: timeline.bpm,
             offset: timeline.offset,
             sections: timeline
@@ -99,8 +99,15 @@ impl ClockData {
                     fps: section.fps,
                 })
                 .collect(),
-            lyrics: timeline.lyrics.iter().map(|lyric| lyric.beat).collect(),
-        }
+            lyrics: timeline
+                .lyrics
+                .iter()
+                .enumerate()
+                .map(|(index, lyric)| (lyric.beat, (index + 1) as f64))
+                .collect(),
+        };
+        data.lyrics.sort_by(|a, b| a.0.total_cmp(&b.0));
+        data
     }
 
     pub(crate) fn at(&self, seconds: f64) -> ClockNow {
@@ -129,18 +136,9 @@ impl ClockData {
     }
 }
 
-fn lyric_index(lyrics: &[f64], beat: f64) -> f64 {
-    let mut best: Option<(usize, f64)> = None;
-    for (index, &at) in lyrics.iter().enumerate() {
-        if at > beat {
-            continue;
-        }
-        match best {
-            Some((_, prev)) if prev > at => {}
-            _ => best = Some((index, at)),
-        }
-    }
-    best.map(|(index, _)| (index + 1) as f64).unwrap_or(0.0)
+fn lyric_index(lyrics: &[(f64, f64)], beat: f64) -> f64 {
+    let at = lyrics.partition_point(|(start, _)| *start <= beat);
+    if at == 0 { 0.0 } else { lyrics[at - 1].1 }
 }
 
 pub(crate) fn costume_index(costumes: &[Costume]) -> CostumeIndex {
@@ -253,7 +251,7 @@ mod tests {
                     fps: None,
                 },
             ],
-            lyrics: vec![0.5, 1.0, 2.0],
+            lyrics: vec![(0.5, 1.0), (1.0, 2.0), (2.0, 3.0)],
         };
         let early = clock.at(0.9);
         assert_eq!(early.section, 1.0);
