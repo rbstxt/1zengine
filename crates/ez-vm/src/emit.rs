@@ -44,6 +44,7 @@ struct Emit<'a> {
     reg_overflow: bool,
     const_regs: HashMap<u64, u16>,
     const_values: Vec<f64>,
+    fixed_n_count: u16,
 }
 
 pub(crate) fn emit(project: &Project, sem: Sem) -> Result<Program, Vec<Diagnostic>> {
@@ -129,6 +130,7 @@ impl<'a> Emit<'a> {
             reg_overflow: false,
             const_regs,
             const_values,
+            fixed_n_count: const_count + scalar_count as u16,
         }
     }
 
@@ -267,8 +269,8 @@ impl<'a> Emit<'a> {
         dst
     }
 
-    fn is_const_reg(&self, reg: u16) -> bool {
-        reg < self.code.const_count
+    fn is_fixed_reg(&self, reg: u16) -> bool {
+        reg < self.fixed_n_count
     }
 
     fn scalar_reg(&self, slot: u32) -> Option<u16> {
@@ -516,7 +518,7 @@ impl<'a> Emit<'a> {
 
     fn emit_cond_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
         let left_src = self.emit_cond(a);
-        let left = if self.is_const_reg(left_src) {
+        let left = if self.is_fixed_reg(left_src) {
             let copy = self.alloc_n();
             self.op(Op::NCopy {
                 dst: copy,
