@@ -167,7 +167,7 @@ fn panel_svg(i: usize) -> Vec<u8> {
     let o1 = 0.25 + (i % 4) as f64 * 0.08;
     let o2 = 0.2 + ((i + 1) % 4) as f64 * 0.08;
     let o3 = 0.15 + ((i + 2) % 4) as f64 * 0.08;
-    let body = if i % 2 == 0 {
+    let body = if i.is_multiple_of(2) {
         format!(
             "<defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\
              <stop offset=\"0\" stop-color=\"{c1}\" stop-opacity=\"{o1}\"/>\

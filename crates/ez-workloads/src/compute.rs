@@ -40,23 +40,24 @@ pub fn build(scale: f64) -> EzFile {
     mid_body.push(t.assign(place("result"), Assign::Set, var("r")));
 
     // orbit(turns, cx, cy, rad) -> ox, oy。出力が2つある関数。
-    let mut orbit_body = Vec::new();
-    orbit_body.push(t.assign(
-        place("ox"),
-        Assign::Set,
-        add(
-            arg("cx"),
-            mul(arg("rad"), cos(mul(arg("turns"), num(360.0)))),
+    let orbit_body = vec![
+        t.assign(
+            place("ox"),
+            Assign::Set,
+            add(
+                arg("cx"),
+                mul(arg("rad"), cos(mul(arg("turns"), num(360.0)))),
+            ),
         ),
-    ));
-    orbit_body.push(t.assign(
-        place("oy"),
-        Assign::Set,
-        add(
-            arg("cy"),
-            mul(arg("rad"), sin(mul(arg("turns"), num(360.0)))),
+        t.assign(
+            place("oy"),
+            Assign::Set,
+            add(
+                arg("cy"),
+                mul(arg("rad"), sin(mul(arg("turns"), num(360.0)))),
+            ),
         ),
-    ));
+    ];
 
     let functions = vec![
         Function {
@@ -97,132 +98,132 @@ pub fn build(scale: f64) -> EzFile {
     ));
 
     // 入れ子の繰り返し。内側で関数を呼び、結果を acc に足す。
-    let mut inner = Vec::new();
-    inner.push(t.incr("j"));
-    inner.push(t.call(
-        "mid",
-        vec![
-            add(mul(var("i"), num(10.0)), var("j")),
-            md(var("j"), num(30.0)),
-            add(num(50.0), md(var("i"), num(20.0))),
-        ],
-        vec![output(place("rx"))],
-    ));
-    inner.push(t.add("acc", var("rx")));
+    let inner = vec![
+        t.incr("j"),
+        t.call(
+            "mid",
+            vec![
+                add(mul(var("i"), num(10.0)), var("j")),
+                md(var("j"), num(30.0)),
+                add(num(50.0), md(var("i"), num(20.0))),
+            ],
+            vec![output(place("rx"))],
+        ),
+        t.add("acc", var("rx")),
+    ];
 
-    let mut outer = Vec::new();
-    outer.push(t.incr("i"));
-    outer.push(t.set("j", num(0.0)));
-    outer.push(t.repeat(num(8.0), inner));
+    let outer = vec![t.incr("i"), t.set("j", num(0.0)), t.repeat(num(8.0), inner)];
 
     frame.push(t.set("i", num(0.0)));
     frame.push(t.repeat(num(8.0), outer));
 
     // 計算した番号での配列の読み書き。
-    let mut body = Vec::new();
-    body.push(t.incr("i"));
-    body.push(t.assign(
-        place_at("tmp", add(md(var("i"), num(16.0)), num(1.0))),
-        Assign::Set,
-        mul(var("acc"), md(var("i"), num(7.0))),
-    ));
-    body.push(t.add(
-        "acc",
-        var_at("tmp", add(md(mul(var("i"), num(7.0)), num(16.0)), num(1.0))),
-    ));
+    let body = vec![
+        t.incr("i"),
+        t.assign(
+            place_at("tmp", add(md(var("i"), num(16.0)), num(1.0))),
+            Assign::Set,
+            mul(var("acc"), md(var("i"), num(7.0))),
+        ),
+        t.add(
+            "acc",
+            var_at("tmp", add(md(mul(var("i"), num(7.0)), num(16.0)), num(1.0))),
+        ),
+    ];
     frame.push(t.set("i", num(0.0)));
     frame.push(t.repeat(num(48.0), body));
 
     // Easing を種類を変えながら繰り返す。
-    let mut body = Vec::new();
-    body.push(t.incr("i"));
-    body.push(easing(
-        &mut t,
-        var_at("ekinds", add(md(var("i"), num(6.0)), num(1.0))),
-        md(var("i"), num(40.0)),
-        add(num(6.0), md(var("i"), num(14.0))),
-        md(mul(var("i"), num(3.0)), num(100.0)),
-        md(mul(var("i"), num(7.0)), num(100.0)),
-        md(var("i"), num(5.0)),
-        add(num(1.0), mul(md(var("i"), num(4.0)), num(0.5))),
-        add(num(0.5), md(var("i"), num(3.0))),
-        "ev",
-    ));
-    body.push(t.add("acc", mul(var("ev"), num(0.01))));
+    let body = vec![
+        t.incr("i"),
+        easing(
+            &mut t,
+            var_at("ekinds", add(md(var("i"), num(6.0)), num(1.0))),
+            md(var("i"), num(40.0)),
+            add(num(6.0), md(var("i"), num(14.0))),
+            md(mul(var("i"), num(3.0)), num(100.0)),
+            md(mul(var("i"), num(7.0)), num(100.0)),
+            md(var("i"), num(5.0)),
+            add(num(1.0), mul(md(var("i"), num(4.0)), num(0.5))),
+            add(num(0.5), md(var("i"), num(3.0))),
+            "ev",
+        ),
+        t.add("acc", mul(var("ev"), num(0.01))),
+    ];
     frame.push(t.set("i", num(0.0)));
     frame.push(t.repeat(num(easings as f64), body));
 
     // Batch Easing。count 個へ書き、計算した番号で1個読む。
-    let mut body = Vec::new();
-    body.push(t.incr("i"));
-    body.push(batch_easing(
-        &mut t,
-        num(16.0),
-        var_at("ekinds", add(md(var("i"), num(6.0)), num(1.0))),
-        md(var("i"), num(8.0)),
-        add(num(4.0), md(var("i"), num(10.0))),
-        num(0.0),
-        num(100.0),
-        mul(md(var("i"), num(4.0)), num(0.5)),
-        num(0.25),
-        num(2.0),
-        num(1.0),
-        text("forward"),
-        num(1.0),
-        place_at("bvals", num(1.0)),
-    ));
-    body.push(t.add(
-        "acc",
-        var_at("bvals", add(md(var("i"), num(16.0)), num(1.0))),
-    ));
-    body.push(clamp(
-        &mut t,
-        md(var("acc"), num(200.0)),
-        num(0.0),
-        num(100.0),
-        "rx",
-    ));
-    body.push(t.add("acc", mul(var("rx"), num(0.001))));
+    let body = vec![
+        t.incr("i"),
+        batch_easing(
+            &mut t,
+            num(16.0),
+            var_at("ekinds", add(md(var("i"), num(6.0)), num(1.0))),
+            md(var("i"), num(8.0)),
+            add(num(4.0), md(var("i"), num(10.0))),
+            num(0.0),
+            num(100.0),
+            mul(md(var("i"), num(4.0)), num(0.5)),
+            num(0.25),
+            num(2.0),
+            num(1.0),
+            text("forward"),
+            num(1.0),
+            place_at("bvals", num(1.0)),
+        ),
+        t.add(
+            "acc",
+            var_at("bvals", add(md(var("i"), num(16.0)), num(1.0))),
+        ),
+        clamp(
+            &mut t,
+            md(var("acc"), num(200.0)),
+            num(0.0),
+            num(100.0),
+            "rx",
+        ),
+        t.add("acc", mul(var("rx"), num(0.001))),
+    ];
     frame.push(t.set("i", num(0.0)));
     frame.push(t.repeat(num(batches as f64), body));
 
     // 描画。orbit の出力と acc を位置に使う。
-    let mut body = Vec::new();
-    body.push(t.incr("i"));
-    body.push(t.call(
-        "orbit",
-        vec![
-            add(mul(var("i"), num(0.13)), div(clock(Clock::Beat), num(4.0))),
-            num(0.0),
-            num(0.0),
-            add(num(60.0), md(var("i"), num(120.0))),
-        ],
-        vec![output(place("px")), output(place("py"))],
-    ));
-    body.push(queue(
-        &mut t,
-        add(
-            var("px"),
-            mul(num(30.0), sin(mul(md(var("acc"), num(360.0)), num(0.7)))),
+    let body = vec![
+        t.incr("i"),
+        t.call(
+            "orbit",
+            vec![
+                add(mul(var("i"), num(0.13)), div(clock(Clock::Beat), num(4.0))),
+                num(0.0),
+                num(0.0),
+                add(num(60.0), md(var("i"), num(120.0))),
+            ],
+            vec![output(place("px")), output(place("py"))],
         ),
-        add(
-            var("py"),
-            mul(num(20.0), cos(mul(md(var("acc"), num(360.0)), num(0.3)))),
+        queue(
+            &mut t,
+            add(
+                var("px"),
+                mul(num(30.0), sin(mul(md(var("acc"), num(360.0)), num(0.7)))),
+            ),
+            add(
+                var("py"),
+                mul(num(20.0), cos(mul(md(var("acc"), num(360.0)), num(0.3)))),
+            ),
+            md(add(var("acc"), mul(var("i"), num(17.0))), num(360.0)),
+            add(num(40.0), md(var("i"), num(80.0))),
+            join(text("k"), md(var("i"), num(10.0))),
+            boolean(false),
+            boolean(false),
         ),
-        md(add(var("acc"), mul(var("i"), num(17.0))), num(360.0)),
-        add(num(40.0), md(var("i"), num(80.0))),
-        join(text("k"), md(var("i"), num(10.0))),
-        boolean(false),
-        boolean(false),
-    ));
+    ];
     frame.push(t.set("i", num(0.0)));
     frame.push(t.repeat(num(draws as f64), body));
 
     // init で一覧と作業用の配列を用意する。
     let mut init = Vec::new();
-    let mut init_body = Vec::new();
-    init_body.push(t.push("tmp", num(0.0)));
-    init_body.push(t.push("bvals", num(0.0)));
+    let init_body = vec![t.push("tmp", num(0.0)), t.push("bvals", num(0.0))];
     init.push(t.repeat(num(16.0), init_body));
     for &kind in EASING_KINDS {
         init.push(t.push("ekinds", text(kind)));

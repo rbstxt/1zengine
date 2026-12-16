@@ -29,7 +29,7 @@ pub fn build(scale: f64) -> EzFile {
 
     // --- Line ---
     // i で位置、角度、長さ、色を散らし、拍で角度と色を動かす。
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(6);
     body.push(t.incr("i"));
     body.push(t.set(
         "px",
@@ -82,7 +82,7 @@ pub fn build(scale: f64) -> EzFile {
 
     // --- Arc ---
     // 内側と外側は直径。開始角から30〜149度の弧を描く。
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(6);
     body.push(t.incr("i"));
     body.push(t.set(
         "px",
@@ -140,7 +140,7 @@ pub fn build(scale: f64) -> EzFile {
 
     // --- Shape ---
     // 形は init で入れた一覧から番号で選ぶ。
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(5);
     body.push(t.incr("i"));
     body.push(t.set(
         "px",
@@ -185,7 +185,7 @@ pub fn build(scale: f64) -> EzFile {
 
     // --- 影の Line ---
     // width が5未満なので、端にいくほど薄い影になる。
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(4);
     body.push(t.incr("i"));
     body.push(t.set(
         "px",
@@ -226,7 +226,7 @@ pub fn build(scale: f64) -> EzFile {
     frame.push(t.repeat(num(shadows as f64), body));
 
     // --- HSVA Queue ---
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(4);
     body.push(t.incr("i"));
     body.push(t.set(
         "px",
