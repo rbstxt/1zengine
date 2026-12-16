@@ -1,0 +1,841 @@
+//! `Project` から rw-blocks のワークスペース XML とパレット XML を作る。
+
+use std::collections::BTreeMap;
+
+use ez_core::{
+    Assign, BinaryOp, Block as ProjectBlock, BlockId, Builtin, Clock, Expr, FunctionRole, MathOp,
+    Output, Param, ParamKind, Place, Project, Stmt, VarKind,
+};
+
+use crate::definitions::{color_field_name, menu_field, param_input, time_field};
+use crate::schema::{
+    COLOR_BIT, MENU_BIT, OP_FRAME, OP_FUNCTION, OP_INIT, ROOT_FRAME, ROOT_INIT, TIME_BIT,
+    assign_key, assign_opcode, binary_opcode, block_ref, builtin_features, builtin_opcode,
+    call_opcode, clock_key, default_expr, effective_num, effective_text, expr_key,
+    format_time_range, hsva_to_hex, is_color_start, is_time_pair, math_key, number_text,
+    root_function,
+};
+
+pub(crate) type Positions = BTreeMap<String, (f32, f32)>;
+
+struct Writer<'a> {
+    project: Option<&'a Project>,
+    out: String,
+}
+
+pub(crate) fn workspace_xml(project: &Project, positions: &Positions) -> String {
+    let mut writer = Writer {
+        project: Some(project),
+        out: String::from("<xml>"),
+    };
+    writer.out.push_str("<variables>");
+    for (index, var) in project.vars.iter().enumerate() {
+        let kind = match var.kind {
+            VarKind::Scalar => "scalar".to_owned(),
+            VarKind::Array { len } => format!("array:{len}"),
+            VarKind::List => "list".to_owned(),
+        };
+        writer.out.push_str("<variable");
+        push_attr(&mut writer.out, "id", &format!("v{index}"));
+        push_attr(&mut writer.out, "type", &kind);
+        writer.out.push('>');
+        escape_into(&mut writer.out, &var.name);
+        writer.out.push_str("</variable>");
+    }
+    writer.out.push_str("</variables>");
+
+    writer.write_section(
+        ROOT_INIT,
+        OP_INIT,
+        position(positions, ROOT_INIT, (40.0, 40.0)),
+        &[],
+        &[],
+        &project.init,
+    );
+    writer.write_section(
+        ROOT_FRAME,
+        OP_FRAME,
+        position(positions, ROOT_FRAME, (430.0, 40.0)),
+        &[],
+        &[],
+        &project.frame,
+    );
+    let mut user_index = 0;
+    for (index, function) in project.functions.iter().enumerate() {
+        if function.role != FunctionRole::User {
+            continue;
+        }
+        let id = root_function(index);
+        let fallback = (40.0 + user_index as f32 * 360.0, 260.0);
+        user_index += 1;
+        let params = serde_json::to_string(&function.params).unwrap_or_else(|_| "[]".to_owned());
+        let outputs = serde_json::to_string(&function.outputs).unwrap_or_else(|_| "[]".to_owned());
+        let locals = serde_json::to_string(&function.locals).unwrap_or_else(|_| "[]".to_owned());
+        let attrs = [
+            ("ez_index".to_owned(), index.to_string()),
+            ("ez_name".to_owned(), function.name.clone()),
+            ("ez_params".to_owned(), params),
+            ("ez_outputs".to_owned(), outputs),
+            ("ez_locals".to_owned(), locals),
+        ];
+        let fields = [
+            ("NAME".to_owned(), function.name.clone()),
+            ("PARAMS".to_owned(), function_signature(function)),
+        ];
+        writer.write_section(
+            &id,
+            OP_FUNCTION,
+            position(positions, &id, fallback),
+            &attrs,
+            &fields,
+            &function.body,
+        );
+    }
+    writer.out.push_str("</xml>");
+    writer.out
+}
+
+fn function_signature(function: &ez_core::Function) -> String {
+    let mut parts = Vec::new();
+    if !function.params.is_empty() {
+        parts.push(format!("引数 {}", function.params.join(", ")));
+    }
+    if !function.outputs.is_empty() {
+        parts.push(format!("出力 {}", function.outputs.join(", ")));
+    }
+    if !function.locals.is_empty() {
+        parts.push(format!("ローカル {}", function.locals.join(", ")));
+    }
+    parts.join(" / ")
+}
+
+fn position(positions: &Positions, id: &str, fallback: (f32, f32)) -> (f32, f32) {
+    positions.get(id).copied().unwrap_or(fallback)
+}
+
+impl Writer<'_> {
+    fn write_section(
+        &mut self,
+        id: &str,
+        opcode: &str,
+        position: (f32, f32),
+        attrs: &[(String, String)],
+        fields: &[(String, String)],
+        body: &[ProjectBlock],
+    ) {
+        self.out.push_str("<block");
+        push_attr(&mut self.out, "id", id);
+        push_attr(&mut self.out, "type", opcode);
+        push_attr(&mut self.out, "x", &number_text(f64::from(position.0)));
+        push_attr(&mut self.out, "y", &number_text(f64::from(position.1)));
+        for (name, value) in attrs {
+            push_attr(&mut self.out, name, value);
+        }
+        self.out.push('>');
+        for (name, value) in fields {
+            self.write_field(name, value);
+        }
+        if !body.is_empty() {
+            self.out.push_str("<next>");
+            self.write_chain(body);
+            self.out.push_str("</next>");
+        }
+        self.out.push_str("</block>");
+    }
+
+    fn write_chain(&mut self, blocks: &[ProjectBlock]) {
+        let Some((first, rest)) = blocks.split_first() else {
+            return;
+        };
+        let (opcode, attrs) = stmt_opcode_attrs(
+            self.project.expect("文の書き出しには Project が必要"),
+            first,
+        );
+        let id = block_ref(first.id);
+        self.out.push_str("<block");
+        push_attr(&mut self.out, "id", &id);
+        push_attr(&mut self.out, "type", &opcode);
+        for (name, value) in &attrs {
+            push_attr(&mut self.out, name, value);
+        }
+        self.out.push('>');
+        self.write_stmt_contents(&id, first);
+        if !rest.is_empty() {
+            self.out.push_str("<next>");
+            self.write_chain(rest);
+            self.out.push_str("</next>");
+        }
+        self.out.push_str("</block>");
+    }
+
+    fn write_stmt_contents(&mut self, id: &str, block: &ProjectBlock) {
+        match &block.stmt {
+            Stmt::Assign { how: _, to, value } => {
+                self.write_field("VAR", &to.var);
+                if let Some(index) = &to.index {
+                    self.write_required_input(id, "INDEX", index);
+                }
+                self.write_required_input(id, "VALUE", value);
+            }
+            Stmt::Push { list, value } => {
+                self.write_field("LIST", list);
+                self.write_required_input(id, "VALUE", value);
+            }
+            Stmt::Clear { list } => self.write_field("LIST", list),
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.write_required_input(id, "COND", cond);
+                self.write_statement_input(id, "THEN", then);
+                self.write_statement_input(id, "ELSE", otherwise);
+            }
+            Stmt::Repeat { times, body } => {
+                self.write_required_input(id, "TIMES", times);
+                self.write_statement_input(id, "BODY", body);
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                self.write_required_input(id, "COND", cond);
+                self.write_statement_input(id, "BODY", body);
+            }
+            Stmt::Return => {}
+            Stmt::Comment { text } => self.write_field("TEXT", text),
+            Stmt::Call { args, outputs, .. } => {
+                for (index, arg) in args.iter().enumerate() {
+                    self.write_required_input(id, &format!("ARG{index}"), arg);
+                }
+                self.write_outputs(id, outputs);
+            }
+            Stmt::Builtin {
+                builtin,
+                args,
+                outputs,
+            } => {
+                self.write_builtin_args(id, *builtin, args);
+                self.write_outputs(id, outputs);
+            }
+        }
+    }
+
+    fn write_builtin_args(&mut self, id: &str, builtin: Builtin, args: &[Option<Expr>]) {
+        let params = builtin.params();
+        let bits = builtin_features(builtin, args);
+        let mut index = 0;
+        while index < params.len() {
+            let param = &params[index];
+            if bits & TIME_BIT != 0 && is_time_pair(params, index) {
+                let start = effective_num(args, params, index).unwrap_or(0.0);
+                let length = effective_num(args, params, index + 1).unwrap_or(1.0);
+                self.write_field(&time_field(param), &format_time_range(start, length));
+                index += 2;
+                continue;
+            }
+            if bits & COLOR_BIT != 0 && is_color_start(params, index) {
+                let h = effective_num(args, params, index).unwrap_or(0.0);
+                let s = effective_num(args, params, index + 1).unwrap_or(0.0);
+                let v = effective_num(args, params, index + 2).unwrap_or(0.0);
+                let a = effective_num(args, params, index + 3).unwrap_or(0.0);
+                self.write_field(&color_field_name(param), &hsva_to_hex(h, s, v, a));
+                index += 4;
+                continue;
+            }
+            let direct_menu = bits & MENU_BIT != 0
+                && matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume);
+            let value = args.get(index).and_then(Option::as_ref);
+            if direct_menu {
+                let text = value
+                    .and_then(expr_text)
+                    .map(str::to_owned)
+                    .or_else(|| effective_text(args, params, index))
+                    .unwrap_or_default();
+                self.write_field(&menu_field(param), &text);
+            } else {
+                self.write_optional_input(id, &param_input(param), value, param);
+            }
+            index += 1;
+        }
+    }
+
+    fn write_outputs(&mut self, id: &str, outputs: &[Output]) {
+        for (index, output) in outputs.iter().enumerate() {
+            self.write_field(&format!("OUT{index}"), &output.to.var);
+            self.write_field(&format!("OUTHOW{index}"), assign_key(output.how));
+            if let Some(place_index) = &output.to.index {
+                self.write_required_input(id, &format!("OUTINDEX{index}"), place_index);
+            }
+        }
+    }
+
+    fn write_statement_input(&mut self, parent: &str, name: &str, body: &[ProjectBlock]) {
+        if body.is_empty() {
+            return;
+        }
+        self.out.push_str("<statement");
+        push_attr(&mut self.out, "name", name);
+        self.out.push('>');
+        self.write_chain(body);
+        self.out.push_str("</statement>");
+    }
+
+    fn write_required_input(&mut self, parent: &str, name: &str, expr: &Expr) {
+        self.out.push_str("<value");
+        push_attr(&mut self.out, "name", name);
+        self.out.push('>');
+        if is_constant(expr) {
+            self.write_expr(expr, &input_child(parent, name, "s"), true, &[]);
+        } else {
+            self.write_expr(expr, &input_child(parent, name, "a"), false, &[]);
+        }
+        self.out.push_str("</value>");
+    }
+
+    fn write_optional_input(
+        &mut self,
+        parent: &str,
+        name: &str,
+        expr: Option<&Expr>,
+        param: &Param,
+    ) {
+        let default = default_expr(param);
+        self.out.push_str("<value");
+        push_attr(&mut self.out, "name", name);
+        self.out.push('>');
+        match expr {
+            Some(expr) if is_constant(expr) => {
+                self.write_expr(expr, &input_child(parent, name, "s"), true, &[]);
+            }
+            Some(expr) => {
+                self.write_expr(&default, &input_child(parent, name, "s"), true, &[]);
+                self.write_expr(expr, &input_child(parent, name, "a"), false, &[]);
+            }
+            None => {
+                let attrs = [
+                    ("ez_none".to_owned(), "1".to_owned()),
+                    ("ez_default".to_owned(), expr_key(&default)),
+                ];
+                self.write_expr(&default, &input_child(parent, name, "s"), true, &attrs);
+            }
+        }
+        self.out.push_str("</value>");
+    }
+
+    fn write_expr(&mut self, expr: &Expr, id: &str, shadow: bool, attrs: &[(String, String)]) {
+        let tag = if shadow { "shadow" } else { "block" };
+        let opcode = expr_opcode(expr);
+        self.out.push('<');
+        self.out.push_str(tag);
+        push_attr(&mut self.out, "id", id);
+        push_attr(&mut self.out, "type", &opcode);
+        for (name, value) in attrs {
+            push_attr(&mut self.out, name, value);
+        }
+        self.out.push('>');
+        match expr {
+            Expr::Num { value } => self.write_field("NUM", &number_text(*value)),
+            Expr::Text { value } => self.write_field("TEXT", value),
+            Expr::Bool { value } => {
+                self.write_field("VALUE", if *value { "true" } else { "false" })
+            }
+            Expr::Read { place } => {
+                self.write_field("VAR", &place.var);
+                if let Some(index) = &place.index {
+                    self.write_required_input(id, "INDEX", index);
+                }
+            }
+            Expr::Arg { name } => self.write_field("NAME", name),
+            Expr::Clock { clock } => self.write_field("CLOCK", clock_key(*clock)),
+            Expr::Binary { a, b, .. } => {
+                self.write_required_input(id, "A", a);
+                self.write_required_input(id, "B", b);
+            }
+            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
+                if matches!(expr, Expr::Math { .. }) {
+                    if let Expr::Math { kind, .. } = expr {
+                        self.write_field("KIND", math_key(*kind));
+                    }
+                }
+                self.write_required_input(id, "A", a);
+            }
+            Expr::ListLength { list } => self.write_field("LIST", list),
+        }
+        self.out.push_str("</");
+        self.out.push_str(tag);
+        self.out.push('>');
+    }
+
+    fn write_field(&mut self, name: &str, value: &str) {
+        self.out.push_str("<field");
+        push_attr(&mut self.out, "name", name);
+        self.out.push('>');
+        escape_into(&mut self.out, value);
+        self.out.push_str("</field>");
+    }
+}
+
+fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(String, String)>) {
+    match &block.stmt {
+        Stmt::Assign { how, to, .. } => (assign_opcode(*how, to.index.is_some()), Vec::new()),
+        Stmt::Push { .. } => ("ez_push".to_owned(), Vec::new()),
+        Stmt::Clear { .. } => ("ez_clear".to_owned(), Vec::new()),
+        Stmt::If { .. } => ("ez_if".to_owned(), Vec::new()),
+        Stmt::Repeat { .. } => ("ez_repeat".to_owned(), Vec::new()),
+        Stmt::RepeatUntil { .. } => ("ez_repeat_until".to_owned(), Vec::new()),
+        Stmt::Return => ("ez_return".to_owned(), Vec::new()),
+        Stmt::Comment { .. } => ("ez_comment".to_owned(), Vec::new()),
+        Stmt::Call {
+            function,
+            args,
+            outputs,
+        } => {
+            let index = project
+                .functions
+                .iter()
+                .position(|candidate| candidate.name == *function)
+                .unwrap_or(0);
+            (
+                call_opcode(index),
+                vec![
+                    ("ez_function".to_owned(), function.clone()),
+                    ("ez_argc".to_owned(), args.len().to_string()),
+                    ("ez_outc".to_owned(), outputs.len().to_string()),
+                ],
+            )
+        }
+        Stmt::Builtin {
+            builtin,
+            args,
+            outputs,
+        } => {
+            let bits = builtin_features(*builtin, args);
+            let mut attrs = vec![
+                ("ez_argc".to_owned(), args.len().to_string()),
+                ("ez_outc".to_owned(), outputs.len().to_string()),
+            ];
+            let params = builtin.params();
+            if bits & TIME_BIT != 0 {
+                for index in 0..params.len() {
+                    if is_time_pair(params, index) {
+                        let Some(start) = effective_num(args, params, index) else {
+                            continue;
+                        };
+                        let Some(length) = effective_num(args, params, index + 1) else {
+                            continue;
+                        };
+                        attrs.push(("ez_time_start".to_owned(), number_text(start)));
+                        attrs.push(("ez_time_length".to_owned(), number_text(length)));
+                        attrs.push(("ez_time_range".to_owned(), format_time_range(start, length)));
+                        let missing: Vec<String> = [index, index + 1]
+                            .into_iter()
+                            .filter(|i| args.get(*i).and_then(Option::as_ref).is_none())
+                            .map(|i| (i - index).to_string())
+                            .collect();
+                        if !missing.is_empty() {
+                            attrs.push(("ez_time_none".to_owned(), missing.join(",")));
+                        }
+                        break;
+                    }
+                }
+            }
+            if bits & COLOR_BIT != 0 {
+                for index in 0..params.len() {
+                    if is_color_start(params, index)
+                        && let (Some(h), Some(s), Some(v), Some(a)) = (
+                            effective_num(args, params, index),
+                            effective_num(args, params, index + 1),
+                            effective_num(args, params, index + 2),
+                            effective_num(args, params, index + 3),
+                        )
+                    {
+                        attrs.push(("ez_h".to_owned(), number_text(h)));
+                        attrs.push(("ez_s".to_owned(), number_text(s)));
+                        attrs.push(("ez_v".to_owned(), number_text(v)));
+                        attrs.push(("ez_a".to_owned(), number_text(a)));
+                        attrs.push(("ez_color".to_owned(), hsva_to_hex(h, s, v, a)));
+                        let missing: Vec<String> = (index..=index + 3)
+                            .filter(|i| args.get(*i).and_then(Option::as_ref).is_none())
+                            .map(|i| (i - index).to_string())
+                            .collect();
+                        if !missing.is_empty() {
+                            attrs.push(("ez_color_none".to_owned(), missing.join(",")));
+                        }
+                        break;
+                    }
+                }
+            }
+            if bits & MENU_BIT != 0 {
+                for (index, param) in params.iter().enumerate() {
+                    if matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume)
+                        && args.get(index).and_then(Option::as_ref).is_none()
+                        && let Some(text) = effective_text(args, params, index)
+                    {
+                        attrs.push((format!("ez_menu_none_{}", param.name), "1".to_owned()));
+                        attrs.push((format!("ez_menu_default_{}", param.name), text));
+                    }
+                }
+            }
+            (builtin_opcode(*builtin, bits), attrs)
+        }
+    }
+}
+
+fn expr_opcode(expr: &Expr) -> String {
+    match expr {
+        Expr::Num { .. } => "math_number".to_owned(),
+        Expr::Text { .. } => "text".to_owned(),
+        Expr::Bool { .. } => "ez_bool".to_owned(),
+        Expr::Read { place } if place.index.is_some() => "ez_var_at".to_owned(),
+        Expr::Read { .. } => "ez_var".to_owned(),
+        Expr::Arg { .. } => "ez_arg".to_owned(),
+        Expr::Clock { .. } => "ez_clock".to_owned(),
+        Expr::Binary { kind, .. } => binary_opcode(*kind),
+        Expr::Not { .. } => "ez_not".to_owned(),
+        Expr::Math { .. } => "ez_math".to_owned(),
+        Expr::Length { .. } => "ez_length".to_owned(),
+        Expr::ListLength { .. } => "ez_list_length".to_owned(),
+    }
+}
+
+fn expr_text(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Text { value } => Some(value),
+        _ => None,
+    }
+}
+
+fn is_constant(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Num { .. } | Expr::Text { .. } | Expr::Bool { .. }
+    )
+}
+
+fn input_child(parent: &str, name: &str, kind: &str) -> String {
+    format!("{parent}_{name}_{kind}")
+}
+
+pub(crate) fn palette_stmt_xml(project: &Project, block: &ProjectBlock) -> String {
+    let mut writer = Writer {
+        project: Some(project),
+        out: String::new(),
+    };
+    writer.write_chain(std::slice::from_ref(block));
+    writer.out
+}
+
+pub(crate) fn palette_expr_xml(expr: &Expr, id: BlockId) -> String {
+    let mut writer = Writer {
+        project: None,
+        out: String::new(),
+    };
+    writer.write_expr(expr, &block_ref(id), false, &[]);
+    writer.out
+}
+
+struct Sampler<'a> {
+    project: &'a Project,
+    next: u32,
+}
+
+impl Sampler<'_> {
+    fn stmt(&mut self, stmt: Stmt) -> String {
+        self.next += 1;
+        palette_stmt_xml(
+            self.project,
+            &ProjectBlock {
+                id: BlockId(self.next),
+                stmt,
+            },
+        )
+    }
+
+    fn expr(&mut self, expr: Expr) -> String {
+        self.next += 1;
+        palette_expr_xml(&expr, BlockId(self.next))
+    }
+
+    fn builtin(&mut self, builtin: Builtin) -> String {
+        self.stmt(Stmt::Builtin {
+            builtin,
+            args: vec![None; builtin.params().len()],
+            outputs: Vec::new(),
+        })
+    }
+}
+
+pub(crate) fn toolbox_xml(project: &Project) -> String {
+    let mut sampler = Sampler {
+        project,
+        next: 900_000,
+    };
+
+    let easing = [
+        sampler.builtin(Builtin::Easing),
+        sampler.builtin(Builtin::BatchEasing),
+    ];
+    let drawing = [
+        sampler.builtin(Builtin::Queue),
+        sampler.builtin(Builtin::HsvaQueue),
+        sampler.builtin(Builtin::Effect),
+        sampler.builtin(Builtin::Cbg),
+        sampler.builtin(Builtin::Line),
+        sampler.builtin(Builtin::Arc),
+        sampler.builtin(Builtin::Shape),
+    ];
+    let motion = [
+        sampler.builtin(Builtin::Rotate),
+        sampler.builtin(Builtin::Distance),
+        sampler.builtin(Builtin::Direction),
+        sampler.builtin(Builtin::Clamp),
+        sampler.builtin(Builtin::Bezier),
+    ];
+    let control = [
+        sampler.stmt(Stmt::If {
+            cond: Expr::Bool { value: true },
+            then: Vec::new(),
+            otherwise: Vec::new(),
+        }),
+        sampler.stmt(Stmt::Repeat {
+            times: Expr::Num { value: 10.0 },
+            body: Vec::new(),
+        }),
+        sampler.stmt(Stmt::RepeatUntil {
+            cond: Expr::Bool { value: false },
+            body: Vec::new(),
+        }),
+        sampler.stmt(Stmt::Return),
+        sampler.stmt(Stmt::Comment {
+            text: String::new(),
+        }),
+    ];
+
+    let mut operators = Vec::new();
+    for (kind, a, b) in [
+        (
+            BinaryOp::Add,
+            Expr::Num { value: 0.0 },
+            Expr::Num { value: 0.0 },
+        ),
+        (
+            BinaryOp::Sub,
+            Expr::Num { value: 0.0 },
+            Expr::Num { value: 0.0 },
+        ),
+        (
+            BinaryOp::Mul,
+            Expr::Num { value: 0.0 },
+            Expr::Num { value: 0.0 },
+        ),
+        (
+            BinaryOp::Div,
+            Expr::Num { value: 0.0 },
+            Expr::Num { value: 0.0 },
+        ),
+        (
+            BinaryOp::Mod,
+            Expr::Num { value: 0.0 },
+            Expr::Num { value: 0.0 },
+        ),
+        (
+            BinaryOp::Lt,
+            Expr::Num { value: 0.0 },
+            Expr::Num { value: 0.0 },
+        ),
+        (
+            BinaryOp::Gt,
+            Expr::Num { value: 0.0 },
+            Expr::Num { value: 0.0 },
+        ),
+        (
+            BinaryOp::Eq,
+            Expr::Text {
+                value: String::new(),
+            },
+            Expr::Text {
+                value: String::new(),
+            },
+        ),
+        (
+            BinaryOp::And,
+            Expr::Bool { value: false },
+            Expr::Bool { value: false },
+        ),
+        (
+            BinaryOp::Or,
+            Expr::Bool { value: false },
+            Expr::Bool { value: false },
+        ),
+        (
+            BinaryOp::Join,
+            Expr::Text {
+                value: String::new(),
+            },
+            Expr::Text {
+                value: String::new(),
+            },
+        ),
+        (
+            BinaryOp::Contains,
+            Expr::Text {
+                value: String::new(),
+            },
+            Expr::Text {
+                value: String::new(),
+            },
+        ),
+        (
+            BinaryOp::LetterOf,
+            Expr::Num { value: 1.0 },
+            Expr::Text {
+                value: String::new(),
+            },
+        ),
+    ] {
+        operators.push(sampler.expr(Expr::Binary {
+            kind,
+            a: Box::new(a),
+            b: Box::new(b),
+        }));
+    }
+    for expr in [
+        Expr::Not {
+            a: Box::new(Expr::Bool { value: false }),
+        },
+        Expr::Math {
+            kind: MathOp::Abs,
+            a: Box::new(Expr::Num { value: 0.0 }),
+        },
+        Expr::Length {
+            a: Box::new(Expr::Text {
+                value: String::new(),
+            }),
+        },
+        Expr::Clock { clock: Clock::Beat },
+    ] {
+        operators.push(sampler.expr(expr));
+    }
+
+    let first_var = project
+        .vars
+        .first()
+        .map(|var| var.name.clone())
+        .unwrap_or_default();
+    let scalar_place = Place {
+        var: first_var.clone(),
+        index: None,
+    };
+    let indexed_place = Place {
+        var: first_var.clone(),
+        index: Some(Box::new(Expr::Num { value: 1.0 })),
+    };
+    let mut variables = Vec::new();
+    for how in [Assign::Set, Assign::Add, Assign::Mul, Assign::Join] {
+        variables.push(sampler.stmt(Stmt::Assign {
+            how,
+            to: scalar_place.clone(),
+            value: Expr::Num { value: 0.0 },
+        }));
+        variables.push(sampler.stmt(Stmt::Assign {
+            how,
+            to: indexed_place.clone(),
+            value: Expr::Num { value: 0.0 },
+        }));
+    }
+    variables.push(sampler.stmt(Stmt::Push {
+        list: first_var.clone(),
+        value: Expr::Num { value: 0.0 },
+    }));
+    variables.push(sampler.stmt(Stmt::Clear {
+        list: first_var.clone(),
+    }));
+    for expr in [
+        Expr::Read {
+            place: scalar_place.clone(),
+        },
+        Expr::Read {
+            place: indexed_place,
+        },
+        Expr::ListLength { list: first_var },
+    ] {
+        variables.push(sampler.expr(expr));
+    }
+
+    let mut functions = Vec::new();
+    for function in &project.functions {
+        if function.role == FunctionRole::System {
+            continue;
+        }
+        functions.push(sampler.stmt(Stmt::Call {
+            function: function.name.clone(),
+            args: vec![Expr::Num { value: 0.0 }; function.params.len()],
+            outputs: Vec::new(),
+        }));
+    }
+
+    let mut xml = String::from("<xml>");
+    push_category(&mut xml, "looks", "イージング", &easing, &[]);
+    push_category(&mut xml, "pen", "描画", &drawing, &[]);
+    push_category(&mut xml, "motion", "動き（座標の計算）", &motion, &[]);
+    push_category(&mut xml, "control", "制御", &control, &[]);
+    push_category(&mut xml, "operators", "演算", &operators, &[]);
+    push_category(
+        &mut xml,
+        "data",
+        "変数",
+        &variables,
+        &[("変数の管理", "EZ_MANAGE_VARIABLES")],
+    );
+    push_category(
+        &mut xml,
+        "more",
+        "関数",
+        &functions,
+        &[("関数の管理", "EZ_MANAGE_FUNCTIONS")],
+    );
+    xml.push_str("</xml>");
+    xml
+}
+
+fn push_category(
+    xml: &mut String,
+    id: &str,
+    name: &str,
+    blocks: &[String],
+    buttons: &[(&str, &str)],
+) {
+    xml.push_str("<category");
+    push_attr(xml, "id", id);
+    push_attr(xml, "name", name);
+    xml.push('>');
+    for (text, key) in buttons {
+        xml.push_str("<button");
+        push_attr(xml, "text", text);
+        push_attr(xml, "callbackKey", key);
+        xml.push_str("/>");
+    }
+    for block in blocks {
+        xml.push_str(block);
+    }
+    xml.push_str("</category>");
+}
+
+fn push_attr(out: &mut String, name: &str, value: &str) {
+    out.push(' ');
+    out.push_str(name);
+    out.push_str("=\"");
+    escape_into(out, value);
+    out.push('"');
+}
+
+fn escape_into(out: &mut String, value: &str) {
+    for character in value.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(character),
+        }
+    }
+}
