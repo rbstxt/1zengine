@@ -931,6 +931,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ez-vm"
+version = "0.1.0"
+dependencies = [
+ "ez-core",
+ "ez-curve",
+]
+
+[[package]]
 name = "fax"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

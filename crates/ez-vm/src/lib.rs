@@ -1,0 +1,18 @@
+//! `Project` を、時刻から [`DrawCommand`] の列を作るプログラムへ変換して実行する。
+//!
+//! `frame` は毎回 `init` の直後から始まる。前のフレームで書いた変数だけを戻し、配列は丸ごとコピーしない。
+
+mod analyze;
+mod easing;
+mod emit;
+mod error;
+mod geom;
+mod machine;
+mod op;
+mod program;
+mod value;
+
+pub use error::{Diagnostic, RuntimeError};
+pub use machine::Machine;
+pub use program::Program;
+pub use value::Value;

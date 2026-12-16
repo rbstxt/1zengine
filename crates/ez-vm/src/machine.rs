@@ -1,0 +1,1567 @@
+//! 命令列の実行。数値スロットは書いたところだけ、次のフレームの前に戻す。
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use ez_core::{BlockId, DrawCommand, DrawKind};
+
+use crate::Value;
+use crate::easing::{self, DYN, EaseIn, element_offset, eval, unit_out};
+use crate::error::{Diagnostic, RuntimeError};
+use crate::geom::{
+    bezier_at, clamp_value, direction, distance, f32_finite, hsv_to_rgb, parse_points, rotate,
+    shape_kind,
+};
+use crate::op::{
+    BatchStore, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst,
+    HOW_ADD, HOW_JOIN, HOW_MUL, HOW_SET, OneInst, Op, PairInst, ShockInst,
+};
+use crate::program::ClockNow;
+use crate::program::{NameKind, Program, lookup_prefix};
+use crate::value::{
+    Cell, UN_ROUND, bin_num, cmp_flag, compare, compare_nums, finite_i64, join_cells, list_index,
+    num, number_string, scratch_atan_deg, scratch_mod, to_number, to_string, truth, truth_num,
+    un_num,
+};
+use ez_curve::{BatchOrder, CurveKind};
+
+/// 1 フレームで実行できる命令数。これを超えたら無限ループとみなす。
+const STEP_LIMIT: u32 = 1_000_000;
+const SHOCK_RB: u8 = 8;
+
+#[derive(Default)]
+struct Effects {
+    color: f64,
+    brightness: f64,
+    ghost: f64,
+    fisheye: f64,
+    whirl: f64,
+    pixelate: f64,
+    mosaic: f64,
+}
+
+/// 変換済みプログラムを、時刻を変えて繰り返し実行する。
+pub struct Machine {
+    program: Arc<Program>,
+    nums: Vec<f64>,
+    num_base: Vec<f64>,
+    num_stamp: Vec<u8>,
+    dirty_nums: Vec<u32>,
+    vals: Vec<Cell>,
+    val_base: Vec<Cell>,
+    val_stamp: Vec<u8>,
+    dirty_vals: Vec<u32>,
+    lists: Vec<Vec<Cell>>,
+    list_base: Vec<Vec<Cell>>,
+    list_stamp: Vec<u8>,
+    dirty_lists: Vec<u32>,
+    nreg: Vec<f64>,
+    vreg: Vec<Cell>,
+    ret: Vec<u32>,
+    effects: Effects,
+    clock: ClockNow,
+    block: Option<BlockId>,
+    steps: u32,
+    diags: Vec<Diagnostic>,
+    miss_names: HashSet<String>,
+    miss_prefix: HashSet<(u32, i64)>,
+    empty: Arc<str>,
+}
+
+impl Machine {
+    /// `init` を 1 回実行し、その時点の変数を基準にする。
+    pub fn new(program: Arc<Program>) -> Result<Self, RuntimeError> {
+        let mut machine = Self::blank(program);
+        machine.steps = STEP_LIMIT;
+        machine.run(machine.program.code.init_ip, &mut Vec::new())?;
+        machine.snapshot();
+        Ok(machine)
+    }
+
+    /// `out` を空にして、`init` 直後の変数から `frame` を 1 回実行する。
+    pub fn frame(&mut self, seconds: f64, out: &mut Vec<DrawCommand>) -> Result<(), RuntimeError> {
+        out.clear();
+        self.restore();
+        self.effects = Effects::default();
+        self.clock = self.program.clock.at(seconds);
+        self.steps = STEP_LIMIT;
+        self.block = None;
+        self.run(self.program.code.frame_ip, out)
+    }
+
+    /// 直前のフレーム（まだフレームが無ければ `init` の直後）の値。添字は 1 から。
+    pub fn value(&self, name: &str, index: Option<usize>) -> Option<Value> {
+        let found = self.program.names.iter().find(|item| item.name == name)?;
+        match found.kind {
+            NameKind::Num(slot) => {
+                if index.is_some() {
+                    return None;
+                }
+                self.nums.get(slot as usize).copied().map(Value::Num)
+            }
+            NameKind::Nums { base, len } => {
+                let index = index?;
+                if index < 1 || index as u32 > len {
+                    return None;
+                }
+                self.nums
+                    .get(base as usize + index - 1)
+                    .copied()
+                    .map(Value::Num)
+            }
+            NameKind::Val(slot) => {
+                if index.is_some() {
+                    return None;
+                }
+                self.vals.get(slot as usize).map(Cell::to_value)
+            }
+            NameKind::Vals { base, len } => {
+                let index = index?;
+                if index < 1 || index as u32 > len {
+                    return None;
+                }
+                self.vals.get(base as usize + index - 1).map(Cell::to_value)
+            }
+            NameKind::List(slot) => {
+                let index = index?;
+                self.lists
+                    .get(slot as usize)?
+                    .get(index.checked_sub(1)?)
+                    .map(Cell::to_value)
+            }
+        }
+    }
+
+    /// コスチュームが見つからなかった記録。同じ名前は 1 回だけ入る。
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diags
+    }
+
+    fn blank(program: Arc<Program>) -> Self {
+        let nums = program.num_init.clone();
+        let vals = program
+            .val_text
+            .iter()
+            .map(|text| {
+                if *text {
+                    Cell::text("0")
+                } else {
+                    Cell::num(0.0)
+                }
+            })
+            .collect::<Vec<_>>();
+        let lists = vec![Vec::new(); program.list_count as usize];
+        let nregs = program.code.nregs as usize;
+        let vregs = program.code.vregs as usize;
+        Self {
+            ret: vec![0; program.code.func_entry.len()],
+            num_base: nums.clone(),
+            num_stamp: vec![0; nums.len()],
+            dirty_nums: Vec::new(),
+            nums,
+            val_base: vals.clone(),
+            val_stamp: vec![0; vals.len()],
+            dirty_vals: Vec::new(),
+            vals,
+            list_base: lists.clone(),
+            list_stamp: vec![0; lists.len()],
+            dirty_lists: Vec::new(),
+            lists,
+            nreg: vec![0.0; nregs],
+            vreg: vec![Cell::num(0.0); vregs],
+            effects: Effects::default(),
+            clock: ClockNow {
+                beat: 0.0,
+                seconds: 0.0,
+                section: 0.0,
+                lyric: 0.0,
+            },
+            block: None,
+            steps: STEP_LIMIT,
+            diags: Vec::new(),
+            miss_names: HashSet::new(),
+            miss_prefix: HashSet::new(),
+            empty: Arc::from(""),
+            program,
+        }
+    }
+
+    fn snapshot(&mut self) {
+        self.num_base.clone_from(&self.nums);
+        self.val_base.clone_from(&self.vals);
+        self.list_base.clone_from(&self.lists);
+        self.dirty_nums.clear();
+        self.dirty_vals.clear();
+        self.dirty_lists.clear();
+        self.num_stamp.fill(0);
+        self.val_stamp.fill(0);
+        self.list_stamp.fill(0);
+    }
+
+    fn restore(&mut self) {
+        for &slot in &self.dirty_nums {
+            let index = slot as usize;
+            self.nums[index] = self.num_base[index];
+            self.num_stamp[index] = 0;
+        }
+        self.dirty_nums.clear();
+        for &slot in &self.dirty_vals {
+            let index = slot as usize;
+            self.vals[index] = self.val_base[index].clone();
+            self.val_stamp[index] = 0;
+        }
+        self.dirty_vals.clear();
+        for &slot in &self.dirty_lists {
+            let index = slot as usize;
+            self.lists[index].clone_from(&self.list_base[index]);
+            self.list_stamp[index] = 0;
+        }
+        self.dirty_lists.clear();
+    }
+
+    fn run(&mut self, start: u32, out: &mut Vec<DrawCommand>) -> Result<(), RuntimeError> {
+        let mut pc = start;
+        loop {
+            self.tick()?;
+            let Some(op) = self.program.code.ops.get(pc as usize).copied() else {
+                return Err(self.internal());
+            };
+            pc += 1;
+            self.exec(op, &mut pc, out)?;
+            if matches!(op, Op::Stop) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn exec(
+        &mut self,
+        op: Op,
+        pc: &mut u32,
+        out: &mut Vec<DrawCommand>,
+    ) -> Result<(), RuntimeError> {
+        match op {
+            Op::Stop => {}
+            Op::SetBlock(id) => self.block = Some(BlockId(id)),
+            Op::NImm { dst, c } => {
+                let value = self.const_n(c);
+                self.nw(dst, value);
+            }
+            Op::NCopy { dst, src } => self.nw(dst, self.nr(src)),
+            Op::NLoad { dst, slot } => self.nw(dst, self.get_num(slot)),
+            Op::NStore { slot, src } => self.set_num(slot, self.nr(src)),
+            Op::NAddTo { slot, src } => {
+                let next = num(self.get_num(slot)) + num(self.nr(src));
+                self.set_num(slot, next);
+            }
+            Op::NMulTo { slot, src } => {
+                let next = num(self.get_num(slot)) * num(self.nr(src));
+                self.set_num(slot, next);
+            }
+            Op::NLoadAt {
+                dst,
+                base,
+                len,
+                idx,
+            } => self.nw(dst, self.load_num_at(base, len, idx).unwrap_or(0.0)),
+            Op::NStoreAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                if let Some(at) = self.elem(base, len, idx) {
+                    self.set_num(at, self.nr(src));
+                }
+            }
+            Op::NAddAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                if let Some(at) = self.elem(base, len, idx) {
+                    let next = num(self.get_num(at)) + num(self.nr(src));
+                    self.set_num(at, next);
+                }
+            }
+            Op::NMulAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                if let Some(at) = self.elem(base, len, idx) {
+                    let next = num(self.get_num(at)) * num(self.nr(src));
+                    self.set_num(at, next);
+                }
+            }
+            Op::NBin { kind, dst, a, b } => self.nw(dst, bin_num(kind, self.nr(a), self.nr(b))),
+            Op::NUn { kind, dst, a } => self.nw(dst, un_num(kind, self.nr(a))),
+            Op::NCmp { kind, dst, a, b } => {
+                self.nw(dst, cmp_flag(kind, compare_nums(self.nr(a), self.nr(b))))
+            }
+            Op::NClamp { dst, v, lo, hi } => self.nw(
+                dst,
+                crate::value::scratch_clamp(self.nr(v), self.nr(lo), self.nr(hi)),
+            ),
+            Op::NTruth { dst, src } => self.nw(dst, f64::from(truth_num(self.nr(src)))),
+            Op::Jump(ip) => *pc = ip,
+            Op::JumpIf { r, ip } => {
+                if truth_num(self.nr(r)) {
+                    *pc = ip;
+                }
+            }
+            Op::JumpIfNot { r, ip } => {
+                if !truth_num(self.nr(r)) {
+                    *pc = ip;
+                }
+            }
+            Op::VImm { dst, s } => self.vw(dst, Cell::Text(self.str_at(s))),
+            Op::VBool { dst, v } => self.vw(dst, Cell::Bool(v != 0)),
+            Op::VFromNum { dst, src } => self.vw(dst, Cell::Num(self.nr(src))),
+            Op::VFromFlag { dst, src } => self.vw(dst, Cell::Bool(truth_num(self.nr(src)))),
+            Op::VToNum { dst, src } => self.nw(dst, to_number(&self.vr(src))),
+            Op::VLoad { dst, slot } => self.vw(dst, self.get_val(slot)),
+            Op::VStore { slot, src } => self.set_val(slot, self.vr(src)),
+            Op::VLoadNumAt {
+                dst,
+                base,
+                len,
+                idx,
+            } => {
+                let cell = match self.elem(base, len, idx) {
+                    Some(slot) => Cell::Num(self.get_num(slot)),
+                    None => Cell::Text(Arc::clone(&self.empty)),
+                };
+                self.vw(dst, cell);
+            }
+            Op::VAddTo { slot, src } => {
+                let next = num(to_number(&self.get_val(slot))) + num(self.nr(src));
+                self.set_val(slot, Cell::Num(next));
+            }
+            Op::VMulTo { slot, src } => {
+                let next = num(to_number(&self.get_val(slot))) * num(self.nr(src));
+                self.set_val(slot, Cell::Num(next));
+            }
+            Op::VJoinTo { slot, src } => {
+                let joined = join_cells(&self.get_val(slot), &self.vr(src));
+                self.set_val(slot, joined);
+            }
+            Op::VJoin { dst, a, b } => self.vw(dst, join_cells(&self.vr(a), &self.vr(b))),
+            Op::VCmp { kind, dst, a, b } => {
+                let a = self.vr(a);
+                let b = self.vr(b);
+                self.nw(dst, cmp_flag(kind, compare(&a, &b)));
+            }
+            Op::VNot { dst, src } => self.nw(dst, f64::from(!truth(&self.vr(src)))),
+            Op::VTruth { dst, src } => self.nw(dst, f64::from(truth(&self.vr(src)))),
+            Op::VLen { dst, src } => {
+                self.nw(dst, crate::value::utf16_len(&to_string(&self.vr(src))))
+            }
+            Op::VLetter { dst, s, i } => self.vw(
+                dst,
+                crate::value::letter_of(self.nr(i), &to_string(&self.vr(s))),
+            ),
+            Op::VContains { dst, hay, needle } => {
+                let yes =
+                    crate::value::contains(&to_string(&self.vr(hay)), &to_string(&self.vr(needle)));
+                self.nw(dst, f64::from(yes));
+            }
+            Op::VLoadAt {
+                dst,
+                base,
+                len,
+                idx,
+            } => {
+                let cell = match self.elem(base, len, idx) {
+                    Some(slot) => self.get_val(slot),
+                    None => Cell::Text(Arc::clone(&self.empty)),
+                };
+                self.vw(dst, cell);
+            }
+            Op::VStoreAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                if let Some(slot) = self.elem(base, len, idx) {
+                    self.set_val(slot, self.vr(src));
+                }
+            }
+            Op::VAddAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                if let Some(slot) = self.elem(base, len, idx) {
+                    let next = num(to_number(&self.get_val(slot))) + num(self.nr(src));
+                    self.set_val(slot, Cell::Num(next));
+                }
+            }
+            Op::VMulAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                if let Some(slot) = self.elem(base, len, idx) {
+                    let next = num(to_number(&self.get_val(slot))) * num(self.nr(src));
+                    self.set_val(slot, Cell::Num(next));
+                }
+            }
+            Op::VJoinAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                if let Some(slot) = self.elem(base, len, idx) {
+                    let joined = join_cells(&self.get_val(slot), &self.vr(src));
+                    self.set_val(slot, joined);
+                }
+            }
+            Op::LLen { dst, list } => {
+                let len = self.lists.get(list as usize).map(Vec::len).unwrap_or(0);
+                self.nw(dst, len as f64);
+            }
+            Op::LLoad { dst, list, idx } => self.vw(dst, self.list_get(list, idx)),
+            Op::LStore { list, idx, src } => self.list_set(list, idx, self.vr(src)),
+            Op::LAdd { list, idx, src } => {
+                let next = num(to_number(&self.list_get(list, idx))) + num(self.nr(src));
+                self.list_set(list, idx, Cell::Num(next));
+            }
+            Op::LMul { list, idx, src } => {
+                let next = num(to_number(&self.list_get(list, idx))) * num(self.nr(src));
+                self.list_set(list, idx, Cell::Num(next));
+            }
+            Op::LJoin { list, idx, src } => {
+                let joined = join_cells(&self.list_get(list, idx), &self.vr(src));
+                self.list_set(list, idx, joined);
+            }
+            Op::LPush { list, src } => self.list_push(list, self.vr(src)),
+            Op::LClear { list } => self.list_clear(list),
+            Op::ZeroNum { slot } => self.set_num(slot, 0.0),
+            Op::ZeroVal { slot, text } => {
+                let cell = if text == 0 {
+                    Cell::num(0.0)
+                } else {
+                    Cell::text("0")
+                };
+                self.set_val(slot, cell);
+            }
+            Op::Clock { dst, kind } => self.nw(dst, self.clock_kind(kind)),
+            Op::Call { func } => {
+                let Some(entry) = self.program.code.func_entry.get(func as usize).copied() else {
+                    return Err(self.internal());
+                };
+                if let Some(slot) = self.ret.get_mut(func as usize) {
+                    *slot = *pc;
+                }
+                *pc = entry;
+            }
+            Op::Return { func } => {
+                *pc = self.ret.get(func as usize).copied().unwrap_or(0);
+            }
+            Op::Ease(index) => {
+                let Some(inst) = self.program.code.eases.get(index as usize).copied() else {
+                    return Err(self.internal());
+                };
+                self.exec_ease(inst);
+            }
+            Op::Batch(index) => {
+                let Some(inst) = self.program.code.batches.get(index as usize).copied() else {
+                    return Err(self.internal());
+                };
+                self.exec_batch(inst)?;
+            }
+            Op::Bezier(index) => {
+                let Some(inst) = self.program.code.beziers.get(index as usize).copied() else {
+                    return Err(self.internal());
+                };
+                self.exec_bezier(inst);
+            }
+            Op::Rotate(index) => {
+                let Some(inst) = self.program.code.rotates.get(index as usize).copied() else {
+                    return Err(self.internal());
+                };
+                self.exec_rotate(inst);
+            }
+            Op::Distance(index) => {
+                let Some(inst) = self.program.code.distances.get(index as usize).copied() else {
+                    return Err(self.internal());
+                };
+                self.exec_one(
+                    inst,
+                    distance(
+                        self.nr(inst.a),
+                        self.nr(inst.b),
+                        self.nr(inst.c),
+                        self.nr(inst.d),
+                    ),
+                );
+            }
+            Op::Direction(index) => {
+                let Some(inst) = self.program.code.directions.get(index as usize).copied() else {
+                    return Err(self.internal());
+                };
+                self.exec_one(
+                    inst,
+                    direction(
+                        self.nr(inst.a),
+                        self.nr(inst.b),
+                        self.nr(inst.c),
+                        self.nr(inst.d),
+                    ),
+                );
+            }
+            Op::ClampB(index) => {
+                let Some(inst) = self.program.code.clamps.get(index as usize).copied() else {
+                    return Err(self.internal());
+                };
+                self.exec_one(
+                    inst,
+                    clamp_value(self.nr(inst.a), self.nr(inst.b), self.nr(inst.c)),
+                );
+            }
+            Op::Draw(index) => {
+                let Some(inst) = self.program.code.draws.get(index as usize).copied() else {
+                    return Err(self.internal());
+                };
+                self.exec_draw(inst, out);
+            }
+            Op::Shock(index) => {
+                let Some(inst) = self.program.code.shocks.get(index as usize).copied() else {
+                    return Err(self.internal());
+                };
+                self.exec_shock(inst, out);
+            }
+            Op::Effect { mode, r } => {
+                self.effects.color = num(self.nr(r[0]));
+                self.effects.brightness = num(self.nr(r[1]));
+                self.effects.ghost = num(self.nr(r[2]));
+                if mode == 0 {
+                    self.effects.fisheye = num(self.nr(r[3]));
+                    self.effects.whirl = num(self.nr(r[4]));
+                    self.effects.pixelate = num(self.nr(r[5]));
+                    self.effects.mosaic = num(self.nr(r[6]));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn exec_ease(&mut self, inst: crate::op::EaseInst) {
+        let Some(kind) = self.ease_kind(inst.kind, inst.kind_reg) else {
+            self.apply_num(inst.dest, inst.how, 0.0);
+            return;
+        };
+        let (value, inn, outn) = eval(kind, self.ease_in(inst));
+        if inst.how == HOW_MUL && kind == CurveKind::InOut {
+            let current = num(self.dest_num(inst.dest));
+            self.dest_set_num(inst.dest, current * num(inn) + num(outn));
+        } else {
+            self.apply_num(inst.dest, inst.how, value);
+        }
+    }
+
+    fn exec_batch(&mut self, inst: crate::op::BatchInst) -> Result<(), RuntimeError> {
+        let count = un_num(UN_ROUND, self.nr(inst.count));
+        let start = num(self.nr(inst.start_index)).floor();
+        let Some(kind) = self.ease_kind(inst.kind, inst.kind_reg) else {
+            return Ok(());
+        };
+        let Some(order) = self.batch_order(inst.order, inst.order_reg) else {
+            return Ok(());
+        };
+        let mut n = 0.0;
+        while n < count {
+            self.tick()?;
+            let offset = element_offset(
+                order,
+                n,
+                count,
+                self.nr(inst.offset),
+                self.nr(inst.step),
+                self.nr(inst.offset_power),
+            );
+            let (value, inn, outn) = eval(
+                kind,
+                EaseIn {
+                    beat: self.clock.beat,
+                    start: self.nr(inst.start),
+                    length: self.nr(inst.length),
+                    from: self.nr(inst.from),
+                    to: self.nr(inst.to),
+                    offset,
+                    power: self.nr(inst.power),
+                    speed: self.nr(inst.speed),
+                },
+            );
+            self.write_indexed(inst.store, start + n, inst.how, kind, value, inn, outn);
+            n += 1.0;
+        }
+        Ok(())
+    }
+
+    fn write_indexed(
+        &mut self,
+        store: BatchStore,
+        index: f64,
+        how: u8,
+        kind: CurveKind,
+        value: f64,
+        inn: f64,
+        outn: f64,
+    ) {
+        let len = match store {
+            BatchStore::Num { len, .. } | BatchStore::Val { len, .. } => len as usize,
+            BatchStore::List { id } => self.lists.get(id as usize).map(Vec::len).unwrap_or(0),
+        };
+        let Some(at) = list_index(index, len) else {
+            return;
+        };
+        let dest = match store {
+            BatchStore::Num { base, .. } => Dest::Num(base + at as u32),
+            BatchStore::Val { base, .. } => Dest::Val(base + at as u32),
+            BatchStore::List { id } => {
+                if how == HOW_MUL && kind == CurveKind::InOut {
+                    let current = num(to_number(&self.lists[id as usize][at]));
+                    self.lists[id as usize][at] = Cell::Num(current * num(inn) + num(outn));
+                    self.touch_list(id);
+                    return;
+                }
+                self.write_list_cell(id, at, how, value);
+                return;
+            }
+        };
+        if how == HOW_MUL && kind == CurveKind::InOut {
+            let current = num(self.dest_num(dest));
+            self.dest_set_num(dest, current * num(inn) + num(outn));
+        } else {
+            self.apply_num(dest, how, value);
+        }
+    }
+
+    fn write_list_cell(&mut self, id: u32, at: usize, how: u8, value: f64) {
+        let next = {
+            let Some(list) = self.lists.get(id as usize) else {
+                return;
+            };
+            let Some(cell) = list.get(at) else {
+                return;
+            };
+            match how {
+                HOW_SET => Cell::Num(value),
+                HOW_ADD => Cell::Num(num(to_number(cell)) + num(value)),
+                HOW_MUL => Cell::Num(num(to_number(cell)) * num(value)),
+                HOW_JOIN => join_cells(cell, &Cell::Num(value)),
+                _ => return,
+            }
+        };
+        self.lists[id as usize][at] = next;
+        self.touch_list(id);
+    }
+
+    fn exec_bezier(&mut self, inst: crate::op::BezierInst) {
+        let t = self.nr(inst.t);
+        let (x, y) = if inst.points_const == u32::MAX {
+            let text = to_string(&self.vr(inst.points));
+            let segments = parse_points(&text);
+            bezier_at(&segments, t)
+        } else {
+            let Some(segments) = self.program.code.curves.get(inst.points_const as usize) else {
+                return;
+            };
+            let segments = Arc::clone(segments);
+            bezier_at(&segments, t)
+        };
+        self.apply_num(inst.x, inst.x_how, x);
+        self.apply_num(inst.y, inst.y_how, y);
+    }
+
+    fn exec_rotate(&mut self, inst: PairInst) {
+        let (x, y) = rotate(
+            self.nr(inst.a),
+            self.nr(inst.b),
+            self.nr(inst.c),
+            self.nr(inst.d),
+        );
+        self.apply_num(inst.x, inst.x_how, x);
+        self.apply_num(inst.y, inst.y_how, y);
+    }
+
+    fn exec_one(&mut self, inst: OneInst, value: f64) {
+        self.apply_num(inst.dest, inst.how, value);
+    }
+
+    fn exec_draw(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
+        match inst.op {
+            DRAW_QUEUE | DRAW_HSVA => self.draw_costume(inst, out),
+            DRAW_LINE => self.draw_line(inst, out),
+            DRAW_ARC => self.draw_arc(inst, out),
+            DRAW_SHAPE => self.draw_shape(inst, out),
+            _ => {}
+        }
+    }
+
+    fn draw_costume(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
+        let Some(costume) = self.costume_of(inst.costume, inst.block) else {
+            return;
+        };
+        let no_camera = truth_num(self.nr(inst.r[4]));
+        let (x, y, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
+        let mut size = num(self.nr(inst.r[3])) * scale;
+        let mut direction = num(self.nr(inst.r[2]));
+        if !no_camera {
+            let cam = self.cam();
+            direction += cam.direction + cam.sdir;
+        }
+        if size == 0.0 {
+            return;
+        }
+        let hsva = inst.op == DRAW_HSVA;
+        let (_, b, c) = if hsva {
+            let no_hue = truth_num(self.nr(inst.r[5]));
+            let hue = if no_hue { 0.0 } else { self.hue() };
+            let rgb = hsv_to_rgb(
+                (num(self.nr(inst.r[6])) + hue) * 3.6,
+                num(self.nr(inst.r[7])) / 100.0,
+                num(self.nr(inst.r[8])) / 100.0,
+            );
+            let alpha = (100.0 - num(self.nr(inst.r[9]))) / 100.0;
+            (rgb, [0.0, 0.0, 0.0, 0.0], [rgb[0], rgb[1], rgb[2], alpha])
+        } else {
+            let no_color = truth_num(self.nr(inst.r[5]));
+            let color = if no_color {
+                0.0
+            } else {
+                scratch_mod((self.effects.color + self.hue()) * 2.0, 200.0)
+            };
+            (
+                [0.0, 0.0, 0.0],
+                [
+                    color,
+                    self.effects.fisheye,
+                    self.effects.whirl,
+                    self.effects.pixelate,
+                ],
+                [
+                    self.effects.mosaic,
+                    self.effects.brightness,
+                    self.effects.ghost,
+                    0.0,
+                ],
+            )
+        };
+        let kind = if hsva {
+            DrawKind::Tint
+        } else {
+            DrawKind::Costume
+        };
+        self.push_draw(
+            out,
+            Paint {
+                block: inst.block,
+                kind,
+                costume,
+                a: [x, y, size, direction],
+                b,
+                c,
+            },
+        );
+    }
+
+    fn draw_line(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
+        let width0 = num(self.nr(inst.r[4]));
+        if !(width0 > 0.0) {
+            return;
+        }
+        let no_camera = truth_num(self.nr(inst.r[11]));
+        let (x1, y1, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
+        let (x2, y2, _) = self.map_xy(self.nr(inst.r[2]), self.nr(inst.r[3]), no_camera);
+        let len = distance(x1, y1, x2, y2);
+        if len == 0.0 {
+            return;
+        }
+        let width = width0 * scale;
+        let mut alpha = num(self.nr(inst.r[8]));
+        let shadow = truth_num(self.nr(inst.r[10]));
+        if shadow && width0 < 5.0 {
+            alpha = (5.0 - width0) * 20.0;
+        }
+        let Some(color) = self.rgba(
+            self.nr(inst.r[5]),
+            self.nr(inst.r[6]),
+            self.nr(inst.r[7]),
+            alpha,
+        ) else {
+            return;
+        };
+        let weighted = truth_num(self.nr(inst.r[9]));
+        if shadow {
+            let blur = (width0 + 5.0) / 2.0 * scale;
+            self.push_draw(
+                out,
+                Paint {
+                    block: inst.block,
+                    kind: DrawKind::SoftLine,
+                    costume: 0,
+                    a: [x1, y1, x2, y2],
+                    b: [width, blur, 0.0, 0.0],
+                    c: color,
+                },
+            );
+        }
+        if weighted {
+            let open = scratch_atan_deg(width / len);
+            let radius = width.hypot(len) / 2.0;
+            let dir = (x2 - x1).atan2(y2 - y1).to_degrees();
+            self.push_arc(
+                out,
+                inst.block,
+                [x1, y1, 0.0, radius],
+                [dir - open, dir + open, 0.0, 0.0],
+                color,
+            );
+            let dir2 = (x1 - x2).atan2(y1 - y2).to_degrees();
+            self.push_arc(
+                out,
+                inst.block,
+                [x2, y2, 0.0, radius],
+                [dir2 - open, dir2 + open, 0.0, 0.0],
+                color,
+            );
+        } else if !shadow {
+            self.push_draw(
+                out,
+                Paint {
+                    block: inst.block,
+                    kind: DrawKind::Line,
+                    costume: 0,
+                    a: [x1, y1, x2, y2],
+                    b: [width, 0.0, 0.0, 0.0],
+                    c: color,
+                },
+            );
+        }
+    }
+
+    fn draw_arc(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
+        let no_camera = truth_num(self.nr(inst.r[10]));
+        let (x, y, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
+        let (inner, outer) = nonneg_pair(num(self.nr(inst.r[4])), num(self.nr(inst.r[5])));
+        let inner = inner / 2.0 * scale;
+        let outer = outer / 2.0 * scale;
+        if inner == outer {
+            return;
+        }
+        let (start, end) = ordered(num(self.nr(inst.r[2])), num(self.nr(inst.r[3])));
+        let Some(color) = self.rgba(
+            self.nr(inst.r[6]),
+            self.nr(inst.r[7]),
+            self.nr(inst.r[8]),
+            self.nr(inst.r[9]),
+        ) else {
+            return;
+        };
+        self.push_arc(
+            out,
+            inst.block,
+            [x, y, inner, outer],
+            [start, end, 0.0, 0.0],
+            color,
+        );
+    }
+
+    fn draw_shape(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
+        let kind = if inst.shape == DYN {
+            let name = to_string(&self.vr(inst.shape_reg));
+            let Some(kind) = shape_kind(&name) else {
+                return;
+            };
+            kind
+        } else {
+            u32::from(inst.shape)
+        };
+        let no_camera = truth_num(self.nr(inst.r[9]));
+        let (x, y, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
+        let (inner, outer) = nonneg_pair(num(self.nr(inst.r[2])), num(self.nr(inst.r[3])));
+        let inner = inner / 2.0 * scale;
+        let outer = outer / 2.0 * scale;
+        if inner == outer {
+            return;
+        }
+        let mut direction = num(self.nr(inst.r[4]));
+        if !no_camera {
+            let cam = self.cam();
+            direction += cam.direction + cam.sdir;
+        }
+        let Some(color) = self.rgba(
+            self.nr(inst.r[5]),
+            self.nr(inst.r[6]),
+            self.nr(inst.r[7]),
+            self.nr(inst.r[8]),
+        ) else {
+            return;
+        };
+        self.push_draw(
+            out,
+            Paint {
+                block: inst.block,
+                kind: DrawKind::Shape,
+                costume: 0,
+                a: [x, y, inner, outer],
+                b: [direction, f64::from(kind), 0.0, 0.0],
+                c: color,
+            },
+        );
+    }
+
+    fn exec_shock(&mut self, inst: ShockInst, out: &mut Vec<DrawCommand>) {
+        let Some(shape) = self.shock_shape(inst.shape, inst.shape_reg) else {
+            return;
+        };
+        let start = num(self.nr(inst.start));
+        let length = num(self.nr(inst.length));
+        let beat = self.clock.beat;
+        if !(start < beat && beat < start + length) {
+            return;
+        }
+        let t = (beat - start) / length;
+        let size = num(self.nr(inst.size));
+        let grown = unit_out(t, 5.0);
+        let outer = size * grown;
+        let inner = if shape == SHOCK_RB {
+            outer * (1.0 - (1.0 - t.sqrt()).powi(2))
+        } else {
+            size * unit_out(t, 3.6) * grown
+        };
+        let inner_angle = if shape == SHOCK_RB {
+            -30.0 * (1.0 - t.sqrt())
+        } else {
+            0.0
+        };
+        let no_camera = truth_num(self.nr(inst.no_camera));
+        let raw_x = num(self.nr(inst.x));
+        let raw_y = num(self.nr(inst.y));
+        let (_, _, scale) = self.map_xy(raw_x, raw_y, no_camera);
+        let mut direction = num(self.nr(inst.direction));
+        if !no_camera {
+            let cam = self.cam();
+            direction += cam.direction + cam.sdir;
+        }
+        let grid = num(self.nr(inst.grid));
+        let period = if grid == 0.0 {
+            0.0
+        } else {
+            size * grid / 100.0 * scale
+        };
+        let stroke = num(self.nr(inst.stroke_width));
+        let Some(body) = self.rgba(
+            self.nr(inst.h),
+            self.nr(inst.s),
+            self.nr(inst.v),
+            self.nr(inst.a),
+        ) else {
+            return;
+        };
+        let base = ShockRing {
+            block: inst.block,
+            shape,
+            x: raw_x,
+            y: raw_y,
+            no_camera,
+            direction,
+            period,
+            inner_d: inner,
+            outer_d: outer,
+            inner_angle,
+            color: body,
+        };
+        if !truth_num(self.nr(inst.no_shadow)) {
+            self.paint_shock(
+                out,
+                ShockRing {
+                    x: raw_x + 5.0,
+                    y: raw_y - 5.0,
+                    color: [0.0, 0.0, 0.0, 0.1],
+                    ..base
+                },
+            );
+        }
+        if stroke > 0.0
+            && let Some(edge) = self.rgba(
+                self.nr(inst.stroke_h),
+                self.nr(inst.stroke_s),
+                self.nr(inst.stroke_v),
+                self.nr(inst.stroke_a),
+            )
+        {
+            self.paint_shock(
+                out,
+                ShockRing {
+                    color: edge,
+                    ..base
+                },
+            );
+        }
+        let fill_inner = inner + stroke.max(0.0);
+        let fill_outer = outer - stroke.max(0.0);
+        if fill_inner < fill_outer {
+            self.paint_shock(
+                out,
+                ShockRing {
+                    inner_d: fill_inner,
+                    outer_d: fill_outer,
+                    color: body,
+                    ..base
+                },
+            );
+        }
+    }
+
+    fn paint_shock(&mut self, out: &mut Vec<DrawCommand>, ring: ShockRing) {
+        let ShockRing {
+            block,
+            shape,
+            x,
+            y,
+            no_camera,
+            direction,
+            period,
+            inner_d,
+            outer_d,
+            inner_angle,
+            color,
+        } = ring;
+        let (x, y, scale) = self.map_xy(x, y, no_camera);
+        let (inner_d, outer_d) = nonneg_pair(inner_d, outer_d);
+        let inner = inner_d / 2.0 * scale;
+        let outer = outer_d / 2.0 * scale;
+        if inner == outer {
+            return;
+        }
+        if shape < 4 {
+            let sweep = match shape {
+                0 => 360.0,
+                1 => 180.0,
+                2 => 90.0,
+                _ => 45.0,
+            };
+            let start = direction - 90.0;
+            self.push_arc(
+                out,
+                block,
+                [x, y, inner, outer],
+                [start, start + sweep, period, direction],
+                color,
+            );
+        } else {
+            let kind = match shape {
+                5 => 1.0,
+                6 => 2.0,
+                7 => 3.0,
+                _ => 0.0,
+            };
+            self.push_draw(
+                out,
+                Paint {
+                    block,
+                    kind: DrawKind::Shape,
+                    costume: 0,
+                    a: [x, y, inner, outer],
+                    b: [direction, kind, period, inner_angle],
+                    c: color,
+                },
+            );
+        }
+    }
+
+    fn push_arc(
+        &self,
+        out: &mut Vec<DrawCommand>,
+        block: u32,
+        a: [f64; 4],
+        mut b: [f64; 4],
+        color: [f64; 4],
+    ) {
+        let (start, end) = ordered(b[0], b[1]);
+        b[0] = start;
+        b[1] = end;
+        self.push_draw(
+            out,
+            Paint {
+                block,
+                kind: DrawKind::Arc,
+                costume: 0,
+                a,
+                b,
+                c: color,
+            },
+        );
+    }
+
+    fn push_draw(&self, out: &mut Vec<DrawCommand>, paint: Paint) {
+        let Some(a) = pack4(paint.a) else {
+            return;
+        };
+        let Some(b) = pack4(paint.b) else {
+            return;
+        };
+        let Some(c) = pack4(paint.c) else {
+            return;
+        };
+        out.push(DrawCommand {
+            a,
+            b,
+            c,
+            kind: paint.kind as u32,
+            costume: paint.costume,
+            block: paint.block,
+            reserved: 0,
+        });
+    }
+
+    fn rgba(&self, h: f64, s: f64, v: f64, a: f64) -> Option<[f64; 4]> {
+        let rgb = hsv_to_rgb((num(h) + self.hue()) * 3.6, num(s) / 100.0, num(v) / 100.0);
+        let alpha = (100.0 - num(a)) / 100.0;
+        if !rgb[0].is_finite() || !rgb[1].is_finite() || !rgb[2].is_finite() || !alpha.is_finite() {
+            return None;
+        }
+        Some([rgb[0], rgb[1], rgb[2], alpha])
+    }
+
+    fn map_xy(&self, x: f64, y: f64, no_camera: bool) -> (f64, f64, f64) {
+        let (x, y) = (num(x), num(y));
+        if no_camera {
+            return (x, y, 1.0);
+        }
+        let cam = self.cam();
+        let (x, y) = rotate(x, y, cam.direction, cam.zoom);
+        let x = x + cam.x;
+        let y = y + cam.y;
+        let (x, y) = rotate(x, y, cam.sdir, cam.szoom);
+        (x + cam.sx, y + cam.sy, cam.zoom * cam.szoom)
+    }
+
+    fn cam(&self) -> Cam {
+        let c = &self.program.camera;
+        Cam {
+            x: self.get_num(c.x),
+            y: self.get_num(c.y),
+            zoom: self.get_num(c.zoom),
+            direction: self.get_num(c.direction),
+            sx: self.get_num(c.sx),
+            sy: self.get_num(c.sy),
+            szoom: self.get_num(c.szoom),
+            sdir: self.get_num(c.sdir),
+        }
+    }
+
+    fn hue(&self) -> f64 {
+        self.get_num(self.program.camera.hue)
+    }
+
+    fn costume_of(&mut self, src: CostumeSrc, block: u32) -> Option<u32> {
+        match src {
+            CostumeSrc::Index(index) => Some(index),
+            CostumeSrc::Missing(index) => {
+                self.note_missing_str(index, block);
+                None
+            }
+            CostumeSrc::Dynamic(reg) => {
+                let name = to_string(&self.vr(reg));
+                if let Some(index) = self.program.costumes.by_name.get(&name).copied() {
+                    Some(index)
+                } else {
+                    self.note_missing_name(name, block);
+                    None
+                }
+            }
+            CostumeSrc::Prefix { prefix, num: reg } => {
+                let number = self.nr(reg);
+                let found = {
+                    let program = &self.program;
+                    let key = program
+                        .code
+                        .strs
+                        .get(prefix as usize)
+                        .map(Arc::as_ref)
+                        .unwrap_or("");
+                    lookup_prefix(&program.costumes, key, number)
+                };
+                if let Some(index) = found {
+                    return Some(index);
+                }
+                if let Some(integer) = finite_i64(number) {
+                    self.note_missing_prefix(prefix, integer, block);
+                } else {
+                    let prefix = self.str_at(prefix);
+                    self.note_missing_name(format!("{prefix}{}", number_string(number)), block);
+                }
+                None
+            }
+        }
+    }
+
+    fn note_missing_str(&mut self, index: u32, block: u32) {
+        let name = self.str_at(index);
+        self.note_missing_name(name.to_string(), block);
+    }
+
+    fn note_missing_name(&mut self, name: String, block: u32) {
+        if !self.miss_names.insert(name.clone()) {
+            return;
+        }
+        self.diags.push(Diagnostic::new(
+            Some(BlockId(block)),
+            format!("コスチューム「{name}」が見つかりません"),
+        ));
+    }
+
+    fn note_missing_prefix(&mut self, prefix: u32, number: i64, block: u32) {
+        if !self.miss_prefix.insert((prefix, number)) {
+            return;
+        }
+        let name = format!("{}{number}", self.str_at(prefix));
+        self.note_missing_name(name, block);
+    }
+
+    fn ease_in(&self, inst: crate::op::EaseInst) -> EaseIn {
+        EaseIn {
+            beat: self.clock.beat,
+            start: self.nr(inst.start),
+            length: self.nr(inst.length),
+            from: self.nr(inst.from),
+            to: self.nr(inst.to),
+            offset: self.nr(inst.offset),
+            power: self.nr(inst.power),
+            speed: self.nr(inst.speed),
+        }
+    }
+
+    fn ease_kind(&self, kind: u8, reg: u16) -> Option<CurveKind> {
+        if kind == DYN {
+            easing::kind_from_u8(easing::kind_code(&to_string(&self.vr(reg)))?)
+        } else {
+            easing::kind_from_u8(kind)
+        }
+    }
+
+    fn batch_order(&self, order: u8, reg: u16) -> Option<BatchOrder> {
+        if order == DYN {
+            BatchOrder::from_name(&to_string(&self.vr(reg)))
+        } else {
+            easing::order_from_u8(order)
+        }
+    }
+
+    fn shock_shape(&self, shape: u8, reg: u16) -> Option<u8> {
+        if shape == DYN {
+            easing::shock_code(&to_string(&self.vr(reg)))
+        } else {
+            Some(shape)
+        }
+    }
+
+    fn apply_num(&mut self, dest: Dest, how: u8, value: f64) {
+        match how {
+            HOW_SET => self.dest_set_num(dest, value),
+            HOW_ADD => {
+                let next = num(self.dest_num(dest)) + num(value);
+                self.dest_set_num(dest, next);
+            }
+            HOW_MUL => {
+                let next = num(self.dest_num(dest)) * num(value);
+                self.dest_set_num(dest, next);
+            }
+            HOW_JOIN => {
+                let joined = join_cells(&self.dest_cell(dest), &Cell::Num(value));
+                self.dest_set_cell(dest, joined);
+            }
+            _ => {}
+        }
+    }
+
+    fn dest_num(&self, dest: Dest) -> f64 {
+        match dest {
+            Dest::Num(slot) => self.get_num(slot),
+            Dest::NumAt { base, len, idx } => self.load_num_at(base, len, idx).unwrap_or(0.0),
+            Dest::Val(slot) => to_number(&self.get_val(slot)),
+            Dest::ValAt { base, len, idx } => match self.elem(base, len, idx) {
+                Some(slot) => to_number(&self.get_val(slot)),
+                None => 0.0,
+            },
+            Dest::List { id, idx } => to_number(&self.list_get(id, idx)),
+        }
+    }
+
+    fn dest_cell(&self, dest: Dest) -> Cell {
+        match dest {
+            Dest::Num(slot) => Cell::Num(self.get_num(slot)),
+            Dest::NumAt { base, len, idx } => match self.load_num_at(base, len, idx) {
+                Some(value) => Cell::Num(value),
+                None => Cell::Text(Arc::clone(&self.empty)),
+            },
+            Dest::Val(slot) => self.get_val(slot),
+            Dest::ValAt { base, len, idx } => match self.elem(base, len, idx) {
+                Some(slot) => self.get_val(slot),
+                None => Cell::Text(Arc::clone(&self.empty)),
+            },
+            Dest::List { id, idx } => self.list_get(id, idx),
+        }
+    }
+
+    fn dest_set_num(&mut self, dest: Dest, value: f64) {
+        match dest {
+            Dest::Num(slot) => self.set_num(slot, value),
+            Dest::NumAt { base, len, idx } => {
+                if let Some(slot) = self.elem(base, len, idx) {
+                    self.set_num(slot, value);
+                }
+            }
+            Dest::Val(slot) => self.set_val(slot, Cell::Num(value)),
+            Dest::ValAt { base, len, idx } => {
+                if let Some(slot) = self.elem(base, len, idx) {
+                    self.set_val(slot, Cell::Num(value));
+                }
+            }
+            Dest::List { id, idx } => self.list_set(id, idx, Cell::Num(value)),
+        }
+    }
+
+    fn dest_set_cell(&mut self, dest: Dest, cell: Cell) {
+        match dest {
+            Dest::Num(slot) | Dest::NumAt { .. } => self.dest_set_num(dest, to_number(&cell)),
+            Dest::Val(slot) => self.set_val(slot, cell),
+            Dest::ValAt { base, len, idx } => {
+                if let Some(slot) = self.elem(base, len, idx) {
+                    self.set_val(slot, cell);
+                }
+            }
+            Dest::List { id, idx } => self.list_set(id, idx, cell),
+        }
+    }
+
+    fn clock_kind(&self, kind: u8) -> f64 {
+        match kind {
+            0 => self.clock.beat,
+            1 => self.clock.seconds,
+            2 => self.clock.section,
+            _ => self.clock.lyric,
+        }
+    }
+
+    fn elem(&self, base: u32, len: u32, idx: u16) -> Option<u32> {
+        let at = list_index(self.nr(idx), len as usize)?;
+        Some(base + at as u32)
+    }
+
+    fn load_num_at(&self, base: u32, len: u32, idx: u16) -> Option<f64> {
+        self.elem(base, len, idx).map(|slot| self.get_num(slot))
+    }
+
+    fn list_get(&self, id: u32, idx: u16) -> Cell {
+        let Some(list) = self.lists.get(id as usize) else {
+            return Cell::Text(Arc::clone(&self.empty));
+        };
+        let Some(at) = list_index(self.nr(idx), list.len()) else {
+            return Cell::Text(Arc::clone(&self.empty));
+        };
+        list[at].clone()
+    }
+
+    fn list_set(&mut self, id: u32, idx: u16, cell: Cell) {
+        let len = self.lists.get(id as usize).map(Vec::len).unwrap_or(0);
+        let Some(at) = list_index(self.nr(idx), len) else {
+            return;
+        };
+        self.lists[id as usize][at] = cell;
+        self.touch_list(id);
+    }
+
+    fn list_push(&mut self, id: u32, cell: Cell) {
+        if let Some(list) = self.lists.get_mut(id as usize) {
+            list.push(cell);
+        } else {
+            return;
+        }
+        self.touch_list(id);
+    }
+
+    fn list_clear(&mut self, id: u32) {
+        if let Some(list) = self.lists.get_mut(id as usize) {
+            list.clear();
+        } else {
+            return;
+        }
+        self.touch_list(id);
+    }
+
+    fn touch_list(&mut self, id: u32) {
+        let Some(stamp) = self.list_stamp.get_mut(id as usize) else {
+            return;
+        };
+        if *stamp == 0 {
+            *stamp = 1;
+            self.dirty_lists.push(id);
+        }
+    }
+
+    fn tick(&mut self) -> Result<(), RuntimeError> {
+        if self.steps == 0 {
+            return Err(RuntimeError {
+                block: self.block,
+                message: "実行回数の上限を超えました".into(),
+            });
+        }
+        self.steps -= 1;
+        Ok(())
+    }
+
+    fn internal(&self) -> RuntimeError {
+        RuntimeError {
+            block: self.block,
+            message: "内部エラーです".into(),
+        }
+    }
+
+    /// レジスタ番号は変換時に `nreg.len()` 未満へ収めてある。境界検査を外してフレームの内側を短くする。
+    fn nr(&self, reg: u16) -> f64 {
+        let index = reg as usize;
+        debug_assert!(index < self.nreg.len());
+        // SAFETY: 上の通り、変換器が範囲内の番号だけを出す。
+        unsafe { *self.nreg.get_unchecked(index) }
+    }
+
+    fn nw(&mut self, reg: u16, value: f64) {
+        let index = reg as usize;
+        debug_assert!(index < self.nreg.len());
+        // SAFETY: `nr` と同じ。
+        unsafe { *self.nreg.get_unchecked_mut(index) = value }
+    }
+
+    fn vr(&self, reg: u16) -> Cell {
+        self.vreg
+            .get(reg as usize)
+            .cloned()
+            .unwrap_or_else(|| Cell::num(0.0))
+    }
+
+    fn vw(&mut self, reg: u16, cell: Cell) {
+        if let Some(slot) = self.vreg.get_mut(reg as usize) {
+            *slot = cell;
+        }
+    }
+
+    fn get_num(&self, slot: u32) -> f64 {
+        let index = slot as usize;
+        debug_assert!(index < self.nums.len());
+        // SAFETY: スロット番号は変換時に `nums.len()` 未満。
+        unsafe { *self.nums.get_unchecked(index) }
+    }
+
+    fn set_num(&mut self, slot: u32, value: f64) {
+        let index = slot as usize;
+        debug_assert!(index < self.nums.len());
+        if self.num_stamp[index] == 0 {
+            self.num_stamp[index] = 1;
+            self.dirty_nums.push(slot);
+        }
+        // SAFETY: スロット番号は変換時に範囲内。書いた要素だけ次のフレームで戻す。
+        unsafe { *self.nums.get_unchecked_mut(index) = value }
+    }
+
+    fn get_val(&self, slot: u32) -> Cell {
+        self.vals
+            .get(slot as usize)
+            .cloned()
+            .unwrap_or_else(|| Cell::num(0.0))
+    }
+
+    fn set_val(&mut self, slot: u32, cell: Cell) {
+        let index = slot as usize;
+        if self.val_stamp.get(index).copied() == Some(0) {
+            self.val_stamp[index] = 1;
+            self.dirty_vals.push(slot);
+        }
+        if let Some(dest) = self.vals.get_mut(index) {
+            *dest = cell;
+        }
+    }
+
+    fn const_n(&self, index: u32) -> f64 {
+        self.program
+            .code
+            .consts
+            .get(index as usize)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    fn str_at(&self, index: u32) -> Arc<str> {
+        self.program
+            .code
+            .strs
+            .get(index as usize)
+            .cloned()
+            .unwrap_or_else(|| Arc::clone(&self.empty))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Paint {
+    block: u32,
+    kind: DrawKind,
+    costume: u32,
+    a: [f64; 4],
+    b: [f64; 4],
+    c: [f64; 4],
+}
+
+#[derive(Clone, Copy)]
+struct ShockRing {
+    block: u32,
+    shape: u8,
+    x: f64,
+    y: f64,
+    no_camera: bool,
+    direction: f64,
+    period: f64,
+    inner_d: f64,
+    outer_d: f64,
+    inner_angle: f64,
+    color: [f64; 4],
+}
+
+struct Cam {
+    x: f64,
+    y: f64,
+    zoom: f64,
+    direction: f64,
+    sx: f64,
+    sy: f64,
+    szoom: f64,
+    sdir: f64,
+}
+
+fn pack4(value: [f64; 4]) -> Option<[f32; 4]> {
+    Some([
+        f32_finite(value[0])?,
+        f32_finite(value[1])?,
+        f32_finite(value[2])?,
+        f32_finite(value[3])?,
+    ])
+}
+
+fn ordered(a: f64, b: f64) -> (f64, f64) {
+    if a > b { (b, a) } else { (a, b) }
+}
+
+fn nonneg_pair(a: f64, b: f64) -> (f64, f64) {
+    ordered(a.max(0.0), b.max(0.0))
+}

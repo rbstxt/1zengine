@@ -1,0 +1,10 @@
+[package]
+name = "ez-vm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Project を時刻から描画命令の列へ実行する"
+
+[dependencies]
+ez-core.workspace = true
+ez-curve = { path = "../ez-curve" }
