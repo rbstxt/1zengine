@@ -953,6 +953,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ez-workloads"
+version = "0.1.0"
+dependencies = [
+ "ez-core",
+ "ez-file",
+ "png 0.18.1",
+]
+
+[[package]]
 name = "fax"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
