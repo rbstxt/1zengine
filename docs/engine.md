@@ -116,3 +116,7 @@ inner  = outer * (1 - (1 - sqrt(T))^2)  // RB
 3. `inner + stroke_width` から `outer - stroke_width` までを本体の色で描きます。内側が外側以上なら描きません。
 
 カメラ、色、`inner` と `outer` の扱いは `Arc`、`Shape` と同じです。格子の周期にもカメラの倍率を掛けます。
+
+## 実行上限
+
+無限ループを止めるため、`init` は 2 億回、`frame` は 1 億回を超える命令実行をエラーにします。

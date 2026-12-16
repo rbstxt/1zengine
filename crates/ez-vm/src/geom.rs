@@ -11,7 +11,7 @@ pub(crate) fn rotate(x: f64, y: f64, angle: f64, scale: f64) -> (f64, f64) {
 
 pub(crate) fn distance(x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
     let (dx, dy) = (num(x2) - num(x1), num(y2) - num(y1));
-    dx.hypot(dy)
+    (dx * dx + dy * dy).sqrt()
 }
 
 pub(crate) fn direction(x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {

@@ -9,8 +9,8 @@ use crate::Value;
 use crate::easing::{self, DYN, EaseIn, element_offset, eval, unit_out};
 use crate::error::{Diagnostic, RuntimeError};
 use crate::geom::{
-    bezier_at, clamp_value, direction, distance, f32_finite, hsv_to_rgb, parse_points, rotate,
-    shape_kind,
+    Cubic, bezier_at, clamp_value, direction, distance, f32_finite, hsv_to_rgb, parse_points,
+    rotate, shape_kind,
 };
 use crate::op::{
     BatchStore, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst,
@@ -26,7 +26,7 @@ use ez_curve::{BatchOrder, CurveKind};
 
 /// 1 フレームで実行できる命令数。これを超えたら無限ループとみなす。
 const INIT_STEP_LIMIT: u32 = 200_000_000;
-const FRAME_STEP_LIMIT: u32 = 1_000_000;
+const FRAME_STEP_LIMIT: u32 = 100_000_000;
 const SHOCK_RB: u8 = 8;
 
 #[derive(Default)]
@@ -62,6 +62,8 @@ pub struct Machine {
     clock: ClockNow,
     block: Option<BlockId>,
     steps: u32,
+    step_kind: &'static str,
+    bezier_cache: Option<(String, Arc<Vec<Cubic>>)>,
     diags: Vec<Diagnostic>,
     miss_names: HashSet<String>,
     miss_prefix: HashSet<(u32, i64)>,
@@ -85,6 +87,7 @@ impl Machine {
         self.effects = Effects::default();
         self.clock = self.program.clock.at(seconds);
         self.steps = FRAME_STEP_LIMIT;
+        self.step_kind = "フレーム";
         self.block = None;
         self.run(self.program.code.frame_ip, out)
     }
@@ -178,6 +181,8 @@ impl Machine {
             },
             block: None,
             steps: FRAME_STEP_LIMIT,
+            step_kind: "初期化",
+            bezier_cache: None,
             diags: Vec::new(),
             miss_names: HashSet::new(),
             miss_prefix: HashSet::new(),
@@ -587,6 +592,11 @@ impl Machine {
 
     fn exec_batch(&mut self, inst: crate::op::BatchInst) -> Result<(), RuntimeError> {
         let count = un_num(UN_ROUND, self.nr(inst.count));
+        let len = match inst.store {
+            BatchStore::Num { len, .. } | BatchStore::Val { len, .. } => len as usize,
+            BatchStore::List { id } => self.lists.get(id as usize).map(Vec::len).unwrap_or(0),
+        };
+        let count = count.min(len as f64);
         let start = num(self.nr(inst.start_index)).floor();
         let Some(kind) = self.ease_kind(inst.kind, inst.kind_reg) else {
             return Ok(());
@@ -685,7 +695,8 @@ impl Machine {
     fn exec_bezier(&mut self, inst: crate::op::BezierInst) {
         let t = self.nr(inst.t);
         let (x, y) = if inst.points_const == u32::MAX {
-            let segments = with_cell_str(self.vref(inst.points), parse_points);
+            let text = with_cell_str(self.vref(inst.points), str::to_owned);
+            let segments = self.bezier_segments(&text);
             bezier_at(&segments, t)
         } else {
             let Some(segments) = self.program.code.curves.get(inst.points_const as usize) else {
@@ -696,6 +707,17 @@ impl Machine {
         };
         self.apply_num(inst.x, inst.x_how, x);
         self.apply_num(inst.y, inst.y_how, y);
+    }
+
+    fn bezier_segments(&mut self, text: &str) -> Arc<Vec<Cubic>> {
+        if let Some((cached, segments)) = &self.bezier_cache
+            && cached == text
+        {
+            return Arc::clone(segments);
+        }
+        let segments = Arc::new(parse_points(text));
+        self.bezier_cache = Some((text.to_owned(), Arc::clone(&segments)));
+        segments
     }
 
     fn exec_rotate(&mut self, inst: PairInst) {
@@ -988,7 +1010,7 @@ impl Machine {
         let no_camera = truth_num(self.nr(inst.no_camera));
         let raw_x = num(self.nr(inst.x));
         let raw_y = num(self.nr(inst.y));
-        let (_, _, scale) = self.map_xy(raw_x, raw_y, no_camera);
+        let (base_x, base_y, scale) = self.map_xy(raw_x, raw_y, no_camera);
         let mut direction = num(self.nr(inst.direction));
         if !no_camera {
             let cam = self.cam();
@@ -1012,9 +1034,9 @@ impl Machine {
         let base = ShockRing {
             block: inst.block,
             shape,
-            x: raw_x,
-            y: raw_y,
-            no_camera,
+            x: base_x,
+            y: base_y,
+            scale,
             direction,
             period,
             inner_d: inner,
@@ -1023,11 +1045,12 @@ impl Machine {
             color: body,
         };
         if !truth_num(self.nr(inst.no_shadow)) {
+            let (shadow_x, shadow_y, _) = self.map_xy(raw_x + 5.0, raw_y - 5.0, no_camera);
             self.paint_shock(
                 out,
                 ShockRing {
-                    x: raw_x + 5.0,
-                    y: raw_y - 5.0,
+                    x: shadow_x,
+                    y: shadow_y,
                     color: [0.0, 0.0, 0.0, 0.1],
                     ..base
                 },
@@ -1070,7 +1093,7 @@ impl Machine {
             shape,
             x,
             y,
-            no_camera,
+            scale,
             direction,
             period,
             inner_d,
@@ -1078,7 +1101,6 @@ impl Machine {
             inner_angle,
             color,
         } = ring;
-        let (x, y, scale) = self.map_xy(x, y, no_camera);
         let (inner_d, outer_d) = nonneg_pair(inner_d, outer_d);
         let inner = inner_d / 2.0 * scale;
         let outer = outer_d / 2.0 * scale;
@@ -1191,19 +1213,19 @@ impl Machine {
     fn cam(&self) -> Cam {
         let c = &self.program.camera;
         Cam {
-            x: self.get_num(c.x),
-            y: self.get_num(c.y),
-            zoom: self.get_num(c.zoom),
-            direction: self.get_num(c.direction),
-            sx: self.get_num(c.sx),
-            sy: self.get_num(c.sy),
-            szoom: self.get_num(c.szoom),
-            sdir: self.get_num(c.sdir),
+            x: num(self.get_num(c.x)),
+            y: num(self.get_num(c.y)),
+            zoom: num(self.get_num(c.zoom)),
+            direction: num(self.get_num(c.direction)),
+            sx: num(self.get_num(c.sx)),
+            sy: num(self.get_num(c.sy)),
+            szoom: num(self.get_num(c.szoom)),
+            sdir: num(self.get_num(c.sdir)),
         }
     }
 
     fn hue(&self) -> f64 {
-        self.get_num(self.program.camera.hue)
+        num(self.get_num(self.program.camera.hue))
     }
 
     fn costume_of(&mut self, src: CostumeSrc, block: u32) -> Option<u32> {
@@ -1496,7 +1518,7 @@ impl Machine {
         if self.steps == 0 {
             return Err(RuntimeError {
                 block: self.block,
-                message: "実行回数の上限を超えました".into(),
+                message: format!("{}の実行回数の上限を超えました", self.step_kind),
             });
         }
         self.steps -= 1;
@@ -1635,7 +1657,7 @@ struct ShockRing {
     shape: u8,
     x: f64,
     y: f64,
-    no_camera: bool,
+    scale: f64,
     direction: f64,
     period: f64,
     inner_d: f64,

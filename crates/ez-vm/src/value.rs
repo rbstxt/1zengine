@@ -273,10 +273,16 @@ fn cmp_ignore_case(a: &str, b: &str) -> i32 {
     }
     let a = a.to_lowercase();
     let b = b.to_lowercase();
-    match a.cmp(&b) {
-        std::cmp::Ordering::Less => -1,
-        std::cmp::Ordering::Greater => 1,
-        std::cmp::Ordering::Equal => 0,
+    let mut left = a.encode_utf16();
+    let mut right = b.encode_utf16();
+    loop {
+        match (left.next(), right.next()) {
+            (Some(x), Some(y)) if x == y => {}
+            (Some(x), Some(y)) => return if x < y { -1 } else { 1 },
+            (None, Some(_)) => return -1,
+            (Some(_), None) => return 1,
+            (None, None) => return 0,
+        }
     }
 }
 
@@ -496,6 +502,7 @@ mod tests {
         assert_eq!(compare(&Cell::text("A"), &Cell::text("a")), 0);
         assert!(compare(&Cell::text(""), &Cell::Num(0.0)) < 0);
         assert_eq!(compare(&Cell::Num(1.0), &Cell::text("1")), 0);
+        assert!(compare(&Cell::text("\u{e000}"), &Cell::text("\u{10000}")) > 0);
         assert_eq!(compare(&Cell::Bool(false), &Cell::Num(0.0)), 0);
         assert!(!truth(&Cell::text("false")));
         assert!(truth(&Cell::text("hello")));

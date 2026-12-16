@@ -1142,6 +1142,80 @@ fn unit_out(t: f64, power: f64) -> f64 {
 }
 
 #[test]
+fn nan_camera_and_hue_do_not_remove_draws() {
+    let nan = || bin(BinaryOp::Div, num(0.0), num(0.0));
+    let frame = vec![
+        block(1, set("camera.x", nan())),
+        block(2, set("hue", nan())),
+        builtin(
+            3,
+            Builtin::Queue,
+            vec![
+                some(num(0.0)),
+                some(num(0.0)),
+                None,
+                some(num(10.0)),
+                some(text("a")),
+            ],
+            vec![],
+        ),
+    ];
+    let project = bare(
+        vec![],
+        vec![],
+        vec![],
+        frame,
+        vec![costume("a")],
+        Timeline::default_for_test(),
+    );
+    let (_, out) = run(project, 0.0);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].kind, DrawKind::Costume as u32);
+}
+
+#[test]
+fn flow_reads_compound_assignments_and_stops_after_return() {
+    let compound = project(
+        vec![var("x", VarKind::Scalar)],
+        vec![],
+        vec![block(1, add("x", num(1.0)))],
+    );
+    assert!(has(
+        &messages(&compound),
+        "変数「x」は代入される前に読まれています"
+    ));
+
+    let after_return = bare(
+        vec![var("x", VarKind::Scalar), var("y", VarKind::Scalar)],
+        vec![func(
+            "f",
+            &[],
+            &[],
+            &[],
+            vec![block(1, Stmt::Return), block(2, set("x", num(1.0)))],
+        )],
+        vec![],
+        vec![
+            block(
+                3,
+                Stmt::Call {
+                    function: "f".into(),
+                    args: vec![],
+                    outputs: vec![],
+                },
+            ),
+            block(4, set("y", read("x"))),
+        ],
+        vec![],
+        Timeline::default_for_test(),
+    );
+    assert!(has(
+        &messages(&after_return),
+        "変数「x」は代入される前に読まれています"
+    ));
+}
+
+#[test]
 fn step_limit_reports_the_block() {
     let frame = vec![block(
         9,

@@ -575,6 +575,9 @@ fn walk_flow(
 ) {
     for block in blocks {
         flow_stmt(block, func, assigned, in_frame, project, sem, state);
+        if matches!(block.stmt, Stmt::Return) {
+            break;
+        }
     }
 }
 
@@ -589,8 +592,14 @@ fn flow_stmt(
 ) {
     let id = block.id;
     match &block.stmt {
-        Stmt::Assign { to, value, .. } => {
+        Stmt::Assign { to, how, value } => {
             flow_expr(value, func, assigned, in_frame, id, sem, state);
+            if *how != Assign::Set {
+                note_unassigned(to, func, assigned, id, sem, state);
+            }
+            if let Some(index) = &to.index {
+                flow_expr(index, func, assigned, in_frame, id, sem, state);
+            }
             mark_write(to, func, assigned, sem);
         }
         Stmt::Push { value, list } => {

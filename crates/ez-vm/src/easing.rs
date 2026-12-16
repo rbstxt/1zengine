@@ -107,12 +107,13 @@ pub(crate) fn element_offset(
     power: f64,
 ) -> f64 {
     let (Some(n), Some(count)) = (finite_usize(n), finite_usize(count)) else {
-        return offset;
+        return num(offset);
     };
+    let offset = num(offset);
     if n >= count {
         return offset;
     }
-    ez_curve::batch_offset(order, n, count, offset, step, power)
+    ez_curve::batch_offset(order, n, count, offset, num(step), num(power))
 }
 
 fn curve_of(kind: CurveKind, input: &EaseIn) -> Curve {
