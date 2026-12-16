@@ -432,12 +432,12 @@ fn call_rows(
 fn append_outputs(
     message: &mut String,
     args: &mut Vec<Value>,
-    outputs: &[String],
+    outputs: &[impl AsRef<str>],
     variable_options: &[(String, String)],
 ) {
     for (index, output) in outputs.iter().enumerate() {
         message.push(' ');
-        message.push_str(&escape_message(output));
+        message.push_str(&escape_message(output.as_ref()));
         message.push_str(&format!(
             " の出力先 %{}、方法 %{}、番号 %{}",
             args.len() + 1,

@@ -266,7 +266,7 @@ impl Writer<'_> {
         }
     }
 
-    fn write_statement_input(&mut self, parent: &str, name: &str, body: &[ProjectBlock]) {
+    fn write_statement_input(&mut self, _parent: &str, name: &str, body: &[ProjectBlock]) {
         if body.is_empty() {
             return;
         }

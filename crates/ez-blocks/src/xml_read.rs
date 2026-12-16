@@ -457,7 +457,7 @@ fn parse_output(workspace: &Workspace, block: &WorkspaceBlock, index: usize) -> 
         return None;
     }
     let how = field(block, &format!("OUTHOW{index}"))
-        .and_then(assign_from_key)
+        .and_then(|key| assign_from_key(&key))
         .unwrap_or_default();
     let place_index = block
         .inputs

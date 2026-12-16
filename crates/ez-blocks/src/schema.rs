@@ -1,6 +1,7 @@
 //! 1z のブロックと rw-blocks の opcode、色、時間範囲の対応。
 
-use ez_core::{Assign, BinaryOp, Builtin, Clock, DefaultValue, Expr, MathOp, Param, ParamKind};
+use ez_core::builtin::DefaultValue;
+use ez_core::{Assign, BinaryOp, Builtin, Clock, Expr, MathOp, Param, ParamKind};
 
 pub(crate) const TIME_BIT: u8 = 1;
 pub(crate) const COLOR_BIT: u8 = 2;

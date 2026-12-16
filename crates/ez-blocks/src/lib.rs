@@ -404,7 +404,7 @@ impl ManageDialog {
         ui.label("変数");
         for var in &project.vars {
             let kind = match var.kind {
-                VarKind::Scalar => "値",
+                VarKind::Scalar => "値".to_owned(),
                 VarKind::Array { len } => format!("配列 {len}"),
                 VarKind::List => "リスト".to_owned(),
             };
