@@ -33,16 +33,10 @@ pub fn build(scale: f64) -> EzFile {
     // mid(v, lo, hi) -> result。ローカル r に集めてから出力へ写す。
     let mut mid_body = Vec::new();
     mid_body.push(t.assign(place("r"), Assign::Set, arg("v")));
-    mid_body.push(t.if_(
-        lt(arg("v"), arg("lo")),
-        vec![t.assign(place("r"), Assign::Set, arg("lo"))],
-        Vec::new(),
-    ));
-    mid_body.push(t.if_(
-        gt(arg("v"), arg("hi")),
-        vec![t.assign(place("r"), Assign::Set, arg("hi"))],
-        Vec::new(),
-    ));
+    let lo_body = vec![t.assign(place("r"), Assign::Set, arg("lo"))];
+    mid_body.push(t.if_(lt(arg("v"), arg("lo")), lo_body, Vec::new()));
+    let hi_body = vec![t.assign(place("r"), Assign::Set, arg("hi"))];
+    mid_body.push(t.if_(gt(arg("v"), arg("hi")), hi_body, Vec::new()));
     mid_body.push(t.assign(place("result"), Assign::Set, var("r")));
 
     // orbit(turns, cx, cy, rad) -> ox, oy。出力が2つある関数。
@@ -226,10 +220,10 @@ pub fn build(scale: f64) -> EzFile {
 
     // init で一覧と作業用の配列を用意する。
     let mut init = Vec::new();
-    init.push(t.repeat(
-        num(16.0),
-        vec![t.push("tmp", num(0.0)), t.push("bvals", num(0.0))],
-    ));
+    let mut init_body = Vec::new();
+    init_body.push(t.push("tmp", num(0.0)));
+    init_body.push(t.push("bvals", num(0.0)));
+    init.push(t.repeat(num(16.0), init_body));
     for &kind in EASING_KINDS {
         init.push(t.push("ekinds", text(kind)));
     }

@@ -128,7 +128,7 @@ pub(crate) fn skeleton(name: &str) -> Project {
 }
 
 /// `Project` とコスチュームの素材から `EzFile` を作る。
-pub(crate) fn ezfile(mut project: Project, costumes: Vec<CostumeArt>) -> EzFile {
+pub(crate) fn ezfile(project: Project, costumes: Vec<CostumeArt>) -> EzFile {
     let mut file = EzFile {
         project,
         assets: BTreeMap::new(),

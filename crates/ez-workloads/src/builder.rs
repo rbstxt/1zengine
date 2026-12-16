@@ -83,6 +83,12 @@ impl Tree {
     }
 }
 
+impl Default for Tree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // 式の組み立て。
 
 pub fn num(value: f64) -> Expr {
