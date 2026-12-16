@@ -606,14 +606,14 @@ impl<'a> Emit<'a> {
         match expr {
             Expr::Read { place } if place.index.is_none() => {
                 match slot_named(self.sem, self.func, &place.var)? {
-                    Slot::Num(slot) if self.scalar_reg(slot).is_none() => Some(slot),
+                    Slot::Num(slot) if self.scalar_reg(slot).is_none() => u16::try_from(slot).ok(),
                     _ => None,
                 }
             }
             Expr::Arg { name } => {
                 let func = self.func?;
                 match crate::analyze::param_slot(self.sem, func, name)? {
-                    Slot::Num(slot) if self.scalar_reg(slot).is_none() => Some(slot),
+                    Slot::Num(slot) if self.scalar_reg(slot).is_none() => u16::try_from(slot).ok(),
                     _ => None,
                 }
             }

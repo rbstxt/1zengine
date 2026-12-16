@@ -268,7 +268,8 @@ impl Machine {
     }
 
     fn restore(&mut self) {
-        for &slot in &self.dirty_nums {
+        for dirty_index in 0..self.dirty_nums.len() {
+            let slot = self.dirty_nums[dirty_index];
             let index = slot as usize;
             let value = self.num_base[index];
             self.nums[index] = value;
@@ -396,12 +397,12 @@ impl Machine {
                 slots,
             } => {
                 let a = if slots & 1 != 0 {
-                    self.get_num(a)
+                    self.get_num(u32::from(a))
                 } else {
                     self.nr(a)
                 };
                 let b = if slots & 2 != 0 {
-                    self.get_num(b)
+                    self.get_num(u32::from(b))
                 } else {
                     self.nr(b)
                 };
@@ -419,12 +420,12 @@ impl Machine {
                 slots,
             } => {
                 let a = if slots & 1 != 0 {
-                    self.get_num(a)
+                    self.get_num(u32::from(a))
                 } else {
                     self.nr(a)
                 };
                 let b = if slots & 2 != 0 {
-                    self.get_num(b)
+                    self.get_num(u32::from(b))
                 } else {
                     self.nr(b)
                 };
