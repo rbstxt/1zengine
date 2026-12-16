@@ -655,9 +655,16 @@ impl Machine {
                             let value = self.nr(src);
                             self.set_num(slot, value);
                         }
+                        crate::op::CallMove::NumVal { slot, src } => {
+                            let value = to_number(self.vref(src));
+                            self.set_num(slot, value);
+                        }
                         crate::op::CallMove::Val { slot, src } => {
                             let value = self.vr(src);
                             self.set_val(slot, value);
+                        }
+                        crate::op::CallMove::ValNum { slot, src } => {
+                            self.set_val(slot, Cell::Num(self.nr(src)));
                         }
                     }
                 }

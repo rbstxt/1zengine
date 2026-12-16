@@ -1153,26 +1153,22 @@ impl<'a> Emit<'a> {
             };
             match slot {
                 Slot::Num(slot) => {
-                    let src = if self.numish(arg) {
-                        self.emit_num(arg)
+                    if self.numish(arg) {
+                        let src = self.emit_num(arg);
+                        params_moves.push(CallMove::Num { slot, src });
                     } else {
-                        let value = self.emit_val(arg);
-                        let dst = self.alloc_n();
-                        self.op(Op::VToNum { dst, src: value });
-                        dst
-                    };
-                    params_moves.push(CallMove::Num { slot, src });
+                        let src = self.emit_val(arg);
+                        params_moves.push(CallMove::NumVal { slot, src });
+                    }
                 }
                 Slot::Val(slot) => {
-                    let src = if self.numish(arg) {
-                        let value = self.emit_num(arg);
-                        let dst = self.alloc_v();
-                        self.op(Op::VFromNum { dst, src: value });
-                        dst
+                    if self.numish(arg) {
+                        let src = self.emit_num(arg);
+                        params_moves.push(CallMove::ValNum { slot, src });
                     } else {
-                        self.emit_val(arg)
-                    };
-                    params_moves.push(CallMove::Val { slot, src });
+                        let src = self.emit_val(arg);
+                        params_moves.push(CallMove::Val { slot, src });
+                    }
                 }
                 _ => self.store_slot(slot, arg),
             }

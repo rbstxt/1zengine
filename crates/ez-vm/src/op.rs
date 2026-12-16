@@ -321,7 +321,9 @@ pub(crate) enum Dest {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CallMove {
     Num { slot: u32, src: u16 },
+    NumVal { slot: u32, src: u16 },
     Val { slot: u32, src: u16 },
+    ValNum { slot: u32, src: u16 },
 }
 
 #[derive(Clone, Debug)]
