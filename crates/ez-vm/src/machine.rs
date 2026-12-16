@@ -111,6 +111,11 @@ impl Machine {
             machine.nw(reg as u16, value);
         }
         machine.sync_num_regs();
+        let text_count = machine.program.code.text_count as usize;
+        let texts = machine.program.code.strs[..text_count].to_vec();
+        for (reg, text) in texts.into_iter().enumerate() {
+            machine.vw(reg as u16, Cell::Text(text));
+        }
         machine.effects = Effects::default();
         machine.bezier_cache = None;
         machine.diags = machine.init_diags.clone();

@@ -44,6 +44,7 @@ struct Emit<'a> {
     reg_overflow: bool,
     const_regs: HashMap<u64, u16>,
     const_values: Vec<f64>,
+    text_regs: HashMap<String, u16>,
     fixed_n_count: u16,
 }
 
@@ -87,6 +88,8 @@ impl<'a> Emit<'a> {
         let scalar_slots = collect_scalar_slots(sem);
         let available = usize::from(u16::MAX).saturating_sub(const_count as usize);
         let scalar_count = scalar_slots.len().min(available);
+        let (text_regs, text_values) = collect_text_consts(project);
+        let text_count = text_values.len().min(usize::from(u16::MAX)) as u16;
         let mut num_to_reg = vec![u16::MAX; sem.num_init.len()];
         let mut num_reg_slots = Vec::with_capacity(scalar_count);
         for (index, slot) in scalar_slots.iter().take(scalar_count).enumerate() {
@@ -104,7 +107,8 @@ impl<'a> Emit<'a> {
                 const_count,
                 num_to_reg,
                 num_reg_slots,
-                strs: Vec::new(),
+                text_count,
+                strs: text_values,
                 eases: Vec::new(),
                 batches: Vec::new(),
                 beziers: Vec::new(),
@@ -130,10 +134,11 @@ impl<'a> Emit<'a> {
             v_base: 0,
             v_top: 0,
             v_max: 0,
-            v_total: 0,
+            v_total: u64::from(text_count),
             reg_overflow: false,
             const_regs,
             const_values,
+            text_regs,
             fixed_n_count: const_count + scalar_count as u16,
         }
     }
@@ -260,6 +265,13 @@ impl<'a> Emit<'a> {
                 c: reg as u32,
             });
         }
+        let text_count = self.code.text_count;
+        for reg in 0..text_count {
+            self.op(Op::VImm {
+                dst: reg,
+                s: u32::from(reg),
+            });
+        }
     }
 
     fn imm_n(&mut self, value: f64) -> u16 {
@@ -283,6 +295,9 @@ impl<'a> Emit<'a> {
     }
 
     fn imm_text(&mut self, value: &str) -> u16 {
+        if let Some(&reg) = self.text_regs.get(value) {
+            return reg;
+        }
         let dst = self.alloc_v();
         let s = self.intern(value);
         self.op(Op::VImm { dst, s });
@@ -776,15 +791,7 @@ impl<'a> Emit<'a> {
     }
 
     fn const_text(&self, expr: &Expr) -> Option<String> {
-        match expr {
-            Expr::Text { value } => Some(value.clone()),
-            Expr::Binary {
-                kind: BinaryOp::Join,
-                a,
-                b,
-            } => Some(format!("{}{}", self.const_text(a)?, self.const_text(b)?)),
-            _ => None,
-        }
+        const_text(expr)
     }
 
     fn read_num(&mut self, place: &Place) -> u16 {
@@ -1839,6 +1846,137 @@ impl ConstCollect {
             }
         }
     }
+}
+
+fn const_text(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Text { value } => Some(value.clone()),
+        Expr::Binary {
+            kind: BinaryOp::Join,
+            a,
+            b,
+        } => Some(format!("{}{}", const_text(a)?, const_text(b)?)),
+        _ => None,
+    }
+}
+
+struct TextConstCollect {
+    regs: HashMap<String, u16>,
+    values: Vec<Arc<str>>,
+}
+
+impl TextConstCollect {
+    fn new() -> Self {
+        let mut collect = Self {
+            regs: HashMap::new(),
+            values: Vec::new(),
+        };
+        collect.insert("");
+        collect
+    }
+
+    fn insert(&mut self, value: &str) {
+        if self.values.len() >= usize::from(u16::MAX) || self.regs.contains_key(value) {
+            return;
+        }
+        let reg = self.values.len() as u16;
+        self.values.push(Arc::from(value));
+        self.regs.insert(value.to_owned(), reg);
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        if let Some(value) = const_text(expr) {
+            self.insert(&value);
+            return;
+        }
+        match expr {
+            Expr::Read { place } => self.place(place),
+            Expr::Binary { a, b, .. } => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => self.expr(a),
+            Expr::Num { .. }
+            | Expr::Text { .. }
+            | Expr::Bool { .. }
+            | Expr::Arg { .. }
+            | Expr::Clock { .. }
+            | Expr::ListLength { .. } => {}
+        }
+    }
+
+    fn place(&mut self, place: &Place) {
+        if let Some(index) = &place.index {
+            self.expr(index);
+        }
+    }
+
+    fn blocks(&mut self, blocks: &[Block]) {
+        for block in blocks {
+            self.stmt(&block.stmt);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Assign { to, value, .. } => {
+                self.place(to);
+                self.expr(value);
+            }
+            Stmt::Push { value, .. } => self.expr(value),
+            Stmt::Clear { .. } | Stmt::Return | Stmt::Comment { .. } => {}
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.expr(cond);
+                self.blocks(then);
+                self.blocks(otherwise);
+            }
+            Stmt::Repeat { times, body } => {
+                self.expr(times);
+                self.blocks(body);
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                self.expr(cond);
+                self.blocks(body);
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for arg in args {
+                    self.expr(arg);
+                }
+                for output in outputs {
+                    self.place(&output.to);
+                }
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for arg in args.iter().flatten() {
+                    self.expr(arg);
+                }
+                for output in outputs {
+                    self.place(&output.to);
+                }
+            }
+        }
+    }
+}
+
+fn collect_text_consts(project: &Project) -> (HashMap<String, u16>, Vec<Arc<str>>) {
+    let mut collect = TextConstCollect::new();
+    for builtin in Builtin::ALL {
+        for param in builtin.params() {
+            if let DefaultValue::Text(value) = param.default {
+                collect.insert(value);
+            }
+        }
+    }
+    for func in &project.functions {
+        collect.blocks(&func.body);
+    }
+    collect.blocks(&project.init);
+    collect.blocks(&project.frame);
+    (collect.regs, collect.values)
 }
 
 fn collect_scalar_slots(sem: &Sem) -> Vec<u32> {
