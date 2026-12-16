@@ -420,7 +420,11 @@ fn set_numeric_arg(
     value: f64,
     group: Option<u64>,
 ) {
-    let same = current_expr(document.project(), id, param)
+    let expr = current_expr(document.project(), id, param);
+    if expr.is_some_and(|expr| !self_contained(expr)) {
+        return;
+    }
+    let same = expr
         .and_then(|expr| eval_numeric(expr, &Env::new()))
         .is_some_and(|current| (current - value).abs() < 1e-12);
     if same {
@@ -434,8 +438,12 @@ fn set_numeric_arg(
 }
 
 fn set_text_arg(document: &mut Document, id: TrackId, param: usize, value: &str) {
+    let expr = current_expr(document.project(), id, param);
+    if expr.is_some_and(|expr| !self_contained(expr)) {
+        return;
+    }
     let same = matches!(
-        current_expr(document.project(), id, param),
+        expr,
         Some(Expr::Text { value: current }) if current == value
     );
     if same {
@@ -456,7 +464,10 @@ fn set_text_arg(document: &mut Document, id: TrackId, param: usize, value: &str)
 
 /// 範囲の開始と長さを書き込む。呼び出し側がグループを終える。
 pub fn set_range(document: &mut Document, id: TrackId, start: f64, end: f64, group: Option<u64>) {
-    if !block_in_editable_root(document.project(), id.block) {
+    if !block_in_editable_root(document.project(), id.block)
+        || !current_expr(document.project(), id, id.param).is_none_or(self_contained)
+        || !current_expr(document.project(), id, id.param + 1).is_none_or(self_contained)
+    {
         return;
     }
     let length = (end - start).max(MIN_RANGE);
