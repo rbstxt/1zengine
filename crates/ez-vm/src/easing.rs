@@ -1,6 +1,6 @@
-//! イージングの計算は `ez-curve` に任せる。ここは命令の番号との対応だけ。
+//! イージングの計算。式の正は `docs/engine.md`、種類名は `ez-curve` に合わせる。
 
-use ez_curve::{BatchOrder, Curve, CurveKind};
+use ez_curve::{BatchOrder, CurveKind};
 
 use crate::value::num;
 
@@ -72,30 +72,49 @@ pub(crate) struct EaseIn {
 
 /// 結果と、`InOut` を乗算するときの前半・後半。
 pub(crate) fn eval(kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
-    let curve = curve_of(kind, &input);
     let beat = num(input.beat);
+    let start = num(input.start);
+    let length = num(input.length);
+    let from = num(input.from);
+    let to = num(input.to);
+    let offset = num(input.offset);
+    let power = num(input.power);
+    let speed = num(input.speed);
+
     if kind == CurveKind::InOut {
-        let (inn, outn) = curve.in_out_parts(beat);
-        (inn + outn, inn, outn)
-    } else {
-        let value = curve.value(beat);
-        (value, value, 0.0)
+        let half_length = length * 0.5;
+        let first_t = clamp_scratch((beat - offset - start) / half_length);
+        let second_t = clamp_scratch((beat - offset - (start + half_length)) / half_length);
+        let middle = (from + to) * 0.5;
+        let width = middle - from;
+        let first = scratch_pow(first_t, power) * width + from;
+        let second = (1.0 - scratch_pow(1.0 - second_t, power)) * width;
+        return (first + second, first, second);
     }
+
+    let t = clamp_scratch((beat - offset - start) / length);
+    if kind == CurveKind::Elastic {
+        let k = scratch_pow(1.0 - t, power);
+        let phase = ((beat - offset - start) * 360.0 * speed).max(0.0);
+        let value = phase.to_radians().cos() * (from - to) * k + to;
+        return (value, value, 0.0);
+    }
+
+    let e = match kind {
+        CurveKind::In => scratch_pow(t, power),
+        CurveKind::Out => 1.0 - scratch_pow(1.0 - t, power),
+        CurveKind::CircIn => 1.0 - (1.0 - scratch_pow(t, power)).sqrt(),
+        CurveKind::CircOut => (1.0 - scratch_pow(1.0 - t, power)).sqrt(),
+        CurveKind::InOut | CurveKind::Elastic => unreachable!(),
+    };
+    let value = e * (to - from) + from;
+    (value, value, 0.0)
 }
 
 /// `Out` を 0 から 1 へ、強さ `power` で進めた値。衝撃波の半径に使う。
 pub(crate) fn unit_out(t: f64, power: f64) -> f64 {
-    Curve {
-        kind: CurveKind::Out,
-        start: 0.0,
-        length: 1.0,
-        from: 0.0,
-        to: 1.0,
-        offset: 0.0,
-        power,
-        speed: 1.0,
-    }
-    .value(t)
+    let t = clamp_scratch(t);
+    1.0 - scratch_pow(1.0 - t, power)
 }
 
 pub(crate) fn element_offset(
@@ -113,20 +132,73 @@ pub(crate) fn element_offset(
     if n >= count {
         return offset;
     }
-    ez_curve::batch_offset(order, n, count, offset, num(step), num(power))
+    let step = num(step);
+    let power = num(power);
+    if count <= 1 {
+        return offset;
+    }
+    let n = n as f64;
+    let last = (count - 1) as f64;
+    match order {
+        BatchOrder::Forward => offset + n * step,
+        BatchOrder::Backward => offset + (last - n) * step,
+        BatchOrder::CurveIn => offset + scratch_pow(n / last, power) * (step - offset),
+        BatchOrder::CurveOut => {
+            offset + (1.0 - scratch_pow(1.0 - n / last, power)) * (step - offset)
+        }
+    }
 }
 
-fn curve_of(kind: CurveKind, input: &EaseIn) -> Curve {
-    Curve {
-        kind,
-        start: num(input.start),
-        length: num(input.length),
-        from: num(input.from),
-        to: num(input.to),
-        offset: num(input.offset),
-        power: num(input.power),
-        speed: num(input.speed),
+#[inline]
+fn clamp_scratch(value: f64) -> f64 {
+    // NaN（長さ 0 で、ちょうど開始の拍）は Scratch の比較に合わせて 1 にする
+    if value < 0.0 {
+        0.0
+    } else if value <= 1.0 {
+        value
+    } else {
+        1.0
     }
+}
+
+#[inline]
+fn scratch_pow(base: f64, exponent: f64) -> f64 {
+    if base == 0.0 {
+        if exponent >= 0.0 {
+            return 0.0;
+        }
+        return if exponent < 0 {
+            f64::INFINITY
+        } else {
+            f64::NAN
+        };
+    }
+    if exponent.fract() == 0.0 && exponent.abs() <= 16.0 {
+        return pow_int(base, exponent as i32);
+    }
+    if exponent == 0.5 {
+        return base.sqrt();
+    }
+    (base.ln() * exponent).exp()
+}
+
+fn pow_int(base: f64, exponent: i32) -> f64 {
+    if exponent == 0 {
+        return 1.0;
+    }
+    let mut rest = exponent.unsigned_abs();
+    let mut factor = base;
+    let mut result = 1.0;
+    while rest != 0 {
+        if rest & 1 != 0 {
+            result *= factor;
+        }
+        rest >>= 1;
+        if rest != 0 {
+            factor *= factor;
+        }
+    }
+    if exponent < 0 { 1.0 / result } else { result }
 }
 
 fn finite_usize(value: f64) -> Option<usize> {
@@ -159,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn endpoints_follow_ez_curve() {
+    fn endpoints_follow_engine_spec() {
         assert_eq!(at(CurveKind::In, 0.0, 1.0), 0.0);
         assert_eq!(at(CurveKind::In, 1.0, 1.0), 10.0);
         assert_eq!(at(CurveKind::In, 0.5, 1.0), 5.0);
