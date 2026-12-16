@@ -17,6 +17,9 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
+// ソフトウェア GPU の初期化と破棄が複数のテストで重ならないようにする。
+static GPU_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn gpu() -> (wgpu::Device, wgpu::Queue) {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     let backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
@@ -99,6 +102,7 @@ fn line(x1: f32, y1: f32, x2: f32, y2: f32, width: f32, rgba: [f32; 4]) -> DrawC
 
 #[test]
 fn draws_order_shapes_lines_arcs_and_costumes() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let (device, queue) = gpu();
     let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let view = [480, 360];
@@ -269,6 +273,7 @@ fn draws_order_shapes_lines_arcs_and_costumes() {
     let center = at(&frame, 0.0, 0.0)[3];
     let mid = at(&frame, 0.0, 18.0)[3];
     let edge = at(&frame, 0.0, 40.0)[3];
+    assert!((14..=16).contains(&center), "影の中心 {center}");
     assert!(center > mid && mid > edge, "ぼけ {center} {mid} {edge}");
     assert!(edge < 8, "外側 {edge}");
 
@@ -487,6 +492,7 @@ fn draws_order_shapes_lines_arcs_and_costumes() {
 fn svg_edges_and_eviction() {
     fn check<T: Send + Sync>() {}
     check::<Renderer>();
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let (device, queue) = gpu();
     let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100"><path d="M0 20V80" stroke="red" stroke-width="12"/><rect x="50" y="20" width="20" height="60" fill="blue"/></svg>"#;
@@ -515,6 +521,26 @@ fn svg_edges_and_eviction() {
         .unwrap();
     assert!(at(&frame, -1.5, 0.)[3] < 10);
     assert!(at(&frame, 1.5, 0.)[2] > 245);
+    let frames = [[cmd(100.)], [cmd(25600.)], [whirl]];
+    renderer
+        .plan(&device, view, frames.iter().map(|f| f.as_slice()))
+        .unwrap();
+    assert!(!renderer.prepare_pending(&device, &queue, || false).unwrap());
+    assert!(renderer.prepare_frame(&device, &queue, &frames[0]).is_err());
+    let before = renderer.images_created();
+    assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+    for index in [2, 1, 2] {
+        renderer
+            .prepare_frame(&device, &queue, &frames[index])
+            .unwrap();
+        let encoder = device.create_command_encoder(&Default::default());
+        let frame = renderer
+            .read_frame(&device, &queue, encoder, view[0], view[1])
+            .unwrap();
+        assert!(at(&frame, -1.5, 0.)[3] < 10);
+        assert!(at(&frame, 1.5, 0.)[2] > 245);
+    }
+    assert_eq!(renderer.images_created() - before, 3);
     renderer.set_costumes(
         [20, 100, 220]
             .map(|r| CostumeSource {
@@ -539,5 +565,193 @@ fn svg_edges_and_eviction() {
             )
             .unwrap();
         assert_eq!(at(&frame, 0., 0.), [r, 0, 0, 255]);
+    }
+    let frames = [0, 1, 2].map(|costume| {
+        [DrawCommand {
+            costume,
+            ..cmd(100.)
+        }]
+    });
+    renderer
+        .plan(&device, view, frames.iter().map(|f| f.as_slice()))
+        .unwrap();
+    let mut budget = 1;
+    assert!(
+        !renderer
+            .prepare_pending(&device, &queue, || {
+                let remaining = budget > 0;
+                budget -= 1;
+                remaining
+            })
+            .unwrap()
+    );
+    assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+    assert!(renderer.stats().atlas_capacity <= 2 * 16 * 16);
+    for (index, r) in [20, 100, 220].into_iter().enumerate() {
+        renderer
+            .prepare_frame(&device, &queue, &frames[index])
+            .unwrap();
+        let encoder = device.create_command_encoder(&Default::default());
+        let frame = renderer
+            .read_frame(&device, &queue, encoder, view[0], view[1])
+            .unwrap();
+        assert_eq!(at(&frame, 0., 0.), [r, 0, 0, 255]);
+    }
+}
+
+#[test]
+fn fill_preserves_order_and_strip_edges() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![
+        CostumeSource {
+            bytes: png(2, 2, |_, _| [20, 70, 120, 255]),
+            format: CostumeFormat::Png,
+            center: [260., 200.],
+            size: [520., 400.],
+        },
+        CostumeSource {
+            bytes: png(256, 256, |x, y| {
+                if x.abs_diff(y) < 12 {
+                    [255, 30, 80, 170]
+                } else {
+                    [0; 4]
+                }
+            }),
+            format: CostumeFormat::Png,
+            center: [128.; 2],
+            size: [256.; 2],
+        },
+    ]);
+    let mut commands = vec![DrawCommand::costume(1, 0., 0., 100., 90.); 16];
+    commands.push(DrawCommand::costume(0, 0., 0., 100., 90.));
+    commands.push(DrawCommand::costume(1, 0.25, 0.25, 100., 90.));
+    commands.push(line(-180., 0., 180., 0., 32., [0., 1., 0., 0.4]));
+    let mut fish = DrawCommand::costume(1, 0., 0., 100., 90.);
+    fish.b[1] = 120.;
+    commands.push(fish);
+    let mut draw = |mode| {
+        renderer.set_fill_mode(mode);
+        renderer
+            .render_to_rgba(&device, &queue, [480, 360], &commands)
+            .unwrap()
+    };
+    let before = draw(crate::FillMode::Original);
+    let after = draw(crate::FillMode::Full);
+    assert_eq!(renderer.drawn.len(), 19);
+    assert_eq!(renderer.stats().draw_calls, 4);
+    let diff = before
+        .pixels
+        .iter()
+        .zip(after.pixels)
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    assert!(diff <= 1, "最大差 {diff}");
+}
+
+#[test]
+fn planned_fish_and_brightness_match_original() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: png(128, 128, |x, y| {
+            if x.abs_diff(64) + y.abs_diff(64) < 44 {
+                [33, 150, 211, 255]
+            } else {
+                [0; 4]
+            }
+        }),
+        format: CostumeFormat::Png,
+        center: [64.; 2],
+        size: [128.; 2],
+    }]);
+    let mut fish = DrawCommand::costume(0, -90., 0., 350., 91.);
+    fish.b[1] = 300.;
+    fish.c[2] = 25.;
+    let mut bright = DrawCommand::costume(0, 45., 0., 180., 90.);
+    bright.c[1] = 45.;
+    let mut front = fish;
+    front.a[2] = 240.;
+    front.c[2] = 0.;
+    let mut offset = front;
+    offset.a[0] += 120.;
+    offset.a[2] = 320.;
+    let mut translucent = fish;
+    translucent.a[2] = 330.;
+    let commands = [fish, front, offset, translucent, bright];
+    let mut draw = |mode| {
+        renderer.set_fill_mode(mode);
+        renderer
+            .plan(&device, [480, 360], [commands.as_slice()])
+            .unwrap();
+        renderer.prepare_pending(&device, &queue, || true).unwrap();
+        renderer.prepare_frame(&device, &queue, &commands).unwrap();
+        let encoder = device.create_command_encoder(&Default::default());
+        renderer
+            .read_frame(&device, &queue, encoder, 480, 360)
+            .unwrap()
+    };
+    let before = draw(crate::FillMode::Original);
+    let after = draw(crate::FillMode::Full);
+    assert_eq!(renderer.drawn.len(), commands.len() + 15);
+    let diff = before
+        .pixels
+        .iter()
+        .zip(after.pixels)
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    assert!(diff <= 1, "最大差 {diff}");
+}
+
+#[test]
+fn pixelate_uses_nominal_size() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: png(128, 128, |x, _| {
+            if x < 48 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        }),
+        format: CostumeFormat::Png,
+        center: [32.; 2],
+        size: [64.; 2],
+    }]);
+    let frames = [100., 200.].map(|scale| {
+        let mut cmd = DrawCommand::costume(0, 0., 0., scale, 90.);
+        cmd.b[3] = 320.;
+        [cmd]
+    });
+    let view = [480, 360];
+    let check = |frame: &crate::FrameRgba| {
+        assert_eq!(at(frame, -2., 0.), [255, 0, 0, 255]);
+        assert_eq!(at(frame, 2., 0.), [0, 0, 255, 255]);
+    };
+    for commands in frames {
+        check(
+            &renderer
+                .render_to_rgba(&device, &queue, view, &commands)
+                .unwrap(),
+        );
+    }
+    renderer
+        .plan(&device, view, frames.into_iter().map(Vec::from))
+        .unwrap();
+    renderer.prepare_pending(&device, &queue, || true).unwrap();
+    for commands in frames {
+        renderer.prepare_frame(&device, &queue, &commands).unwrap();
+        let encoder = device.create_command_encoder(&Default::default());
+        check(
+            &renderer
+                .read_frame(&device, &queue, encoder, 480, 360)
+                .unwrap(),
+        );
     }
 }

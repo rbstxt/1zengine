@@ -6,7 +6,7 @@ use ez_core::{Block, Expr, Function, Place, Project, Stmt, VarKind};
 use ez_file::EzFile;
 use ez_workloads::Workload;
 
-/// 5つの題材の基本条件。480x360、60fps、120BPM、20拍、曲なし、区間は2つ以上。
+/// 題材の基本条件。480x360、60fps、120BPM、20拍、曲なし、区間は2つ以上。
 #[test]
 fn common_settings() {
     for workload in Workload::ALL {
@@ -34,6 +34,31 @@ fn common_settings() {
     }
 }
 
+/// 大きい絵の題材は標準で96枚あり、全部はアトラスに載り切らず、60MB以内に収まる。
+#[test]
+fn streaming_costumes_exceed_atlas() {
+    for workload in [Workload::ChangingCostumes, Workload::ImageSequence] {
+        let file = workload.build(1.0);
+        assert_eq!(file.project.costumes.len(), 96, "{}", workload.name());
+        let mut texels: u64 = 0;
+        for costume in &file.project.costumes {
+            assert_eq!(costume.size, [1440.0, 1080.0], "{}", workload.name());
+            let bytes = &file.assets[&costume.file];
+            let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+            let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+            assert_eq!((width, height), (1440, 1080), "{}", workload.name());
+            texels += u64::from(width) * u64::from(height);
+        }
+        // 2048x2048 の層を16枚まで使う前提。
+        assert!(texels > 16 * 2048 * 2048, "{}", workload.name());
+        assert!(
+            file.write().unwrap().len() <= 60_000_000,
+            "{}",
+            workload.name()
+        );
+    }
+}
+
 /// `.1z` の書き出しと読み込みが往復し、同じ引数からは同じバイト列になる。
 #[test]
 fn roundtrip_and_deterministic() {
@@ -49,7 +74,7 @@ fn roundtrip_and_deterministic() {
         assert_eq!(back.assets, file1.assets, "{}", workload.name());
 
         // PNGを大量に作る題材以外は scale 0.5 でも組み立てられる。
-        if workload != Workload::ChangingCostumes {
+        if workload != Workload::ChangingCostumes && workload != Workload::ImageSequence {
             check_project(&workload.build(0.5).project, workload.name());
         }
         check_project(&file1.project, workload.name());

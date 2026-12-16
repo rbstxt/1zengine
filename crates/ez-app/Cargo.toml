@@ -1,0 +1,64 @@
+[package]
+name = "ez-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "1zengine"
+path = "src/main.rs"
+
+[dependencies]
+egui.workspace = true
+# WebGPUだけを使うので、egui-wgpuの既定機能（WebGLを含む）は有効にしない。
+eframe = { version = "0.37", default-features = false, features = [
+    "wgpu_no_default_features",
+    "default_fonts",
+    "persistence",
+    "x11",
+    "wayland",
+] }
+ez-core.workspace = true
+ez-file.workspace = true
+ez-render.workspace = true
+ez-timeline.workspace = true
+rw-theme.workspace = true
+serde.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# 日本語の表示には、OSのフォントへの切り替えが要る。
+eframe = { version = "0.37", default-features = false, features = ["system_fonts"] }
+egui-wgpu = { version = "0.37", default-features = false, features = ["macos-window-resize-jitter-fix"] }
+wgpu.workspace = true
+rfd = "0.17"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30", default-features = false, features = [
+    "std",
+    "wgsl",
+    "webgpu",
+    "fragile-send-sync-non-atomic-wasm",
+] }
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Url",
+    "Window",
+    "console",
+] }

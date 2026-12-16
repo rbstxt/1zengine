@@ -1174,6 +1174,43 @@ fn nan_camera_and_hue_do_not_remove_draws() {
 }
 
 #[test]
+fn numbered_costumes_fall_back_to_exact_names() {
+    let queue = |id, costume| {
+        builtin(
+            id,
+            Builtin::Queue,
+            vec![
+                some(num(0.0)),
+                some(num(0.0)),
+                None,
+                some(num(10.0)),
+                some(costume),
+            ],
+            vec![],
+        )
+    };
+    let frame = vec![
+        queue(1, bin(BinaryOp::Join, text("f"), num(1.5))),
+        queue(
+            2,
+            bin(BinaryOp::Join, text("f"), Expr::Bool { value: true }),
+        ),
+    ];
+    let project = bare(
+        vec![],
+        vec![],
+        vec![],
+        frame,
+        vec![costume("f1.5"), costume("ftrue")],
+        Timeline::default_for_test(),
+    );
+    let (_, out) = run(project, 0.0);
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].costume, 0);
+    assert_eq!(out[1].costume, 1);
+}
+
+#[test]
 fn flow_reads_compound_assignments_and_stops_after_return() {
     let compound = project(
         vec![var("x", VarKind::Scalar)],

@@ -1,10 +1,13 @@
 //! `DrawCommand` の列を、重ね順のままインスタンス描画する。
 //!
 //! 1 インスタンスは命令 64 バイトそのもの。コスチュームは 1 つのテクスチャ配列に詰めるので、
-//! 何個あっても 1 回の draw call で描ける。
+//! 同じ描き方が続く範囲を 1 回で描ける。
 
 mod atlas;
+mod fill;
+pub use fill::FillMode;
 mod geom;
+mod plan;
 mod raster;
 
 use std::sync::Arc;
@@ -72,7 +75,10 @@ const SHADER: &str = include_str!("shader.wgsl");
 
 /// ステージの命令を wgpu で描く。`device` と `queue` は呼び出しのたびに受け取る。
 pub struct Renderer {
-    pipeline: wgpu::RenderPipeline,
+    pipelines: [wgpu::RenderPipeline; 5],
+    batches: Vec<fill::Batch>,
+    mode: FillMode,
+    compiled: Vec<DrawCommand>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
@@ -95,6 +101,9 @@ pub struct Renderer {
     incomplete: bool,
     budget: usize,
     stats: RenderStats,
+    plan: Option<plan::Plan>,
+    range: std::ops::Range<u32>,
+    created: u64,
 }
 
 impl Renderer {
@@ -165,75 +174,77 @@ impl Renderer {
                 operation: wgpu::BlendOperation::Add,
             },
         };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ez-render/pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: 8,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &[wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x2,
-                            offset: 0,
-                            shader_location: 0,
-                        }],
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: 64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &[
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x4,
+        let pipeline = |vs, fs| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ez-render/pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: 8,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &[wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x2,
                                 offset: 0,
-                                shader_location: 1,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x4,
-                                offset: 16,
-                                shader_location: 2,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x4,
-                                offset: 32,
-                                shader_location: 3,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Uint32x4,
-                                offset: 48,
-                                shader_location: 4,
-                            },
-                        ],
-                    }),
-                ],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(blend),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+                                shader_location: 0,
+                            }],
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: 64,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &[
+                                wgpu::VertexAttribute {
+                                    format: wgpu::VertexFormat::Float32x4,
+                                    offset: 0,
+                                    shader_location: 1,
+                                },
+                                wgpu::VertexAttribute {
+                                    format: wgpu::VertexFormat::Float32x4,
+                                    offset: 16,
+                                    shader_location: 2,
+                                },
+                                wgpu::VertexAttribute {
+                                    format: wgpu::VertexFormat::Float32x4,
+                                    offset: 32,
+                                    shader_location: 3,
+                                },
+                                wgpu::VertexAttribute {
+                                    format: wgpu::VertexFormat::Uint32x4,
+                                    offset: 48,
+                                    shader_location: 4,
+                                },
+                            ],
+                        }),
+                    ],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ez-render/sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -266,7 +277,16 @@ impl Renderer {
         let atlas = Atlas::new(device);
         let bind = bind_group(device, &layout, &uniform, atlas.texture(), &sampler, &items);
         Self {
-            pipeline,
+            pipelines: [
+                pipeline("vs_main", "fs_main"),
+                pipeline("vs_image", "fs_image"),
+                pipeline("vs_fish", "fs_fish"),
+                pipeline("vs_solid", "fs_solid"),
+                pipeline("vs_bright", "fs_bright"),
+            ],
+            batches: Vec::new(),
+            mode: FillMode::default(),
+            compiled: Vec::new(),
             layout,
             sampler,
             uniform,
@@ -289,7 +309,15 @@ impl Renderer {
             incomplete: false,
             budget: 0,
             stats: RenderStats::default(),
+            plan: None,
+            range: 0..0,
+            created: 0,
         }
+    }
+
+    /// 計測用。次の plan または prepare から使う。
+    pub fn set_fill_mode(&mut self, mode: FillMode) {
+        self.mode = mode;
     }
 
     pub fn set_costumes(&mut self, costumes: Vec<CostumeSource>) {
@@ -303,6 +331,7 @@ impl Renderer {
             })
             .collect();
         self.preload.clear();
+        self.plan = None;
         self.atlas.reset(self.costumes.len());
     }
 
@@ -312,6 +341,7 @@ impl Renderer {
         for costume in &mut self.costumes {
             costume.image = None;
         }
+        self.plan = None;
         self.atlas.reset(self.costumes.len());
     }
 
@@ -329,11 +359,13 @@ impl Renderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        _encoder: &mut wgpu::CommandEncoder,
         viewport_px: [u32; 2],
         commands: &[DrawCommand],
     ) {
-        encoder.insert_debug_marker("ez-render");
+        if self.plan.take().is_some() {
+            self.atlas.reset(self.costumes.len());
+        }
         let viewport = [viewport_px[0].max(1), viewport_px[1].max(1)];
         let pixel = geom::pixel_stage(viewport);
         let texture = self.atlas.texture().clone();
@@ -342,8 +374,11 @@ impl Renderer {
         self.drawn.clear();
         std::mem::swap(&mut self.pages, &mut self.old_pages);
         self.pages.clear();
-        self.budget = if self.export { usize::MAX } else { 2 };
+        self.budget = if self.export { usize::MAX } else { 1 };
         self.incomplete = false;
+        if !self.export {
+            self.preview_missing(device, queue, commands, pixel);
+        }
         let mut accepted = 0;
         for cmd in commands {
             if !textured(cmd) {
@@ -365,6 +400,7 @@ impl Renderer {
             if geom::discard(cmd, costume.radius, pixel) {
                 continue;
             }
+            let cmd = &with_skin(*cmd, costume.source.size);
             let level = geom::mip_bucket(cmd.a[2], pixel);
             let mut fallback = level;
             if costume.source.format == CostumeFormat::Svg {
@@ -383,7 +419,7 @@ impl Renderer {
                         accepted += 1;
                         continue;
                     }
-                    fallback = ((512. / side).log2().floor() as i16).clamp(-6, level);
+                    fallback = ((256. / side).log2().floor() as i16).clamp(-6, level);
                 }
             }
             if let Some(slot) = self.slot(device, queue, cmd.costume, fallback) {
@@ -395,14 +431,62 @@ impl Renderer {
             }
         }
         if !self.export || commands.is_empty() {
-            while let Some(index) = self.preload.pop() {
+            while self.budget > 0 {
+                let Some(index) = self.preload.pop() else {
+                    break;
+                };
                 self.slot(device, queue, index, geom::mip_bucket(100., pixel));
                 if self.atlas.changed() {
                     break;
                 }
             }
         }
-        let mut rebind = *self.atlas.texture() != texture;
+        self.sync_items(device, queue, viewport, *self.atlas.texture() != texture);
+        self.upload_frame(device, queue);
+        let (atlas_texels, atlas_capacity) = self.atlas.texels();
+        self.stats = RenderStats {
+            received: commands.len() as u32,
+            discarded: (commands.len() - accepted) as u32,
+            draw_calls: self.range.len() as u32,
+            atlas_texels,
+            atlas_capacity,
+        };
+    }
+
+    fn upload_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
+        self.batches.clear();
+        self.compiled.clear();
+        let mut extra = (device.limits().max_buffer_size as usize / 64)
+            .saturating_sub(self.drawn.len())
+            .min(self.drawn.len().max(16));
+        let skipped = fill::compile(
+            self.mode,
+            &self.atlas,
+            &self.drawn,
+            &mut self.compiled,
+            &mut self.batches,
+            &mut extra,
+        );
+        std::mem::swap(&mut self.drawn, &mut self.compiled);
+        self.range = 0..self.batches.len() as u32;
+        let bytes: &[u8] = bytemuck::cast_slice(&self.drawn);
+        if bytes.len() as u64 > self.instances.size() {
+            self.instances = instance_buffer(device, self.drawn.len().next_power_of_two());
+        }
+        if !bytes.is_empty() && self.previous != self.drawn {
+            queue.write_buffer(&self.instances, 0, bytes);
+        }
+        skipped
+    }
+
+    fn sync_items(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        viewport: [u32; 2],
+        mut rebind: bool,
+    ) {
+        let pixel = geom::pixel_stage(viewport);
         let mut dirty = self.atlas.take_dirty();
         let items = self.atlas.items();
         let total = items.len() + self.pages.len();
@@ -453,34 +537,52 @@ impl Renderer {
             self.viewport = viewport;
             queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
         }
-
-        let bytes: &[u8] = bytemuck::cast_slice(&self.drawn);
-        if bytes.len() as u64 > self.instances.size() {
-            self.instances = instance_buffer(device, self.drawn.len().next_power_of_two());
-        }
-        if !bytes.is_empty() && self.previous != self.drawn {
-            queue.write_buffer(&self.instances, 0, bytes);
-        }
-        let (atlas_texels, atlas_capacity) = self.atlas.texels();
-        self.stats = RenderStats {
-            received: commands.len() as u32,
-            discarded: (commands.len() - accepted) as u32,
-            draw_calls: u32::from(!self.drawn.is_empty()),
-            atlas_texels,
-            atlas_capacity,
-        };
     }
 
-    pub fn paint<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        if self.drawn.is_empty() {
+    pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.range.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.quad.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_bind_group(0, &self.bind, &[]);
-        pass.draw_indexed(0..6, 0, 0..self.drawn.len() as u32);
+        for batch in &self.batches[self.range.start as usize..self.range.end as usize] {
+            pass.set_pipeline(&self.pipelines[batch.shader as usize]);
+            pass.draw_indexed(0..6, 0, batch.instances.clone());
+        }
+    }
+
+    // 先頭の大きな絵のタイルを待たず、後ろの絵にも先に代替画像を用意する。
+    fn preview_missing(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        commands: &[DrawCommand],
+        pixel: [f32; 2],
+    ) {
+        for cmd in commands {
+            if !textured(cmd) || cmd.is_transparent() || cmd.a[2] == 0. {
+                continue;
+            }
+            let Some(c) = self.costumes.get_mut(cmd.costume as usize) else {
+                continue;
+            };
+            c.open(&self.fonts);
+            if geom::discard(cmd, c.radius, pixel) || matches!(c.image, Some(raster::Image::Broken))
+            {
+                continue;
+            }
+            let level = geom::mip_bucket(cmd.a[2], pixel);
+            let side = c.bounds[2].max(c.bounds[3]);
+            let preview = ((256. / side).log2().floor() as i16).clamp(-6, level);
+            if self.atlas.find(cmd.costume, level).is_none() {
+                self.slot(device, queue, cmd.costume, preview);
+                if self.budget == 0 {
+                    break;
+                }
+            }
+        }
     }
 
     /// 表示倍率に合う段の絵を載せる。
@@ -507,6 +609,10 @@ impl Renderer {
         if let Some(slot) = self.atlas.find(index, level) {
             return Some(slot);
         }
+        if self.budget == 0 {
+            return (-6..level).rev().find_map(|l| self.atlas.find(index, l));
+        }
+        self.budget -= 1;
         let scale = 2f32.powi(i32::from(level));
         let (pw, ph) = match image {
             raster::Image::Bitmap(w, h) => (*w as f32 * scale, *h as f32 * scale),
@@ -521,6 +627,7 @@ impl Renderer {
             return None;
         };
         let [cx, cy] = costume.source.center;
+        self.created += 1;
         self.atlas.insert(
             device,
             queue,
@@ -541,6 +648,26 @@ impl Renderer {
     ) -> Result<FrameRgba, String> {
         let width = viewport_px[0].max(1);
         let height = viewport_px[1].max(1);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ez-render/readback"),
+        });
+        self.export = true;
+        self.prepare(device, queue, &mut encoder, [width, height], commands);
+        self.export = false;
+        if self.incomplete {
+            return Err("拡大した SVG がアトラスの上限を超えました".into());
+        }
+        self.read_frame(device, queue, encoder, width, height)
+    }
+
+    fn read_frame(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mut encoder: wgpu::CommandEncoder,
+        width: u32,
+        height: u32,
+    ) -> Result<FrameRgba, String> {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ez-render/readback-target"),
             size: wgpu::Extent3d {
@@ -556,15 +683,6 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("ez-render/readback"),
-        });
-        self.export = true;
-        self.prepare(device, queue, &mut encoder, [width, height], commands);
-        self.export = false;
-        if self.incomplete {
-            return Err("拡大した SVG がアトラスの上限を超えました".into());
-        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ez-render/readback-pass"),
@@ -721,6 +839,14 @@ impl Costume {
     }
 }
 
+// 転送用の命令ではブロック番号と予備欄に公称寸法を入れる。
+fn with_skin(mut cmd: DrawCommand, size: [f32; 2]) -> DrawCommand {
+    if cmd.kind == DrawKind::Costume as u32 && cmd.b[3] != 0. {
+        [cmd.block, cmd.reserved] = size.map(f32::to_bits);
+    }
+    cmd
+}
+
 fn warped(cmd: &DrawCommand) -> bool {
     cmd.kind == DrawKind::Costume as u32 && (cmd.b[1..] != [0.; 3] || cmd.c[0] != 0.)
 }
@@ -747,13 +873,8 @@ impl Renderer {
         let unit = 2f32.powi(-i32::from(level));
         let span = STEP as f32 * unit;
         let warp = warped(cmd);
-        let fit = 2048. / w.max(h);
-        let skin = [
-            (w * fit).round().max(1.) as u32,
-            (h * fit).round().max(1.) as u32,
-        ];
         let [mx, my, dx, dy] = if warp {
-            geom::warped_bounds(cmd, costume.bounds, [mx, my, dx, dy], skin)
+            geom::warped_bounds(cmd, costume.bounds, [mx, my, dx, dy], costume.source.size)
         } else {
             [mx, my, dx, dy]
         };
@@ -772,7 +893,7 @@ impl Renderer {
         if warp {
             // 効果をかけた後の座標から、参照するタイルを選ぶ。
             self.pages.push(AtlasItem {
-                place: [1, skin[0], skin[1], (right - left) as u32],
+                place: [1, 0, 0, (right - left) as u32],
                 center_size: [cx - x, cy - y, w, h],
                 crop: [
                     x / span - left as f32,
@@ -799,6 +920,7 @@ impl Renderer {
                         STEP + 2,
                         [x, y, extent, extent],
                     )?;
+                    self.created += 1;
                     self.atlas.insert(
                         device,
                         queue,

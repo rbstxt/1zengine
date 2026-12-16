@@ -1,0 +1,33 @@
+name: 計測ページ
+on:
+  workflow_dispatch:
+  push:
+    branches: [bench, "bench-*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown && rustup default 1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bench-wasm
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - run: cargo build -p ez-bench --release --target wasm32-unknown-unknown
+      - run: |
+          curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz | tar xz -C "$RUNNER_TEMP"
+          mkdir out && wasm-bindgen --target web --out-dir out target/wasm32-unknown-unknown/release/ez_bench.wasm
+          # --all-features だと、まだブラウザーが読めない形式で書き出される
+          "$RUNNER_TEMP/binaryen-version_133/bin/wasm-opt" -O3 --enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-simd out/ez_bench_bg.wasm -o out/ez_bench_bg.wasm
+          cp tools/bench/*.html out/
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@turbowarp/scaffolding@0.4.0/dist/scaffolding-min.js" -o out/scaffolding.js
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench
+          path: out
+          if-no-files-found: error

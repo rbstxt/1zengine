@@ -37,6 +37,7 @@ pub enum DrawKind {
     /// - `c` = r, g, b, a
     Shape = 3,
     /// 線の影。`Line` と同じ引数で、`b.y` にぼかしの半径を持つ。
+    /// `c.a` は線の不透明度で、描画時に影の中心をその 0.06 倍にする。
     SoftLine = 4,
     /// コスチュームの形を 1 色で塗る。`a` は `Costume` と同じ、`c` = r, g, b, a。
     Tint = 5,

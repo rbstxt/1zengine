@@ -199,10 +199,10 @@ pub fn warped_bounds(
     cmd: &DrawCommand,
     [x, y, w, h]: [f32; 4],
     [mx, my, dx, dy]: [f32; 4],
-    skin: [u32; 2],
+    skin: [f32; 2],
 ) -> [f32; 4] {
     let repeats = ((cmd.c[0].abs() + 10.) / 10.).round().clamp(1., 512.);
-    let axis = |mid: f32, extent: f32, origin: f32, len: f32, n: u32| {
+    let axis = |mid: f32, extent: f32, origin: f32, len: f32, n: f32| {
         let mut a = ((mid - extent - origin) / len).clamp(0., 1.) * repeats;
         let mut b = ((mid + extent - origin) / len).clamp(0., 1.) * repeats;
         if cmd.c[0] != 0. {
@@ -215,8 +215,8 @@ pub fn warped_bounds(
             }
         }
         let block = cmd.b[3].abs() / 10.;
-        if block > 1e-4 {
-            let steps = n as f32 / block;
+        if block > 1e-4 && skin[0] > 0. && skin[1] > 0. {
+            let steps = n / block;
             a = ((a * steps).floor() + 0.5) / steps;
             b = ((b * steps).floor() + 0.5) / steps;
         }

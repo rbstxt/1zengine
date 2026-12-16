@@ -1,0 +1,121 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>TurboWarpの計測</title>
+<style>body{margin:0;font:14px system-ui}#stage{width:960px;height:720px}pre{white-space:pre-wrap}</style>
+<div id="stage"></div>
+<pre id="out">準備中</pre>
+<script src="scaffolding.js"></script>
+<script>
+// ?file=x.sb3&seconds=20&fps=60&scale=2
+// 区間指定: &start=0&end=15.5&beatList=!%20List&beatIndex=30、静止画: &shot=10
+// 仮想の時計で 1 フレームずつ進め、描画まで終えるのにかかった時間を測る。
+const q = new URLSearchParams(location.search);
+const fps = +(q.get('fps') || 60), seconds = +(q.get('seconds') || 20), scale = +(q.get('scale') || 2);
+const out = document.getElementById('out');
+(async () => {
+  const s = new Scaffolding.Scaffolding();
+  s.width = 480; s.height = 360; s.resizeMode = 'preserve-ratio';
+  s.setup(); s.appendTo(document.getElementById('stage'));
+  const vm = s.vm, rt = vm.runtime, renderer = vm.renderer;
+  vm.setCompilerOptions({enabled: true, warpTimer: false});
+  vm.setRuntimeOptions({maxClones: Infinity, miscLimits: false, fencing: false});
+  renderer.setUseHighQualityRender(true);
+  await s.loadProject(await (await fetch(q.get('file'))).arrayBuffer());
+  renderer.resize(480 * scale, 360 * scale);
+  rt.audioEngine?.audioContext?.suspend?.();
+  // 音は測らない
+  for (const t of rt.targets) t.sprite.soundBank = null;
+  rt._primitives.sound_play = () => {};
+  const real = performance.now.bind(performance);
+  let now = Date.now();
+  Date.now = () => now; performance.now = () => now;
+  vm.stop?.();
+  clearInterval(rt._steppingInterval); rt.frameLoop?.stop?.();
+  rt.currentStepTime = 1000 / fps;
+  const gl = renderer.gl, px = new Uint8Array(4);
+  const sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const step = () => { now += 1000 / fps; rt._step(); renderer.draw(); };
+  const beatList = (q.get('beatList') || '! List').replace(/\s/g,' ').trim();
+  const beatIndex = q.has('beatIndex') ? +q.get('beatIndex') : 30;
+  const list = () => { for (const t of rt.targets) for (const v of Object.values(t.variables)) if (v.type === 'list' && v.name.replace(/\s/g,' ').trim() === beatList) return v.value; };
+  const beat = () => { const l = list(); const v = l && beatIndex >= 0 && beatIndex < l.length ? +l[beatIndex] : NaN; return Number.isFinite(v) ? v : NaN; };
+  const stat = (times, k) => { const v = times.map(x => x[k]).sort((a, b) => a - b); const at = p => +v[Math.floor(v.length * p)].toFixed(3);
+    return {mean: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3), p50: at(.5), p95: at(.95), p99: at(.99), max: +v[v.length - 1].toFixed(3)}; };
+  const fail = msg => { window.benchResult = {error: msg}; out.textContent = msg; };
+  // 拍が取れるか先に確かめる。取れなければ測らずに理由を表示する
+  const beatReady = async () => {
+    if (Number.isFinite(beat())) return true;
+    vm.greenFlag();
+    for (let i = 0; i < 1500; i++) {
+      step();
+      if (Number.isFinite(beat())) return true;
+      if (i % 60 === 0) await new Promise(r => setTimeout(r));
+    }
+    return false;
+  };
+  const beatError = `拍が取れないため測れません: リスト「${beatList}」の${beatIndex}番目がありません`;
+  // 先頭から end 拍まで。start 拍より後だけを測る
+  const start = +(q.get('start') || 0), end = +(q.get('end') || 15.5);
+  if (q.has('shot')) {
+    if (!Number.isInteger(beatIndex) || beatIndex < 0 || !(await beatReady())) { fail(beatError); return; }
+    const want = +q.get('shot'); vm.greenFlag(); let n = 0, armed = false;
+    while (!(armed && beat() >= want) && n < 1500) { if (beat() < 5) armed = true; step(); n++; if (n % 60 === 0) await new Promise(r => setTimeout(r)); }
+    sync(); window.benchResult = {beat: beat(), n}; out.textContent = JSON.stringify(window.benchResult);
+    const c = document.createElement('canvas'); c.width = gl.canvas.width; c.height = gl.canvas.height; renderer.draw(); c.getContext('2d').drawImage(gl.canvas, 0, 0);
+    window.shotUrl = c.toDataURL('image/png'); return;
+  }
+  if (q.has('start') || q.has('end')) {
+    if (!Number.isInteger(beatIndex) || beatIndex < 0 || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+      fail('区間が不正です: start と end を確認してください'); return;
+    }
+    if (!(await beatReady())) { fail(beatError); return; }
+    const pass = async wait => {
+      vm.greenFlag(); const t = []; let n = 0, a0 = 0, m = 0, armed = false;
+      while (n < 1500) {
+        const b0 = beat(); if (b0 < 5) armed = true; const on = armed && b0 >= start && b0 < end; if (armed && b0 >= end) break;
+        if (on && !m) { sync(); a0 = real(); }
+        const a = real(); step(); const b = real(); if (wait) sync();
+        if (on) { m++; t.push([b - a, real() - a]); }
+        n++; if (!on && n % 60 === 0) await new Promise(r => setTimeout(r));
+      }
+      sync(); return {t, batched: (real() - a0) / m, m};
+    };
+    await pass(true); await new Promise(r => setTimeout(r, 1000));
+    const r = await pass(true);
+    if (!r.t.length) { fail(beatError); return; }
+    const t = r.t;
+    const b = [];
+    for (let i = 0; i < 3; i++) { await new Promise(r => setTimeout(r, 300)); b.push(+(await pass(false)).batched.toFixed(3)); }
+    window.benchResult = {frames: t.length, resolution: [gl.canvas.width, gl.canvas.height], cpu: stat(t, 0), withGpu: stat(t, 1), batched: b};
+    out.textContent = JSON.stringify(window.benchResult, null, 1);
+    return;
+  }
+  const frames = Math.floor(seconds * fps);
+  // 1 周目はコンパイルと素材の読み込みのため捨てる
+  const pass = async () => {
+    vm.greenFlag();
+    const times = [];
+    for (let i = 0; i < frames; i++) {
+      const a = real(); step(); const b = real(); sync(); times.push([b - a, real() - a]);
+      if (i % 120 === 0) { out.textContent = `${i}`; await new Promise(r => setTimeout(r)); }
+    }
+    return times;
+  };
+  await pass(); await new Promise(r => setTimeout(r, 1500));
+  const t = await pass();
+  // 毎フレームの待ち合わせを外し、最後の readPixels だけで GPU を待つ
+  vm.greenFlag();
+  const batchStart = real();
+  for (let i = 0; i < frames; i++) step();
+  sync();
+  const batched = (real() - batchStart) / frames;
+  window.benchResult = {
+    frames: t.length,
+    resolution: [gl.canvas.width, gl.canvas.height],
+    cpu: stat(t, 0),
+    withGpu: stat(t, 1),
+    batched: {frames, mean: +batched.toFixed(3)}
+  };
+  out.textContent = JSON.stringify(window.benchResult, null, 1);
+})().catch(e => { window.benchResult = {error: String(e.stack)}; console.error(e); out.textContent = e.stack; });
+</script>

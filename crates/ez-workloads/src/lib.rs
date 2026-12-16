@@ -1,6 +1,6 @@
 //! 速さの計測に使う `.1z` をコードで組み立てる。
 //!
-//! 題材は `docs/spec.md` の「速さの目標」にある表の下の5つ。性質の違う題材を
+//! 題材は `docs/spec.md` の「速さの目標」にある表の下のもの。性質の違う題材を
 //! そろえ、特定の作品に偏った最適化が効かないようにする。
 //! すべて 480x360、60fps、120BPM、20拍、曲なしで、`scale` は量の倍率（1.0 が標準）。
 
@@ -9,6 +9,7 @@ mod builder;
 mod changing_costumes;
 mod compute;
 mod full_screen_alpha;
+mod image_sequence;
 mod many_small;
 mod shapes;
 
@@ -26,6 +27,8 @@ pub enum Workload {
     FullScreenAlpha,
     /// 毎フレーム違うコスチュームを使う。素材の読み込みを見る。
     ChangingCostumes,
+    /// 24fpsの連番のように数フレームおきに替わる。素材の読み込みを見る。
+    ImageSequence,
     /// 線、Arc、Shape、効果付きの絵を大量に使う。シェーダーの重さを見る。
     Shapes,
     /// 式、繰り返し、関数、配列が多い。VMの計算を見る。
@@ -33,10 +36,11 @@ pub enum Workload {
 }
 
 impl Workload {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ManySmall,
         Self::FullScreenAlpha,
         Self::ChangingCostumes,
+        Self::ImageSequence,
         Self::Shapes,
         Self::Compute,
     ];
@@ -47,6 +51,7 @@ impl Workload {
             Self::ManySmall => "many_small",
             Self::FullScreenAlpha => "full_screen_alpha",
             Self::ChangingCostumes => "changing_costumes",
+            Self::ImageSequence => "image_sequence",
             Self::Shapes => "shapes",
             Self::Compute => "compute",
         }
@@ -65,6 +70,7 @@ impl Workload {
             Self::ManySmall => many_small::build(scale),
             Self::FullScreenAlpha => full_screen_alpha::build(scale),
             Self::ChangingCostumes => changing_costumes::build(scale),
+            Self::ImageSequence => image_sequence::build(scale),
             Self::Shapes => shapes::build(scale),
             Self::Compute => compute::build(scale),
         }
@@ -80,7 +86,7 @@ pub(crate) struct CostumeArt {
     pub size: [f64; 2],
 }
 
-/// 5つの題材に共通の `Project` の骨組み。中身は各題材が埋める。
+/// 題材に共通の `Project` の骨組み。中身は各題材が埋める。
 pub(crate) fn skeleton(name: &str) -> Project {
     Project {
         format: FORMAT,

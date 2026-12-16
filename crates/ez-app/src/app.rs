@@ -1,0 +1,501 @@
+//! エディターの外枠。配置、ファイル操作、ショートカット、再生時計をつなぐ。
+
+use egui::{
+    Align2, CursorIcon, Key, Layout as EguiLayout, Modifiers, Rect, Sense, Stroke, Ui, UiBuilder,
+    pos2, vec2,
+};
+use rw_theme::{Mode, Theme};
+
+use crate::{
+    archive::{ArchiveFormat, EzFileFormat},
+    document::Document,
+    files::{FileEvent, Files, Saved, is_project_name},
+    layout::{self, Layout},
+    panels::{BlocksPanel, CurvePanel, Panel, PanelContext, StagePanel, TimelinePanel},
+    text,
+    transport::{Clock, Transport},
+};
+
+const LAYOUT_KEY: &str = "ez-app/layout";
+const DARK_KEY: &str = "ez-app/dark";
+
+struct EguiClock(f64);
+
+impl Clock for EguiClock {
+    fn now(&self) -> f64 {
+        self.0
+    }
+}
+
+pub struct EditorApp {
+    document: Document,
+    transport: Transport,
+    files: Files,
+    archive: Box<dyn ArchiveFormat>,
+    blocks_panel: Box<dyn Panel>,
+    stage_panel: Box<dyn Panel>,
+    curve_panel: Box<dyn Panel>,
+    timeline_panel: Box<dyn Panel>,
+    layout: Layout,
+    theme: Theme,
+    dark: bool,
+    selected_block: Option<ez_core::BlockId>,
+    selected_time_arg: Option<(ez_core::BlockId, usize)>,
+    document_generation: u64,
+    status: Option<String>,
+}
+
+impl EditorApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let layout: Layout = cc
+            .storage
+            .and_then(|storage| eframe::get_value::<Layout>(storage, LAYOUT_KEY))
+            .unwrap_or_default()
+            .sanitized();
+        let detected = Theme::detect(&cc.egui_ctx);
+        let detected_dark = detected.mode == Mode::Dark;
+        let detected_accent = detected.accent;
+        let detected_blocks = detected.blocks;
+        let dark = cc
+            .storage
+            .and_then(|storage| eframe::get_value::<bool>(storage, DARK_KEY))
+            .unwrap_or(detected_dark);
+        let theme = if dark == detected_dark {
+            detected
+        } else {
+            Theme::new(
+                if dark { Mode::Dark } else { Mode::Light },
+                detected_accent,
+                detected_blocks,
+            )
+        };
+        theme.install(&cc.egui_ctx);
+        cc.egui_ctx.options_mut(|options| {
+            options.input_options.max_click_duration = 2.0;
+        });
+
+        Self {
+            document: Document::empty(),
+            transport: Transport::default(),
+            files: Files::default(),
+            archive: Box::new(EzFileFormat),
+            blocks_panel: Box::new(BlocksPanel),
+            stage_panel: Box::new(StagePanel::new(
+                cc.wgpu_render_state
+                    .as_ref()
+                    .map(|state| state.target_format),
+            )),
+            curve_panel: Box::new(CurvePanel::default()),
+            timeline_panel: Box::new(TimelinePanel::default()),
+            layout,
+            theme,
+            dark,
+            selected_block: None,
+            selected_time_arg: None,
+            document_generation: 0,
+            status: None,
+        }
+    }
+
+    /// ファイル形式を、描画や入力の実装から切り離す。
+    pub fn set_archive_format(&mut self, archive: Box<dyn ArchiveFormat>) {
+        self.archive = archive;
+    }
+
+    fn end_seconds(&self) -> f64 {
+        let timeline = &self.document.project().timeline;
+        timeline.beat_to_seconds(timeline.end).max(0.0)
+    }
+
+    fn project_file_name(&self) -> String {
+        if let Some(path) = self.document.path()
+            && let Some(name) = path.file_name()
+        {
+            return name.to_string_lossy().into_owned();
+        }
+        let mut name = self.document.display_name().to_owned();
+        if !is_project_name(&name) {
+            name.push_str(".1z");
+        }
+        name
+    }
+
+    fn handle_file_events(&mut self) {
+        for event in self.files.take_events() {
+            match event {
+                FileEvent::Loaded(loaded) => {
+                    if !is_project_name(&loaded.name) {
+                        self.status = Some("開けるのは `.1z` だけです".into());
+                        continue;
+                    }
+                    match self.archive.read(&loaded.bytes) {
+                        Ok(archive) => {
+                            self.document =
+                                Document::new(archive.project, archive.assets, loaded.path);
+                            self.transport = Transport::default();
+                            self.selected_block = None;
+                            self.selected_time_arg = None;
+                            self.document_generation = self.document_generation.wrapping_add(1);
+                            self.status = None;
+                        }
+                        Err(error) => self.status = Some(error),
+                    }
+                }
+                FileEvent::Failed(error) => self.status = Some(error),
+            }
+        }
+    }
+
+    fn request_open(&self, ctx: &egui::Context) {
+        self.files.request_open(ctx);
+    }
+
+    fn save_document(&mut self, ask: bool) {
+        self.document.end_group();
+        let bytes = match self
+            .archive
+            .write(self.document.project(), self.document.assets())
+        {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status = Some(error);
+                return;
+            }
+        };
+        let name = self.project_file_name();
+        match self.files.save(&name, &bytes, self.document.path(), ask) {
+            Ok(Saved::Path(path)) => {
+                self.document.set_path(Some(path));
+                self.document.mark_saved();
+                self.status = None;
+            }
+            Ok(Saved::Downloaded) => {
+                self.document.mark_saved();
+                self.status = None;
+            }
+            Ok(Saved::Cancelled) => {}
+            Err(error) => self.status = Some(error),
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let end_seconds = self.end_seconds();
+        let (space, undo, redo, save, save_as, open) = ctx.input_mut(|input| {
+            let redo = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                || input.consume_key(Modifiers::SHIFT, Key::Z);
+            let undo = input.consume_key(Modifiers::COMMAND, Key::Z);
+            let save_as = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+            let save = input.consume_key(Modifiers::COMMAND, Key::S);
+            (
+                input.consume_key(Modifiers::NONE, Key::Space),
+                undo,
+                redo,
+                save,
+                save_as,
+                input.consume_key(Modifiers::COMMAND, Key::O),
+            )
+        });
+        if space {
+            self.transport.toggle(end_seconds);
+        }
+        if undo {
+            self.document.undo();
+        }
+        if redo {
+            self.document.redo();
+        }
+        if save || save_as {
+            self.save_document(save_as);
+        }
+        if open {
+            self.request_open(ctx);
+        }
+    }
+
+    fn toggle_theme(&mut self, ctx: &egui::Context) {
+        self.dark = !self.dark;
+        self.theme = Theme::new(
+            if self.dark { Mode::Dark } else { Mode::Light },
+            self.theme.accent,
+            self.theme.blocks,
+        );
+        self.theme.apply(ctx);
+    }
+
+    fn menu_button(ui: &mut Ui, label: &str, enabled: bool, theme: &Theme) -> egui::Response {
+        let width = text::width(ui.ctx(), label, text::NORMAL, true) + 18.0;
+        let (rect, response) = ui.allocate_exact_size(vec2(width.max(34.0), 24.0), Sense::click());
+        if enabled && response.hovered() {
+            ui.painter()
+                .rect_filled(rect, 3.0, theme.ui_black_transparent);
+        }
+        text::paint(
+            ui.painter(),
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            text::NORMAL,
+            true,
+            if enabled {
+                theme.menu_bar_foreground
+            } else {
+                theme.text_primary_transparent
+            },
+        );
+        response
+    }
+
+    fn menu_label(ui: &mut Ui, value: &str, theme: &Theme) {
+        let width = text::width(ui.ctx(), value, text::NORMAL, false) + 4.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
+        text::paint(
+            ui.painter(),
+            pos2(rect.left(), rect.center().y),
+            Align2::LEFT_CENTER,
+            value,
+            text::NORMAL,
+            false,
+            theme.menu_bar_foreground,
+        );
+    }
+
+    fn menu_ui(&mut self, ui: &mut Ui, rect: Rect) {
+        let theme = &self.theme;
+        ui.painter()
+            .rect_filled(rect, 0.0, theme.menu_bar_background);
+        if let Some(gradient) = theme.menu_bar_background_image {
+            gradient.paint(ui.painter(), rect);
+        }
+        ui.painter().line_segment(
+            [rect.left_bottom(), rect.right_bottom()],
+            Stroke::new(1.0, theme.ui_black_transparent),
+        );
+
+        let can_undo = self.document.can_undo();
+        let can_redo = self.document.can_redo();
+        let playing = self.transport.is_playing();
+        let mut open = false;
+        let mut save = false;
+        let mut undo = false;
+        let mut redo = false;
+        let mut toggle_play = false;
+        let mut stop = false;
+        let mut toggle_theme = false;
+
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(EguiLayout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.add_space(6.0);
+                if Self::menu_button(ui, "開く", true, theme).clicked() {
+                    open = true;
+                }
+                if Self::menu_button(ui, "保存", true, theme).clicked() {
+                    save = true;
+                }
+                ui.add_space(4.0);
+                if Self::menu_button(ui, "戻す", can_undo, theme).clicked() && can_undo {
+                    undo = true;
+                }
+                if Self::menu_button(ui, "やり直す", can_redo, theme).clicked() && can_redo {
+                    redo = true;
+                }
+                ui.add_space(4.0);
+                let play_label = if playing { "停止" } else { "再生" };
+                if Self::menu_button(ui, play_label, true, theme).clicked() {
+                    toggle_play = true;
+                }
+                if Self::menu_button(ui, "先頭", true, theme).clicked() {
+                    stop = true;
+                }
+                ui.add_space(8.0);
+                let mut title = self.document.display_name().to_owned();
+                if self.document.is_dirty() {
+                    title.push('*');
+                }
+                Self::menu_label(ui, &title, theme);
+
+                ui.with_layout(EguiLayout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(8.0);
+                    let label = if self.dark { "明るく" } else { "暗く" };
+                    if Self::menu_button(ui, label, true, theme).clicked() {
+                        toggle_theme = true;
+                    }
+                });
+            },
+        );
+
+        if open {
+            self.request_open(ui.ctx());
+        }
+        if save {
+            self.save_document(false);
+        }
+        if undo {
+            self.document.undo();
+        }
+        if redo {
+            self.document.redo();
+        }
+        if toggle_play {
+            self.transport.toggle(self.end_seconds());
+        }
+        if stop {
+            self.transport.stop();
+        }
+        if toggle_theme {
+            self.toggle_theme(ui.ctx());
+        }
+    }
+
+    fn splitter_ui(&mut self, ui: &mut Ui, areas: &layout::Areas) {
+        let splitters = [
+            (areas.split_blocks, CursorIcon::ResizeHorizontal, 0),
+            (areas.split_stage, CursorIcon::ResizeVertical, 1),
+            (areas.split_timeline, CursorIcon::ResizeVertical, 2),
+        ];
+        for (rect, cursor, index) in splitters {
+            let response = ui.allocate_rect(rect, Sense::click_and_drag());
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(cursor);
+            }
+            if response.dragged()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                match index {
+                    0 => self.layout.drag_blocks(areas, pos.x),
+                    1 => self.layout.drag_stage(areas, pos.y),
+                    _ => self.layout.drag_timeline(areas, pos.y),
+                }
+            }
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                if response.dragged() {
+                    self.theme.looks_transparent
+                } else if response.hovered() {
+                    self.theme.ui_black_transparent
+                } else {
+                    self.theme.ui_white_transparent
+                },
+            );
+            let center = rect.center();
+            let line = if cursor == CursorIcon::ResizeHorizontal {
+                Rect::from_center_size(center, vec2(1.0, rect.height()))
+            } else {
+                Rect::from_center_size(center, vec2(rect.width(), 1.0))
+            };
+            ui.painter()
+                .rect_filled(line, 0.0, self.theme.ui_black_transparent);
+        }
+    }
+
+    fn show_panel(
+        panel: &mut dyn Panel,
+        ui: &mut Ui,
+        rect: Rect,
+        salt: &'static str,
+        ctx: &mut PanelContext,
+    ) {
+        ui.scope_builder(UiBuilder::new().id_salt(salt).max_rect(rect), |panel_ui| {
+            panel.ui(panel_ui, ctx)
+        });
+    }
+
+    fn status_ui(&self, ui: &mut Ui, rect: Rect) {
+        let Some(status) = &self.status else {
+            return;
+        };
+        let strip = Rect::from_min_size(
+            pos2(rect.left(), rect.bottom() - 20.0),
+            vec2(rect.width(), 20.0),
+        );
+        ui.painter()
+            .rect_filled(strip, 0.0, self.theme.error_transparent);
+        text::paint(
+            ui.painter(),
+            pos2(strip.left() + 8.0, strip.center().y),
+            Align2::LEFT_CENTER,
+            status,
+            text::SMALL,
+            false,
+            self.theme.error_primary,
+        );
+    }
+}
+
+impl eframe::App for EditorApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|input| input.time);
+        let end_seconds = self.end_seconds();
+        self.transport.tick(&EguiClock(now), end_seconds);
+        self.handle_file_events();
+        self.handle_shortcuts(&ctx);
+
+        let full = ui.max_rect();
+        ui.painter()
+            .rect_filled(full, 0.0, self.theme.page_background);
+        let areas = layout::compute(full, &self.layout);
+        self.menu_ui(ui, areas.menu);
+
+        {
+            let mut panel_ctx = PanelContext {
+                document: &mut self.document,
+                transport: &mut self.transport,
+                selected_block: &mut self.selected_block,
+                selected_time_arg: &mut self.selected_time_arg,
+                document_generation: self.document_generation,
+                theme: &self.theme,
+            };
+            Self::show_panel(
+                self.blocks_panel.as_mut(),
+                ui,
+                areas.blocks,
+                "blocks",
+                &mut panel_ctx,
+            );
+            Self::show_panel(
+                self.stage_panel.as_mut(),
+                ui,
+                areas.stage_slot,
+                "stage",
+                &mut panel_ctx,
+            );
+            Self::show_panel(
+                self.curve_panel.as_mut(),
+                ui,
+                areas.curve,
+                "curve",
+                &mut panel_ctx,
+            );
+            Self::show_panel(
+                self.timeline_panel.as_mut(),
+                ui,
+                areas.timeline,
+                "timeline",
+                &mut panel_ctx,
+            );
+        }
+        self.splitter_ui(ui, &areas);
+        self.status_ui(ui, areas.blocks);
+
+        if self.transport.is_playing() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, LAYOUT_KEY, &self.layout.sanitized());
+        eframe::set_value(storage, DARK_KEY, &self.dark);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
