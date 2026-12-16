@@ -10,14 +10,14 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-vm = []
+vm = ["dep:ez-vm"]
 
 [dependencies]
 bytemuck = "1"
 ez-core.workspace = true
 ez-render = { path = "../ez-render", features = ["measure-fill"] }
 ez-file = { path = "../ez-file" }
-# ez-vm が main に入ったら optional 依存を足し、vm = ["dep:ez-vm"] にする
+ez-vm = { path = "../ez-vm", optional = true }
 wgpu.workspace = true
 serde_json.workspace = true
 

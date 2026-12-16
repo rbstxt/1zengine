@@ -165,6 +165,24 @@ fn encode_frame(
     encoder.finish()
 }
 
+/// `target` へ描いて submit する。戻り値は submit までの CPU 時間。
+fn submit_frame(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    target: wgpu::SurfaceTexture,
+    view: &wgpu::TextureView,
+    commands: &[DrawCommand],
+    timestamp: Option<(&wgpu::QuerySet, u32)>,
+) -> Result<f64, Error> {
+    let started = now();
+    renderer.prepare_frame(&gpu.device, &gpu.queue, commands)?;
+    let buffer = encode_frame(gpu, renderer, view, timestamp);
+    gpu.queue.submit([buffer]);
+    let cpu = now() - started;
+    gpu.queue.present(target);
+    Ok(cpu)
+}
+
 /// 戻り値は、計測を始めた時刻と、submit までの CPU 時間。
 fn draw_frame(
     gpu: &Gpu,
@@ -174,12 +192,8 @@ fn draw_frame(
 ) -> Result<(f64, f64), Error> {
     let (target, view) = current_target(&gpu.surface)?;
     let started = now();
-    renderer.prepare_frame(&gpu.device, &gpu.queue, commands)?;
-    let buffer = encode_frame(gpu, renderer, &view, timestamp);
-    gpu.queue.submit([buffer]);
-    let submitted = now();
-    gpu.queue.present(target);
-    Ok((started, submitted - started))
+    let cpu = submit_frame(gpu, renderer, target, &view, commands, timestamp)?;
+    Ok((started, cpu))
 }
 
 fn make_timestamps(gpu: &Gpu, frames: usize) -> Timestamps {
@@ -237,15 +251,8 @@ async fn read_timestamps(set: &TimestampSet, gpu: &Gpu) -> Result<Vec<f64>, Erro
     Ok(values)
 }
 
-async fn prepare_frames(
-    gpu: &Gpu,
-    renderer: &mut Renderer,
-    frames: &[&[DrawCommand]],
-) -> Result<(f64, f64, u64), Error> {
+async fn finish_preparing(gpu: &Gpu, renderer: &mut Renderer) -> Result<(f64, u64), Error> {
     let start = now();
-    renderer.set_fill_mode(FILL.get());
-    renderer.plan(&gpu.device, gpu.size, frames)?;
-    let planned = now();
     loop {
         let deadline = now() + 8.;
         let ready = renderer.prepare_pending(&gpu.device, &gpu.queue, || now() < deadline)?;
@@ -255,7 +262,20 @@ async fn prepare_frames(
             break;
         }
     }
-    Ok((planned - start, now() - planned, renderer.images_created()))
+    Ok((now() - start, renderer.images_created()))
+}
+
+async fn prepare_frames(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    frames: &[&[DrawCommand]],
+) -> Result<(f64, f64, u64), Error> {
+    let start = now();
+    renderer.set_fill_mode(FILL.get());
+    renderer.plan(&gpu.device, gpu.size, frames)?;
+    let planned = now();
+    let (prepare_ms, created) = finish_preparing(gpu, renderer).await?;
+    Ok((planned - start, prepare_ms, created))
 }
 
 async fn measure_batched(
@@ -552,15 +572,116 @@ fn summary(values: &mut [f64]) -> serde_json::Value {
     serde_json::json!({ "mean": mean, "p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "max": max })
 }
 
-/// `bytes` は `.1z`。結果は JSON。
+/// `project` を VM 用に変換し、変換と初期化の時間を返す。
+#[cfg(feature = "vm")]
+fn compile_machine(project: &ez_core::Project) -> Result<(Machine, f64, f64), Error> {
+    let compile_started = now();
+    let program = Program::compile(project).map_err(|errors| {
+        errors
+            .iter()
+            .map(|error| error.message.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    let compiled = now();
+    let machine = Machine::new(Arc::new(program)).map_err(|error| error.to_string())?;
+    let initialized = now();
+    Ok((machine, compiled - compile_started, initialized - compiled))
+}
+
+#[cfg(feature = "vm")]
+fn vm_frame_count(seconds: f64, fps: f64) -> Result<usize, Error> {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err("seconds は 0 より大きい有限の値にしてください".into());
+    }
+    if !fps.is_finite() || fps <= 0.0 {
+        return Err("fps は 0 より大きい有限の値にしてください".into());
+    }
+    let frames = (seconds * fps).floor();
+    if !(1.0..=100_000.0).contains(&frames) {
+        return Err("フレーム数は 1 から 100000 にしてください".into());
+    }
+    Ok(frames as usize)
+}
+
+/// 計画へ流すフレームをその場で計算する。命令列は 1 フレーム分だけ持つ。
+#[cfg(feature = "vm")]
+struct PlanFrames<'a> {
+    machine: &'a mut Machine,
+    start: f64,
+    fps: f64,
+    frames: usize,
+    next: usize,
+    commands: Vec<DrawCommand>,
+    error: Rc<RefCell<Option<String>>>,
+}
+
+#[cfg(feature = "vm")]
+impl Iterator for PlanFrames<'_> {
+    type Item = Vec<DrawCommand>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next >= self.frames || self.error.borrow().is_some() {
+            return None;
+        }
+        let seconds = self.start + self.next as f64 / self.fps;
+        self.next += 1;
+        match self.machine.frame(seconds, &mut self.commands) {
+            Ok(()) => Some(std::mem::take(&mut self.commands)),
+            Err(error) => {
+                *self.error.borrow_mut() = Some(error.to_string());
+                None
+            }
+        }
+    }
+}
+
+#[cfg(feature = "vm")]
+fn measure_vm_stream(
+    machine: &mut Machine,
+    start: f64,
+    fps: f64,
+    frames: usize,
+) -> Result<f64, Error> {
+    let mut commands = Vec::new();
+    let started = now();
+    for frame in 0..frames {
+        machine.frame(start + frame as f64 / fps, &mut commands)?;
+    }
+    Ok((now() - started) / frames as f64)
+}
+
+#[cfg(feature = "vm")]
+async fn measure_vm_batched(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    machine: &mut Machine,
+    start: f64,
+    fps: f64,
+    frames: usize,
+) -> Result<f64, Error> {
+    let mut commands = Vec::new();
+    let started = now();
+    for frame in 0..frames {
+        machine.frame(start + frame as f64 / fps, &mut commands)?;
+        draw_frame(gpu, renderer, &commands, None)?;
+    }
+    finish(&gpu.queue).await?;
+    Ok((now() - started) / frames as f64)
+}
+
+/// `bytes` は `.1z`。`start` から `seconds` 秒を `fps` で測り、結果は JSON。
 #[cfg(feature = "vm")]
 #[wasm_bindgen]
 pub async fn run(
     bytes: Vec<u8>,
     canvas: web_sys::HtmlCanvasElement,
+    start: f64,
     seconds: f64,
+    fps: f64,
+    rounds: u32,
 ) -> Result<String, JsValue> {
-    measure_vm(&bytes, canvas, seconds)
+    measure_vm(&bytes, canvas, start, seconds, fps, rounds)
         .await
         .map_err(|error| JsValue::from_str(&error.to_string()))
 }
@@ -569,96 +690,200 @@ pub async fn run(
 async fn measure_vm(
     bytes: &[u8],
     canvas: web_sys::HtmlCanvasElement,
+    start: f64,
     seconds: f64,
+    fps: f64,
+    rounds: u32,
 ) -> Result<String, Error> {
+    if rounds < 2 {
+        return Err("rounds は 2 以上にしてください".into());
+    }
+    if !start.is_finite() || start < 0.0 {
+        return Err("start は 0 以上の有限の値にしてください".into());
+    }
+    let frames = vm_frame_count(seconds, fps)?;
     clear_gpu_errors();
     let started = now();
     let file = EzFile::read(bytes)?;
-    let project = &file.project;
-    let program = Program::compile(project).map_err(|errors| {
-        errors
-            .iter()
-            .map(|e| e.message.clone())
-            .collect::<Vec<_>>()
-            .join("\n")
-    })?;
-    let mut machine = Machine::new(Arc::new(program)).map_err(|error| format!("{error:?}"))?;
-    let compiled = now();
+    let load_ms = now() - started;
+    let (mut machine, compile_ms, init_ms) = compile_machine(&file.project)?;
 
     let gpu = setup_gpu(canvas).await?;
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
     renderer.set_costumes(ez_bench_costumes(&file)?);
+    renderer.set_fill_mode(FILL.get());
 
-    let fps = project.stage.fps;
-    let frames = (seconds * fps) as u32;
-    let mut commands = Vec::new();
-    let mut vm_ms = Vec::with_capacity(frames as usize);
-    let mut cpu_ms = Vec::with_capacity(frames as usize);
-    let mut gpu_ms = Vec::with_capacity(frames as usize);
+    let plan_error = Rc::new(RefCell::new(None));
+    let plan_started = now();
+    let plan_frames = PlanFrames {
+        machine: &mut machine,
+        start,
+        fps,
+        frames,
+        next: 0,
+        commands: Vec::new(),
+        error: Rc::clone(&plan_error),
+    };
+    renderer.plan(&gpu.device, gpu.size, plan_frames)?;
+    let plan_ms = now() - plan_started;
+    if let Some(error) = plan_error.borrow_mut().take() {
+        return Err(error.into());
+    }
+    let (prepare_ms, created) = finish_preparing(&gpu, &mut renderer).await?;
+
+    let timestamps = make_timestamps(&gpu, frames);
+    let measured = frames * (rounds as usize - 1);
+    let mut vm_ms = Vec::with_capacity(measured);
+    let mut render_cpu_ms = Vec::with_capacity(measured);
+    let mut cpu_ms = Vec::with_capacity(measured);
+    let mut gpu_ms = Vec::with_capacity(measured);
+    let mut pass_gpu_ms = Vec::with_capacity(measured);
     let mut most = 0;
-    let mut total = 0.0;
-    for pass in 0..2 {
-        vm_ms.clear();
-        cpu_ms.clear();
-        gpu_ms.clear();
-        let pass_started = now();
-        for frame in 0..frames {
-            let start = now();
-            machine
-                .frame(f64::from(frame) / fps, &mut commands)
-                .map_err(|error| format!("{error:?}"))?;
+    let mut command_total = 0_u64;
+    let mut calls = 0_u64;
+    let mut fill = [0.; 5];
+    let mut commands = Vec::new();
+
+    for round in 0..rounds {
+        let measuring = round != 0;
+        for index in 0..frames {
+            let frame_started = now();
+            machine.frame(start + index as f64 / fps, &mut commands)?;
             let computed = now();
             most = most.max(commands.len());
-            let (target, view) = current_target(&gpu.surface)?;
-            let mut encoder = gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("ez-bench/vm-frame"),
-                });
-            renderer.prepare(&gpu.device, &gpu.queue, &mut encoder, gpu.size, &commands);
-            {
-                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("ez-bench/vm-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                renderer.paint(&mut render_pass);
+            if round == 1 {
+                command_total += commands.len() as u64;
             }
-            gpu.queue.submit([encoder.finish()]);
-            gpu.queue.present(target);
-            let submitted = now();
-            finish(&gpu.queue).await?;
-            vm_ms.push(computed - start);
-            cpu_ms.push(submitted - start);
-            gpu_ms.push(now() - start);
+            let timestamp = match &timestamps {
+                Timestamps::Ready(set) if measuring => Some((&set.query_set, index as u32)),
+                _ => None,
+            };
+            let (target, view) = current_target(&gpu.surface)?;
+            let render_cpu =
+                submit_frame(&gpu, &mut renderer, target, &view, &commands, timestamp)?;
+            if round == 0 {
+                calls += u64::from(renderer.stats().draw_calls);
+                for (sum, area) in fill.iter_mut().zip(renderer.frame_fill()) {
+                    *sum += area;
+                }
+            }
+            if measuring {
+                let vm = computed - frame_started;
+                vm_ms.push(vm);
+                render_cpu_ms.push(render_cpu);
+                cpu_ms.push(vm + render_cpu);
+                finish(&gpu.queue).await?;
+                gpu_ms.push(now() - frame_started);
+            }
         }
-        if pass == 1 {
-            total = now() - pass_started;
+        if measuring {
+            if let Timestamps::Ready(set) = &timestamps {
+                pass_gpu_ms.extend(read_timestamps(set, &gpu).await?);
+            }
+        } else {
+            finish(&gpu.queue).await?;
         }
     }
 
+    let vm_stream_mean = measure_vm_stream(&mut machine, start, fps, frames)?;
+    let batched = measure_vm_batched(&gpu, &mut renderer, &mut machine, start, fps, frames).await?;
+    let pass_gpu_available = matches!(&timestamps, Timestamps::Ready(_));
+    let pass_gpu_note = match &timestamps {
+        Timestamps::Ready(_) => None,
+        Timestamps::Unavailable(reason) => Some(*reason),
+    };
     Ok(serde_json::json!({
         "mode": "vm",
         "frames": frames,
+        "rounds": rounds,
+        "measuredRounds": rounds - 1,
+        "start": start,
+        "seconds": seconds,
+        "fps": fps,
         "resolution": gpu.size,
-        "loadMs": compiled - started,
+        "loadMs": load_ms,
+        "compileMs": compile_ms,
+        "initMs": init_ms,
+        "planMs": plan_ms,
+        "prepareMs": prepare_ms,
+        "preparedImages": created,
+        "atlasBytes": renderer.stats().atlas_capacity * 4,
+        "atlasUsedBytes": renderer.stats().atlas_texels * 4,
+        "newImages": renderer.images_created() - created,
         "mostCommands": most,
+        "meanCommands": command_total as f64 / frames as f64,
+        "fillGeneralImageFishSolidBright": fill.map(|n| n / frames as f64),
+        "meanDrawCalls": calls as f64 / frames as f64,
         "stats": format!("{:?}", renderer.stats()),
         "vm": summary(&mut vm_ms),
+        "vmStreamMean": vm_stream_mean,
+        "renderCpu": summary(&mut render_cpu_ms),
         "cpu": summary(&mut cpu_ms),
         "withGpu": summary(&mut gpu_ms),
-        "total": total,
+        "passGpu": if pass_gpu_available { summary(&mut pass_gpu_ms) } else { serde_json::Value::Null },
+        "passGpuAvailable": pass_gpu_available,
+        "passGpuNote": pass_gpu_note,
+        "batched": { "frames": frames, "mean": batched },
+        "gpuErrors": gpu_errors(),
+    })
+    .to_string())
+}
+
+/// `seconds` の時刻だけを VM で計算して描く。見た目の確認用。
+#[cfg(feature = "vm")]
+#[wasm_bindgen(js_name = vmShot)]
+pub async fn vm_shot(
+    bytes: Vec<u8>,
+    canvas: web_sys::HtmlCanvasElement,
+    seconds: f64,
+) -> Result<String, JsValue> {
+    measure_vm_shot(&bytes, canvas, seconds)
+        .await
+        .map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+#[cfg(feature = "vm")]
+async fn measure_vm_shot(
+    bytes: &[u8],
+    canvas: web_sys::HtmlCanvasElement,
+    seconds: f64,
+) -> Result<String, Error> {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err("shot は 0 以上の有限の値にしてください".into());
+    }
+    clear_gpu_errors();
+    let started = now();
+    let file = EzFile::read(bytes)?;
+    let load_ms = now() - started;
+    let (mut machine, compile_ms, init_ms) = compile_machine(&file.project)?;
+
+    let gpu = setup_gpu(canvas).await?;
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
+    renderer.set_costumes(ez_bench_costumes(&file)?);
+    renderer.set_fill_mode(FILL.get());
+
+    let mut commands = Vec::new();
+    machine.frame(seconds, &mut commands)?;
+    let plan_started = now();
+    renderer.plan(&gpu.device, gpu.size, [commands.as_slice()])?;
+    let plan_ms = now() - plan_started;
+    let (prepare_ms, created) = finish_preparing(&gpu, &mut renderer).await?;
+    draw_frame(&gpu, &mut renderer, &commands, None)?;
+    finish(&gpu.queue).await?;
+    Ok(serde_json::json!({
+        "mode": "vm-shot",
+        "shot": seconds,
+        "commands": commands.len(),
+        "resolution": gpu.size,
+        "loadMs": load_ms,
+        "compileMs": compile_ms,
+        "initMs": init_ms,
+        "planMs": plan_ms,
+        "prepareMs": prepare_ms,
+        "preparedImages": created,
+        "atlasBytes": renderer.stats().atlas_capacity * 4,
+        "atlasUsedBytes": renderer.stats().atlas_texels * 4,
+        "newImages": renderer.images_created() - created,
         "gpuErrors": gpu_errors(),
     })
     .to_string())

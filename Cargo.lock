@@ -977,6 +977,7 @@ dependencies = [
  "ez-core",
  "ez-file",
  "ez-render",
+ "ez-vm",
  "js-sys",
  "serde_json",
  "wasm-bindgen",
