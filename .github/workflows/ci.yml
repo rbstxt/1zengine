@@ -1,0 +1,34 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt && rustup default 1.100.0
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: 書式
+        run: |
+          for crate in crates/ez-*; do cargo fmt -p "$(basename "$crate")" -- --check; done
+      - name: clippy
+        run: |
+          args=(); for crate in crates/ez-*; do args+=(-p "$(basename "$crate")"); done
+          cargo clippy "${args[@]}" --all-targets -- -D warnings
+      - name: テスト
+        run: |
+          args=(); for crate in crates/ez-*; do args+=(-p "$(basename "$crate")"); done
+          cargo test "${args[@]}"

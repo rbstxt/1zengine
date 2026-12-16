@@ -1,0 +1,20 @@
+[package]
+name = "rw-native-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust real-time audio engine implementing Scratch/TurboWarp scratch-audio behavior for Native RustWarp"
+
+[features]
+default = ["hardware-output", "hardware-input"]
+# Enables real-time hardware audio output via cpal on non-wasm32 targets.
+# Disable with `--no-default-features` on minimal Linux hosts without ALSA dev headers.
+hardware-output = ["dep:cpal"]
+hardware-input = ["dep:cpal"]
+
+[dependencies]
+log.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal = { version = "0.18", optional = true }
+symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "adpcm", "mp3", "id3v1", "id3v2"] }

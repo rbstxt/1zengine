@@ -1,0 +1,23 @@
+{
+  "generator": "crates/rw-i18n/tools/gen.mjs",
+  "turbowarpScratchL10n": "3.1001.202405101234",
+  "scratchL10n": "6.2.16",
+  "scratchBlocks": "msg/scratch_msgs.js from the TurboWarp reference checkout",
+  "scratchGuiAddons": "src/addons/addons-l10n",
+  "locales": 80,
+  "guiIds": 838,
+  "blockIds": 287,
+  "addonIds": 728,
+  "bytes": {
+    "gui": 1393237,
+    "blocks": 502058,
+    "addons": 582316,
+    "total": 2479464
+  },
+  "rtlLocales": [
+    "ar",
+    "ckb",
+    "fa",
+    "he"
+  ]
+}

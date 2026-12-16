@@ -1,0 +1,24 @@
+[package]
+name = "rw-theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
+
+[build-dependencies]
+woff2-patched = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = [
+    "CanvasRenderingContext2d", "ContextAttributes2d", "CssStyleDeclaration", "Document", "DomRect", "Element", "Event",
+    "EventTarget", "FontFace", "FontFaceSet", "HtmlCanvasElement", "HtmlElement",
+    "HtmlHeadElement", "ImageData", "MediaQueryList", "Node", "Range", "Storage", "TextMetrics",
+    "Window",
+] }

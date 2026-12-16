@@ -1,0 +1,3571 @@
+{
+  "argument_editor_boolean": {
+    "message0": " %1",
+    "args0": [
+      {
+        "type": "field_input_removable",
+        "name": "TEXT",
+        "text": "foo"
+      }
+    ],
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField",
+    "extensions": [
+      "output_boolean"
+    ]
+  },
+  "argument_editor_string_number": {
+    "message0": " %1",
+    "args0": [
+      {
+        "type": "field_input_removable",
+        "name": "TEXT",
+        "text": "foo"
+      }
+    ],
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField",
+    "extensions": [
+      "output_number",
+      "output_string"
+    ]
+  },
+  "argument_reporter_boolean": {
+    "message0": " %1",
+    "args0": [
+      {
+        "type": "field_label_serializable",
+        "name": "VALUE",
+        "text": ""
+      }
+    ],
+    "extensions": [
+      "colours_more",
+      "output_boolean"
+    ]
+  },
+  "argument_reporter_string_number": {
+    "message0": " %1",
+    "args0": [
+      {
+        "type": "field_label_serializable",
+        "name": "VALUE",
+        "text": ""
+      }
+    ],
+    "extensions": [
+      "colours_more",
+      "output_number",
+      "output_string"
+    ]
+  },
+  "colour_picker": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_colour_slider",
+        "name": "COLOUR",
+        "colour": "#800000"
+      }
+    ],
+    "outputShape": 2,
+    "output": "Colour"
+  },
+  "control_all_at_once": {
+    "message0": "%{BKY_CONTROL_ALLATONCE}",
+    "message1": "%1",
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_clear_counter": {
+    "message0": "%{BKY_CONTROL_CLEARCOUNTER}",
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_create_clone_of": {
+    "id": "control_start_as_clone",
+    "message0": "%{BKY_CONTROL_CREATECLONEOF}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CLONE_OPTION"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_create_clone_of_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "CLONE_OPTION",
+        "options": [
+          [
+            "%{BKY_CONTROL_CREATECLONEOF_MYSELF}",
+            "_myself_"
+          ]
+        ],
+        "dynamicMenu": "cloneMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$control.secondary",
+    "colourSecondary": "$control.secondary",
+    "colourTertiary": "$control.tertiary",
+    "colourQuaternary": "$control.quaternary",
+    "outputShape": 2
+  },
+  "control_delete_this_clone": {
+    "message0": "%{BKY_CONTROL_DELETETHISCLONE}",
+    "args0": [],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_end"
+    ]
+  },
+  "control_for_each": {
+    "type": "control_for_each",
+    "message0": "%{BKY_CONTROL_FOREACH}",
+    "message1": "%1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "VARIABLE"
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_forever": {
+    "id": "control_forever",
+    "message0": "%{BKY_CONTROL_FOREVER}",
+    "message1": "%1",
+    "message2": "%1",
+    "lastDummyAlign2": "RIGHT",
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "args2": [
+      {
+        "type": "field_image",
+        "src": "repeat.svg",
+        "width": 24,
+        "height": 24,
+        "alt": "*",
+        "flip_rtl": true
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_end"
+    ]
+  },
+  "control_get_counter": {
+    "message0": "%{BKY_CONTROL_COUNTER}",
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "output_number"
+    ]
+  },
+  "control_if": {
+    "type": "control_if",
+    "message0": "%{BKY_CONTROL_IF}",
+    "message1": "%1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CONDITION",
+        "check": "Boolean"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_if_else": {
+    "type": "control_if_else",
+    "message0": "%{BKY_CONTROL_IF}",
+    "message1": "%1",
+    "message2": "%{BKY_CONTROL_ELSE}",
+    "message3": "%1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CONDITION",
+        "check": "Boolean"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "args3": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK2"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_incr_counter": {
+    "message0": "%{BKY_CONTROL_INCRCOUNTER}",
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_repeat": {
+    "id": "control_repeat",
+    "message0": "%{BKY_CONTROL_REPEAT}",
+    "message1": "%1",
+    "message2": "%1",
+    "lastDummyAlign2": "RIGHT",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "TIMES"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "args2": [
+      {
+        "type": "field_image",
+        "src": "repeat.svg",
+        "width": 24,
+        "height": 24,
+        "alt": "*",
+        "flip_rtl": true
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_repeat_until": {
+    "message0": "%{BKY_CONTROL_REPEATUNTIL}",
+    "message1": "%1",
+    "message2": "%1",
+    "lastDummyAlign2": "RIGHT",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CONDITION",
+        "check": "Boolean"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "args2": [
+      {
+        "type": "field_image",
+        "src": "repeat.svg",
+        "width": 24,
+        "height": 24,
+        "alt": "*",
+        "flip_rtl": true
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_start_as_clone": {
+    "id": "control_start_as_clone",
+    "message0": "%{BKY_CONTROL_STARTASCLONE}",
+    "args0": [],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_hat"
+    ]
+  },
+  "control_stop": {
+    "category": "control",
+    "colour": "$control.primary",
+    "colourSecondary": "$control.secondary",
+    "colourTertiary": "$control.tertiary",
+    "colourQuaternary": "$control.quaternary",
+    "previousStatement": null,
+    "message0": "%{BKY_CONTROL_STOP} %1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "STOP_OPTION",
+        "options": [
+          [
+            "%{BKY_CONTROL_STOP_ALL}",
+            "all"
+          ],
+          [
+            "%{BKY_CONTROL_STOP_THIS}",
+            "this script"
+          ],
+          [
+            "%{BKY_CONTROL_STOP_OTHER}",
+            "other scripts in sprite"
+          ]
+        ]
+      }
+    ]
+  },
+  "control_wait": {
+    "id": "control_wait",
+    "message0": "%{BKY_CONTROL_WAIT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DURATION"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_wait_until": {
+    "message0": "%{BKY_CONTROL_WAITUNTIL}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CONDITION",
+        "check": "Boolean"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_while": {
+    "message0": "%{BKY_CONTROL_WHILE}",
+    "message1": "%1",
+    "message2": "%1",
+    "lastDummyAlign2": "RIGHT",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CONDITION",
+        "check": "Boolean"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "args2": [
+      {
+        "type": "field_image",
+        "src": "repeat.svg",
+        "width": 24,
+        "height": 24,
+        "alt": "*",
+        "flip_rtl": true
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "data_addtolist": {
+    "message0": "%{BKY_DATA_ADDTOLIST}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "ITEM"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_changevariableby": {
+    "message0": "%{BKY_DATA_CHANGEVARIABLEBY}",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "VARIABLE"
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "data",
+    "extensions": [
+      "colours_data",
+      "shape_statement"
+    ]
+  },
+  "data_deletealloflist": {
+    "message0": "%{BKY_DATA_DELETEALLOFLIST}",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_deleteoflist": {
+    "message0": "%{BKY_DATA_DELETEOFLIST}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "INDEX"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_hidelist": {
+    "message0": "%{BKY_DATA_HIDELIST}",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_hidevariable": {
+    "message0": "%{BKY_DATA_HIDEVARIABLE}",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "VARIABLE"
+      }
+    ],
+    "previousStatement": null,
+    "nextStatement": null,
+    "category": "data",
+    "extensions": [
+      "colours_data"
+    ]
+  },
+  "data_insertatlist": {
+    "message0": "%{BKY_DATA_INSERTATLIST}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "ITEM"
+      },
+      {
+        "type": "input_value",
+        "name": "INDEX"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_itemnumoflist": {
+    "message0": "%{BKY_DATA_ITEMNUMOFLIST}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "ITEM"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "output": null,
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists"
+    ],
+    "outputShape": 2
+  },
+  "data_itemoflist": {
+    "message0": "%{BKY_DATA_ITEMOFLIST}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "INDEX"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "output": null,
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists"
+    ],
+    "outputShape": 2
+  },
+  "data_lengthoflist": {
+    "message0": "%{BKY_DATA_LENGTHOFLIST}",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "output_number"
+    ]
+  },
+  "data_listcontainsitem": {
+    "message0": "%{BKY_DATA_LISTCONTAINSITEM}",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "ITEM"
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "output_boolean"
+    ]
+  },
+  "data_listcontents": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_variable_getter",
+        "text": "",
+        "name": "LIST"
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "contextMenu_getListBlock",
+      "colours_data_lists",
+      "output_string"
+    ],
+    "checkboxInFlyout": true
+  },
+  "data_listindexall": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_numberdropdown",
+        "name": "INDEX",
+        "value": "1",
+        "min": 1,
+        "precision": 1,
+        "options": [
+          [
+            "1",
+            "1"
+          ],
+          [
+            "%{BKY_DATA_INDEX_LAST}",
+            "last"
+          ],
+          [
+            "%{BKY_DATA_INDEX_ALL}",
+            "all"
+          ]
+        ]
+      }
+    ],
+    "category": "data",
+    "extensions": [
+      "colours_textfield",
+      "output_string"
+    ]
+  },
+  "data_listindexrandom": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_numberdropdown",
+        "name": "INDEX",
+        "value": "1",
+        "min": 1,
+        "precision": 1,
+        "options": [
+          [
+            "1",
+            "1"
+          ],
+          [
+            "%{BKY_DATA_INDEX_LAST}",
+            "last"
+          ],
+          [
+            "%{BKY_DATA_INDEX_RANDOM}",
+            "random"
+          ]
+        ]
+      }
+    ],
+    "category": "data",
+    "extensions": [
+      "colours_textfield",
+      "output_string"
+    ]
+  },
+  "data_replaceitemoflist": {
+    "message0": "%{BKY_DATA_REPLACEITEMOFLIST}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "INDEX"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "ITEM"
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_setvariableto": {
+    "message0": "%{BKY_DATA_SETVARIABLETO}",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "VARIABLE"
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "data",
+    "extensions": [
+      "colours_data",
+      "shape_statement"
+    ]
+  },
+  "data_showlist": {
+    "message0": "%{BKY_DATA_SHOWLIST}",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_showvariable": {
+    "message0": "%{BKY_DATA_SHOWVARIABLE}",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "VARIABLE"
+      }
+    ],
+    "previousStatement": null,
+    "nextStatement": null,
+    "category": "data",
+    "extensions": [
+      "colours_data"
+    ]
+  },
+  "data_variable": {
+    "message0": "%1",
+    "lastDummyAlign0": "CENTRE",
+    "args0": [
+      {
+        "type": "field_variable_getter",
+        "text": "",
+        "name": "VARIABLE",
+        "variableType": ""
+      }
+    ],
+    "category": "data",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "contextMenu_getVariableBlock",
+      "colours_data",
+      "output_string"
+    ]
+  },
+  "event_broadcast": {
+    "id": "event_broadcast",
+    "message0": "%{BKY_EVENT_BROADCAST}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "BROADCAST_INPUT"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_statement"
+    ]
+  },
+  "event_broadcast_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "BROADCAST_OPTION",
+        "variableTypes": [
+          null
+        ],
+        "variable": "%{BKY_DEFAULT_BROADCAST_MESSAGE_NAME}"
+      }
+    ],
+    "colour": "$event.secondary",
+    "colourSecondary": "$event.secondary",
+    "colourTertiary": "$event.tertiary",
+    "colourQuaternary": "$event.quaternary",
+    "extensions": [
+      "output_string"
+    ]
+  },
+  "event_broadcastandwait": {
+    "message0": "%{BKY_EVENT_BROADCASTANDWAIT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "BROADCAST_INPUT"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_statement"
+    ]
+  },
+  "event_touchingobjectmenu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TOUCHINGOBJECTMENU",
+        "options": [
+          [
+            "%{BKY_SENSING_TOUCHINGOBJECT_POINTER}",
+            "_mouse_"
+          ],
+          [
+            "%{BKY_SENSING_TOUCHINGOBJECT_EDGE}",
+            "_edge_"
+          ]
+        ]
+      }
+    ],
+    "extensions": [
+      "colours_event",
+      "output_string"
+    ]
+  },
+  "event_whenbackdropswitchesto": {
+    "message0": "%{BKY_EVENT_WHENBACKDROPSWITCHESTO}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "BACKDROP",
+        "options": [],
+        "dynamicMenu": "backdropNamesMenu"
+      }
+    ],
+    "colour": "$event.primary",
+    "colourSecondary": "$event.secondary",
+    "colourTertiary": "$event.tertiary",
+    "colourQuaternary": "$event.quaternary",
+    "extensions": [
+      "shape_hat"
+    ]
+  },
+  "event_whenbroadcastreceived": {
+    "id": "event_whenbroadcastreceived",
+    "message0": "%{BKY_EVENT_WHENBROADCASTRECEIVED}",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "BROADCAST_OPTION",
+        "variableTypes": [
+          null
+        ],
+        "variable": "%{BKY_DEFAULT_BROADCAST_MESSAGE_NAME}"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whenflagclicked": {
+    "id": "event_whenflagclicked",
+    "message0": "%{BKY_EVENT_WHENFLAGCLICKED}",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "green-flag.svg",
+        "width": 24,
+        "height": 24,
+        "alt": "flag"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whengreaterthan": {
+    "message0": "%{BKY_EVENT_WHENGREATERTHAN}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "WHENGREATERTHANMENU",
+        "options": [
+          [
+            "%{BKY_EVENT_WHENGREATERTHAN_LOUDNESS}",
+            "LOUDNESS"
+          ],
+          [
+            "%{BKY_EVENT_WHENGREATERTHAN_TIMER}",
+            "TIMER"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whenkeypressed": {
+    "id": "event_whenkeypressed",
+    "message0": "%{BKY_EVENT_WHENKEYPRESSED}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "KEY_OPTION",
+        "options": [
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_SPACE}",
+            "space"
+          ],
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_UP}",
+            "up arrow"
+          ],
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_DOWN}",
+            "down arrow"
+          ],
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_RIGHT}",
+            "right arrow"
+          ],
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_LEFT}",
+            "left arrow"
+          ],
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_ANY}",
+            "any"
+          ],
+          [
+            "a",
+            "a"
+          ],
+          [
+            "b",
+            "b"
+          ],
+          [
+            "c",
+            "c"
+          ],
+          [
+            "d",
+            "d"
+          ],
+          [
+            "e",
+            "e"
+          ],
+          [
+            "f",
+            "f"
+          ],
+          [
+            "g",
+            "g"
+          ],
+          [
+            "h",
+            "h"
+          ],
+          [
+            "i",
+            "i"
+          ],
+          [
+            "j",
+            "j"
+          ],
+          [
+            "k",
+            "k"
+          ],
+          [
+            "l",
+            "l"
+          ],
+          [
+            "m",
+            "m"
+          ],
+          [
+            "n",
+            "n"
+          ],
+          [
+            "o",
+            "o"
+          ],
+          [
+            "p",
+            "p"
+          ],
+          [
+            "q",
+            "q"
+          ],
+          [
+            "r",
+            "r"
+          ],
+          [
+            "s",
+            "s"
+          ],
+          [
+            "t",
+            "t"
+          ],
+          [
+            "u",
+            "u"
+          ],
+          [
+            "v",
+            "v"
+          ],
+          [
+            "w",
+            "w"
+          ],
+          [
+            "x",
+            "x"
+          ],
+          [
+            "y",
+            "y"
+          ],
+          [
+            "z",
+            "z"
+          ],
+          [
+            "0",
+            "0"
+          ],
+          [
+            "1",
+            "1"
+          ],
+          [
+            "2",
+            "2"
+          ],
+          [
+            "3",
+            "3"
+          ],
+          [
+            "4",
+            "4"
+          ],
+          [
+            "5",
+            "5"
+          ],
+          [
+            "6",
+            "6"
+          ],
+          [
+            "7",
+            "7"
+          ],
+          [
+            "8",
+            "8"
+          ],
+          [
+            "9",
+            "9"
+          ]
+        ]
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whenstageclicked": {
+    "message0": "%{BKY_EVENT_WHENSTAGECLICKED}",
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whenthisspriteclicked": {
+    "message0": "%{BKY_EVENT_WHENTHISSPRITECLICKED}",
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whentouchingobject": {
+    "message0": "%{BKY_EVENT_WHENTOUCHINGOBJECT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "TOUCHINGOBJECTMENU"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "extension_microbit_display": {
+    "message0": "%1 %2 display %3",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/microbit-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      },
+      {
+        "type": "input_value",
+        "name": "MATRIX"
+      }
+    ],
+    "category": "pen",
+    "extensions": [
+      "colours_pen",
+      "shape_statement",
+      "scratch_extension"
+    ]
+  },
+  "extension_music_drum": {
+    "message0": "%1 %2 play drum %3",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/music-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      },
+      {
+        "type": "input_value",
+        "name": "NUMBER"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "shape_statement",
+      "scratch_extension"
+    ]
+  },
+  "extension_music_play_note": {
+    "message0": "%1 %2 play note %3 for %4 beats",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/music-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      },
+      {
+        "type": "input_value",
+        "name": "NOTE"
+      },
+      {
+        "type": "input_value",
+        "name": "BEATS"
+      }
+    ],
+    "category": "pen",
+    "extensions": [
+      "colours_pen",
+      "shape_statement",
+      "scratch_extension"
+    ]
+  },
+  "extension_music_reporter": {
+    "message0": "%1 %2 hey now, you're an all-star",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/music-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "output_number",
+      "scratch_extension"
+    ]
+  },
+  "extension_pen_down": {
+    "message0": "%1 %2 pen down",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/pen-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "shape_statement",
+      "scratch_extension"
+    ]
+  },
+  "extension_wedo_boolean": {
+    "message0": "%1 %2 O RLY?",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/wedo2-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "output_boolean",
+      "scratch_extension"
+    ]
+  },
+  "extension_wedo_hat": {
+    "message0": "%1 %2 when I am wearing a hat",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/wedo2-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "shape_hat",
+      "scratch_extension"
+    ]
+  },
+  "extension_wedo_motor": {
+    "message0": "%1 %2 turn a motor %3",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/wedo2-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      },
+      {
+        "type": "field_image",
+        "src": "rotate-right.svg",
+        "width": 24,
+        "height": 24
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "shape_statement",
+      "scratch_extension"
+    ]
+  },
+  "extension_wedo_tilt_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TILT",
+        "options": [
+          [
+            "Any",
+            "Any"
+          ],
+          [
+            "Whirl",
+            "Whirl"
+          ],
+          [
+            "South",
+            "South"
+          ],
+          [
+            "Back in time",
+            "Back in time"
+          ]
+        ]
+      }
+    ],
+    "extensions": [
+      "colours_more",
+      "output_string"
+    ]
+  },
+  "extension_wedo_tilt_reporter": {
+    "message0": "%1 %2 tilt angle %3",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/wedo2-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      },
+      {
+        "type": "input_value",
+        "name": "TILT"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "output_number",
+      "scratch_extension"
+    ]
+  },
+  "looks_backdropnumbername": {
+    "message0": "%{BKY_LOOKS_BACKDROPNUMBERNAME}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "NUMBER_NAME",
+        "options": [
+          [
+            "%{BKY_LOOKS_NUMBERNAME_NUMBER}",
+            "number"
+          ],
+          [
+            "%{BKY_LOOKS_NUMBERNAME_NAME}",
+            "name"
+          ]
+        ]
+      }
+    ],
+    "category": "looks",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_looks",
+      "output_number"
+    ]
+  },
+  "looks_backdrops": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "BACKDROP",
+        "options": [],
+        "dynamicMenu": "backdropsMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$looks.secondary",
+    "colourSecondary": "$looks.secondary",
+    "colourTertiary": "$looks.tertiary",
+    "colourQuaternary": "$looks.quaternary",
+    "outputShape": 2
+  },
+  "looks_changeeffectby": {
+    "message0": "%{BKY_LOOKS_CHANGEEFFECTBY}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "EFFECT",
+        "options": [
+          [
+            "%{BKY_LOOKS_EFFECT_COLOR}",
+            "COLOR"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_FISHEYE}",
+            "FISHEYE"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_WHIRL}",
+            "WHIRL"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_PIXELATE}",
+            "PIXELATE"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_MOSAIC}",
+            "MOSAIC"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_BRIGHTNESS}",
+            "BRIGHTNESS"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_GHOST}",
+            "GHOST"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "CHANGE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_changesizeby": {
+    "message0": "%{BKY_LOOKS_CHANGESIZEBY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CHANGE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_changestretchby": {
+    "message0": "%{BKY_LOOKS_CHANGESTRETCHBY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CHANGE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_cleargraphiceffects": {
+    "message0": "%{BKY_LOOKS_CLEARGRAPHICEFFECTS}",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_costume": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "COSTUME",
+        "options": [],
+        "dynamicMenu": "costumesMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$looks.secondary",
+    "colourSecondary": "$looks.secondary",
+    "colourTertiary": "$looks.tertiary",
+    "colourQuaternary": "$looks.quaternary",
+    "outputShape": 2
+  },
+  "looks_costumenumbername": {
+    "message0": "%{BKY_LOOKS_COSTUMENUMBERNAME}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "NUMBER_NAME",
+        "options": [
+          [
+            "%{BKY_LOOKS_NUMBERNAME_NUMBER}",
+            "number"
+          ],
+          [
+            "%{BKY_LOOKS_NUMBERNAME_NAME}",
+            "name"
+          ]
+        ]
+      }
+    ],
+    "category": "looks",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_looks",
+      "output_number"
+    ]
+  },
+  "looks_goforwardbackwardlayers": {
+    "message0": "%{BKY_LOOKS_GOFORWARDBACKWARDLAYERS}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "FORWARD_BACKWARD",
+        "options": [
+          [
+            "%{BKY_LOOKS_GOFORWARDBACKWARDLAYERS_FORWARD}",
+            "forward"
+          ],
+          [
+            "%{BKY_LOOKS_GOFORWARDBACKWARDLAYERS_BACKWARD}",
+            "backward"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "NUM"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_gotofrontback": {
+    "message0": "%{BKY_LOOKS_GOTOFRONTBACK}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "FRONT_BACK",
+        "options": [
+          [
+            "%{BKY_LOOKS_GOTOFRONTBACK_FRONT}",
+            "front"
+          ],
+          [
+            "%{BKY_LOOKS_GOTOFRONTBACK_BACK}",
+            "back"
+          ]
+        ]
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_hide": {
+    "message0": "%{BKY_LOOKS_HIDE}",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_hideallsprites": {
+    "message0": "%{BKY_LOOKS_HIDEALLSPRITES}",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_nextbackdrop": {
+    "message0": "%{BKY_LOOKS_NEXTBACKDROP_BLOCK}",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_nextcostume": {
+    "message0": "%{BKY_LOOKS_NEXTCOSTUME}",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_say": {
+    "message0": "%{BKY_LOOKS_SAY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "MESSAGE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_sayforsecs": {
+    "message0": "%{BKY_LOOKS_SAYFORSECS}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "MESSAGE"
+      },
+      {
+        "type": "input_value",
+        "name": "SECS"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_seteffectto": {
+    "message0": "%{BKY_LOOKS_SETEFFECTTO}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "EFFECT",
+        "options": [
+          [
+            "%{BKY_LOOKS_EFFECT_COLOR}",
+            "COLOR"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_FISHEYE}",
+            "FISHEYE"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_WHIRL}",
+            "WHIRL"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_PIXELATE}",
+            "PIXELATE"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_MOSAIC}",
+            "MOSAIC"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_BRIGHTNESS}",
+            "BRIGHTNESS"
+          ],
+          [
+            "%{BKY_LOOKS_EFFECT_GHOST}",
+            "GHOST"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_setsizeto": {
+    "message0": "%{BKY_LOOKS_SETSIZETO}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "SIZE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_setstretchto": {
+    "message0": "%{BKY_LOOKS_SETSTRETCHTO}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "STRETCH"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_show": {
+    "message0": "%{BKY_LOOKS_SHOW}",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_size": {
+    "message0": "%{BKY_LOOKS_SIZE}",
+    "category": "looks",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_looks",
+      "output_number"
+    ]
+  },
+  "looks_switchbackdropto": {
+    "message0": "%{BKY_LOOKS_SWITCHBACKDROPTO}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "BACKDROP"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_switchbackdroptoandwait": {
+    "message0": "%{BKY_LOOKS_SWITCHBACKDROPTOANDWAIT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "BACKDROP"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_switchcostumeto": {
+    "message0": "%{BKY_LOOKS_SWITCHCOSTUMETO}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "COSTUME"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_think": {
+    "message0": "%{BKY_LOOKS_THINK}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "MESSAGE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_thinkforsecs": {
+    "message0": "%{BKY_LOOKS_THINKFORSECS}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "MESSAGE"
+      },
+      {
+        "type": "input_value",
+        "name": "SECS"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "math_angle": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_angle",
+        "name": "NUM",
+        "value": 90
+      }
+    ],
+    "output": "Number",
+    "outputShape": 2,
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
+  },
+  "math_integer": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_number",
+        "name": "NUM",
+        "precision": 1
+      }
+    ],
+    "output": "Number",
+    "outputShape": 2,
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
+  },
+  "math_number": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_number",
+        "name": "NUM",
+        "value": "0"
+      }
+    ],
+    "output": "Number",
+    "outputShape": 2,
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
+  },
+  "math_positive_number": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_number",
+        "name": "NUM",
+        "min": 0
+      }
+    ],
+    "output": "Number",
+    "outputShape": 2,
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
+  },
+  "math_whole_number": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_number",
+        "name": "NUM",
+        "min": 0,
+        "precision": 1
+      }
+    ],
+    "output": "Number",
+    "outputShape": 2,
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
+  },
+  "matrix": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_matrix",
+        "name": "MATRIX"
+      }
+    ],
+    "outputShape": 2,
+    "output": "Number",
+    "extensions": [
+      "colours_pen"
+    ]
+  },
+  "motion_align_scene": {
+    "message0": "%{BKY_MOTION_ALIGNSCENE}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "ALIGNMENT",
+        "options": [
+          [
+            "%{BKY_MOTION_ALIGNSCENE_BOTTOMLEFT}",
+            "bottom-left"
+          ],
+          [
+            "%{BKY_MOTION_ALIGNSCENE_BOTTOMRIGHT}",
+            "bottom-right"
+          ],
+          [
+            "%{BKY_MOTION_ALIGNSCENE_MIDDLE}",
+            "middle"
+          ],
+          [
+            "%{BKY_MOTION_ALIGNSCENE_TOPLEFT}",
+            "top-left"
+          ],
+          [
+            "%{BKY_MOTION_ALIGNSCENE_TOPRIGHT}",
+            "top-right"
+          ]
+        ]
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_changexby": {
+    "message0": "%{BKY_MOTION_CHANGEXBY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DX"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_changeyby": {
+    "message0": "%{BKY_MOTION_CHANGEYBY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DY"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_direction": {
+    "message0": "%{BKY_MOTION_DIRECTION}",
+    "category": "motion",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_motion",
+      "output_number"
+    ]
+  },
+  "motion_glidesecstoxy": {
+    "message0": "%{BKY_MOTION_GLIDESECSTOXY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "SECS"
+      },
+      {
+        "type": "input_value",
+        "name": "X"
+      },
+      {
+        "type": "input_value",
+        "name": "Y"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_glideto": {
+    "message0": "%{BKY_MOTION_GLIDETO}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "SECS"
+      },
+      {
+        "type": "input_value",
+        "name": "TO"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_glideto_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TO",
+        "options": [
+          [
+            "%{BKY_MOTION_GLIDETO_RANDOM}",
+            "_random_"
+          ],
+          [
+            "%{BKY_MOTION_GLIDETO_POINTER}",
+            "_mouse_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$motion.secondary",
+    "colourSecondary": "$motion.secondary",
+    "colourTertiary": "$motion.tertiary",
+    "colourQuaternary": "$motion.quaternary",
+    "outputShape": 2
+  },
+  "motion_goto": {
+    "message0": "%{BKY_MOTION_GOTO}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "TO"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_goto_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TO",
+        "options": [
+          [
+            "%{BKY_MOTION_GOTO_RANDOM}",
+            "_random_"
+          ],
+          [
+            "%{BKY_MOTION_GOTO_POINTER}",
+            "_mouse_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$motion.secondary",
+    "colourSecondary": "$motion.secondary",
+    "colourTertiary": "$motion.tertiary",
+    "colourQuaternary": "$motion.quaternary",
+    "outputShape": 2
+  },
+  "motion_gotoxy": {
+    "message0": "%{BKY_MOTION_GOTOXY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "X"
+      },
+      {
+        "type": "input_value",
+        "name": "Y"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_ifonedgebounce": {
+    "message0": "%{BKY_MOTION_IFONEDGEBOUNCE}",
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_movesteps": {
+    "message0": "%{BKY_MOTION_MOVESTEPS}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "STEPS"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_pointindirection": {
+    "message0": "%{BKY_MOTION_POINTINDIRECTION}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DIRECTION"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_pointtowards": {
+    "message0": "%{BKY_MOTION_POINTTOWARDS}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "TOWARDS"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_pointtowards_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TOWARDS",
+        "options": [
+          [
+            "%{BKY_MOTION_POINTTOWARDS_POINTER}",
+            "_mouse_"
+          ],
+          [
+            "%{BKY_MOTION_POINTTOWARDS_RANDOM}",
+            "_random_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$motion.secondary",
+    "colourSecondary": "$motion.secondary",
+    "colourTertiary": "$motion.tertiary",
+    "colourQuaternary": "$motion.quaternary",
+    "outputShape": 2
+  },
+  "motion_scroll_right": {
+    "message0": "%{BKY_MOTION_SCROLLRIGHT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DISTANCE"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_scroll_up": {
+    "message0": "%{BKY_MOTION_SCROLLUP}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DISTANCE"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_setrotationstyle": {
+    "message0": "%{BKY_MOTION_SETROTATIONSTYLE}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "STYLE",
+        "options": [
+          [
+            "%{BKY_MOTION_SETROTATIONSTYLE_LEFTRIGHT}",
+            "left-right"
+          ],
+          [
+            "%{BKY_MOTION_SETROTATIONSTYLE_DONTROTATE}",
+            "don't rotate"
+          ],
+          [
+            "%{BKY_MOTION_SETROTATIONSTYLE_ALLAROUND}",
+            "all around"
+          ]
+        ]
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_setx": {
+    "message0": "%{BKY_MOTION_SETX}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "X"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_sety": {
+    "message0": "%{BKY_MOTION_SETY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "Y"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_turnleft": {
+    "message0": "%{BKY_MOTION_TURNLEFT}",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "rotate-left.svg",
+        "width": 24,
+        "height": 24
+      },
+      {
+        "type": "input_value",
+        "name": "DEGREES"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_turnright": {
+    "message0": "%{BKY_MOTION_TURNRIGHT}",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "rotate-right.svg",
+        "width": 24,
+        "height": 24
+      },
+      {
+        "type": "input_value",
+        "name": "DEGREES"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_xposition": {
+    "message0": "%{BKY_MOTION_XPOSITION}",
+    "category": "motion",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_motion",
+      "output_number"
+    ]
+  },
+  "motion_xscroll": {
+    "message0": "%{BKY_MOTION_XSCROLL}",
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "output_number"
+    ]
+  },
+  "motion_yposition": {
+    "message0": "%{BKY_MOTION_YPOSITION}",
+    "category": "motion",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_motion",
+      "output_number"
+    ]
+  },
+  "motion_yscroll": {
+    "message0": "%{BKY_MOTION_YSCROLL}",
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "output_number"
+    ]
+  },
+  "note": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_note",
+        "name": "NOTE",
+        "value": 60
+      }
+    ],
+    "outputShape": 2,
+    "output": "Number",
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
+  },
+  "operator_add": {
+    "message0": "%{BKY_OPERATORS_ADD}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM1"
+      },
+      {
+        "type": "input_value",
+        "name": "NUM2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_and": {
+    "message0": "%{BKY_OPERATORS_AND}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND1",
+        "check": "Boolean"
+      },
+      {
+        "type": "input_value",
+        "name": "OPERAND2",
+        "check": "Boolean"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_contains": {
+    "message0": "%{BKY_OPERATORS_CONTAINS}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "STRING1"
+      },
+      {
+        "type": "input_value",
+        "name": "STRING2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_divide": {
+    "message0": "%{BKY_OPERATORS_DIVIDE}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM1"
+      },
+      {
+        "type": "input_value",
+        "name": "NUM2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_equals": {
+    "message0": "%{BKY_OPERATORS_EQUALS}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND1"
+      },
+      {
+        "type": "input_value",
+        "name": "OPERAND2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_gt": {
+    "message0": "%{BKY_OPERATORS_GT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND1"
+      },
+      {
+        "type": "input_value",
+        "name": "OPERAND2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_join": {
+    "message0": "%{BKY_OPERATORS_JOIN}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "STRING1"
+      },
+      {
+        "type": "input_value",
+        "name": "STRING2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_string"
+    ]
+  },
+  "operator_length": {
+    "message0": "%{BKY_OPERATORS_LENGTH}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "STRING"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_string"
+    ]
+  },
+  "operator_letter_of": {
+    "message0": "%{BKY_OPERATORS_LETTEROF}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "LETTER"
+      },
+      {
+        "type": "input_value",
+        "name": "STRING"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_string"
+    ]
+  },
+  "operator_lt": {
+    "message0": "%{BKY_OPERATORS_LT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND1"
+      },
+      {
+        "type": "input_value",
+        "name": "OPERAND2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_mathop": {
+    "message0": "%{BKY_OPERATORS_MATHOP}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "OPERATOR",
+        "options": [
+          [
+            "%{BKY_OPERATORS_MATHOP_ABS}",
+            "abs"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_FLOOR}",
+            "floor"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_CEILING}",
+            "ceiling"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_SQRT}",
+            "sqrt"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_SIN}",
+            "sin"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_COS}",
+            "cos"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_TAN}",
+            "tan"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_ASIN}",
+            "asin"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_ACOS}",
+            "acos"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_ATAN}",
+            "atan"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_LN}",
+            "ln"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_LOG}",
+            "log"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_EEXP}",
+            "e ^"
+          ],
+          [
+            "%{BKY_OPERATORS_MATHOP_10EXP}",
+            "10 ^"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "NUM"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_mod": {
+    "message0": "%{BKY_OPERATORS_MOD}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM1"
+      },
+      {
+        "type": "input_value",
+        "name": "NUM2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_multiply": {
+    "message0": "%{BKY_OPERATORS_MULTIPLY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM1"
+      },
+      {
+        "type": "input_value",
+        "name": "NUM2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_not": {
+    "message0": "%{BKY_OPERATORS_NOT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND",
+        "check": "Boolean"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_or": {
+    "message0": "%{BKY_OPERATORS_OR}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND1",
+        "check": "Boolean"
+      },
+      {
+        "type": "input_value",
+        "name": "OPERAND2",
+        "check": "Boolean"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_random": {
+    "message0": "%{BKY_OPERATORS_RANDOM}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "FROM"
+      },
+      {
+        "type": "input_value",
+        "name": "TO"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_round": {
+    "message0": "%{BKY_OPERATORS_ROUND}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_subtract": {
+    "message0": "%{BKY_OPERATORS_SUBTRACT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM1"
+      },
+      {
+        "type": "input_value",
+        "name": "NUM2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "procedures_call": {
+    "extensions": [
+      "colours_more",
+      "procedure_call_contextmenu"
+    ]
+  },
+  "procedures_declaration": {
+    "extensions": [
+      "colours_more",
+      "shape_statement"
+    ]
+  },
+  "procedures_definition": {
+    "message0": "%{BKY_PROCEDURES_DEFINITION}",
+    "args0": [
+      {
+        "type": "input_statement",
+        "name": "custom_block"
+      }
+    ],
+    "extensions": [
+      "colours_more",
+      "shape_hat",
+      "procedure_def_contextmenu"
+    ]
+  },
+  "procedures_prototype": {
+    "extensions": [
+      "colours_more",
+      "shape_statement"
+    ]
+  },
+  "procedures_return": {
+    "message0": "%{BKY_PROCEDURES_RETURN}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "extensions": [
+      "colours_more",
+      "shape_end"
+    ]
+  },
+  "sensing_answer": {
+    "message0": "%{BKY_SENSING_ANSWER}",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_askandwait": {
+    "message0": "%{BKY_SENSING_ASKANDWAIT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "QUESTION"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "shape_statement"
+    ]
+  },
+  "sensing_coloristouchingcolor": {
+    "message0": "%{BKY_SENSING_COLORISTOUCHINGCOLOR}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "COLOR"
+      },
+      {
+        "type": "input_value",
+        "name": "COLOR2"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_current": {
+    "message0": "%{BKY_SENSING_CURRENT}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "CURRENTMENU",
+        "options": [
+          [
+            "%{BKY_SENSING_CURRENT_YEAR}",
+            "YEAR"
+          ],
+          [
+            "%{BKY_SENSING_CURRENT_MONTH}",
+            "MONTH"
+          ],
+          [
+            "%{BKY_SENSING_CURRENT_DATE}",
+            "DATE"
+          ],
+          [
+            "%{BKY_SENSING_CURRENT_DAYOFWEEK}",
+            "DAYOFWEEK"
+          ],
+          [
+            "%{BKY_SENSING_CURRENT_HOUR}",
+            "HOUR"
+          ],
+          [
+            "%{BKY_SENSING_CURRENT_MINUTE}",
+            "MINUTE"
+          ],
+          [
+            "%{BKY_SENSING_CURRENT_SECOND}",
+            "SECOND"
+          ]
+        ]
+      }
+    ],
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_dayssince2000": {
+    "message0": "%{BKY_SENSING_DAYSSINCE2000}",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_distanceto": {
+    "message0": "%{BKY_SENSING_DISTANCETO}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DISTANCETOMENU"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_distancetomenu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "DISTANCETOMENU",
+        "options": [
+          [
+            "%{BKY_SENSING_DISTANCETO_POINTER}",
+            "_mouse_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$sensing.secondary",
+    "colourSecondary": "$sensing.secondary",
+    "colourTertiary": "$sensing.tertiary",
+    "colourQuaternary": "$sensing.quaternary",
+    "outputShape": 2
+  },
+  "sensing_keyoptions": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "KEY_OPTION",
+        "options": [
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_SPACE}",
+            "space"
+          ],
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_UP}",
+            "up arrow"
+          ],
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_DOWN}",
+            "down arrow"
+          ],
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_RIGHT}",
+            "right arrow"
+          ],
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_LEFT}",
+            "left arrow"
+          ],
+          [
+            "%{BKY_EVENT_WHENKEYPRESSED_ANY}",
+            "any"
+          ],
+          [
+            "a",
+            "a"
+          ],
+          [
+            "b",
+            "b"
+          ],
+          [
+            "c",
+            "c"
+          ],
+          [
+            "d",
+            "d"
+          ],
+          [
+            "e",
+            "e"
+          ],
+          [
+            "f",
+            "f"
+          ],
+          [
+            "g",
+            "g"
+          ],
+          [
+            "h",
+            "h"
+          ],
+          [
+            "i",
+            "i"
+          ],
+          [
+            "j",
+            "j"
+          ],
+          [
+            "k",
+            "k"
+          ],
+          [
+            "l",
+            "l"
+          ],
+          [
+            "m",
+            "m"
+          ],
+          [
+            "n",
+            "n"
+          ],
+          [
+            "o",
+            "o"
+          ],
+          [
+            "p",
+            "p"
+          ],
+          [
+            "q",
+            "q"
+          ],
+          [
+            "r",
+            "r"
+          ],
+          [
+            "s",
+            "s"
+          ],
+          [
+            "t",
+            "t"
+          ],
+          [
+            "u",
+            "u"
+          ],
+          [
+            "v",
+            "v"
+          ],
+          [
+            "w",
+            "w"
+          ],
+          [
+            "x",
+            "x"
+          ],
+          [
+            "y",
+            "y"
+          ],
+          [
+            "z",
+            "z"
+          ],
+          [
+            "0",
+            "0"
+          ],
+          [
+            "1",
+            "1"
+          ],
+          [
+            "2",
+            "2"
+          ],
+          [
+            "3",
+            "3"
+          ],
+          [
+            "4",
+            "4"
+          ],
+          [
+            "5",
+            "5"
+          ],
+          [
+            "6",
+            "6"
+          ],
+          [
+            "7",
+            "7"
+          ],
+          [
+            "8",
+            "8"
+          ],
+          [
+            "9",
+            "9"
+          ]
+        ]
+      }
+    ],
+    "extensions": [
+      "colours_sensing",
+      "output_string"
+    ]
+  },
+  "sensing_keypressed": {
+    "message0": "%{BKY_SENSING_KEYPRESSED}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "KEY_OPTION"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_loud": {
+    "message0": "%{BKY_SENSING_LOUD}",
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_loudness": {
+    "message0": "%{BKY_SENSING_LOUDNESS}",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_mousedown": {
+    "message0": "%{BKY_SENSING_MOUSEDOWN}",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_mousex": {
+    "message0": "%{BKY_SENSING_MOUSEX}",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_mousey": {
+    "message0": "%{BKY_SENSING_MOUSEY}",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_of": {
+    "message0": "%{BKY_SENSING_OF}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "PROPERTY",
+        "options": [],
+        "dynamicMenu": "properties"
+      },
+      {
+        "type": "input_value",
+        "name": "OBJECT"
+      }
+    ],
+    "output": true,
+    "colour": "$sensing.primary",
+    "colourSecondary": "$sensing.secondary",
+    "colourTertiary": "$sensing.tertiary",
+    "colourQuaternary": "$sensing.quaternary",
+    "outputShape": 2
+  },
+  "sensing_of_object_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "OBJECT",
+        "options": [
+          [
+            "%{BKY_SENSING_OF_STAGE}",
+            "_stage_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$sensing.secondary",
+    "colourSecondary": "$sensing.secondary",
+    "colourTertiary": "$sensing.tertiary",
+    "colourQuaternary": "$sensing.quaternary",
+    "outputShape": 2
+  },
+  "sensing_online": {
+    "message0": "online?",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_resettimer": {
+    "message0": "%{BKY_SENSING_RESETTIMER}",
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "shape_statement"
+    ]
+  },
+  "sensing_setdragmode": {
+    "message0": "%{BKY_SENSING_SETDRAGMODE}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "DRAG_MODE",
+        "options": [
+          [
+            "%{BKY_SENSING_SETDRAGMODE_DRAGGABLE}",
+            "draggable"
+          ],
+          [
+            "%{BKY_SENSING_SETDRAGMODE_NOTDRAGGABLE}",
+            "not draggable"
+          ]
+        ]
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "shape_statement"
+    ]
+  },
+  "sensing_timer": {
+    "message0": "%{BKY_SENSING_TIMER}",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_touchingcolor": {
+    "message0": "%{BKY_SENSING_TOUCHINGCOLOR}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "COLOR"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_touchingobject": {
+    "message0": "%{BKY_SENSING_TOUCHINGOBJECT}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "TOUCHINGOBJECTMENU"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_touchingobjectmenu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TOUCHINGOBJECTMENU",
+        "options": [
+          [
+            "%{BKY_SENSING_TOUCHINGOBJECT_POINTER}",
+            "_mouse_"
+          ],
+          [
+            "%{BKY_SENSING_TOUCHINGOBJECT_EDGE}",
+            "_edge_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$sensing.secondary",
+    "colourSecondary": "$sensing.secondary",
+    "colourTertiary": "$sensing.tertiary",
+    "colourQuaternary": "$sensing.quaternary",
+    "outputShape": 2
+  },
+  "sensing_userid": {
+    "message0": "%{BKY_SENSING_USERID}",
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_username": {
+    "message0": "%{BKY_SENSING_USERNAME}",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sound_changeeffectby": {
+    "message0": "%{BKY_SOUND_CHANGEEFFECTBY}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "EFFECT",
+        "options": [
+          [
+            "%{BKY_SOUND_EFFECTS_PITCH}",
+            "PITCH"
+          ],
+          [
+            "%{BKY_SOUND_EFFECTS_PAN}",
+            "PAN"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_changevolumeby": {
+    "message0": "%{BKY_SOUND_CHANGEVOLUMEBY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "VOLUME"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_cleareffects": {
+    "message0": "%{BKY_SOUND_CLEAREFFECTS}",
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_play": {
+    "message0": "%{BKY_SOUND_PLAY}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "SOUND_MENU"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_playuntildone": {
+    "message0": "%{BKY_SOUND_PLAYUNTILDONE}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "SOUND_MENU"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_seteffectto": {
+    "message0": "%{BKY_SOUND_SETEFFECTO}",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "EFFECT",
+        "options": [
+          [
+            "%{BKY_SOUND_EFFECTS_PITCH}",
+            "PITCH"
+          ],
+          [
+            "%{BKY_SOUND_EFFECTS_PAN}",
+            "PAN"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_setvolumeto": {
+    "message0": "%{BKY_SOUND_SETVOLUMETO}",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "VOLUME"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_sounds_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "SOUND_MENU",
+        "options": [
+          [
+            "%{BKY_SOUND_RECORD}",
+            null
+          ]
+        ],
+        "dynamicMenu": "soundsMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$sounds.secondary",
+    "colourSecondary": "$sounds.secondary",
+    "colourTertiary": "$sounds.tertiary",
+    "colourQuaternary": "$sounds.quaternary",
+    "outputShape": 2
+  },
+  "sound_stopallsounds": {
+    "message0": "%{BKY_SOUND_STOPALLSOUNDS}",
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_volume": {
+    "message0": "%{BKY_SOUND_VOLUME}",
+    "category": "sound",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sounds",
+      "output_number"
+    ]
+  },
+  "text": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_input",
+        "name": "TEXT"
+      }
+    ],
+    "output": "String",
+    "outputShape": 2,
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
+  }
+}

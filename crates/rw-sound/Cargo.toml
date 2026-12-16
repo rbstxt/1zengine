@@ -1,0 +1,40 @@
+[package]
+name = "rw-sound"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egui.workspace = true
+rw-core.workspace = true
+rw-theme.workspace = true
+rw-i18n.workspace = true
+rw-bridge.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = [
+    "Window",
+    "AudioContext",
+    "AudioContextState",
+    "AudioBuffer",
+    "AudioBufferSourceNode",
+    "AudioNode",
+    "AudioScheduledSourceNode",
+    "AudioDestinationNode",
+    "BaseAudioContext",
+    "CssStyleDeclaration",
+    "Document",
+    "DomRect",
+    "Element",
+    "Event",
+    "HtmlElement",
+    "Node",
+] }
+
+[dev-dependencies]
+eframe.workspace = true
+egui_extras.workspace = true

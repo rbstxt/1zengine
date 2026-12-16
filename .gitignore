@@ -1,0 +1,7 @@
+/target
+/web/dist
+/web/pkg
+node_modules
+.DS_Store
+*.1z
+*.sb3

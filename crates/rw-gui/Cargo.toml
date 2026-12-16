@@ -1,0 +1,54 @@
+[package]
+name = "rw-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+rw-i18n = { workspace = true, features = ["test-util"] }
+
+[dependencies]
+egui.workspace = true
+# `http` feature をここで有効にすると、rw-app の install_image_loaders が
+# https:// の画像（Scratch ライブラリのサムネイル）も読めるようになる。
+egui_extras = { workspace = true, features = ["http"] }
+# ライブラリのタイルは、参照の `<img>` と同じ「実際に描くデバイス画素サイズ」で
+# SVG を一度だけラスタライズする（`target_pane/thumbnails.rs`）。
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+rw-core.workspace = true
+rw-theme.workspace = true
+rw-i18n.workspace = true
+rw-bridge.workspace = true
+rw-addons.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rfd = "0.17"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = [
+    "Window",
+    "Performance",
+    "Document",
+    "CanvasRenderingContext2d",
+    "ContextAttributes2d",
+    "HtmlCanvasElement",
+    "ImageData",
+    "ImageBitmap",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Element",
+    "Node",
+    "FileList",
+    "File",
+    "Blob",
+    "Event",
+    "EventTarget",
+    "Storage",
+    "Response",
+] }

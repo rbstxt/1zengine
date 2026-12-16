@@ -1,0 +1,10 @@
+# このリポジトリの全ワークツリーに効く設定（cargo は親ディレクトリの .cargo/config.toml を読む）。
+# SSD の消費を抑えるため、デバッグ情報を最小にする。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"

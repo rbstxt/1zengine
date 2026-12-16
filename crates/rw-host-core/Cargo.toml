@@ -1,0 +1,12 @@
+[package]
+name = "rw-host-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared Web (wasm32) and Native host orchestration core and PlatformIo traits for RustWarp"
+
+[dependencies]
+flate2 = "1.1"
+rw-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

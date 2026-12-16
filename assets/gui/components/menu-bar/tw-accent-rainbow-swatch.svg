@@ -1,0 +1,19 @@
+<!-- scratch-gui components/menu-bar/settings-menu.css:71-79: 24px box, 3px border, circular clip.
+     Scale is applied by paint_accent. Ring color from lib/themes/gui/light.js:60.
+     Stripes from components/menu-bar/tw-accent-rainbow.svg:34-82, scaled from 36px to 18px. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <defs>
+    <clipPath id="content">
+      <circle cx="12" cy="12" r="9"/>
+    </clipPath>
+  </defs>
+  <circle cx="12" cy="12" r="12" fill="#fff"/>
+  <g clip-path="url(#content)">
+    <rect x="3" y="3" width="3" height="18" fill="#ff4c4c"/>
+    <rect x="6" y="3" width="3" height="18" fill="#ff8c1a"/>
+    <rect x="9" y="3" width="3" height="18" fill="#ffbf00"/>
+    <rect x="12" y="3" width="3" height="18" fill="#59c059"/>
+    <rect x="15" y="3" width="3" height="18" fill="#4c97ff"/>
+    <rect x="18" y="3" width="3" height="18" fill="#9966ff"/>
+  </g>
+</svg>

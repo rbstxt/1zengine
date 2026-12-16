@@ -1,0 +1,6 @@
+<!-- scratch-gui/src/addons/addons/cat-blocks/userscript.js:77-91
+     Based on scratchfoundation/scratch-blocks (Apache 2.0), as adapted by TurboWarp. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -31 96 31">
+  <path fill="#FFD5E6" d="M73.1-15.6c1.7-4.2,4.5-9.1,5.8-8.5c1.6,0.8,5.4,7.9,5,15.4c0,0.6-0.7,0.7-1.1,0.5c-3-1.6-6.4-2.8-8.6-3.6C72.8-12.3,72.4-13.7,73.1-15.6z"/>
+  <path fill="#FFD5E6" d="M22.4-15.6c-1.7-4.2-4.5-9.1-5.8-8.5c-1.6,0.8-5.4,7.9-5,15.4c0,0.6,0.7,0.7,1.1,0.5c3-1.6,6.4-2.8,8.6-3.6C22.8-12.3,23.2-13.7,22.4-15.6z"/>
+</svg>

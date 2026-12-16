@@ -1,0 +1,1150 @@
+{
+  "motion_turnright": {
+    "category": "motion",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "motion_turnleft"
+      }
+    ]
+  },
+  "motion_turnleft": {
+    "category": "motion",
+    "options": [
+      {
+        "opcode": "motion_turnright"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "motion_setx": {
+    "category": "motion",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "motion_changexby",
+        "remapInputName": {
+          "X": "DX"
+        }
+      },
+      {
+        "opcode": "motion_sety",
+        "remapInputName": {
+          "X": "Y"
+        }
+      },
+      {
+        "opcode": "motion_changeyby",
+        "remapInputName": {
+          "X": "DY"
+        }
+      }
+    ]
+  },
+  "motion_changexby": {
+    "category": "motion",
+    "options": [
+      {
+        "opcode": "motion_setx",
+        "remapInputName": {
+          "DX": "X"
+        }
+      },
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "motion_sety",
+        "remapInputName": {
+          "DX": "Y"
+        }
+      },
+      {
+        "opcode": "motion_changeyby",
+        "remapInputName": {
+          "DX": "DY"
+        }
+      }
+    ]
+  },
+  "motion_sety": {
+    "category": "motion",
+    "options": [
+      {
+        "opcode": "motion_setx",
+        "remapInputName": {
+          "Y": "X"
+        }
+      },
+      {
+        "opcode": "motion_changexby",
+        "remapInputName": {
+          "Y": "DX"
+        }
+      },
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "motion_changeyby",
+        "remapInputName": {
+          "Y": "DY"
+        }
+      }
+    ]
+  },
+  "motion_changeyby": {
+    "category": "motion",
+    "options": [
+      {
+        "opcode": "motion_setx",
+        "remapInputName": {
+          "DY": "X"
+        }
+      },
+      {
+        "opcode": "motion_changexby",
+        "remapInputName": {
+          "DY": "DX"
+        }
+      },
+      {
+        "opcode": "motion_sety",
+        "remapInputName": {
+          "DY": "Y"
+        }
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "motion_xposition": {
+    "category": "motion",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "motion_yposition"
+      }
+    ]
+  },
+  "motion_yposition": {
+    "category": "motion",
+    "options": [
+      {
+        "opcode": "motion_xposition"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "looks_seteffectto": {
+    "category": "looks",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "looks_changeeffectby",
+        "remapInputName": {
+          "VALUE": "CHANGE"
+        }
+      }
+    ]
+  },
+  "looks_changeeffectby": {
+    "category": "looks",
+    "options": [
+      {
+        "opcode": "looks_seteffectto",
+        "remapInputName": {
+          "CHANGE": "VALUE"
+        }
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "looks_setsizeto": {
+    "category": "looks",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "looks_changesizeby",
+        "remapInputName": {
+          "SIZE": "CHANGE"
+        }
+      }
+    ]
+  },
+  "looks_changesizeby": {
+    "category": "looks",
+    "options": [
+      {
+        "opcode": "looks_setsizeto",
+        "remapInputName": {
+          "CHANGE": "SIZE"
+        }
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "looks_costumenumbername": {
+    "category": "looks",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "looks_backdropnumbername"
+      }
+    ]
+  },
+  "looks_backdropnumbername": {
+    "category": "looks",
+    "options": [
+      {
+        "opcode": "looks_costumenumbername"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "looks_show": {
+    "category": "looks",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "looks_hide"
+      }
+    ]
+  },
+  "looks_hide": {
+    "category": "looks",
+    "options": [
+      {
+        "opcode": "looks_show"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "looks_nextcostume": {
+    "category": "looks",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "looks_nextbackdrop"
+      }
+    ]
+  },
+  "looks_nextbackdrop": {
+    "category": "looks",
+    "options": [
+      {
+        "opcode": "looks_nextcostume"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "looks_say": {
+    "category": "looks",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "looks_sayforsecs",
+        "createInputs": {
+          "SECS": {
+            "shadowType": "math_number",
+            "value": "2"
+          }
+        }
+      },
+      {
+        "opcode": "looks_think"
+      },
+      {
+        "opcode": "looks_thinkforsecs",
+        "createInputs": {
+          "SECS": {
+            "shadowType": "math_number",
+            "value": "2"
+          }
+        }
+      }
+    ]
+  },
+  "looks_think": {
+    "category": "looks",
+    "options": [
+      {
+        "opcode": "looks_say"
+      },
+      {
+        "opcode": "looks_sayforsecs",
+        "createInputs": {
+          "SECS": {
+            "shadowType": "math_number",
+            "value": "2"
+          }
+        }
+      },
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "looks_thinkforsecs",
+        "createInputs": {
+          "SECS": {
+            "shadowType": "math_number",
+            "value": "2"
+          }
+        }
+      }
+    ]
+  },
+  "looks_sayforsecs": {
+    "category": "looks",
+    "options": [
+      {
+        "opcode": "looks_say",
+        "splitInputs": [
+          "SECS"
+        ]
+      },
+      {
+        "opcode": "looks_think",
+        "splitInputs": [
+          "SECS"
+        ]
+      },
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "looks_thinkforsecs"
+      }
+    ]
+  },
+  "looks_thinkforsecs": {
+    "category": "looks",
+    "options": [
+      {
+        "opcode": "looks_say",
+        "splitInputs": [
+          "SECS"
+        ]
+      },
+      {
+        "opcode": "looks_think",
+        "splitInputs": [
+          "SECS"
+        ]
+      },
+      {
+        "opcode": "looks_sayforsecs"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "looks_switchbackdropto": {
+    "category": "looks",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "looks_switchbackdroptoandwait"
+      }
+    ]
+  },
+  "looks_switchbackdroptoandwait": {
+    "category": "looks",
+    "options": [
+      {
+        "opcode": "looks_switchbackdropto"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "looks_gotofrontback": {
+    "category": "looks",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "looks_goforwardbackwardlayers",
+        "remapInputName": {
+          "FRONT_BACK": "FORWARD_BACKWARD"
+        },
+        "mapFieldValues": {
+          "FRONT_BACK": {
+            "front": "forward",
+            "back": "backward"
+          }
+        },
+        "createInputs": {
+          "NUM": {
+            "shadowType": "math_integer",
+            "value": "1"
+          }
+        }
+      }
+    ]
+  },
+  "looks_goforwardbackwardlayers": {
+    "category": "looks",
+    "options": [
+      {
+        "opcode": "looks_gotofrontback",
+        "splitInputs": [
+          "NUM"
+        ],
+        "remapInputName": {
+          "FORWARD_BACKWARD": "FRONT_BACK"
+        },
+        "mapFieldValues": {
+          "FORWARD_BACKWARD": {
+            "forward": "front",
+            "backward": "back"
+          }
+        }
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "sound_play": {
+    "category": "sound",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "sound_playuntildone"
+      }
+    ]
+  },
+  "sound_playuntildone": {
+    "category": "sound",
+    "options": [
+      {
+        "opcode": "sound_play"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "sound_seteffectto": {
+    "category": "sound",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "sound_changeeffectby"
+      }
+    ]
+  },
+  "sound_changeeffectby": {
+    "category": "sound",
+    "options": [
+      {
+        "opcode": "sound_seteffectto"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "sound_setvolumeto": {
+    "category": "sound",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "sound_changevolumeby"
+      }
+    ]
+  },
+  "sound_changevolumeby": {
+    "category": "sound",
+    "options": [
+      {
+        "opcode": "sound_setvolumeto"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "event_broadcast": {
+    "category": "event",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "event_broadcastandwait"
+      }
+    ]
+  },
+  "event_broadcastandwait": {
+    "category": "event",
+    "options": [
+      {
+        "opcode": "event_broadcast"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "control_if": {
+    "category": "control",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "control_if_else"
+      }
+    ]
+  },
+  "control_if_else": {
+    "category": "control",
+    "options": [
+      {
+        "opcode": "control_if",
+        "splitInputs": [
+          "SUBSTACK2"
+        ]
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "control_repeat_until": {
+    "category": "control",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "control_wait_until",
+        "splitInputs": [
+          "SUBSTACK"
+        ]
+      },
+      {
+        "opcode": "control_forever",
+        "splitInputs": [
+          "CONDITION"
+        ]
+      }
+    ]
+  },
+  "control_forever": {
+    "category": "control",
+    "options": [
+      {
+        "opcode": "control_repeat_until"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "control_wait_until": {
+    "category": "control",
+    "options": [
+      {
+        "opcode": "control_repeat_until"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "operator_equals": {
+    "category": "operator",
+    "options": [
+      {
+        "opcode": "operator_gt"
+      },
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "operator_lt"
+      }
+    ]
+  },
+  "operator_gt": {
+    "category": "operator",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "operator_equals"
+      },
+      {
+        "opcode": "operator_lt"
+      }
+    ]
+  },
+  "operator_lt": {
+    "category": "operator",
+    "options": [
+      {
+        "opcode": "operator_gt"
+      },
+      {
+        "opcode": "operator_equals"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "operator_add": {
+    "category": "operator",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "operator_subtract"
+      },
+      {
+        "opcode": "operator_multiply"
+      },
+      {
+        "opcode": "operator_divide"
+      },
+      {
+        "opcode": "operator_mod"
+      }
+    ]
+  },
+  "operator_subtract": {
+    "category": "operator",
+    "options": [
+      {
+        "opcode": "operator_add"
+      },
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "operator_multiply"
+      },
+      {
+        "opcode": "operator_divide"
+      },
+      {
+        "opcode": "operator_mod"
+      }
+    ]
+  },
+  "operator_multiply": {
+    "category": "operator",
+    "options": [
+      {
+        "opcode": "operator_add"
+      },
+      {
+        "opcode": "operator_subtract"
+      },
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "operator_divide"
+      },
+      {
+        "opcode": "operator_mod"
+      }
+    ]
+  },
+  "operator_divide": {
+    "category": "operator",
+    "options": [
+      {
+        "opcode": "operator_add"
+      },
+      {
+        "opcode": "operator_subtract"
+      },
+      {
+        "opcode": "operator_multiply"
+      },
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "operator_mod"
+      }
+    ]
+  },
+  "operator_mod": {
+    "category": "operator",
+    "options": [
+      {
+        "opcode": "operator_add"
+      },
+      {
+        "opcode": "operator_subtract"
+      },
+      {
+        "opcode": "operator_multiply"
+      },
+      {
+        "opcode": "operator_divide"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "operator_and": {
+    "category": "operator",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "operator_or"
+      }
+    ]
+  },
+  "operator_or": {
+    "category": "operator",
+    "options": [
+      {
+        "opcode": "operator_and"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "sensing_mousex": {
+    "category": "sensing",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "sensing_mousey"
+      }
+    ]
+  },
+  "sensing_mousey": {
+    "category": "sensing",
+    "options": [
+      {
+        "opcode": "sensing_mousex"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "sensing_touchingcolor": {
+    "category": "sensing",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "sensing_coloristouchingcolor",
+        "createInputs": {
+          "COLOR2": {
+            "shadowType": "colour_picker",
+            "value": {
+              "randomColor": true
+            }
+          }
+        }
+      }
+    ]
+  },
+  "sensing_coloristouchingcolor": {
+    "category": "sensing",
+    "options": [
+      {
+        "opcode": "sensing_touchingcolor",
+        "splitInputs": [
+          "COLOR2"
+        ]
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "data_setvariableto": {
+    "category": "data",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "data_changevariableby",
+        "remapShadowType": {
+          "VALUE": "math_number"
+        }
+      }
+    ]
+  },
+  "data_changevariableby": {
+    "category": "data",
+    "options": [
+      {
+        "opcode": "data_setvariableto",
+        "remapShadowType": {
+          "VALUE": "text"
+        }
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "data_showvariable": {
+    "category": "data",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "data_hidevariable"
+      }
+    ]
+  },
+  "data_hidevariable": {
+    "category": "data",
+    "options": [
+      {
+        "opcode": "data_showvariable"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "data_showlist": {
+    "category": "data",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "data_hidelist"
+      }
+    ]
+  },
+  "data_hidelist": {
+    "category": "data",
+    "options": [
+      {
+        "opcode": "data_showlist"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "data_replaceitemoflist": {
+    "category": "data",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "data_insertatlist"
+      }
+    ]
+  },
+  "data_insertatlist": {
+    "category": "data",
+    "options": [
+      {
+        "opcode": "data_replaceitemoflist"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "data_deleteoflist": {
+    "category": "data",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "data_deletealloflist",
+        "splitInputs": [
+          "INDEX"
+        ]
+      }
+    ]
+  },
+  "data_deletealloflist": {
+    "category": "data",
+    "options": [
+      {
+        "opcode": "data_deleteoflist",
+        "createInputs": {
+          "INDEX": {
+            "shadowType": "math_integer",
+            "value": "1"
+          }
+        }
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "pen_penDown": {
+    "category": "extension",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "pen_penUp"
+      }
+    ]
+  },
+  "pen_penUp": {
+    "category": "extension",
+    "options": [
+      {
+        "opcode": "pen_penDown"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "pen_setPenColorParamTo": {
+    "category": "extension",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "pen_changePenColorParamBy"
+      }
+    ]
+  },
+  "pen_changePenColorParamBy": {
+    "category": "extension",
+    "options": [
+      {
+        "opcode": "pen_setPenColorParamTo"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "pen_setPenHueToNumber": {
+    "category": "extension",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "pen_changePenHueBy"
+      }
+    ]
+  },
+  "pen_changePenHueBy": {
+    "category": "extension",
+    "options": [
+      {
+        "opcode": "pen_setPenHueToNumber"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "pen_setPenShadeToNumber": {
+    "category": "extension",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "pen_changePenShadeBy"
+      }
+    ]
+  },
+  "pen_changePenShadeBy": {
+    "category": "extension",
+    "options": [
+      {
+        "opcode": "pen_setPenShadeToNumber"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "pen_setPenSizeTo": {
+    "category": "extension",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "pen_changePenSizeBy"
+      }
+    ]
+  },
+  "pen_changePenSizeBy": {
+    "category": "extension",
+    "options": [
+      {
+        "opcode": "pen_setPenSizeTo"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "music_setTempo": {
+    "category": "extension",
+    "options": [
+      {
+        "isNoop": true
+      },
+      {
+        "opcode": "music_changeTempo"
+      }
+    ]
+  },
+  "music_changeTempo": {
+    "category": "extension",
+    "options": [
+      {
+        "opcode": "music_setTempo"
+      },
+      {
+        "isNoop": true
+      }
+    ]
+  },
+  "​​log​​ %s": {
+    "category": "sa",
+    "options": [
+      {
+        "msg": "log",
+        "msgKey": "block-switching/debugger_log",
+        "isNoop": true
+      },
+      {
+        "mutate": {
+          "proccode": "​​warn​​ %s"
+        },
+        "msg": "warn",
+        "msgKey": "block-switching/debugger_warn"
+      },
+      {
+        "mutate": {
+          "proccode": "​​error​​ %s"
+        },
+        "msg": "error",
+        "msgKey": "block-switching/debugger_error"
+      }
+    ]
+  },
+  "​​warn​​ %s": {
+    "category": "sa",
+    "options": [
+      {
+        "mutate": {
+          "proccode": "​​log​​ %s"
+        },
+        "msg": "log",
+        "msgKey": "block-switching/debugger_log"
+      },
+      {
+        "msg": "warn",
+        "msgKey": "block-switching/debugger_warn",
+        "isNoop": true
+      },
+      {
+        "mutate": {
+          "proccode": "​​error​​ %s"
+        },
+        "msg": "error",
+        "msgKey": "block-switching/debugger_error"
+      }
+    ]
+  },
+  "​​error​​ %s": {
+    "category": "sa",
+    "options": [
+      {
+        "mutate": {
+          "proccode": "​​log​​ %s"
+        },
+        "msg": "log",
+        "msgKey": "block-switching/debugger_log"
+      },
+      {
+        "mutate": {
+          "proccode": "​​warn​​ %s"
+        },
+        "msg": "warn",
+        "msgKey": "block-switching/debugger_warn"
+      },
+      {
+        "msg": "error",
+        "msgKey": "block-switching/debugger_error",
+        "isNoop": true
+      }
+    ]
+  }
+}
