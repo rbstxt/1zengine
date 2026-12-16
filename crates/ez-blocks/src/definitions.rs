@@ -4,8 +4,8 @@ use ez_core::{BinaryOp, Builtin, Function, Param, ParamKind, Project};
 use serde_json::{Map, Value, json};
 
 use crate::schema::{
-    COLOR_BIT, MENU_BIT, OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_opcode, binary_opcode,
-    builtin_opcode, call_opcode, escape_message, is_color_start, is_time_pair,
+    OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_opcode, binary_opcode, builtin_opcode,
+    call_opcode, color_bit, escape_message, is_color_start, is_time_pair, menu_bit,
 };
 
 #[derive(Clone, Copy)]
@@ -290,7 +290,7 @@ fn add_builtin_definitions(definitions: &mut Vec<Value>, project: &Project) {
     let variable_options = variable_options(project, true);
     let costume_options = costume_options(project);
     for builtin in Builtin::ALL {
-        for bits in 0..8 {
+        for bits in 0..32 {
             definitions.push(definition(
                 builtin_opcode(builtin, bits),
                 builtin_rows(builtin, bits, &variable_options, &costume_options),
@@ -322,7 +322,8 @@ fn builtin_category(builtin: Builtin) -> &'static str {
         | Builtin::Cbg
         | Builtin::Line
         | Builtin::Arc
-        | Builtin::Shape => "pen",
+        | Builtin::Shape
+        | Builtin::Shockwave => "pen",
         Builtin::Rotate
         | Builtin::Distance
         | Builtin::Direction
@@ -349,14 +350,14 @@ fn builtin_rows(
             index += 2;
             continue;
         }
-        if bits & COLOR_BIT != 0 && is_color_start(params, index) {
+        if bits & color_bit(params, index) != 0 && is_color_start(params, index) {
             args.push(color_field(&color_field_name(param)));
             message.push_str(&format!(" 色 %{}", args.len()));
             index += 4;
             continue;
         }
-        let direct_menu =
-            bits & MENU_BIT != 0 && matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume);
+        let direct_menu = bits & menu_bit(params, index) != 0
+            && matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume);
         message.push(' ');
         message.push_str(&escape_message(param.label));
         message.push_str(&format!(" %{}", args.len() + 1));
@@ -369,7 +370,11 @@ fn builtin_rows(
                 ParamKind::Costume => costume_options.to_vec(),
                 _ => Vec::new(),
             };
-            args.push(dropdown(&menu_field(param), options));
+            if param.kind == ParamKind::Costume {
+                args.push(search_dropdown(&menu_field(param), options));
+            } else {
+                args.push(dropdown(&menu_field(param), options));
+            }
         } else if param.kind == ParamKind::Flag {
             args.push(boolean_input(&param_input(param)));
         } else {
@@ -510,6 +515,10 @@ fn statement_input(name: impl Into<String>) -> Value {
 
 fn dropdown(name: impl Into<String>, options: Vec<(String, String)>) -> Value {
     json!({"type":"field_dropdown","name":name.into(),"options":options})
+}
+
+fn search_dropdown(name: impl Into<String>, options: Vec<(String, String)>) -> Value {
+    json!({"type":"field_dropdown_search","name":name.into(),"options":options})
 }
 
 fn field_input(name: impl Into<String>, text: impl AsRef<str>) -> Value {

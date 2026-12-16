@@ -10,8 +10,8 @@ use rw_blocks::blocks_model::{Block as WorkspaceBlock, Workspace};
 
 use crate::definitions::{color_field_name, menu_field, param_input, time_field};
 use crate::schema::{
-    COLOR_BIT, MENU_BIT, OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_from_key, clock_from_key,
-    expr_key, hex_to_hsva, is_color_start, is_time_pair, math_from_key, parse_assign_opcode,
+    OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_from_key, clock_from_key, color_bit, expr_key,
+    hex_to_hsva, is_color_start, is_time_pair, math_from_key, menu_bit, parse_assign_opcode,
     parse_binary_opcode, parse_block_ref, parse_builtin_opcode, parse_call_opcode,
     parse_time_range,
 };
@@ -333,7 +333,7 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
             index += 2;
             continue;
         }
-        if bits & COLOR_BIT != 0 && is_color_start(params, index) {
+        if bits & color_bit(params, index) != 0 && is_color_start(params, index) {
             let (h, s, v, a) = parse_color_field(block, param);
             for (offset, value) in [h, s, v, a].into_iter().enumerate() {
                 set_arg(
@@ -345,7 +345,7 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
             index += 4;
             continue;
         }
-        let direct_menu = bits & MENU_BIT != 0
+        let direct_menu = bits & menu_bit(params, index) != 0
             && matches!(
                 param.kind,
                 ez_core::ParamKind::Choice(_) | ez_core::ParamKind::Costume
@@ -387,16 +387,18 @@ fn set_arg(args: &mut [Option<Expr>], index: usize, value: Option<Expr>) {
 
 fn parse_time_field(block: &WorkspaceBlock, param: &ez_core::Param) -> (Option<f64>, Option<f64>) {
     let text = field(block, &time_field(param)).unwrap_or_default();
-    let unchanged = attr(block, "ez_time_range") == Some(text.as_str());
+    let unchanged = attr(block, &format!("ez_time_range_{}", param.name)) == Some(text.as_str());
     let missing = if unchanged {
-        missing_offsets(attr(block, "ez_time_none"))
+        missing_offsets(attr(block, &format!("ez_time_none_{}", param.name)))
     } else {
         BTreeSet::new()
     };
     let pair = if unchanged
         && let (Some(start), Some(length)) = (
-            attr(block, "ez_time_start").and_then(|value| value.parse::<f64>().ok()),
-            attr(block, "ez_time_length").and_then(|value| value.parse::<f64>().ok()),
+            attr(block, &format!("ez_time_start_{}", param.name))
+                .and_then(|value| value.parse::<f64>().ok()),
+            attr(block, &format!("ez_time_length_{}", param.name))
+                .and_then(|value| value.parse::<f64>().ok()),
         ) {
         (start, length)
     } else {
@@ -413,18 +415,22 @@ fn parse_color_field(
     param: &ez_core::Param,
 ) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
     let text = field(block, &color_field_name(param)).unwrap_or_default();
-    let unchanged = attr(block, "ez_color") == Some(text.as_str());
+    let unchanged = attr(block, &format!("ez_color_{}", param.name)) == Some(text.as_str());
     let missing = if unchanged {
-        missing_offsets(attr(block, "ez_color_none"))
+        missing_offsets(attr(block, &format!("ez_color_none_{}", param.name)))
     } else {
         BTreeSet::new()
     };
     let hsva = if unchanged
         && let (Some(h), Some(s), Some(v), Some(a)) = (
-            attr(block, "ez_h").and_then(|value| value.parse::<f64>().ok()),
-            attr(block, "ez_s").and_then(|value| value.parse::<f64>().ok()),
-            attr(block, "ez_v").and_then(|value| value.parse::<f64>().ok()),
-            attr(block, "ez_a").and_then(|value| value.parse::<f64>().ok()),
+            attr(block, &format!("ez_h_{}", param.name))
+                .and_then(|value| value.parse::<f64>().ok()),
+            attr(block, &format!("ez_s_{}", param.name))
+                .and_then(|value| value.parse::<f64>().ok()),
+            attr(block, &format!("ez_v_{}", param.name))
+                .and_then(|value| value.parse::<f64>().ok()),
+            attr(block, &format!("ez_a_{}", param.name))
+                .and_then(|value| value.parse::<f64>().ok()),
         ) {
         (h, s, v, a)
     } else {

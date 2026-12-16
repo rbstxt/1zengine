@@ -3467,9 +3467,10 @@ impl Editor {
             if edit.popup_size.is_none() {
                 let rows = edit.cached_options.as_ref().map_or(0, Vec::len);
                 let search_h = if rows > 1
-                    && settings
-                        .as_deref()
-                        .is_some_and(|s| s.enabled("editor-searchable-dropdowns"))
+                    && (arg.kind == "field_dropdown_search"
+                        || settings
+                            .as_deref()
+                            .is_some_and(|s| s.enabled("editor-searchable-dropdowns")))
                 {
                     dropdown_ui::SEARCH_RESERVE_H
                 } else {
@@ -3785,9 +3786,10 @@ impl Editor {
                             }
                         };
                         let all_options = edit.cached_options.as_deref().unwrap_or(&[]);
-                        let search_enabled = settings
-                            .as_deref()
-                            .is_some_and(|s| s.enabled("editor-searchable-dropdowns"))
+                        let search_enabled = (arg.kind == "field_dropdown_search"
+                            || settings
+                                .as_deref()
+                                .is_some_and(|s| s.enabled("editor-searchable-dropdowns")))
                             && (broadcast_menu || all_options.len() > 1);
 
                         // Build localized variable/list action rows (hidden while searching,

@@ -2191,7 +2191,7 @@ pub(crate) fn permits_boolean_only(check: &Value) -> bool {
 pub(crate) fn is_menu(arg: &Arg) -> bool {
     matches!(
         arg.kind.as_str(),
-        "field_dropdown" | "field_numberdropdown" | "field_variable"
+        "field_dropdown" | "field_dropdown_search" | "field_numberdropdown" | "field_variable"
     )
 }
 

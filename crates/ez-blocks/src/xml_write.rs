@@ -9,11 +9,10 @@ use ez_core::{
 
 use crate::definitions::{color_field_name, menu_field, param_input, time_field};
 use crate::schema::{
-    COLOR_BIT, MENU_BIT, OP_FRAME, OP_FUNCTION, OP_INIT, ROOT_FRAME, ROOT_INIT, TIME_BIT,
-    assign_key, assign_opcode, binary_opcode, block_ref, builtin_features, builtin_opcode,
-    call_opcode, clock_key, default_expr, effective_num, effective_text, expr_key,
-    format_time_range, hsva_to_hex, is_color_start, is_time_pair, math_key, number_text,
-    root_function,
+    OP_FRAME, OP_FUNCTION, OP_INIT, ROOT_FRAME, ROOT_INIT, TIME_BIT, assign_key, assign_opcode,
+    binary_opcode, block_ref, builtin_features, builtin_opcode, call_opcode, clock_key, color_bit,
+    default_expr, effective_num, effective_text, expr_key, format_time_range, hsva_to_hex,
+    is_color_start, is_time_pair, math_key, menu_bit, number_text, root_function,
 };
 
 pub(crate) type Positions = BTreeMap<String, (f32, f32)>;
@@ -231,7 +230,7 @@ impl Writer<'_> {
                 index += 2;
                 continue;
             }
-            if bits & COLOR_BIT != 0 && is_color_start(params, index) {
+            if bits & color_bit(params, index) != 0 && is_color_start(params, index) {
                 let h = effective_num(args, params, index).unwrap_or(0.0);
                 let s = effective_num(args, params, index + 1).unwrap_or(0.0);
                 let v = effective_num(args, params, index + 2).unwrap_or(0.0);
@@ -240,7 +239,7 @@ impl Writer<'_> {
                 index += 4;
                 continue;
             }
-            let direct_menu = bits & MENU_BIT != 0
+            let direct_menu = bits & menu_bit(params, index) != 0
                 && matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume);
             let value = args.get(index).and_then(Option::as_ref);
             if direct_menu {
@@ -422,56 +421,58 @@ fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(S
                         let Some(length) = effective_num(args, params, index + 1) else {
                             continue;
                         };
-                        attrs.push(("ez_time_start".to_owned(), number_text(start)));
-                        attrs.push(("ez_time_length".to_owned(), number_text(length)));
-                        attrs.push(("ez_time_range".to_owned(), format_time_range(start, length)));
+                        let name = params[index].name;
+                        attrs.push((format!("ez_time_start_{name}"), number_text(start)));
+                        attrs.push((format!("ez_time_length_{name}"), number_text(length)));
+                        attrs.push((
+                            format!("ez_time_range_{name}"),
+                            format_time_range(start, length),
+                        ));
                         let missing: Vec<String> = [index, index + 1]
                             .into_iter()
                             .filter(|i| args.get(*i).and_then(Option::as_ref).is_none())
                             .map(|i| (i - index).to_string())
                             .collect();
                         if !missing.is_empty() {
-                            attrs.push(("ez_time_none".to_owned(), missing.join(",")));
+                            attrs.push((format!("ez_time_none_{name}"), missing.join(",")));
                         }
                         break;
                     }
                 }
             }
-            if bits & COLOR_BIT != 0 {
-                for index in 0..params.len() {
-                    if is_color_start(params, index)
-                        && let (Some(h), Some(s), Some(v), Some(a)) = (
-                            effective_num(args, params, index),
-                            effective_num(args, params, index + 1),
-                            effective_num(args, params, index + 2),
-                            effective_num(args, params, index + 3),
-                        )
-                    {
-                        attrs.push(("ez_h".to_owned(), number_text(h)));
-                        attrs.push(("ez_s".to_owned(), number_text(s)));
-                        attrs.push(("ez_v".to_owned(), number_text(v)));
-                        attrs.push(("ez_a".to_owned(), number_text(a)));
-                        attrs.push(("ez_color".to_owned(), hsva_to_hex(h, s, v, a)));
-                        let missing: Vec<String> = (index..=index + 3)
-                            .filter(|i| args.get(*i).and_then(Option::as_ref).is_none())
-                            .map(|i| (i - index).to_string())
-                            .collect();
-                        if !missing.is_empty() {
-                            attrs.push(("ez_color_none".to_owned(), missing.join(",")));
-                        }
-                        break;
+            for index in 0..params.len() {
+                if is_color_start(params, index)
+                    && bits & color_bit(params, index) != 0
+                    && let (Some(h), Some(s), Some(v), Some(a)) = (
+                        effective_num(args, params, index),
+                        effective_num(args, params, index + 1),
+                        effective_num(args, params, index + 2),
+                        effective_num(args, params, index + 3),
+                    )
+                {
+                    let name = params[index].name;
+                    attrs.push((format!("ez_h_{name}"), number_text(h)));
+                    attrs.push((format!("ez_s_{name}"), number_text(s)));
+                    attrs.push((format!("ez_v_{name}"), number_text(v)));
+                    attrs.push((format!("ez_a_{name}"), number_text(a)));
+                    attrs.push((format!("ez_color_{name}"), hsva_to_hex(h, s, v, a)));
+                    let missing: Vec<String> = (index..=index + 3)
+                        .filter(|i| args.get(*i).and_then(Option::as_ref).is_none())
+                        .map(|i| (i - index).to_string())
+                        .collect();
+                    if !missing.is_empty() {
+                        attrs.push((format!("ez_color_none_{name}"), missing.join(",")));
                     }
                 }
             }
-            if bits & MENU_BIT != 0 {
-                for (index, param) in params.iter().enumerate() {
-                    if matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume)
-                        && args.get(index).and_then(Option::as_ref).is_none()
-                        && let Some(text) = effective_text(args, params, index)
-                    {
-                        attrs.push((format!("ez_menu_none_{}", param.name), "1".to_owned()));
-                        attrs.push((format!("ez_menu_default_{}", param.name), text));
-                    }
+            for (index, param) in params.iter().enumerate() {
+                if matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume)
+                    && bits & menu_bit(params, index) != 0
+                    && args.get(index).and_then(Option::as_ref).is_none()
+                    && let Some(text) = effective_text(args, params, index)
+                {
+                    attrs.push((format!("ez_menu_none_{}", param.name), "1".to_owned()));
+                    attrs.push((format!("ez_menu_default_{}", param.name), text));
                 }
             }
             (builtin_opcode(*builtin, bits), attrs)
@@ -581,6 +582,7 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
         sampler.builtin(Builtin::Line),
         sampler.builtin(Builtin::Arc),
         sampler.builtin(Builtin::Shape),
+        sampler.builtin(Builtin::Shockwave),
     ];
     let motion = [
         sampler.builtin(Builtin::Rotate),

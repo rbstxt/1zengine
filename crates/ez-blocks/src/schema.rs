@@ -5,6 +5,8 @@ use ez_core::{Assign, BinaryOp, Builtin, Clock, DefaultValue, Expr, MathOp, Para
 pub(crate) const TIME_BIT: u8 = 1;
 pub(crate) const COLOR_BIT: u8 = 2;
 pub(crate) const MENU_BIT: u8 = 4;
+pub(crate) const COLOR2_BIT: u8 = 8;
+pub(crate) const MENU2_BIT: u8 = 16;
 
 pub(crate) const ROOT_INIT: &str = "ezroot_init";
 pub(crate) const ROOT_FRAME: &str = "ezroot_frame";
@@ -38,6 +40,7 @@ pub(crate) fn builtin_key(builtin: Builtin) -> &'static str {
         Builtin::Line => "line",
         Builtin::Arc => "arc",
         Builtin::Shape => "shape",
+        Builtin::Shockwave => "shockwave",
         Builtin::Rotate => "rotate",
         Builtin::Distance => "distance",
         Builtin::Direction => "direction",
@@ -57,6 +60,7 @@ pub(crate) fn builtin_from_key(key: &str) -> Option<Builtin> {
         "line" => Builtin::Line,
         "arc" => Builtin::Arc,
         "shape" => Builtin::Shape,
+        "shockwave" => Builtin::Shockwave,
         "rotate" => Builtin::Rotate,
         "distance" => Builtin::Distance,
         "direction" => Builtin::Direction,
@@ -278,20 +282,6 @@ pub(crate) fn is_color_start(params: &[Param], index: usize) -> bool {
             .is_some_and(|param| param.kind == ParamKind::Ghost)
 }
 
-pub(crate) fn num_expr(expr: Option<&Expr>) -> Option<f64> {
-    match expr {
-        Some(Expr::Num { value }) => Some(*value),
-        _ => None,
-    }
-}
-
-pub(crate) fn text_expr(expr: Option<&Expr>) -> Option<&str> {
-    match expr {
-        Some(Expr::Text { value }) => Some(value),
-        _ => None,
-    }
-}
-
 pub(crate) fn effective_num(args: &[Option<Expr>], params: &[Param], index: usize) -> Option<f64> {
     match args.get(index).and_then(Option::as_ref) {
         Some(Expr::Num { value }) => Some(*value),
@@ -318,6 +308,23 @@ pub(crate) fn effective_text(
     }
 }
 
+pub(crate) fn color_bit(params: &[Param], index: usize) -> u8 {
+    let ordinal = params[..index]
+        .iter()
+        .enumerate()
+        .filter(|(before, _)| is_color_start(params, *before))
+        .count();
+    if ordinal == 0 { COLOR_BIT } else { COLOR2_BIT }
+}
+
+pub(crate) fn menu_bit(params: &[Param], index: usize) -> u8 {
+    let ordinal = params[..index]
+        .iter()
+        .filter(|param| matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume))
+        .count();
+    if ordinal == 0 { MENU_BIT } else { MENU2_BIT }
+}
+
 pub(crate) fn builtin_features(builtin: Builtin, args: &[Option<Expr>]) -> u8 {
     let params = builtin.params();
     let mut bits = 0;
@@ -331,20 +338,15 @@ pub(crate) fn builtin_features(builtin: Builtin, args: &[Option<Expr>]) -> u8 {
         if is_color_start(params, index)
             && (index..=index + 3).all(|i| effective_num(args, params, i).is_some())
         {
-            bits |= COLOR_BIT;
+            bits |= color_bit(params, index);
         }
-    }
-    let menu_params: Vec<_> = params
-        .iter()
-        .enumerate()
-        .filter(|(_, param)| matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume))
-        .collect();
-    if !menu_params.is_empty()
-        && menu_params
-            .iter()
-            .all(|(index, _)| effective_text(args, params, *index).is_some())
-    {
-        bits |= MENU_BIT;
+        if matches!(
+            params[index].kind,
+            ParamKind::Choice(_) | ParamKind::Costume
+        ) && effective_text(args, params, index).is_some()
+        {
+            bits |= menu_bit(params, index);
+        }
     }
     bits
 }
