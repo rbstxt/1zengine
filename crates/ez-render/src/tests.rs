@@ -450,4 +450,41 @@ fn draws_order_shapes_lines_arcs_and_costumes() {
         "{:?}",
         at(&frame, 0.0, 0.0)
     );
+
+    // 格子。縞に沿った方向（右上と左下）は同じ色、縞をまたぐと半周期ごとに変わる。
+    let mut grid = shape(0, 0.0, 0.0, 0.0, 100.0, red);
+    grid.b[2] = 40.0;
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &[grid])
+        .expect("grid");
+    let half = 10.0 * std::f32::consts::SQRT_2 / 2.0;
+    for along in [-40.0, 0.0, 40.0] {
+        let on = at(&frame, along + half, along - half);
+        let off = at(&frame, along - half, along + half);
+        assert!(on[3] > 200 && off[3] < 50, "格子 {on:?} {off:?}");
+    }
+
+    // 内側だけ 45 度回すと、穴の角が辺の中央へ来る。
+    let mut turned = shape(0, 0.0, 0.0, 40.0, 60.0, red);
+    turned.b[3] = 45.0;
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &[turned])
+        .expect("turned");
+    assert!(at(&frame, 50.0, 0.0)[3] < 5, "穴の角");
+    assert!(at(&frame, 36.0, 36.0)[3] > 200, "穴の外");
+
+    // 使わないフレームがあっても、載せた絵は残す。
+    renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0)],
+        )
+        .expect("keep");
+    let texels = renderer.stats().atlas_texels;
+    renderer
+        .render_to_rgba(&device, &queue, view, &[])
+        .expect("empty");
+    assert_eq!(renderer.stats().atlas_texels, texels);
 }

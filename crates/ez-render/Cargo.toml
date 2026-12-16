@@ -9,8 +9,5 @@ description = "描画命令の列を wgpu でまとめて描く"
 bytemuck = { version = "1", features = ["derive"] }
 ez-core.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-wgpu.workspace = true
-
-# SVG はネイティブだけ resvg。wasm では PNG / JPEG を描き、SVG は空にする。
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+wgpu.workspace = true

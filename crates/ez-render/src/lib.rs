@@ -1,7 +1,7 @@
 //! `DrawCommand` の列を、重ね順のままインスタンス描画する。
 //!
-//! 1 インスタンスは命令 64 バイトそのもの。コスチュームはテクスチャ配列に詰め、
-//! 1 フレームで入り切らないときだけ draw call を分ける。
+//! 1 インスタンスは命令 64 バイトそのもの。コスチュームは 1 つのテクスチャ配列に詰めるので、
+//! 何個あっても 1 回の draw call で描ける。
 
 mod atlas;
 mod geom;
@@ -9,8 +9,9 @@ mod raster;
 
 use std::sync::Arc;
 
-use atlas::{Atlas, AtlasItem, Demand, UploadCtx};
+use atlas::{Atlas, AtlasItem};
 use ez_core::{DrawCommand, DrawKind};
+pub use resvg::usvg::fontdb;
 use wgpu::util::DeviceExt;
 
 /// PNG / JPEG / SVG。
@@ -58,10 +59,11 @@ struct FrameUniform {
     pixel: [f32; 2],
 }
 
-struct Batch {
-    group: usize,
-    start: u32,
-    count: u32,
+struct Costume {
+    source: CostumeSource,
+    radius: f32,
+    /// 最初に描くときに読み込む。
+    image: Option<raster::Image>,
 }
 
 const SHADER: &str = include_str!("shader.wgsl");
@@ -72,20 +74,16 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
-    storage: wgpu::Buffer,
-    storage_cap: u64,
-    storage_epoch: u64,
+    items: wgpu::Buffer,
+    bind: wgpu::BindGroup,
     quad: wgpu::Buffer,
     indices: wgpu::Buffer,
     instances: wgpu::Buffer,
-    instance_cap: u64,
     atlas: Atlas,
-    costumes: Vec<CostumeSource>,
+    costumes: Vec<Costume>,
+    fonts: Arc<fontdb::Database>,
     preload: Vec<u32>,
-    needed: Vec<(u32, i16)>,
-    kept: Vec<DrawCommand>,
     drawn: Vec<DrawCommand>,
-    batches: Vec<Batch>,
     stats: RenderStats,
 }
 
@@ -242,13 +240,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let storage_cap = 256 * std::mem::size_of::<AtlasItem>() as u64;
-        let storage = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ez-render/items"),
-            size: storage_cap,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let items = items_buffer(device, 256);
         let quad = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ez-render/quad"),
             contents: bytemuck::cast_slice(&[[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]),
@@ -260,52 +252,51 @@ impl Renderer {
             contents: bytemuck::cast_slice(&indices),
             usage: wgpu::BufferUsages::INDEX,
         });
-        let instance_cap = 256 * 64;
-        let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ez-render/instances"),
-            size: instance_cap,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let epoch = 1;
-        let atlas = Atlas::new(&UploadCtx {
-            device,
-            queue,
-            layout: &layout,
-            uniform: &uniform,
-            storage: &storage,
-            sampler: &sampler,
-            epoch,
-        });
+        let instances = instance_buffer(device, 1024);
+        let atlas = Atlas::new(device);
+        let bind = bind_group(device, &layout, &uniform, atlas.texture(), &sampler, &items);
         Self {
             pipeline,
             layout,
             sampler,
             uniform,
-            storage,
-            storage_cap,
-            storage_epoch: epoch,
+            items,
+            bind,
             quad,
             indices: index_buf,
             instances,
-            instance_cap,
             atlas,
             costumes: Vec::new(),
+            fonts: Arc::default(),
             preload: Vec::new(),
-            needed: Vec::new(),
-            kept: Vec::new(),
             drawn: Vec::new(),
-            batches: Vec::new(),
             stats: RenderStats::default(),
         }
     }
 
     pub fn set_costumes(&mut self, costumes: Vec<CostumeSource>) {
-        self.costumes = costumes;
-        self.atlas.invalidate();
+        self.costumes = costumes
+            .into_iter()
+            .map(|source| Costume {
+                radius: geom::costume_radius(source.center, source.size),
+                source,
+                image: None,
+            })
+            .collect();
+        self.preload.clear();
+        self.atlas.reset(self.costumes.len());
     }
 
-    /// 次の `prepare` で、空きがあれば先に載せる素材。
+    /// SVG の文字に使う書体。
+    pub fn set_fonts(&mut self, fonts: Arc<fontdb::Database>) {
+        self.fonts = fonts;
+        for costume in &mut self.costumes {
+            costume.image = None;
+        }
+        self.atlas.reset(self.costumes.len());
+    }
+
+    /// このあと使う素材。`prepare` のたびに、まだ載っていないものを 1 枚ずつ載せる。
     pub fn preload(&mut self, indices: &[u32]) {
         self.preload.clear();
         self.preload.extend_from_slice(indices);
@@ -325,147 +316,138 @@ impl Renderer {
     ) {
         encoder.insert_debug_marker("ez-render");
         let viewport = [viewport_px[0].max(1), viewport_px[1].max(1)];
-        self.stats.received = commands.len() as u32;
-        self.needed.clear();
-        self.kept.clear();
-        for cmd in commands {
-            let fitted = self.geom_of(cmd);
-            if geom::discard(cmd, fitted, viewport) {
-                continue;
-            }
-            if textured(cmd) {
-                let src = &self.costumes[cmd.costume as usize];
-                note_mip(
-                    &mut self.needed,
-                    cmd.costume,
-                    desired_mip(src, cmd.a[2], viewport),
-                );
-            }
-            self.kept.push(*cmd);
-        }
-
-        self.ensure_storage(device, self.costumes.len().max(1));
-        let mut demands = Vec::with_capacity(self.needed.len() + self.preload.len());
-        for &(costume, mip) in &self.needed {
-            demands.push(Demand {
-                costume,
-                mip,
-                preload: false,
-            });
-        }
-        for &costume in &self.preload {
-            if costume as usize >= self.costumes.len() {
-                continue;
-            }
-            if self.needed.iter().any(|(id, _)| *id == costume) {
-                continue;
-            }
-            let src = &self.costumes[costume as usize];
-            demands.push(Demand {
-                costume,
-                mip: desired_mip(src, 100.0, viewport),
-                preload: true,
-            });
-        }
-
-        let max_dim = self.atlas.size();
-        let epoch = self.storage_epoch;
-        let mut atlas = std::mem::take(&mut self.atlas);
-        {
-            let costumes = &self.costumes;
-            let ctx = UploadCtx {
-                device,
-                queue,
-                layout: &self.layout,
-                uniform: &self.uniform,
-                storage: &self.storage,
-                sampler: &self.sampler,
-                epoch,
-            };
-            atlas.sync(&ctx, &demands, |costume, mip| {
-                let src = costumes.get(costume as usize)?;
-                let (svg_w, svg_h) = svg_pixels(src, mip, max_dim);
-                raster::decode(src, max_dim, svg_w, svg_h).ok()
-            });
-        }
-        self.atlas = atlas;
-
-        let items = self.items();
-        if !items.is_empty() {
-            queue.write_buffer(&self.storage, 0, bytemuck::cast_slice(&items));
-        }
         let pixel = geom::pixel_stage(viewport);
+        let texture = self.atlas.texture().clone();
+        self.atlas.begin_frame();
+        self.drawn.clear();
+        for cmd in commands {
+            if !textured(cmd) {
+                if !geom::discard(cmd, 0.0, pixel) {
+                    self.drawn.push(*cmd);
+                }
+                continue;
+            }
+            let Some(costume) = self.costumes.get(cmd.costume as usize) else {
+                continue;
+            };
+            if geom::discard(cmd, costume.radius, pixel) {
+                continue;
+            }
+            let Some(slot) = self.slot(device, queue, cmd.costume, cmd.a[2], pixel) else {
+                continue;
+            };
+            self.drawn.push(DrawCommand {
+                costume: slot,
+                ..*cmd
+            });
+        }
+        for index in 0..self.preload.len() {
+            let costume = self.preload[index];
+            let before = self.atlas.texels();
+            self.slot(device, queue, costume, 100.0, pixel);
+            if self.atlas.texels() != before {
+                break;
+            }
+        }
+
+        let mut rebind = *self.atlas.texture() != texture;
+        if self.atlas.take_items_dirty() {
+            let bytes: &[u8] = bytemuck::cast_slice(self.atlas.items());
+            if bytes.len() as u64 > self.items.size() {
+                self.items = items_buffer(device, self.atlas.items().len().next_power_of_two());
+                rebind = true;
+            }
+            if !bytes.is_empty() {
+                queue.write_buffer(&self.items, 0, bytes);
+            }
+        }
+        if rebind {
+            self.bind = bind_group(
+                device,
+                &self.layout,
+                &self.uniform,
+                self.atlas.texture(),
+                &self.sampler,
+                &self.items,
+            );
+        }
         let frame = FrameUniform {
             viewport: [viewport[0] as f32, viewport[1] as f32],
             pixel,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
 
-        self.drawn.clear();
-        self.batches.clear();
-        let kept = std::mem::take(&mut self.kept);
-        let mut open: Option<(usize, u32)> = None;
-        for cmd in &kept {
-            let Some(group) = self.group_of(cmd, open.map(|(group, _)| group)) else {
-                continue;
-            };
-            if let Some((current, start)) = open {
-                if current != group {
-                    let end = self.drawn.len() as u32;
-                    if end > start {
-                        self.batches.push(Batch {
-                            group: current,
-                            start,
-                            count: end - start,
-                        });
-                    }
-                    open = Some((group, end));
-                }
-            } else {
-                open = Some((group, self.drawn.len() as u32));
-            }
-            self.drawn.push(*cmd);
+        let bytes: &[u8] = bytemuck::cast_slice(&self.drawn);
+        if bytes.len() as u64 > self.instances.size() {
+            self.instances = instance_buffer(device, self.drawn.len().next_power_of_two());
         }
-        if let Some((group, start)) = open {
-            let end = self.drawn.len() as u32;
-            if end > start {
-                self.batches.push(Batch {
-                    group,
-                    start,
-                    count: end - start,
-                });
-            }
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.instances, 0, bytes);
         }
-        self.kept = kept;
-        self.kept.clear();
-
-        self.ensure_instances(device, self.drawn.len());
-        if !self.drawn.is_empty() {
-            queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.drawn));
-        }
-        self.stats.discarded = self.stats.received - self.drawn.len() as u32;
-        self.stats.draw_calls = self.batches.len() as u32;
-        let (used, capacity) = self.atlas.texels();
-        self.stats.atlas_texels = used;
-        self.stats.atlas_capacity = capacity;
+        let (atlas_texels, atlas_capacity) = self.atlas.texels();
+        self.stats = RenderStats {
+            received: commands.len() as u32,
+            discarded: (commands.len() - self.drawn.len()) as u32,
+            draw_calls: u32::from(!self.drawn.is_empty()),
+            atlas_texels,
+            atlas_capacity,
+        };
     }
 
     pub fn paint<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        if self.batches.is_empty() {
+        if self.drawn.is_empty() {
             return;
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.quad.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
-        for batch in &self.batches {
-            let Some(bind) = self.atlas.bind(batch.group) else {
-                continue;
-            };
-            pass.set_bind_group(0, bind, &[]);
-            let end = batch.start + batch.count;
-            pass.draw_indexed(0..6, 0, batch.start..end);
+        pass.set_bind_group(0, &self.bind, &[]);
+        pass.draw_indexed(0..6, 0, 0..self.drawn.len() as u32);
+    }
+
+    /// `size` で描くのに合う段の絵を載せ、その場所の番号を返す。
+    fn slot(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        index: u32,
+        size: f32,
+        pixel: [f32; 2],
+    ) -> Option<u32> {
+        let costume = self.costumes.get_mut(index as usize)?;
+        let image = costume
+            .image
+            .get_or_insert_with(|| raster::open(&costume.source, &self.fonts));
+        let [w, h] = costume.source.size;
+        let bucket = geom::mip_bucket(size, pixel);
+        let level = match image {
+            raster::Image::Svg(_) => bucket,
+            // 元の画素数を超えて拡大しても細かくならないので、0 で止める。
+            raster::Image::Bitmap(native, _) => {
+                let native = (*native as f32 / w.abs().max(1e-3)).log2().round() as i16;
+                (bucket - native).clamp(-6, 0)
+            }
+            raster::Image::Broken => return None,
+        };
+        if let Some(slot) = self.atlas.find(index, level) {
+            return Some(slot);
         }
+        let scale = 2f32.powi(i32::from(level));
+        let (pw, ph) = match image {
+            raster::Image::Bitmap(w, h) => (*w as f32 * scale, *h as f32 * scale),
+            _ => (w.abs() * scale, h.abs() * scale),
+        };
+        let fit = (self.atlas.side() as f32 / pw.max(ph)).min(1.0);
+        let pw = (pw * fit).round().max(1.0) as u32;
+        let ph = (ph * fit).round().max(1.0) as u32;
+        let Some(decoded) = raster::rasterize(&costume.source, image, pw, ph) else {
+            *image = raster::Image::Broken;
+            return None;
+        };
+        let [cx, cy] = costume.source.center;
+        self.atlas
+            .insert(device, queue, index, level, [cx, cy, w, h], &decoded)
     }
 
     /// テスト用。透過のターゲットへ描いて、乗算済み RGBA8 を読む。
@@ -579,105 +561,64 @@ impl Renderer {
             pixels,
         })
     }
+}
 
-    fn geom_of(&self, cmd: &DrawCommand) -> Option<geom::CostumeGeom> {
-        if !textured(cmd) {
-            return None;
-        }
-        let src = self.costumes.get(cmd.costume as usize)?;
-        Some(geom::CostumeGeom {
-            center: src.center,
-            size: src.size,
-        })
-    }
+fn items_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ez-render/items"),
+        size: (count * size_of::<AtlasItem>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
 
-    fn group_of(&self, cmd: &DrawCommand, current: Option<usize>) -> Option<usize> {
-        if !textured(cmd) {
-            return Some(current.unwrap_or(0));
-        }
-        self.atlas
-            .slots()
-            .iter()
-            .find(|slot| slot.costume == cmd.costume)
-            .map(|slot| slot.group)
-    }
+fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ez-render/instances"),
+        size: (count * size_of::<DrawCommand>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
 
-    fn items(&self) -> Vec<AtlasItem> {
-        let mut items = vec![AtlasItem::empty(); self.costumes.len().max(1)];
-        let side = self.atlas.size() as f32;
-        for (index, src) in self.costumes.iter().enumerate() {
-            items[index].center_size = [src.center[0], src.center[1], src.size[0], src.size[1]];
-            items[index].origin_atlas[2] = side;
-            items[index].origin_atlas[3] = side;
-        }
-        for slot in self.atlas.slots() {
-            let Some(item) = items.get_mut(slot.costume as usize) else {
-                continue;
-            };
-            item.meta = [slot.layer, slot.w, slot.h, 1];
-            item.origin_atlas = [slot.x as f32, slot.y as f32, side, side];
-        }
-        items
-    }
-
-    fn ensure_storage(&mut self, device: &wgpu::Device, count: usize) {
-        let bytes = (count * std::mem::size_of::<AtlasItem>()) as u64;
-        if bytes <= self.storage_cap {
-            return;
-        }
-        let cap = bytes.next_power_of_two();
-        self.storage = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ez-render/items"),
-            size: cap,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.storage_cap = cap;
-        self.storage_epoch += 1;
-    }
-
-    fn ensure_instances(&mut self, device: &wgpu::Device, count: usize) {
-        let bytes = (count.max(1) * 64) as u64;
-        if bytes <= self.instance_cap {
-            return;
-        }
-        let cap = bytes.next_power_of_two();
-        self.instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ez-render/instances"),
-            size: cap,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.instance_cap = cap;
-    }
+fn bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform: &wgpu::Buffer,
+    texture: &wgpu::Texture,
+    sampler: &wgpu::Sampler,
+    items: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ez-render/frame"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: items.as_entire_binding(),
+            },
+        ],
+    })
 }
 
 fn textured(cmd: &DrawCommand) -> bool {
     cmd.kind == DrawKind::Costume as u32 || cmd.kind == DrawKind::Tint as u32
-}
-
-fn note_mip(list: &mut Vec<(u32, i16)>, costume: u32, mip: i16) {
-    if let Some((_, have)) = list.iter_mut().find(|(id, _)| *id == costume) {
-        *have = (*have).max(mip);
-    } else {
-        list.push((costume, mip));
-    }
-}
-
-fn desired_mip(src: &CostumeSource, scale: f32, viewport: [u32; 2]) -> i16 {
-    if src.format == CostumeFormat::Svg {
-        geom::mip_bucket(scale, viewport)
-    } else {
-        0
-    }
-}
-
-fn svg_pixels(src: &CostumeSource, mip: i16, max_dim: u32) -> (u32, u32) {
-    let factor = 2f32.powi(i32::from(mip));
-    let limit = max_dim.max(1);
-    let w = (src.size[0].abs() * factor).round().max(1.0) as u32;
-    let h = (src.size[1].abs() * factor).round().max(1.0) as u32;
-    (w.min(limit), h.min(limit))
 }
 
 #[cfg(test)]

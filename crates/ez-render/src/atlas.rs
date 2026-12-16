@@ -1,48 +1,33 @@
-//! コスチュームをテクスチャ配列へ詰める。
+//! コスチュームを 1 つのテクスチャ配列へ詰める。
 //!
-//! 1 層の一辺は 2048（端末の上限がそれ未満ならその値）、層数は 4 まで。
-//! 入り切らないフレームだけ配列を増やし、その数だけ draw call を分ける。
+//! 同じ絵でも、描く大きさの段（`level`）ごとに別の場所を使う。一度載せた絵は、場所が足りなく
+//! なるまで残す。足りなくなったら、最後に使ったのが一番古い層をまるごと空ける。
 
 use crate::raster::Decoded;
 
+/// 1 枚のコスチュームが取りうる段の数。`-LEVEL_OFFSET ..= 4` を入れる。
+const LEVELS: usize = 11;
+const LEVEL_OFFSET: i16 = 6;
+const NONE: u32 = u32::MAX;
+const SIDE: u32 = 2048;
+/// ここまでは古い層を空けずに増やす。2048×2048 の 16 層で 256MB。
+const SOFT_LAYERS: u32 = 16;
+/// 1 フレームで使う絵だけで埋まったときに増やせる上限。
+const HARD_LAYERS: u32 = 64;
+
+/// シェーダーが読む、載せた場所 1 つの情報。
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct AtlasItem {
-    /// x = 層。載っていなければ `u32::MAX`。y = 幅、z = 高さ、w = 1 なら有効。
-    pub meta: [u32; 4],
-    /// xy = 配列内の原点、zw = 配列の一辺。
-    pub origin_atlas: [f32; 4],
-    /// xy = 回転中心、zw = 等倍の大きさ。どちらもステージ座標。
+    /// 層、幅、高さ、0。
+    pub place: [u32; 4],
+    /// xy = 層の中の原点、zw = 層の一辺。
+    pub origin: [f32; 4],
+    /// xy = 回転の中心、zw = 等倍の大きさ。どちらもステージ座標。
     pub center_size: [f32; 4],
 }
 
-impl AtlasItem {
-    pub fn empty() -> Self {
-        Self {
-            meta: [u32::MAX, 0, 0, 0],
-            origin_atlas: [0.0, 0.0, 1.0, 1.0],
-            center_size: [0.0, 0.0, 0.0, 0.0],
-        }
-    }
-}
-
 const _: () = assert!(std::mem::size_of::<AtlasItem>() == 48);
-
-pub struct Demand {
-    pub costume: u32,
-    pub mip: i16,
-    pub preload: bool,
-}
-
-pub struct UploadCtx<'a> {
-    pub device: &'a wgpu::Device,
-    pub queue: &'a wgpu::Queue,
-    pub layout: &'a wgpu::BindGroupLayout,
-    pub uniform: &'a wgpu::Buffer,
-    pub storage: &'a wgpu::Buffer,
-    pub sampler: &'a wgpu::Sampler,
-    pub epoch: u64,
-}
 
 struct Shelf {
     y: u32,
@@ -50,338 +35,192 @@ struct Shelf {
     x: u32,
 }
 
-struct PackLayer {
+#[derive(Default)]
+struct Layer {
     shelves: Vec<Shelf>,
     used_y: u32,
+    last_used: u64,
+    slots: Vec<u32>,
+    texels: u64,
 }
 
-struct Hole {
-    group: usize,
+#[derive(Clone, Copy)]
+struct Owner {
+    costume: u32,
+    level: usize,
     layer: u32,
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-}
-
-struct GpuGroup {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    bind: wgpu::BindGroup,
-    layers: Vec<PackLayer>,
-    bind_epoch: u64,
-}
-
-pub struct Slot {
-    pub costume: u32,
-    pub mip: i16,
-    pub group: usize,
-    pub layer: u32,
-    pub x: u32,
-    pub y: u32,
-    pub w: u32,
-    pub h: u32,
-}
-
-impl Default for Atlas {
-    fn default() -> Self {
-        Self {
-            groups: Vec::new(),
-            slots: Vec::new(),
-            holes: Vec::new(),
-            pad: Vec::new(),
-            size: 1,
-            layer_count: 1,
-        }
-    }
 }
 
 pub struct Atlas {
-    groups: Vec<GpuGroup>,
-    slots: Vec<Slot>,
-    holes: Vec<Hole>,
+    texture: wgpu::Texture,
+    side: u32,
+    max_layers: u32,
+    layers: Vec<Layer>,
+    items: Vec<AtlasItem>,
+    owners: Vec<Owner>,
+    free: Vec<u32>,
+    table: Vec<[u32; LEVELS]>,
+    frame: u64,
+    items_dirty: bool,
     pad: Vec<u8>,
-    size: u32,
-    layer_count: u32,
+}
+
+fn level_index(level: i16) -> usize {
+    (level + LEVEL_OFFSET).clamp(0, LEVELS as i16 - 1) as usize
 }
 
 impl Atlas {
-    pub fn new(ctx: &UploadCtx<'_>) -> Self {
-        let max_dim = ctx
-            .device
-            .limits()
-            .max_texture_dimension_2d
-            .min(8192)
-            .max(1);
-        let size = if max_dim >= 2048 { 2048 } else { max_dim };
-        let layer_count = ctx.device.limits().max_texture_array_layers.min(4).max(1);
-        let mut atlas = Self {
-            groups: Vec::new(),
-            slots: Vec::new(),
-            holes: Vec::new(),
+    pub fn new(device: &wgpu::Device) -> Self {
+        let limits = device.limits();
+        let side = limits.max_texture_dimension_2d.clamp(1, SIDE);
+        let max_layers = limits.max_texture_array_layers.clamp(1, HARD_LAYERS);
+        let count = 2.min(max_layers);
+        Self {
+            texture: create_texture(device, side, count),
+            side,
+            max_layers,
+            layers: (0..count).map(|_| Layer::default()).collect(),
+            items: Vec::new(),
+            owners: Vec::new(),
+            free: Vec::new(),
+            table: Vec::new(),
+            frame: 1,
+            items_dirty: true,
             pad: Vec::new(),
-            size,
-            layer_count,
-        };
-        atlas.add_group(ctx);
-        atlas
-    }
-
-    pub fn size(&self) -> u32 {
-        self.size
-    }
-
-    /// 素材の中身が変わったので、詰め直しにする。テクスチャ配列自体は残す。
-    pub fn invalidate(&mut self) {
-        self.slots.clear();
-        self.holes.clear();
-        for group in &mut self.groups {
-            for layer in &mut group.layers {
-                layer.shelves.clear();
-                layer.used_y = 0;
-            }
-        }
-        self.groups.truncate(1);
-    }
-
-    pub fn slots(&self) -> &[Slot] {
-        &self.slots
-    }
-
-    pub fn bind(&self, group: usize) -> Option<&wgpu::BindGroup> {
-        self.groups.get(group).map(|group| &group.bind)
-    }
-
-    pub fn texels(&self) -> (u64, u64) {
-        let used = self
-            .slots
-            .iter()
-            .map(|slot| u64::from(slot.w) * u64::from(slot.h))
-            .sum();
-        let capacity = self.groups.len() as u64
-            * u64::from(self.size)
-            * u64::from(self.size)
-            * u64::from(self.layer_count);
-        (used, capacity)
-    }
-
-    pub fn refresh_binds(&mut self, ctx: &UploadCtx<'_>) {
-        for index in 0..self.groups.len() {
-            if self.groups[index].bind_epoch != ctx.epoch {
-                self.rebind(ctx, index);
-            }
         }
     }
 
-    pub fn sync<F>(&mut self, ctx: &UploadCtx<'_>, demands: &[Demand], mut image_of: F)
-    where
-        F: FnMut(u32, i16) -> Option<Decoded>,
-    {
-        let required = demands
-            .iter()
-            .filter(|demand| !demand.preload)
-            .map(|demand| (demand.costume, demand.mip))
-            .collect::<Vec<_>>();
-        let preloads = demands
-            .iter()
-            .filter(|demand| demand.preload)
-            .map(|demand| (demand.costume, demand.mip))
-            .collect::<Vec<_>>();
-        self.retain(&required, &preloads);
-        if !self.place_all(ctx, &required, &mut image_of, true) {
-            self.drop_extras(&required);
-            if !self.place_all(ctx, &required, &mut image_of, true) {
-                self.defrag(ctx, &required, &mut image_of);
-            }
-        }
-        for (costume, mip) in preloads {
-            if self.satisfied(costume, mip) {
-                continue;
-            }
-            let Some(image) = image_of(costume, mip) else {
-                continue;
-            };
-            let _ = self.try_place(ctx, costume, mip, &image);
-        }
-        self.pop_empty_tail();
-        self.refresh_binds(ctx);
+    pub fn side(&self) -> u32 {
+        self.side
     }
 
-    fn retain(&mut self, required: &[(u32, i16)], preloads: &[(u32, i16)]) {
-        let old = std::mem::take(&mut self.slots);
-        for slot in old {
-            if let Some((_, mip)) = required.iter().find(|(id, _)| *id == slot.costume) {
-                if slot.mip >= *mip {
-                    self.slots.push(slot);
-                    continue;
-                }
-            } else if let Some((_, mip)) = preloads.iter().find(|(id, _)| *id == slot.costume) {
-                if slot.mip >= *mip {
-                    self.slots.push(slot);
-                    continue;
-                }
-            }
-            self.holes.push(slot_hole(&slot));
-        }
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.texture
     }
 
-    fn drop_extras(&mut self, required: &[(u32, i16)]) {
-        let old = std::mem::take(&mut self.slots);
-        for slot in old {
-            if required
-                .iter()
-                .any(|(id, mip)| *id == slot.costume && slot.mip >= *mip)
-            {
-                self.slots.push(slot);
-            } else {
-                self.holes.push(slot_hole(&slot));
-            }
-        }
+    pub fn items(&self) -> &[AtlasItem] {
+        &self.items
     }
 
-    fn place_all<F>(
+    /// 前に聞いてから、載せた場所の情報が変わったか。
+    pub fn take_items_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.items_dirty)
+    }
+
+    /// コスチュームが入れ替わったので、全部を空にする。
+    pub fn reset(&mut self, costumes: usize) {
+        for layer in &mut self.layers {
+            *layer = Layer::default();
+        }
+        self.items.clear();
+        self.owners.clear();
+        self.free.clear();
+        self.table.clear();
+        self.table.resize(costumes, [NONE; LEVELS]);
+        self.items_dirty = true;
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
+    }
+
+    pub fn find(&mut self, costume: u32, level: i16) -> Option<u32> {
+        let slot = self.table.get(costume as usize)?[level_index(level)];
+        if slot == NONE {
+            return None;
+        }
+        let layer = self.owners[slot as usize].layer;
+        self.layers[layer as usize].last_used = self.frame;
+        Some(slot)
+    }
+
+    /// 絵を載せて場所の番号を返す。このフレームで使っている絵は消さない。
+    /// テクスチャを作り直したときは、`texture` が新しいものに変わる。
+    pub fn insert(
         &mut self,
-        ctx: &UploadCtx<'_>,
-        required: &[(u32, i16)],
-        image_of: &mut F,
-        allow_fail: bool,
-    ) -> bool
-    where
-        F: FnMut(u32, i16) -> Option<Decoded>,
-    {
-        for &(costume, mip) in required {
-            if self.satisfied(costume, mip) {
-                continue;
-            }
-            let Some(image) = image_of(costume, mip) else {
-                continue;
-            };
-            if !self.try_place(ctx, costume, mip, &image) && allow_fail {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn defrag<F>(&mut self, ctx: &UploadCtx<'_>, required: &[(u32, i16)], image_of: &mut F)
-    where
-        F: FnMut(u32, i16) -> Option<Decoded>,
-    {
-        self.slots.clear();
-        self.holes.clear();
-        for group in &mut self.groups {
-            for layer in &mut group.layers {
-                layer.shelves.clear();
-                layer.used_y = 0;
-            }
-        }
-        let mut images = Vec::new();
-        for &(costume, mip) in required {
-            if let Some(image) = image_of(costume, mip) {
-                images.push((costume, mip, image));
-            }
-        }
-        images.sort_by_key(|(_, _, image)| std::cmp::Reverse(image.width.max(image.height)));
-        for (costume, mip, image) in images {
-            if self.try_place(ctx, costume, mip, &image) {
-                continue;
-            }
-            self.add_group(ctx);
-            let _ = self.try_place(ctx, costume, mip, &image);
-        }
-    }
-
-    fn satisfied(&self, costume: u32, mip: i16) -> bool {
-        self.slots
-            .iter()
-            .any(|slot| slot.costume == costume && slot.mip >= mip)
-    }
-
-    fn try_place(&mut self, ctx: &UploadCtx<'_>, costume: u32, mip: i16, image: &Decoded) -> bool {
-        let w = image.width;
-        let h = image.height;
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        costume: u32,
+        level: i16,
+        center_size: [f32; 4],
+        image: &Decoded,
+    ) -> Option<u32> {
+        let (w, h) = (image.width, image.height);
         if w == 0
             || h == 0
-            || w > self.size
-            || h > self.size
+            || w > self.side
+            || h > self.side
             || image.premul.len() < (w * h * 4) as usize
+            || costume as usize >= self.table.len()
         {
-            return false;
+            return None;
         }
-        if let Some((group, layer, x, y)) = self.take_hole(w, h) {
-            self.upload(ctx.queue, group, layer, x, y, image);
-            self.slots.push(Slot {
-                costume,
-                mip,
-                group,
-                layer,
-                x,
-                y,
-                w,
-                h,
-            });
-            return true;
-        }
-        for group in 0..self.groups.len() {
-            if let Some((layer, x, y)) = self.shelf(group, w, h) {
-                self.upload(ctx.queue, group, layer, x, y, image);
-                self.slots.push(Slot {
-                    costume,
-                    mip,
-                    group,
-                    layer,
-                    x,
-                    y,
-                    w,
-                    h,
-                });
-                return true;
+        let (layer, x, y) = loop {
+            if let Some(place) = self.fit(w, h) {
+                break place;
             }
-        }
-        false
+            let count = self.layers.len() as u32;
+            if count < SOFT_LAYERS.min(self.max_layers) {
+                self.grow(device, queue);
+            } else if !self.evict() {
+                if count >= self.max_layers {
+                    return None;
+                }
+                self.grow(device, queue);
+            }
+        };
+        self.upload(queue, layer, x, y, image);
+
+        let side = self.side as f32;
+        let item = AtlasItem {
+            place: [layer, w, h, 0],
+            origin: [x as f32, y as f32, side, side],
+            center_size,
+        };
+        let level = level_index(level);
+        let owner = Owner {
+            costume,
+            level,
+            layer,
+        };
+        let slot = if let Some(slot) = self.free.pop() {
+            self.items[slot as usize] = item;
+            self.owners[slot as usize] = owner;
+            slot
+        } else {
+            self.items.push(item);
+            self.owners.push(owner);
+            self.items.len() as u32 - 1
+        };
+        self.table[costume as usize][level] = slot;
+        let entry = &mut self.layers[layer as usize];
+        entry.slots.push(slot);
+        entry.last_used = self.frame;
+        entry.texels += u64::from(w) * u64::from(h);
+        self.items_dirty = true;
+        Some(slot)
     }
 
-    fn take_hole(&mut self, w: u32, h: u32) -> Option<(usize, u32, u32, u32)> {
-        let index = self
-            .holes
-            .iter()
-            .position(|hole| hole.w >= w && hole.h >= h)?;
-        let hole = self.holes.swap_remove(index);
-        if hole.w > w {
-            self.holes.push(Hole {
-                group: hole.group,
-                layer: hole.layer,
-                x: hole.x + w,
-                y: hole.y,
-                w: hole.w - w,
-                h,
-            });
-        }
-        if hole.h > h {
-            self.holes.push(Hole {
-                group: hole.group,
-                layer: hole.layer,
-                x: hole.x,
-                y: hole.y + h,
-                w: hole.w,
-                h: hole.h - h,
-            });
-        }
-        Some((hole.group, hole.layer, hole.x, hole.y))
+    /// 載せてある画素数と、確保してある画素数。
+    pub fn texels(&self) -> (u64, u64) {
+        let used = self.layers.iter().map(|layer| layer.texels).sum();
+        let layer = u64::from(self.side) * u64::from(self.side);
+        (used, layer * self.layers.len() as u64)
     }
 
-    fn shelf(&mut self, group: usize, w: u32, h: u32) -> Option<(u32, u32, u32)> {
-        let size = self.size;
-        let layers = &mut self.groups[group].layers;
-        for (index, layer) in layers.iter_mut().enumerate() {
+    fn fit(&mut self, w: u32, h: u32) -> Option<(u32, u32, u32)> {
+        // 高さが近い棚だけに入れる。低い絵で高い棚を埋めると、すき間が大きくなる。
+        for (index, layer) in self.layers.iter_mut().enumerate() {
             for shelf in &mut layer.shelves {
-                if shelf.h >= h && shelf.x + w <= size {
+                if shelf.h >= h && shelf.h <= h + h / 2 + 8 && shelf.x + w <= self.side {
                     let x = shelf.x;
                     shelf.x += w;
                     return Some((index as u32, x, shelf.y));
                 }
             }
-            if layer.used_y + h <= size {
+        }
+        for (index, layer) in self.layers.iter_mut().enumerate() {
+            if layer.used_y + h <= self.side {
                 let y = layer.used_y;
                 layer.shelves.push(Shelf { y, h, x: w });
                 layer.used_y += h;
@@ -391,29 +230,62 @@ impl Atlas {
         None
     }
 
-    fn upload(
-        &mut self,
-        queue: &wgpu::Queue,
-        group: usize,
-        layer: u32,
-        x: u32,
-        y: u32,
-        image: &Decoded,
-    ) {
-        let tight = (image.width * 4) as usize;
-        let stride = tight.div_ceil(256) * 256;
-        let rows = image.height as usize;
-        self.pad.clear();
-        self.pad.resize(stride * rows, 0);
-        for row in 0..rows {
-            let from = row * tight;
-            let to = row * stride;
-            self.pad[to..to + tight].copy_from_slice(&image.premul[from..from + tight]);
+    fn evict(&mut self) -> bool {
+        let frame = self.frame;
+        let Some(layer) = self
+            .layers
+            .iter_mut()
+            .filter(|layer| layer.last_used < frame)
+            .min_by_key(|layer| layer.last_used)
+        else {
+            return false;
+        };
+        let old = std::mem::take(layer);
+        for slot in old.slots {
+            let owner = self.owners[slot as usize];
+            self.table[owner.costume as usize][owner.level] = NONE;
+            self.free.push(slot);
         }
-        let texture = self.groups[group].texture.clone();
+        true
+    }
+
+    fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let old = self.layers.len() as u32;
+        let count = (old * 2).min(self.max_layers);
+        let texture = create_texture(device, self.side, count);
+        // このあとの `write_texture` より先に済ませるため、ここで送る。
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ez-render/atlas-grow"),
+        });
+        encoder.copy_texture_to_texture(
+            self.texture.as_image_copy(),
+            texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: self.side,
+                height: self.side,
+                depth_or_array_layers: old,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        self.texture = texture;
+        self.layers.resize_with(count as usize, Layer::default);
+    }
+
+    fn upload(&mut self, queue: &wgpu::Queue, layer: u32, x: u32, y: u32, image: &Decoded) {
+        let tight = (image.width * 4) as usize;
+        let stride = tight.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+        self.pad.clear();
+        self.pad.resize(stride * image.height as usize, 0);
+        for (to, from) in self
+            .pad
+            .chunks_exact_mut(stride)
+            .zip(image.premul.chunks_exact(tight))
+        {
+            to[..tight].copy_from_slice(from);
+        }
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &texture,
+                texture: &self.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d { x, y, z: layer },
                 aspect: wgpu::TextureAspect::All,
@@ -431,94 +303,23 @@ impl Atlas {
             },
         );
     }
-
-    fn add_group(&mut self, ctx: &UploadCtx<'_>) {
-        let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ez-render/atlas"),
-            size: wgpu::Extent3d {
-                width: self.size,
-                height: self.size,
-                depth_or_array_layers: self.layer_count,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("ez-render/atlas-view"),
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        });
-        let bind = bind_group(ctx, &view);
-        self.groups.push(GpuGroup {
-            texture,
-            view,
-            bind,
-            layers: (0..self.layer_count)
-                .map(|_| PackLayer {
-                    shelves: Vec::new(),
-                    used_y: 0,
-                })
-                .collect(),
-            bind_epoch: ctx.epoch,
-        });
-    }
-
-    fn rebind(&mut self, ctx: &UploadCtx<'_>, index: usize) {
-        let view = self.groups[index].view.clone();
-        let bind = bind_group(ctx, &view);
-        let group = &mut self.groups[index];
-        group.bind = bind;
-        group.bind_epoch = ctx.epoch;
-    }
-
-    fn pop_empty_tail(&mut self) {
-        while self.groups.len() > 1 {
-            let last = self.groups.len() - 1;
-            if self.slots.iter().any(|slot| slot.group == last) {
-                break;
-            }
-            self.groups.pop();
-            self.holes.retain(|hole| hole.group != last);
-        }
-    }
 }
 
-fn slot_hole(slot: &Slot) -> Hole {
-    Hole {
-        group: slot.group,
-        layer: slot.layer,
-        x: slot.x,
-        y: slot.y,
-        w: slot.w,
-        h: slot.h,
-    }
-}
-
-fn bind_group(ctx: &UploadCtx<'_>, view: &wgpu::TextureView) -> wgpu::BindGroup {
-    ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("ez-render/frame"),
-        layout: ctx.layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: ctx.uniform.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(ctx.sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: ctx.storage.as_entire_binding(),
-            },
-        ],
+fn create_texture(device: &wgpu::Device, side: u32, layers: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ez-render/atlas"),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
     })
 }

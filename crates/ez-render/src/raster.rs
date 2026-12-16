@@ -1,9 +1,10 @@
-//! PNG / JPEG / SVG を乗算済み RGBA にする。
-//!
-//! SVG の画素の段は呼び出し側が決める。ビットマップは元の解像度のまま使う。
+//! PNG、JPEG、SVG を乗算済み RGBA にする。
 
-use crate::CostumeFormat;
-use crate::CostumeSource;
+use std::sync::Arc;
+
+use resvg::{tiny_skia, usvg};
+
+use crate::{CostumeFormat, CostumeSource};
 
 pub struct Decoded {
     pub width: u32,
@@ -11,95 +12,82 @@ pub struct Decoded {
     pub premul: Vec<u8>,
 }
 
-pub fn decode(
-    source: &CostumeSource,
-    max_dim: u32,
-    svg_w: u32,
-    svg_h: u32,
-) -> Result<Decoded, String> {
+/// 読み込んだコスチューム。SVG は解析の結果を残し、大きさの段が変わったときに使い回す。
+pub enum Image {
+    Svg(Box<usvg::Tree>),
+    /// 幅、高さ。画素は使うときに復号する。
+    Bitmap(u32, u32),
+    Broken,
+}
+
+pub fn open(source: &CostumeSource, fonts: &Arc<usvg::fontdb::Database>) -> Image {
     match source.format {
-        CostumeFormat::Png | CostumeFormat::Jpeg => decode_bitmap(&source.bytes, max_dim),
-        CostumeFormat::Svg => decode_svg(&source.bytes, max_dim, svg_w, svg_h),
+        CostumeFormat::Svg => {
+            let options = usvg::Options {
+                fontdb: Arc::clone(fonts),
+                // 素材の中の相対パスを、ファイルとして開かない。
+                resources_dir: None,
+                image_href_resolver: usvg::ImageHrefResolver {
+                    resolve_string: Box::new(|_, _| None),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            usvg::Tree::from_data(&source.bytes, &options)
+                .map_or(Image::Broken, |tree| Image::Svg(Box::new(tree)))
+        }
+        CostumeFormat::Png | CostumeFormat::Jpeg => {
+            image::ImageReader::new(std::io::Cursor::new(&source.bytes[..]))
+                .with_guessed_format()
+                .ok()
+                .and_then(|reader| reader.into_dimensions().ok())
+                .map_or(Image::Broken, |(w, h)| Image::Bitmap(w, h))
+        }
     }
 }
 
-fn decode_bitmap(bytes: &[u8], max_dim: u32) -> Result<Decoded, String> {
-    let image = image::load_from_memory(bytes).map_err(|err| err.to_string())?;
-    let rgba = image.to_rgba8();
-    let (mut w, mut h) = rgba.dimensions();
-    let mut pixels = rgba.into_raw();
-    premul(&mut pixels);
-    let limit = max_dim.max(1);
-    if w > limit || h > limit {
-        let scale = (limit as f32 / w.max(h) as f32).min(1.0);
-        let nw = (w as f32 * scale).round().max(1.0) as u32;
-        let nh = (h as f32 * scale).round().max(1.0) as u32;
-        let src = image::RgbaImage::from_raw(w, h, pixels).ok_or("画像の寸法が合いません")?;
-        let dst = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Triangle);
-        w = nw;
-        h = nh;
-        pixels = dst.into_raw();
-    }
-    Ok(Decoded {
-        width: w.max(1),
-        height: h.max(1),
-        premul: pixels,
-    })
-}
-
-fn premul(pixels: &mut [u8]) {
-    for px in pixels.chunks_exact_mut(4) {
-        let a = u32::from(px[3]);
-        px[0] = ((u32::from(px[0]) * a + 127) / 255) as u8;
-        px[1] = ((u32::from(px[1]) * a + 127) / 255) as u8;
-        px[2] = ((u32::from(px[2]) * a + 127) / 255) as u8;
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn decode_svg(bytes: &[u8], max_dim: u32, svg_w: u32, svg_h: u32) -> Result<Decoded, String> {
-    use resvg::tiny_skia;
-    use resvg::usvg;
-
-    let mut options = usvg::Options::default();
-    // プロジェクト内の相対パスをファイルとして開かない。
-    options.resources_dir = None;
-    options.image_href_resolver = usvg::ImageHrefResolver {
-        resolve_string: Box::new(|_, _| None),
-        ..Default::default()
+/// `width` × `height` の画素にする。
+pub fn rasterize(
+    source: &CostumeSource,
+    image: &Image,
+    width: u32,
+    height: u32,
+) -> Option<Decoded> {
+    let premul = match image {
+        Image::Svg(tree) => {
+            let size = tree.size();
+            let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
+            let scale = tiny_skia::Transform::from_scale(
+                width as f32 / size.width(),
+                height as f32 / size.height(),
+            );
+            resvg::render(tree, scale, &mut pixmap.as_mut());
+            pixmap.take()
+        }
+        Image::Bitmap(w, h) => {
+            let mut pixels = image::load_from_memory(&source.bytes).ok()?.into_rgba8();
+            // 乗算してから縮める。先に縮めると、透明な画素の色が縁ににじむ。
+            for px in pixels.chunks_exact_mut(4) {
+                let a = u32::from(px[3]);
+                for channel in &mut px[..3] {
+                    *channel = ((u32::from(*channel) * a + 127) / 255) as u8;
+                }
+            }
+            if (width, height) != (*w, *h) {
+                pixels = image::imageops::resize(
+                    &pixels,
+                    width,
+                    height,
+                    image::imageops::FilterType::Triangle,
+                );
+            }
+            pixels.into_raw()
+        }
+        Image::Broken => return None,
     };
-    let tree = usvg::Tree::from_data(bytes, &options).map_err(|err| err.to_string())?;
-    let natural = tree.size();
-    let nw = natural.width();
-    let nh = natural.height();
-    if nw <= 0.0 || nh <= 0.0 {
-        return Err("SVG の寸法が 0 です".to_string());
-    }
-    let limit = max_dim.max(1) as f32;
-    let mut w = svg_w.max(1).min(max_dim.max(1));
-    let mut h = svg_h.max(1).min(max_dim.max(1));
-    if w as f32 > limit || h as f32 > limit {
-        let scale = limit / (w.max(h) as f32);
-        w = (w as f32 * scale).round().max(1.0) as u32;
-        h = (h as f32 * scale).round().max(1.0) as u32;
-    }
-    let mut pixmap =
-        tiny_skia::Pixmap::new(w, h).ok_or_else(|| format!("SVG 用の {w}x{h} を確保できません"))?;
-    let sx = w as f32 / nw;
-    let sy = h as f32 / nh;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(sx, sy),
-        &mut pixmap.as_mut(),
-    );
-    Ok(Decoded {
-        width: w,
-        height: h,
-        premul: pixmap.take(),
+    Some(Decoded {
+        width,
+        height,
+        premul,
     })
-}
-
-#[cfg(target_arch = "wasm32")]
-fn decode_svg(_bytes: &[u8], _max_dim: u32, _svg_w: u32, _svg_h: u32) -> Result<Decoded, String> {
-    Err("wasm では SVG をラスタライズしません".to_string())
 }

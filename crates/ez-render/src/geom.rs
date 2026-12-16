@@ -1,18 +1,13 @@
 //! 画面外と極小の命令を捨てるための範囲。
 //!
 //! fisheye、whirl、pixelate、mosaic はフラグメントシェーダーが四角形の内側で
-//! UV を曲げるだけなので、コスチュームの広がりは回転した四角形まで。
+//! UV を曲げるだけなので、コスチュームの広がりは元の四角形まで。向きを計算しなくて済むよう、
+//! 回転の中心から一番遠い角までの円で調べる。
 
 use ez_core::draw::{DrawCommand, DrawKind, ShapeKind};
 
 pub const STAGE_W: f32 = 480.0;
 pub const STAGE_H: f32 = 360.0;
-
-#[derive(Clone, Copy, Debug)]
-pub struct CostumeGeom {
-    pub center: [f32; 2],
-    pub size: [f32; 2],
-}
 
 #[derive(Clone, Copy, Debug)]
 struct Aabb {
@@ -59,14 +54,20 @@ pub fn pixel_stage(viewport: [u32; 2]) -> [f32; 2] {
     [STAGE_W / w, STAGE_H / h]
 }
 
-/// 描かない命令なら `true`。
-pub fn discard(cmd: &DrawCommand, costume: Option<CostumeGeom>, viewport: [u32; 2]) -> bool {
+/// 回転の中心から、一番遠い角までの長さ。
+pub fn costume_radius(center: [f32; 2], size: [f32; 2]) -> f32 {
+    let x = center[0].abs().max((size[0] - center[0]).abs());
+    let y = center[1].abs().max((size[1] - center[1]).abs());
+    x.hypot(y)
+}
+
+/// 描かない命令なら `true`。`radius` は、コスチュームを使う命令なら [`costume_radius`]。
+pub fn discard(cmd: &DrawCommand, radius: f32, pixel: [f32; 2]) -> bool {
     if !finite(cmd) || cmd.is_transparent() {
         return true;
     }
-    let pixel = pixel_stage(viewport);
     let px = pixel[0].max(pixel[1]);
-    let Some(core) = core_bounds(cmd, costume) else {
+    let Some(core) = core_bounds(cmd, radius) else {
         return true;
     };
     if !core.min[0].is_finite() || core.max_extent_px(pixel) < 0.1 {
@@ -83,25 +84,11 @@ fn finite(cmd: &DrawCommand) -> bool {
         .all(|v| v.is_finite())
 }
 
-fn core_bounds(cmd: &DrawCommand, costume: Option<CostumeGeom>) -> Option<Aabb> {
+fn core_bounds(cmd: &DrawCommand, radius: f32) -> Option<Aabb> {
     let kind = cmd.kind;
     if kind == DrawKind::Costume as u32 || kind == DrawKind::Tint as u32 {
-        let costume = costume?;
-        if cmd.a[2] == 0.0 || costume.size[0] == 0.0 || costume.size[1] == 0.0 {
-            return None;
-        }
-        let mut aabb = None;
-        for corner in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
-            let p = costume_corner(corner, cmd.a, costume.center, costume.size);
-            aabb = Some(match aabb {
-                None => Aabb::point(p),
-                Some(mut a) => {
-                    a.add(p);
-                    a
-                }
-            });
-        }
-        return aabb;
+        let reach = cmd.a[2].abs() / 100.0 * radius;
+        return (reach > 0.0).then(|| Aabb::point([cmd.a[0], cmd.a[1]]).inflate(reach));
     }
     if kind == DrawKind::Line as u32 || kind == DrawKind::SoftLine as u32 {
         let p1 = [cmd.a[0], cmd.a[1]];
@@ -137,7 +124,7 @@ fn core_bounds(cmd: &DrawCommand, costume: Option<CostumeGeom>) -> Option<Aabb> 
             return None;
         }
         let kind = shape_kind(cmd.b[1])?;
-        let mut aabb = None;
+        let mut aabb: Option<Aabb> = None;
         for p in kind.points() {
             let w = shape_point_stage(*p, [cmd.a[0], cmd.a[1]], cmd.b[0], outer);
             aabb = Some(match aabb {
@@ -151,14 +138,6 @@ fn core_bounds(cmd: &DrawCommand, costume: Option<CostumeGeom>) -> Option<Aabb> 
         return aabb;
     }
     None
-}
-
-pub fn costume_corner(corner: [f32; 2], a: [f32; 4], center: [f32; 2], size: [f32; 2]) -> [f32; 2] {
-    let scale = a[2] / 100.0;
-    let ox = corner[0] * size[0] * scale - center[0] * scale;
-    let oy = center[1] * scale - corner[1] * size[1] * scale;
-    let (rx, ry) = rotate_cw(ox, oy, a[3] - 90.0);
-    [a[0] + rx, a[1] + ry]
 }
 
 fn shape_point_stage(p: [f32; 2], pos: [f32; 2], direction: f32, mul: f32) -> [f32; 2] {
@@ -207,9 +186,8 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     dx.hypot(dy)
 }
 
-/// SVG を作り直す段。1 が等倍で、表示が 2 倍になるまでは同じ段を使う。
-pub fn mip_bucket(draw_scale_percent: f32, viewport: [u32; 2]) -> i16 {
-    let pixel = pixel_stage(viewport);
+/// SVG を作り直す段。0 がステージ座標の 1 を 1 画素にする大きさで、1 増えるごとに 2 倍になる。
+pub fn mip_bucket(draw_scale_percent: f32, pixel: [f32; 2]) -> i16 {
     let unit = pixel[0].min(pixel[1]);
     let screen = (draw_scale_percent.abs() / 100.0) / unit.max(1e-6);
     let s = screen.max(1.0 / 64.0);
@@ -225,37 +203,22 @@ mod tests {
     }
 
     #[test]
-    fn upright_costume_puts_the_top_left_up_and_left() {
-        let p = costume_corner(
-            [0.0, 0.0],
-            [0.0, 0.0, 100.0, 90.0],
-            [5.0, 5.0],
-            [10.0, 10.0],
-        );
-        assert!((p[0] + 5.0).abs() < 1e-4, "{p:?}");
-        assert!((p[1] - 5.0).abs() < 1e-4, "{p:?}");
-    }
-
-    #[test]
     fn mip_bucket_steps_by_powers_of_two() {
-        assert_eq!(mip_bucket(100.0, [480, 360]), 0);
-        assert_eq!(mip_bucket(200.0, [480, 360]), 1);
-        assert_eq!(mip_bucket(100.0, [960, 720]), 1);
+        assert_eq!(mip_bucket(100.0, pixel_stage([480, 360])), 0);
+        assert_eq!(mip_bucket(200.0, pixel_stage([480, 360])), 1);
+        assert_eq!(mip_bucket(100.0, pixel_stage([960, 720])), 1);
     }
 
     #[test]
     fn offscreen_and_tiny_and_transparent_are_discarded() {
-        let geom = CostumeGeom {
-            center: [5.0, 5.0],
-            size: [10.0, 10.0],
-        };
-        let view = [480, 360];
-        assert!(!discard(&costume_at(0.0, 0.0), Some(geom), view));
-        assert!(discard(&costume_at(1000.0, 0.0), Some(geom), view));
+        let radius = costume_radius([5.0, 5.0], [10.0, 10.0]);
+        let pixel = pixel_stage([480, 360]);
+        assert!(!discard(&costume_at(0.0, 0.0), radius, pixel));
+        assert!(discard(&costume_at(1000.0, 0.0), radius, pixel));
         let mut ghost = costume_at(0.0, 0.0);
         ghost.c[2] = 100.0;
-        assert!(discard(&ghost, Some(geom), view));
+        assert!(discard(&ghost, radius, pixel));
         let tiny = DrawCommand::costume(0, 0.0, 0.0, 0.01, 90.0);
-        assert!(discard(&tiny, Some(geom), view));
+        assert!(discard(&tiny, radius, pixel));
     }
 }
