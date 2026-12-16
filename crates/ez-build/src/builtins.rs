@@ -889,498 +889,540 @@ impl<'a> Gen<'a> {
         });
         out
     }
-}
 
-// ---------- HSVA ----------
+    // ---------- HSVA ----------
 
-#[allow(clippy::too_many_arguments)]
-fn hsva_stamp(
-    &mut self,
-    ctx: &Ctx,
-    track: &mut Track,
-    raw: (SExpr, SExpr, SExpr, SExpr),
-    costume: SExpr,
-    hp: &HsvaParams,
-    no_cam: &FlagSpec,
-    no_hue: &FlagSpec,
-    fisheye_override: Option<SExpr>,
-) -> Vec<SStmt> {
-    if matches!(hp.a.const_val(), Some(ConstVal::Num(n)) if n >= 100.0) {
-        return Vec::new();
-    }
-    match no_cam.konst {
-        Some(true) => self.hsva_once(ctx, track, raw, costume, hp, no_hue, fisheye_override),
-        Some(false) => {
-            let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
-            self.hsva_once(
-                ctx,
-                track,
-                transformed,
-                costume,
-                hp,
-                no_hue,
-                fisheye_override,
-            )
+    #[allow(clippy::too_many_arguments)]
+    fn hsva_stamp(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        raw: (SExpr, SExpr, SExpr, SExpr),
+        costume: SExpr,
+        hp: &HsvaParams,
+        no_cam: &FlagSpec,
+        no_hue: &FlagSpec,
+        fisheye_override: Option<SExpr>,
+    ) -> Vec<SStmt> {
+        if matches!(hp.a.const_val(), Some(ConstVal::Num(n)) if n >= 100.0) {
+            return Vec::new();
         }
-        None => {
-            let entry = track.clone();
-            let mut then_track = entry.clone();
-            let then_stmts = self.hsva_once(
-                ctx,
-                &mut then_track,
-                raw.clone(),
-                costume.clone(),
-                hp,
-                no_hue,
-                fisheye_override.clone(),
-            );
-            let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
-            let mut else_track = entry.clone();
-            let else_stmts = self.hsva_once(
-                ctx,
-                &mut else_track,
-                transformed,
-                costume,
-                hp,
-                no_hue,
-                fisheye_override,
-            );
-            *track = Track::merge(&then_track, &else_track);
-            vec![SStmt::If {
-                cond: no_cam.expr.clone(),
-                then: then_stmts,
-                els: else_stmts,
-            }]
+        match no_cam.konst {
+            Some(true) => self.hsva_once(ctx, track, raw, costume, hp, no_hue, fisheye_override),
+            Some(false) => {
+                let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
+                self.hsva_once(
+                    ctx,
+                    track,
+                    transformed,
+                    costume,
+                    hp,
+                    no_hue,
+                    fisheye_override,
+                )
+            }
+            None => {
+                let entry = track.clone();
+                let mut then_track = entry.clone();
+                let then_stmts = self.hsva_once(
+                    ctx,
+                    &mut then_track,
+                    raw.clone(),
+                    costume.clone(),
+                    hp,
+                    no_hue,
+                    fisheye_override.clone(),
+                );
+                let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
+                let mut else_track = entry.clone();
+                let else_stmts = self.hsva_once(
+                    ctx,
+                    &mut else_track,
+                    transformed,
+                    costume,
+                    hp,
+                    no_hue,
+                    fisheye_override,
+                );
+                *track = Track::merge(&then_track, &else_track);
+                vec![SStmt::If {
+                    cond: no_cam.expr.clone(),
+                    then: then_stmts,
+                    els: else_stmts,
+                }]
+            }
         }
     }
-}
 
-fn hsva_once(
-    &mut self,
-    ctx: &Ctx,
-    track: &mut Track,
-    coords: (SExpr, SExpr, SExpr, SExpr),
-    costume: SExpr,
-    hp: &HsvaParams,
-    no_hue: &FlagSpec,
-    fisheye_override: Option<SExpr>,
-) -> Vec<SStmt> {
-    let hv_h = self.temp("hv_h", "~hv_h", true);
-    let hv_s = self.temp("hv_s", "~hv_s", true);
-    let hv_v = self.temp("hv_v", "~hv_v", true);
-    let hv_c = self.temp("hv_c", "~hv_c", true);
-    let hv_x = self.temp("hv_x", "~hv_x", true);
-    let hv_m = self.temp("hv_m", "~hv_m", true);
-    let hv_sec = self.temp("hv_sec", "~hv_sec", true);
-    let hv_r = self.temp("hv_r", "~hv_r", true);
-    let hv_g = self.temp("hv_g", "~hv_g", true);
-    let hv_b = self.temp("hv_b", "~hv_b", true);
-    let hv_alpha = self.temp("hv_alpha", "~hv_alpha", true);
-    let hv_idx = self.temp("hv_idx", "~hv_idx", true);
-    let hv_term = self.temp("hv_term", "~hv_term", true);
-    let v163 = self.temp("hv_163", "~hv163", true);
-    let v164 = self.temp("hv_164", "~hv164", true);
-    let v165 = self.temp("hv_165", "~hv165", true);
-    let v166 = self.temp("hv_166", "~hv166", true);
-    let v167 = self.temp("hv_167", "~hv167", true);
-    let v168 = self.temp("hv_168", "~hv168", true);
-    let v169 = self.temp("hv_169", "~hv169", true);
-    let v170 = self.temp("hv_170", "~hv170", true);
-    let v171 = self.temp("hv_171", "~hv171", true);
-    let v172 = self.temp("hv_172", "~hv172", true);
-    let vraw = self.temp("hv_raw", "~hvraw", true);
+    fn hsva_once(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        coords: (SExpr, SExpr, SExpr, SExpr),
+        costume: SExpr,
+        hp: &HsvaParams,
+        no_hue: &FlagSpec,
+        fisheye_override: Option<SExpr>,
+    ) -> Vec<SStmt> {
+        let hv_h = self.temp("hv_h", "~hv_h", true);
+        let hv_s = self.temp("hv_s", "~hv_s", true);
+        let hv_v = self.temp("hv_v", "~hv_v", true);
+        let hv_c = self.temp("hv_c", "~hv_c", true);
+        let hv_x = self.temp("hv_x", "~hv_x", true);
+        let hv_m = self.temp("hv_m", "~hv_m", true);
+        let hv_sec = self.temp("hv_sec", "~hv_sec", true);
+        let hv_r = self.temp("hv_r", "~hv_r", true);
+        let hv_g = self.temp("hv_g", "~hv_g", true);
+        let hv_b = self.temp("hv_b", "~hv_b", true);
+        let hv_alpha = self.temp("hv_alpha", "~hv_alpha", true);
+        let hv_idx = self.temp("hv_idx", "~hv_idx", true);
+        let hv_term = self.temp("hv_term", "~hv_term", true);
+        let v163 = self.temp("hv_163", "~hv163", true);
+        let v164 = self.temp("hv_164", "~hv164", true);
+        let v165 = self.temp("hv_165", "~hv165", true);
+        let v166 = self.temp("hv_166", "~hv166", true);
+        let v167 = self.temp("hv_167", "~hv167", true);
+        let v168 = self.temp("hv_168", "~hv168", true);
+        let v169 = self.temp("hv_169", "~hv169", true);
+        let v170 = self.temp("hv_170", "~hv170", true);
+        let v171 = self.temp("hv_171", "~hv171", true);
+        let v172 = self.temp("hv_172", "~hv172", true);
+        let vraw = self.temp("hv_raw", "~hvraw", true);
 
-    let hue = self.camera_var_pub("hue");
-    let hue_term = match no_hue.konst {
-        Some(true) => SExpr::Num(0.0),
-        Some(false) => hue,
-        None => s_mul(hue, s_sub(SExpr::Num(1.0), no_hue.expr.clone())),
-    };
+        let hue = self.camera_var_pub("hue");
+        let hue_term = match no_hue.konst {
+            Some(true) => SExpr::Num(0.0),
+            Some(false) => hue,
+            None => s_mul(hue, s_sub(SExpr::Num(1.0), no_hue.expr.clone())),
+        };
 
-    let mut out: Vec<SStmt> = Vec::new();
-    out.push(self.set_temp_pub(&hv_h, s_mul(s_add(hp.h.clone(), hue_term), SExpr::Num(3.6))));
-    out.push(self.set_temp_pub(&hv_s, s_mul(hp.s.clone(), SExpr::Num(0.01))));
-    out.push(self.set_temp_pub(&hv_v, s_mul(hp.v.clone(), SExpr::Num(0.01))));
-    out.push(self.set_temp_pub(&hv_c, s_mul(hv_s.clone(), hv_v.clone())));
-    let x_expr = s_mul(
-        hv_c.clone(),
-        s_sub(
-            SExpr::Num(1.0),
-            s_math(
-                MathOp::Abs,
-                s_sub(
-                    s_mod(s_mul(hv_h.clone(), SExpr::Num(0.016666)), SExpr::Num(2.0)),
-                    SExpr::Num(1.0),
+        let mut out: Vec<SStmt> = Vec::new();
+        out.push(self.set_temp_pub(&hv_h, s_mul(s_add(hp.h.clone(), hue_term), SExpr::Num(3.6))));
+        out.push(self.set_temp_pub(&hv_s, s_mul(hp.s.clone(), SExpr::Num(0.01))));
+        out.push(self.set_temp_pub(&hv_v, s_mul(hp.v.clone(), SExpr::Num(0.01))));
+        out.push(self.set_temp_pub(&hv_c, s_mul(hv_s.clone(), hv_v.clone())));
+        let x_expr = s_mul(
+            hv_c.clone(),
+            s_sub(
+                SExpr::Num(1.0),
+                s_math(
+                    MathOp::Abs,
+                    s_sub(
+                        s_mod(s_mul(hv_h.clone(), SExpr::Num(0.016666)), SExpr::Num(2.0)),
+                        SExpr::Num(1.0),
+                    ),
                 ),
             ),
-        ),
-    );
-    out.push(self.set_temp_pub(&hv_x, x_expr));
-    out.push(self.set_temp_pub(&hv_m, s_sub(hv_v.clone(), hv_c.clone())));
-    out.push(self.set_temp_pub(
-        &hv_sec,
-        s_math(MathOp::Floor, s_mul(hv_h.clone(), SExpr::Num(0.016666))),
-    ));
-    // R, G, B。元の Alt の式と同じ向きにする。
-    for (offset, channel) in [
-        (0.0, hv_r.clone()),
-        (4.0, hv_g.clone()),
-        (2.0, hv_b.clone()),
-    ] {
+        );
+        out.push(self.set_temp_pub(&hv_x, x_expr));
+        out.push(self.set_temp_pub(&hv_m, s_sub(hv_v.clone(), hv_c.clone())));
         out.push(self.set_temp_pub(
-            &hv_idx,
-            s_mod(s_add(hv_sec.clone(), SExpr::Num(offset)), SExpr::Num(6.0)),
+            &hv_sec,
+            s_math(MathOp::Floor, s_mul(hv_h.clone(), SExpr::Num(0.016666))),
         ));
-        let term_if = self.channel_term_if(&hv_idx, &hv_c, &hv_x);
-        out.push(term_if);
+        // R, G, B。元の Alt の式と同じ向きにする。
+        for (offset, channel) in [
+            (0.0, hv_r.clone()),
+            (4.0, hv_g.clone()),
+            (2.0, hv_b.clone()),
+        ] {
+            out.push(self.set_temp_pub(
+                &hv_idx,
+                s_mod(s_add(hv_sec.clone(), SExpr::Num(offset)), SExpr::Num(6.0)),
+            ));
+            let term_if = self.channel_term_if(&hv_idx, &hv_c, &hv_x);
+            out.push(term_if);
+            out.push(self.set_temp_pub(
+                &channel,
+                s_mul(SExpr::Num(255.0), s_add(hv_m.clone(), hv_term.clone())),
+            ));
+        }
         out.push(self.set_temp_pub(
-            &channel,
-            s_mul(SExpr::Num(255.0), s_add(hv_m.clone(), hv_term.clone())),
+            &hv_alpha,
+            s_mul(s_sub(SExpr::Num(100.0), hp.a.clone()), SExpr::Num(0.01)),
         ));
-    }
-    out.push(self.set_temp_pub(
-        &hv_alpha,
-        s_mul(s_sub(SExpr::Num(100.0), hp.a.clone()), SExpr::Num(0.01)),
-    ));
 
-    // 並べ替え。元の HSVA Queue と同じ条件で分ける。
-    let sort_if = SStmt::If {
-        cond: s_or(
-            s_lt(hv_r.clone(), hv_g.clone()),
-            s_lt(hv_r.clone(), hv_b.clone()),
-        ),
-        then: vec![SStmt::If {
+        // 並べ替え。元の HSVA Queue と同じ条件で分ける。
+        let sort_if = SStmt::If {
             cond: s_or(
-                s_lt(hv_g.clone(), hv_r.clone()),
-                s_lt(hv_g.clone(), hv_b.clone()),
+                s_lt(hv_r.clone(), hv_g.clone()),
+                s_lt(hv_r.clone(), hv_b.clone()),
             ),
-            then: vec![
-                self.set_temp_pub(&v163, hv_b.clone()),
-                self.set_temp_pub(&v166, SExpr::Num(133.3333)),
-                SStmt::If {
-                    cond: s_gt(hv_r.clone(), hv_g.clone()),
-                    then: vec![
-                        self.set_temp_pub(&v164, hv_r.clone()),
-                        self.set_temp_pub(&v165, hv_g.clone()),
-                        self.set_temp_pub(&v167, SExpr::Num(33.3333)),
-                    ],
-                    els: vec![
-                        self.set_temp_pub(&v164, hv_g.clone()),
-                        self.set_temp_pub(&v165, hv_r.clone()),
-                        self.set_temp_pub(&v167, SExpr::Num(-33.3333)),
-                    ],
-                },
-            ],
-            els: vec![
-                self.set_temp_pub(&v163, hv_g.clone()),
-                self.set_temp_pub(&v166, SExpr::Num(66.6666)),
-                SStmt::If {
-                    cond: s_gt(hv_r.clone(), hv_b.clone()),
-                    then: vec![
-                        self.set_temp_pub(&v164, hv_r.clone()),
-                        self.set_temp_pub(&v165, hv_b.clone()),
-                        self.set_temp_pub(&v167, SExpr::Num(-33.3333)),
-                    ],
-                    els: vec![
-                        self.set_temp_pub(&v164, hv_b.clone()),
-                        self.set_temp_pub(&v165, hv_r.clone()),
-                        self.set_temp_pub(&v167, SExpr::Num(33.3333)),
-                    ],
-                },
-            ],
-        }],
-        els: vec![
-            self.set_temp_pub(&v163, hv_r.clone()),
-            SStmt::If {
-                cond: s_gt(hv_g.clone(), hv_b.clone()),
+            then: vec![SStmt::If {
+                cond: s_or(
+                    s_lt(hv_g.clone(), hv_r.clone()),
+                    s_lt(hv_g.clone(), hv_b.clone()),
+                ),
                 then: vec![
-                    self.set_temp_pub(&v166, SExpr::Num(0.0)),
-                    self.set_temp_pub(&v164, hv_g.clone()),
-                    self.set_temp_pub(&v165, hv_b.clone()),
-                    self.set_temp_pub(&v167, SExpr::Num(33.3333)),
+                    self.set_temp_pub(&v163, hv_b.clone()),
+                    self.set_temp_pub(&v166, SExpr::Num(133.3333)),
+                    SStmt::If {
+                        cond: s_gt(hv_r.clone(), hv_g.clone()),
+                        then: vec![
+                            self.set_temp_pub(&v164, hv_r.clone()),
+                            self.set_temp_pub(&v165, hv_g.clone()),
+                            self.set_temp_pub(&v167, SExpr::Num(33.3333)),
+                        ],
+                        els: vec![
+                            self.set_temp_pub(&v164, hv_g.clone()),
+                            self.set_temp_pub(&v165, hv_r.clone()),
+                            self.set_temp_pub(&v167, SExpr::Num(-33.3333)),
+                        ],
+                    },
                 ],
                 els: vec![
-                    self.set_temp_pub(&v166, SExpr::Num(200.0)),
-                    self.set_temp_pub(&v164, hv_b.clone()),
-                    self.set_temp_pub(&v165, hv_g.clone()),
+                    self.set_temp_pub(&v163, hv_g.clone()),
+                    self.set_temp_pub(&v166, SExpr::Num(66.6666)),
+                    SStmt::If {
+                        cond: s_gt(hv_r.clone(), hv_b.clone()),
+                        then: vec![
+                            self.set_temp_pub(&v164, hv_r.clone()),
+                            self.set_temp_pub(&v165, hv_b.clone()),
+                            self.set_temp_pub(&v167, SExpr::Num(-33.3333)),
+                        ],
+                        els: vec![
+                            self.set_temp_pub(&v164, hv_b.clone()),
+                            self.set_temp_pub(&v165, hv_r.clone()),
+                            self.set_temp_pub(&v167, SExpr::Num(33.3333)),
+                        ],
+                    },
                 ],
-            },
-        ],
-    };
-    out.push(sort_if);
+            }],
+            els: vec![
+                self.set_temp_pub(&v163, hv_r.clone()),
+                SStmt::If {
+                    cond: s_gt(hv_g.clone(), hv_b.clone()),
+                    then: vec![
+                        self.set_temp_pub(&v166, SExpr::Num(0.0)),
+                        self.set_temp_pub(&v164, hv_g.clone()),
+                        self.set_temp_pub(&v165, hv_b.clone()),
+                        self.set_temp_pub(&v167, SExpr::Num(33.3333)),
+                    ],
+                    els: vec![
+                        self.set_temp_pub(&v166, SExpr::Num(200.0)),
+                        self.set_temp_pub(&v164, hv_b.clone()),
+                        self.set_temp_pub(&v165, hv_g.clone()),
+                    ],
+                },
+            ],
+        };
+        out.push(sort_if);
 
-    let const_factor = 0.39215686274509803;
-    out.push(SStmt::If {
-        cond: s_lt(v163.clone(), SExpr::Num(128.0)),
-        then: vec![
-            self.set_temp_pub(&v170, SExpr::Num(100.0)),
-            self.set_temp_pub(
-                &vraw,
-                s_div(
-                    s_mul(SExpr::Num(255.0), s_sub(v163.clone(), v165.clone())),
-                    s_sub(SExpr::Num(255.0), v165.clone()),
-                ),
-            ),
-            self.set_temp_pub(
-                &v168,
-                s_add(
-                    v166.clone(),
-                    s_mul(
-                        v167.clone(),
-                        s_div(
-                            s_add(
-                                s_div(
-                                    s_mul(SExpr::Num(255.0), s_sub(v164.clone(), v165.clone())),
-                                    s_sub(SExpr::Num(255.0), v165.clone()),
-                                ),
-                                s_sub(SExpr::Num(255.0), vraw.clone()),
-                            ),
-                            SExpr::Num(255.0),
-                        ),
-                    ),
-                ),
-            ),
-            self.set_temp_pub(
-                &v169,
-                s_sub(
-                    s_mul(SExpr::Num(const_factor), vraw.clone()),
-                    SExpr::Num(100.0),
-                ),
-            ),
-            self.set_temp_pub(
-                &v172,
-                s_sub(
-                    SExpr::Num(100.0),
-                    s_mul(SExpr::Num(const_factor), v165.clone()),
-                ),
-            ),
-        ],
-        els: vec![
-            self.set_temp_pub(&v170, SExpr::Num(-100.0)),
-            self.set_temp_pub(
-                &v169,
-                s_mul(SExpr::Num(100.0), s_div(v165.clone(), v163.clone())),
-            ),
-            self.set_temp_pub(
-                &v168,
-                s_add(
-                    v166.clone(),
-                    s_mul(
-                        v167.clone(),
-                        s_div(s_sub(v164.clone(), v165.clone()), v163.clone()),
-                    ),
-                ),
-            ),
-            self.set_temp_pub(&v172, s_mul(SExpr::Num(const_factor), v163.clone())),
-        ],
-    });
-
-    out.push(SStmt::If {
-        cond: s_or(
-            s_eq(hv_alpha.clone(), SExpr::Text(String::new())),
-            s_not(s_lt(hv_alpha.clone(), SExpr::Num(1.0))),
-        ),
-        then: vec![self.set_temp_pub(&v171, SExpr::Num(0.0))],
-        els: vec![SStmt::If {
-            cond: s_gt(hv_alpha.clone(), SExpr::Num(0.0)),
+        let const_factor = 0.39215686274509803;
+        out.push(SStmt::If {
+            cond: s_lt(v163.clone(), SExpr::Num(128.0)),
             then: vec![
+                self.set_temp_pub(&v170, SExpr::Num(100.0)),
                 self.set_temp_pub(
-                    &v171,
-                    s_sub(
-                        SExpr::Num(100.0),
+                    &vraw,
+                    s_div(
+                        s_mul(SExpr::Num(255.0), s_sub(v163.clone(), v165.clone())),
+                        s_sub(SExpr::Num(255.0), v165.clone()),
+                    ),
+                ),
+                self.set_temp_pub(
+                    &v168,
+                    s_add(
+                        v166.clone(),
                         s_mul(
-                            SExpr::Num(100.0),
+                            v167.clone(),
                             s_div(
-                                s_mul(hv_alpha.clone(), v172.clone()),
-                                s_sub(
-                                    SExpr::Num(100.0),
-                                    s_mul(hv_alpha.clone(), s_sub(SExpr::Num(100.0), v172.clone())),
+                                s_add(
+                                    s_div(
+                                        s_mul(SExpr::Num(255.0), s_sub(v164.clone(), v165.clone())),
+                                        s_sub(SExpr::Num(255.0), v165.clone()),
+                                    ),
+                                    s_sub(SExpr::Num(255.0), vraw.clone()),
                                 ),
+                                SExpr::Num(255.0),
                             ),
                         ),
+                    ),
+                ),
+                self.set_temp_pub(
+                    &v169,
+                    s_sub(
+                        s_mul(SExpr::Num(const_factor), vraw.clone()),
+                        SExpr::Num(100.0),
                     ),
                 ),
                 self.set_temp_pub(
                     &v172,
                     s_sub(
                         SExpr::Num(100.0),
-                        s_mul(hv_alpha.clone(), s_sub(SExpr::Num(100.0), v172.clone())),
+                        s_mul(SExpr::Num(const_factor), v165.clone()),
                     ),
                 ),
             ],
             els: vec![
-                self.set_temp_pub(&v171, SExpr::Num(100.0)),
-                self.set_temp_pub(&v172, SExpr::Num(100.0)),
+                self.set_temp_pub(&v170, SExpr::Num(-100.0)),
+                self.set_temp_pub(
+                    &v169,
+                    s_mul(SExpr::Num(100.0), s_div(v165.clone(), v163.clone())),
+                ),
+                self.set_temp_pub(
+                    &v168,
+                    s_add(
+                        v166.clone(),
+                        s_mul(
+                            v167.clone(),
+                            s_div(s_sub(v164.clone(), v165.clone()), v163.clone()),
+                        ),
+                    ),
+                ),
+                self.set_temp_pub(&v172, s_mul(SExpr::Num(const_factor), v163.clone())),
             ],
-        }],
-    });
-    out.push(SStmt::If {
-        cond: s_not(s_gt(v172.clone(), SExpr::Num(0.0))),
-        then: vec![self.set_temp_pub(&v171, SExpr::Num(100.0))],
-        els: Vec::new(),
-    });
+        });
 
-    let entry = track.clone();
-    let mut stamp_track = track.clone();
-    let overrides1 = EffectOverride {
-        brightness: Some(v169.clone()),
-        ghost: Some(v171.clone()),
-        fisheye: fisheye_override.clone(),
-        ..EffectOverride::default()
-    };
-    let mut stamps = self.stamp_once(
-        ctx,
-        &mut stamp_track,
-        coords.0.clone(),
-        coords.1.clone(),
-        coords.2.clone(),
-        coords.3.clone(),
-        costume.clone(),
-        Some(v168.clone()),
-        &overrides1,
-    );
-    let overrides2 = EffectOverride {
-        brightness: Some(v170.clone()),
-        ghost: Some(v172.clone()),
-        fisheye: fisheye_override,
-        ..EffectOverride::default()
-    };
-    let mut second = self.stamp_once(
-        ctx,
-        &mut stamp_track,
-        coords.0,
-        coords.1,
-        coords.2,
-        coords.3,
-        costume,
-        Some(v168),
-        &overrides2,
-    );
-    stamps.append(&mut second);
-    let a_dynamic = hp.a.const_val().is_none();
-    if a_dynamic {
-        *track = Track::merge(&entry, &stamp_track);
         out.push(SStmt::If {
-            cond: s_lt(hp.a.clone(), SExpr::Num(100.0)),
-            then: stamps,
+            cond: s_or(
+                s_eq(hv_alpha.clone(), SExpr::Text(String::new())),
+                s_not(s_lt(hv_alpha.clone(), SExpr::Num(1.0))),
+            ),
+            then: vec![self.set_temp_pub(&v171, SExpr::Num(0.0))],
+            els: vec![SStmt::If {
+                cond: s_gt(hv_alpha.clone(), SExpr::Num(0.0)),
+                then: vec![
+                    self.set_temp_pub(
+                        &v171,
+                        s_sub(
+                            SExpr::Num(100.0),
+                            s_mul(
+                                SExpr::Num(100.0),
+                                s_div(
+                                    s_mul(hv_alpha.clone(), v172.clone()),
+                                    s_sub(
+                                        SExpr::Num(100.0),
+                                        s_mul(
+                                            hv_alpha.clone(),
+                                            s_sub(SExpr::Num(100.0), v172.clone()),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                    self.set_temp_pub(
+                        &v172,
+                        s_sub(
+                            SExpr::Num(100.0),
+                            s_mul(hv_alpha.clone(), s_sub(SExpr::Num(100.0), v172.clone())),
+                        ),
+                    ),
+                ],
+                els: vec![
+                    self.set_temp_pub(&v171, SExpr::Num(100.0)),
+                    self.set_temp_pub(&v172, SExpr::Num(100.0)),
+                ],
+            }],
+        });
+        out.push(SStmt::If {
+            cond: s_not(s_gt(v172.clone(), SExpr::Num(0.0))),
+            then: vec![self.set_temp_pub(&v171, SExpr::Num(100.0))],
             els: Vec::new(),
         });
-    } else {
-        *track = stamp_track;
-        out.extend(stamps);
-    }
-    out
-}
 
-fn channel_term_if(&mut self, idx: &SExpr, c_var: &SExpr, x_var: &SExpr) -> SStmt {
-    let term = self.temp("hv_term", "~hv_term", true);
-    let mut current = vec![self.set_temp_pub(&term, c_var.clone())];
-    for (value, var) in [
-        ((4.0, Some(x_var.clone()))),
-        ((3.0, None)),
-        ((2.0, None)),
-        ((1.0, Some(x_var.clone()))),
-        ((0.0, Some(c_var.clone()))),
-    ] {
-        let value_expr = match var {
-            Some(v) => v,
-            None => SExpr::Num(0.0),
+        let entry = track.clone();
+        let mut stamp_track = track.clone();
+        let overrides1 = EffectOverride {
+            brightness: Some(v169.clone()),
+            ghost: Some(v171.clone()),
+            fisheye: fisheye_override.clone(),
+            ..EffectOverride::default()
         };
-        current = vec![SStmt::If {
-            cond: s_eq(idx.clone(), SExpr::Num(value.0)),
-            then: vec![self.set_temp_pub(&term, value_expr)],
-            els: current,
-        }];
+        let mut stamps = self.stamp_once(
+            ctx,
+            &mut stamp_track,
+            coords.0.clone(),
+            coords.1.clone(),
+            coords.2.clone(),
+            coords.3.clone(),
+            costume.clone(),
+            Some(v168.clone()),
+            &overrides1,
+        );
+        let overrides2 = EffectOverride {
+            brightness: Some(v170.clone()),
+            ghost: Some(v172.clone()),
+            fisheye: fisheye_override,
+            ..EffectOverride::default()
+        };
+        let mut second = self.stamp_once(
+            ctx,
+            &mut stamp_track,
+            coords.0,
+            coords.1,
+            coords.2,
+            coords.3,
+            costume,
+            Some(v168),
+            &overrides2,
+        );
+        stamps.append(&mut second);
+        let a_dynamic = hp.a.const_val().is_none();
+        if a_dynamic {
+            *track = Track::merge(&entry, &stamp_track);
+            out.push(SStmt::If {
+                cond: s_lt(hp.a.clone(), SExpr::Num(100.0)),
+                then: stamps,
+                els: Vec::new(),
+            });
+        } else {
+            *track = stamp_track;
+            out.extend(stamps);
+        }
+        out
     }
-    current.into_iter().next().unwrap()
-}
 
-// ---------- Line, Arc, Shape ----------
+    fn channel_term_if(&mut self, idx: &SExpr, c_var: &SExpr, x_var: &SExpr) -> SStmt {
+        let term = self.temp("hv_term", "~hv_term", true);
+        let mut current = vec![self.set_temp_pub(&term, c_var.clone())];
+        for (value, var) in [
+            ((4.0, Some(x_var.clone()))),
+            ((3.0, None)),
+            ((2.0, None)),
+            ((1.0, Some(x_var.clone()))),
+            ((0.0, Some(c_var.clone()))),
+        ] {
+            let value_expr = match var {
+                Some(v) => v,
+                None => SExpr::Num(0.0),
+            };
+            current = vec![SStmt::If {
+                cond: s_eq(idx.clone(), SExpr::Num(value.0)),
+                then: vec![self.set_temp_pub(&term, value_expr)],
+                els: current,
+            }];
+        }
+        current.into_iter().next().unwrap()
+    }
 
-fn gen_arc_builtin(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-    let hp = HsvaParams {
-        h: self.lower_ez(&args[6], ctx),
-        s: self.lower_ez(&args[7], ctx),
-        v: self.lower_ez(&args[8], ctx),
-        a: self.lower_ez(&args[9], ctx),
-    };
-    let no_cam = self.flag_spec_pub(&args[10], ctx);
-    let x = self.lower_ez(&args[0], ctx);
-    let y = self.lower_ez(&args[1], ctx);
-    let start = self.lower_ez(&args[2], ctx);
-    let end = self.lower_ez(&args[3], ctx);
-    let inn = self.lower_ez(&args[4], ctx);
-    let out_s = self.lower_ez(&args[5], ctx);
-    self.gen_arc(ctx, track, x, y, start, end, inn, out_s, &hp, &no_cam)
-}
+    // ---------- Line, Arc, Shape ----------
 
-#[allow(clippy::too_many_arguments)]
-fn gen_arc(
-    &mut self,
-    ctx: &Ctx,
-    track: &mut Track,
-    x: SExpr,
-    y: SExpr,
-    start: SExpr,
-    end: SExpr,
-    inn: SExpr,
-    out_s: SExpr,
-    hp: &HsvaParams,
-    no_cam: &FlagSpec,
-) -> Vec<SStmt> {
-    self.needs.arc = true;
-    let tx = self.temp("arc_x", "~arc_x", true);
-    let ty = self.temp("arc_y", "~arc_y", true);
-    let tstart = self.temp("arc_start", "~arc_start", true);
-    let tend = self.temp("arc_end", "~arc_end", true);
-    let tinn = self.temp("arc_inn", "~arc_inn", true);
-    let tout = self.temp("arc_out", "~arc_out", true);
-    let tn = self.temp("arc_n", "~arc_n", true);
-    let tend2 = self.temp("arc_end2", "~arc_end2", true);
-    let tfish = self.temp("arc_fish", "~arc_fish", true);
-    let ttmp = self.temp("arc_tmp", "~arc_tmp", true);
+    fn gen_arc_builtin(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        let hp = HsvaParams {
+            h: self.lower_ez(&args[6], ctx),
+            s: self.lower_ez(&args[7], ctx),
+            v: self.lower_ez(&args[8], ctx),
+            a: self.lower_ez(&args[9], ctx),
+        };
+        let no_cam = self.flag_spec_pub(&args[10], ctx);
+        let x = self.lower_ez(&args[0], ctx);
+        let y = self.lower_ez(&args[1], ctx);
+        let start = self.lower_ez(&args[2], ctx);
+        let end = self.lower_ez(&args[3], ctx);
+        let inn = self.lower_ez(&args[4], ctx);
+        let out_s = self.lower_ez(&args[5], ctx);
+        self.gen_arc(ctx, track, x, y, start, end, inn, out_s, &hp, &no_cam)
+    }
 
-    let mut body: Vec<SStmt> = vec![
-        self.set_temp_pub(&tx, x),
-        self.set_temp_pub(&ty, y),
-        self.set_temp_pub(&tstart, start),
-        self.set_temp_pub(&tend, end),
-        self.set_temp_pub(&tinn, inn),
-        self.set_temp_pub(&tout, out_s),
-    ];
-    body.push(SStmt::If {
-        cond: s_gt(tinn.clone(), tout.clone()),
-        then: vec![
-            self.set_temp_pub(&ttmp, tinn.clone()),
-            self.set_temp_pub(&tinn, tout.clone()),
-            self.set_temp_pub(&tout, ttmp.clone()),
-        ],
-        els: Vec::new(),
-    });
-    body.push(SStmt::If {
-        cond: s_gt(tstart.clone(), tend.clone()),
-        then: vec![
-            self.set_temp_pub(&ttmp, tstart.clone()),
-            self.set_temp_pub(&tstart, tend.clone()),
-            self.set_temp_pub(&tend, ttmp.clone()),
-        ],
-        els: Vec::new(),
-    });
-    body.push(SStmt::If {
-        cond: s_gt(
-            s_math(MathOp::Abs, s_sub(tstart.clone(), tend.clone())),
-            SExpr::Num(360.0),
-        ),
-        then: vec![
-            self.set_temp_pub(&tstart, SExpr::Num(0.0)),
-            self.set_temp_pub(&tend, SExpr::Num(360.0)),
-        ],
-        els: Vec::new(),
-    });
-    body.push(self.set_temp_pub(
-        &tn,
-        s_math(
-            MathOp::Ceiling,
+    #[allow(clippy::too_many_arguments)]
+    fn gen_arc(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        x: SExpr,
+        y: SExpr,
+        start: SExpr,
+        end: SExpr,
+        inn: SExpr,
+        out_s: SExpr,
+        hp: &HsvaParams,
+        no_cam: &FlagSpec,
+    ) -> Vec<SStmt> {
+        self.needs.arc = true;
+        let tx = self.temp("arc_x", "~arc_x", true);
+        let ty = self.temp("arc_y", "~arc_y", true);
+        let tstart = self.temp("arc_start", "~arc_start", true);
+        let tend = self.temp("arc_end", "~arc_end", true);
+        let tinn = self.temp("arc_inn", "~arc_inn", true);
+        let tout = self.temp("arc_out", "~arc_out", true);
+        let tn = self.temp("arc_n", "~arc_n", true);
+        let tend2 = self.temp("arc_end2", "~arc_end2", true);
+        let tfish = self.temp("arc_fish", "~arc_fish", true);
+        let ttmp = self.temp("arc_tmp", "~arc_tmp", true);
+
+        let mut body: Vec<SStmt> = vec![
+            self.set_temp_pub(&tx, x),
+            self.set_temp_pub(&ty, y),
+            self.set_temp_pub(&tstart, start),
+            self.set_temp_pub(&tend, end),
+            self.set_temp_pub(&tinn, inn),
+            self.set_temp_pub(&tout, out_s),
+        ];
+        body.push(SStmt::If {
+            cond: s_gt(tinn.clone(), tout.clone()),
+            then: vec![
+                self.set_temp_pub(&ttmp, tinn.clone()),
+                self.set_temp_pub(&tinn, tout.clone()),
+                self.set_temp_pub(&tout, ttmp.clone()),
+            ],
+            els: Vec::new(),
+        });
+        body.push(SStmt::If {
+            cond: s_gt(tstart.clone(), tend.clone()),
+            then: vec![
+                self.set_temp_pub(&ttmp, tstart.clone()),
+                self.set_temp_pub(&tstart, tend.clone()),
+                self.set_temp_pub(&tend, ttmp.clone()),
+            ],
+            els: Vec::new(),
+        });
+        body.push(SStmt::If {
+            cond: s_gt(
+                s_math(MathOp::Abs, s_sub(tstart.clone(), tend.clone())),
+                SExpr::Num(360.0),
+            ),
+            then: vec![
+                self.set_temp_pub(&tstart, SExpr::Num(0.0)),
+                self.set_temp_pub(&tend, SExpr::Num(360.0)),
+            ],
+            els: Vec::new(),
+        });
+        body.push(self.set_temp_pub(
+            &tn,
+            s_math(
+                MathOp::Ceiling,
+                s_mul(
+                    s_math(
+                        MathOp::Log,
+                        s_div(SExpr::Num(360.0), s_sub(tend.clone(), tstart.clone())),
+                    ),
+                    SExpr::Num(LOG2_10),
+                ),
+            ),
+        ));
+        body.push(self.set_temp_pub(
+            &tend2,
+            s_sub(
+                s_add(tend.clone(), SExpr::Num(90.0)),
+                s_div(
+                    SExpr::Num(360.0),
+                    s_math(MathOp::Exp, s_mul(tn.clone(), SExpr::Num(LN2))),
+                ),
+            ),
+        ));
+        let fish_formula = s_mul(
+            s_sub(
+                s_math(
+                    MathOp::Abs,
+                    s_div(
+                        SExpr::Num(-LN2),
+                        s_math(MathOp::Ln, s_div(tinn.clone(), tout.clone())),
+                    ),
+                ),
+                SExpr::Num(1.0),
+            ),
+            SExpr::Num(100.0),
+        );
+        body.push(SStmt::If {
+            cond: s_gt(tinn.clone(), SExpr::Num(0.0)),
+            then: vec![self.set_temp_pub(&tfish, fish_formula)],
+            els: vec![self.set_temp_pub(&tfish, SExpr::Num(0.0))],
+        });
+
+        let size_expr = s_mul(tout.clone(), SExpr::Num(0.3333));
+        let contains_cond = s_contains(
             s_mul(
                 s_math(
                     MathOp::Log,
@@ -1388,719 +1430,692 @@ fn gen_arc(
                 ),
                 SExpr::Num(LOG2_10),
             ),
-        ),
-    ));
-    body.push(self.set_temp_pub(
-        &tend2,
-        s_sub(
-            s_add(tend.clone(), SExpr::Num(90.0)),
-            s_div(
-                SExpr::Num(360.0),
-                s_math(MathOp::Exp, s_mul(tn.clone(), SExpr::Num(LN2))),
+            SExpr::Text(".".to_owned()),
+        );
+        let no_hue = FlagSpec::konst(false);
+
+        let entry = track.clone();
+        let mut then_track = entry.clone();
+        let mut b_stmts = self.hsva_stamp(
+            ctx,
+            &mut then_track,
+            (
+                tx.clone(),
+                ty.clone(),
+                s_add(tstart.clone(), SExpr::Num(90.0)),
+                size_expr.clone(),
             ),
-        ),
-    ));
-    let fish_formula = s_mul(
-        s_sub(
-            s_math(
-                MathOp::Abs,
-                s_div(
-                    SExpr::Num(-LN2),
-                    s_math(MathOp::Ln, s_div(tinn.clone(), tout.clone())),
-                ),
+            s_join(SExpr::Text("Shapes//ArcB".to_owned()), tn.clone()),
+            hp,
+            no_cam,
+            &no_hue,
+            Some(tfish.clone()),
+        );
+        let second_b = self.hsva_stamp(
+            ctx,
+            &mut then_track,
+            (tx.clone(), ty.clone(), tend2.clone(), size_expr.clone()),
+            s_join(SExpr::Text("Shapes//ArcB".to_owned()), tn.clone()),
+            hp,
+            no_cam,
+            &no_hue,
+            Some(tfish.clone()),
+        );
+        b_stmts.push(SStmt::If {
+            cond: contains_cond.clone(),
+            then: second_b,
+            els: Vec::new(),
+        });
+        let mut else_track = entry.clone();
+        let mut a_stmts = self.hsva_stamp(
+            ctx,
+            &mut else_track,
+            (
+                tx.clone(),
+                ty.clone(),
+                s_add(tstart.clone(), SExpr::Num(90.0)),
+                size_expr.clone(),
             ),
-            SExpr::Num(1.0),
-        ),
-        SExpr::Num(100.0),
-    );
-    body.push(SStmt::If {
-        cond: s_gt(tinn.clone(), SExpr::Num(0.0)),
-        then: vec![self.set_temp_pub(&tfish, fish_formula)],
-        els: vec![self.set_temp_pub(&tfish, SExpr::Num(0.0))],
-    });
+            s_join(SExpr::Text("Shapes//ArcA".to_owned()), tn.clone()),
+            hp,
+            no_cam,
+            &no_hue,
+            Some(SExpr::Num(0.0)),
+        );
+        // second_b の変数を使い回すため、ArcA の2つ目を作り直す。
+        let second_a = self.hsva_stamp(
+            ctx,
+            &mut else_track,
+            (tx.clone(), ty.clone(), tend2.clone(), size_expr.clone()),
+            s_join(SExpr::Text("Shapes//ArcA".to_owned()), tn.clone()),
+            hp,
+            no_cam,
+            &no_hue,
+            Some(SExpr::Num(0.0)),
+        );
+        a_stmts.push(SStmt::If {
+            cond: contains_cond,
+            then: second_a,
+            els: Vec::new(),
+        });
+        *track = Track::merge(&then_track, &else_track);
+        body.push(SStmt::If {
+            cond: s_gt(tinn.clone(), SExpr::Num(0.0)),
+            then: b_stmts,
+            els: a_stmts,
+        });
 
-    let size_expr = s_mul(tout.clone(), SExpr::Num(0.3333));
-    let contains_cond = s_contains(
-        s_mul(
-            s_math(
-                MathOp::Log,
-                s_div(SExpr::Num(360.0), s_sub(tend.clone(), tstart.clone())),
-            ),
-            SExpr::Num(LOG2_10),
-        ),
-        SExpr::Text(".".to_owned()),
-    );
-    let no_hue = FlagSpec::konst(false);
-
-    let entry = track.clone();
-    let mut then_track = entry.clone();
-    let mut b_stmts = self.hsva_stamp(
-        ctx,
-        &mut then_track,
-        (
-            tx.clone(),
-            ty.clone(),
-            s_add(tstart.clone(), SExpr::Num(90.0)),
-            size_expr.clone(),
-        ),
-        s_join(SExpr::Text("Shapes//ArcB".to_owned()), tn.clone()),
-        hp,
-        no_cam,
-        &no_hue,
-        Some(tfish.clone()),
-    );
-    let second_b = self.hsva_stamp(
-        ctx,
-        &mut then_track,
-        (tx.clone(), ty.clone(), tend2.clone(), size_expr.clone()),
-        s_join(SExpr::Text("Shapes//ArcB".to_owned()), tn.clone()),
-        hp,
-        no_cam,
-        &no_hue,
-        Some(tfish.clone()),
-    );
-    b_stmts.push(SStmt::If {
-        cond: contains_cond.clone(),
-        then: second_b,
-        els: Vec::new(),
-    });
-    let mut else_track = entry.clone();
-    let mut a_stmts = self.hsva_stamp(
-        ctx,
-        &mut else_track,
-        (
-            tx.clone(),
-            ty.clone(),
-            s_add(tstart.clone(), SExpr::Num(90.0)),
-            size_expr.clone(),
-        ),
-        s_join(SExpr::Text("Shapes//ArcA".to_owned()), tn.clone()),
-        hp,
-        no_cam,
-        &no_hue,
-        Some(SExpr::Num(0.0)),
-    );
-    // second_b の変数を使い回すため、ArcA の2つ目を作り直す。
-    let second_a = self.hsva_stamp(
-        ctx,
-        &mut else_track,
-        (tx.clone(), ty.clone(), tend2.clone(), size_expr.clone()),
-        s_join(SExpr::Text("Shapes//ArcA".to_owned()), tn.clone()),
-        hp,
-        no_cam,
-        &no_hue,
-        Some(SExpr::Num(0.0)),
-    );
-    a_stmts.push(SStmt::If {
-        cond: contains_cond,
-        then: second_a,
-        els: Vec::new(),
-    });
-    *track = Track::merge(&then_track, &else_track);
-    body.push(SStmt::If {
-        cond: s_gt(tinn.clone(), SExpr::Num(0.0)),
-        then: b_stmts,
-        els: a_stmts,
-    });
-
-    vec![SStmt::If {
-        cond: s_not(s_eq(tinn.clone(), tout.clone())),
-        then: body,
-        els: Vec::new(),
-    }]
-}
-
-fn gen_shape(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-    self.needs.shape = true;
-    let shape_const = crate::generate::const_eval(&args[0]).map(|v| v.to_string());
-    if let Some(name) = shape_const.as_deref() {
-        if ["Rect", "Hex", "StarA", "StarB", "Arrow"].contains(&name) {
-            if !self.needs.shape_kinds.contains(&name.to_owned()) {
-                self.needs.shape_kinds.push(name.to_owned());
-            }
-        } else {
-            self.warn(format!("Shape の形が分かりません: {name}"));
-        }
+        vec![SStmt::If {
+            cond: s_not(s_eq(tinn.clone(), tout.clone())),
+            then: body,
+            els: Vec::new(),
+        }]
     }
-    let hp = HsvaParams {
-        h: self.lower_ez(&args[6], ctx),
-        s: self.lower_ez(&args[7], ctx),
-        v: self.lower_ez(&args[8], ctx),
-        a: self.lower_ez(&args[9], ctx),
-    };
-    let no_cam = self.flag_spec_pub(&args[10], ctx);
-    let no_hue = FlagSpec::konst(false);
-    let type_s = self.lower_ez(&args[0], ctx);
-    let x = self.lower_ez(&args[1], ctx);
-    let y = self.lower_ez(&args[2], ctx);
-    let dir_s = self.lower_ez(&args[5], ctx);
 
-    let tinn = self.temp("shp_inn", "~shp_inn", true);
-    let tout = self.temp("shp_out", "~shp_out", true);
-    let tn = self.temp("shp_n", "~shp_n", true);
-    let ttmp = self.temp("shp_tmp", "~shp_tmp", true);
+    fn gen_shape(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        self.needs.shape = true;
+        let shape_const = crate::generate::const_eval(&args[0]).map(|v| v.to_string());
+        if let Some(name) = shape_const.as_deref() {
+            if ["Rect", "Hex", "StarA", "StarB", "Arrow"].contains(&name) {
+                if !self.needs.shape_kinds.contains(&name.to_owned()) {
+                    self.needs.shape_kinds.push(name.to_owned());
+                }
+            } else {
+                self.warn(format!("Shape の形が分かりません: {name}"));
+            }
+        }
+        let hp = HsvaParams {
+            h: self.lower_ez(&args[6], ctx),
+            s: self.lower_ez(&args[7], ctx),
+            v: self.lower_ez(&args[8], ctx),
+            a: self.lower_ez(&args[9], ctx),
+        };
+        let no_cam = self.flag_spec_pub(&args[10], ctx);
+        let no_hue = FlagSpec::konst(false);
+        let type_s = self.lower_ez(&args[0], ctx);
+        let x = self.lower_ez(&args[1], ctx);
+        let y = self.lower_ez(&args[2], ctx);
+        let dir_s = self.lower_ez(&args[5], ctx);
 
-    let mut body: Vec<SStmt> = vec![
-        self.set_temp_pub(&tinn, self.lower_ez(&args[3], ctx)),
-        self.set_temp_pub(&tout, self.lower_ez(&args[4], ctx)),
-    ];
-    body.push(SStmt::If {
-        cond: s_gt(tinn.clone(), tout.clone()),
-        then: vec![
-            self.set_temp_pub(&ttmp, tinn.clone()),
-            self.set_temp_pub(&tinn, tout.clone()),
-            self.set_temp_pub(&tout, ttmp.clone()),
-        ],
-        els: Vec::new(),
-    });
-    body.push(SStmt::If {
-        cond: s_lt(tinn.clone(), SExpr::Num(0.0)),
-        then: vec![self.set_temp_pub(&tinn, SExpr::Num(0.0))],
-        els: Vec::new(),
-    });
+        let tinn = self.temp("shp_inn", "~shp_inn", true);
+        let tout = self.temp("shp_out", "~shp_out", true);
+        let tn = self.temp("shp_n", "~shp_n", true);
+        let ttmp = self.temp("shp_tmp", "~shp_tmp", true);
 
-    let mut inner_body: Vec<SStmt> = Vec::new();
-    inner_body.push(self.set_temp_pub(
-        &tn,
-        s_math(
-            MathOp::Ceiling,
-            s_mul(
-                s_math(
-                    MathOp::Log,
-                    s_mul(
-                        s_math(MathOp::Ln, s_div(tinn.clone(), tout.clone())),
-                        SExpr::Num(-499.74995831248634),
-                    ),
-                ),
-                SExpr::Num(LOG2_10),
-            ),
-        ),
-    ));
-    let costume_for = |gen_type: &SExpr, suffix: SExpr| {
-        s_join(
-            s_join(SExpr::Text("Shapes//".to_owned()), gen_type.clone()),
-            suffix,
-        )
-    };
-    let outer_size = s_mul(tout.clone(), SExpr::Num(0.3333));
-    let inner_size = s_mul(
-        s_div(
-            tinn.clone(),
-            s_math(
-                MathOp::Exp,
-                s_mul(
-                    s_math(MathOp::Ln, SExpr::Num(0.999)),
-                    s_math(MathOp::Exp, s_mul(tn.clone(), SExpr::Num(LN2))),
-                ),
-            ),
-        ),
-        SExpr::Num(0.3333),
-    );
-    let entry = track.clone();
-    let mut big_track = entry.clone();
-    let big_stmts = self.hsva_stamp(
-        ctx,
-        &mut big_track,
-        (x.clone(), y.clone(), dir_s.clone(), outer_size.clone()),
-        costume_for(&type_s, SExpr::Num(13.0)),
-        &hp,
-        &no_cam,
-        &no_hue,
-        None,
-    );
-    let mut normal_track = entry.clone();
-    let mut normal_stmts = self.hsva_stamp(
-        ctx,
-        &mut normal_track,
-        (x.clone(), y.clone(), dir_s.clone(), outer_size.clone()),
-        costume_for(&type_s, tn.clone()),
-        &hp,
-        &no_cam,
-        &no_hue,
-        None,
-    );
-    let mut second = self.hsva_stamp(
-        ctx,
-        &mut normal_track,
-        (x, y, dir_s, inner_size),
-        costume_for(&type_s, tn.clone()),
-        &hp,
-        &no_cam,
-        &no_hue,
-        None,
-    );
-    normal_stmts.append(&mut second);
-    *track = Track::merge(&big_track, &normal_track);
-    inner_body.push(SStmt::If {
-        cond: s_gt(tn.clone(), SExpr::Num(13.0)),
-        then: big_stmts,
-        els: normal_stmts,
-    });
-    body.push(SStmt::If {
-        cond: s_lt(SExpr::Num(0.0), tout.clone()),
-        then: inner_body,
-        els: Vec::new(),
-    });
+        let mut body: Vec<SStmt> = vec![
+            self.set_temp_pub(&tinn, self.lower_ez(&args[3], ctx)),
+            self.set_temp_pub(&tout, self.lower_ez(&args[4], ctx)),
+        ];
+        body.push(SStmt::If {
+            cond: s_gt(tinn.clone(), tout.clone()),
+            then: vec![
+                self.set_temp_pub(&ttmp, tinn.clone()),
+                self.set_temp_pub(&tinn, tout.clone()),
+                self.set_temp_pub(&tout, ttmp.clone()),
+            ],
+            els: Vec::new(),
+        });
+        body.push(SStmt::If {
+            cond: s_lt(tinn.clone(), SExpr::Num(0.0)),
+            then: vec![self.set_temp_pub(&tinn, SExpr::Num(0.0))],
+            els: Vec::new(),
+        });
 
-    vec![SStmt::If {
-        cond: s_not(s_eq(tinn.clone(), tout.clone())),
-        then: body,
-        els: Vec::new(),
-    }]
-}
-
-fn gen_line(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-    let hp = HsvaParams {
-        h: self.lower_ez(&args[5], ctx),
-        s: self.lower_ez(&args[6], ctx),
-        v: self.lower_ez(&args[7], ctx),
-        a: self.lower_ez(&args[8], ctx),
-    };
-    let weighted = self.flag_spec_pub(&args[9], ctx);
-    let shadow_flag = self.flag_spec_pub(&args[10], ctx);
-    let no_cam = self.flag_spec_pub(&args[11], ctx);
-    let no_hue = FlagSpec::konst(false);
-
-    let x1 = self.temp("ln_x1", "~ln_x1", true);
-    let y1 = self.temp("ln_y1", "~ln_y1", true);
-    let x2 = self.temp("ln_x2", "~ln_x2", true);
-    let y2 = self.temp("ln_y2", "~ln_y2", true);
-    let w = self.temp("ln_w", "~ln_w", true);
-    let len = self.temp("ln_len", "~ln_len", true);
-    let dir_t = self.temp("ln_dir", "~ln_dir", true);
-    let ang_t = self.temp("ln_ang", "~ln_ang", true);
-    let hyp_t = self.temp("ln_hyp", "~ln_hyp", true);
-    let ghost_t = self.temp("ln_ghost", "~ln_ghost", true);
-    let cnt_t = self.temp("ln_cnt", "~ln_cnt", true);
-    let t_t = self.temp("ln_t", "~ln_t", true);
-    let n_t = self.temp("ln_n", "~ln_n", true);
-    let f_t = self.temp("ln_f", "~ln_f", true);
-    let dxf_t = self.temp("ln_dxf", "~ln_dxf", true);
-    let dyf_t = self.temp("ln_dyf", "~ln_dyf", true);
-    let w2_t = self.temp("ln_w2", "~ln_w2", true);
-    let mx_t = self.temp("ln_mx", "~ln_mx", true);
-    let my_t = self.temp("ln_my", "~ln_my", true);
-    let nx1_t = self.temp("ln_nx1", "~ln_nx1", true);
-    let ny1_t = self.temp("ln_ny1", "~ln_ny1", true);
-    let nx2_t = self.temp("ln_nx2", "~ln_nx2", true);
-    let ny2_t = self.temp("ln_ny2", "~ln_ny2", true);
-
-    let mut out: Vec<SStmt> = vec![
-        self.set_temp_pub(&x1, self.lower_ez(&args[0], ctx)),
-        self.set_temp_pub(&y1, self.lower_ez(&args[1], ctx)),
-        self.set_temp_pub(&x2, self.lower_ez(&args[2], ctx)),
-        self.set_temp_pub(&y2, self.lower_ez(&args[3], ctx)),
-        self.set_temp_pub(&w, self.lower_ez(&args[4], ctx)),
-    ];
-    let dx_all = s_sub(x2.clone(), x1.clone());
-    let dy_all = s_sub(y2.clone(), y1.clone());
-    out.push(self.set_temp_pub(
-        &len,
-        s_math(
-            MathOp::Sqrt,
-            s_add(s_mul(dx_all.clone(), dx_all), s_mul(dy_all.clone(), dy_all)),
-        ),
-    ));
-    // 長さが太さより短いときは端を広げて四角にする。
-    out.push(SStmt::If {
-        cond: s_lt(len.clone(), w.clone()),
-        then: vec![
-            self.set_temp_pub(&f_t, s_div(w.clone(), s_mul(len.clone(), SExpr::Num(2.0)))),
-            self.set_temp_pub(&mx_t, s_div(s_add(x1.clone(), x2.clone()), SExpr::Num(2.0))),
-            self.set_temp_pub(&my_t, s_div(s_add(y1.clone(), y2.clone()), SExpr::Num(2.0))),
-            self.set_temp_pub(
-                &nx1_t,
-                s_add(
-                    mx_t.clone(),
-                    s_mul(f_t.clone(), s_sub(y2.clone(), y1.clone())),
-                ),
-            ),
-            self.set_temp_pub(
-                &ny1_t,
-                s_sub(
-                    my_t.clone(),
-                    s_mul(f_t.clone(), s_sub(x2.clone(), x1.clone())),
-                ),
-            ),
-            self.set_temp_pub(
-                &nx2_t,
-                s_sub(
-                    mx_t.clone(),
-                    s_mul(f_t.clone(), s_sub(y2.clone(), y1.clone())),
-                ),
-            ),
-            self.set_temp_pub(
-                &ny2_t,
-                s_add(
-                    my_t.clone(),
-                    s_mul(f_t.clone(), s_sub(x2.clone(), x1.clone())),
-                ),
-            ),
-            self.set_temp_pub(&x1, nx1_t.clone()),
-            self.set_temp_pub(&y1, ny1_t.clone()),
-            self.set_temp_pub(&x2, nx2_t.clone()),
-            self.set_temp_pub(&y2, ny2_t.clone()),
-            self.set_temp_pub(&len, w.clone()),
-        ],
-        els: Vec::new(),
-    });
-
-    let entry = track.clone();
-    let build_weighted = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
-        let mut stmts: Vec<SStmt> = Vec::new();
-        stmts.push(g.set_temp_pub(&ang_t, s_math(MathOp::Atan, s_div(w.clone(), len.clone()))));
-        stmts.push(g.set_temp_pub(
-            &dir_t,
-            direction_s(x1.clone(), y1.clone(), x2.clone(), y2.clone()),
-        ));
-        stmts.push(g.set_temp_pub(
-            &hyp_t,
-            s_math(
-                MathOp::Sqrt,
-                s_add(s_mul(w.clone(), w.clone()), s_mul(len.clone(), len.clone())),
-            ),
-        ));
-        let a1 = g.gen_arc(
-            ctx,
-            track,
-            x1.clone(),
-            y1.clone(),
-            s_sub(dir_t.clone(), ang_t.clone()),
-            s_add(dir_t.clone(), ang_t.clone()),
-            SExpr::Num(0.0),
-            hyp_t.clone(),
-            &hp,
-            &no_cam,
-        );
-        stmts.extend(a1);
-        let a2 = g.gen_arc(
-            ctx,
-            track,
-            x2.clone(),
-            y2.clone(),
-            s_sub(s_add(dir_t.clone(), SExpr::Num(180.0)), ang_t.clone()),
-            s_add(s_add(dir_t.clone(), SExpr::Num(180.0)), ang_t.clone()),
-            SExpr::Num(0.0),
-            hyp_t,
-            &hp,
-            &no_cam,
-        );
-        stmts.extend(a2);
-        stmts
-    };
-    let build_shadow = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
-        g.needs.shadow = true;
-        let mut stmts: Vec<SStmt> = Vec::new();
-        stmts.push(g.set_temp_pub(
-            &dir_t,
-            direction_s(x1.clone(), y1.clone(), x2.clone(), y2.clone()),
-        ));
-        stmts.push(g.set_temp_pub(
-            &ghost_t,
-            s_mul(
-                s_lt(w.clone(), SExpr::Num(5.0)),
-                s_mul(s_sub(SExpr::Num(5.0), w.clone()), SExpr::Num(20.0)),
-            ),
-        ));
-        stmts.push(g.set_temp_pub(
-            &cnt_t,
+        let mut inner_body: Vec<SStmt> = Vec::new();
+        inner_body.push(self.set_temp_pub(
+            &tn,
             s_math(
                 MathOp::Ceiling,
-                s_div(
-                    len.clone(),
-                    s_mul(s_add(w.clone(), SExpr::Num(5.0)), SExpr::Num(0.5)),
+                s_mul(
+                    s_math(
+                        MathOp::Log,
+                        s_mul(
+                            s_math(MathOp::Ln, s_div(tinn.clone(), tout.clone())),
+                            SExpr::Num(-499.74995831248634),
+                        ),
+                    ),
+                    SExpr::Num(LOG2_10),
                 ),
             ),
         ));
-        stmts.push(g.set_temp_pub(&t_t, SExpr::Num(0.0)));
-        let stamp_x = s_add(
-            x1.clone(),
-            s_mul(s_sub(x2.clone(), x1.clone()), t_t.clone()),
-        );
-        let stamp_y = s_add(
-            y1.clone(),
-            s_mul(s_sub(y2.clone(), y1.clone()), t_t.clone()),
-        );
-        let overrides = EffectOverride {
-            brightness: Some(SExpr::Num(0.0)),
-            ghost: Some(ghost_t.clone()),
-            ..EffectOverride::default()
+        let costume_for = |gen_type: &SExpr, suffix: SExpr| {
+            s_join(
+                s_join(SExpr::Text("Shapes//".to_owned()), gen_type.clone()),
+                suffix,
+            )
         };
-        let stamp = g.stamp_queue_core(
-            ctx,
-            track,
-            (
-                stamp_x,
-                stamp_y,
-                SExpr::Num(90.0),
-                s_add(w.clone(), SExpr::Num(5.0)),
-            ),
-            SExpr::Text("Tools//Shadow".to_owned()),
-            &no_cam,
-            &FlagSpec::konst(true),
-            &overrides,
-        );
-        let mut body = stamp;
-        body.push(g.set_temp_pub(
-            &t_t,
-            s_add(t_t.clone(), s_div(SExpr::Num(1.0), cnt_t.clone())),
-        ));
-        stmts.push(SStmt::Repeat {
-            times: s_add(cnt_t.clone(), SExpr::Num(1.0)),
-            body,
-        });
-        stmts
-    };
-    let build_normal = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
-        g.needs.line = true;
-        let mut stmts: Vec<SStmt> = Vec::new();
-        stmts.push(g.set_temp_pub(
-            &n_t,
-            s_math(
-                MathOp::Floor,
-                s_math(MathOp::Log, s_div(len.clone(), w.clone())),
-            ),
-        ));
-        let mut inner: Vec<SStmt> = Vec::new();
-        inner.push(g.set_temp_pub(
-            &f_t,
+        let outer_size = s_mul(tout.clone(), SExpr::Num(0.3333));
+        let inner_size = s_mul(
             s_div(
-                s_mul(
-                    w.clone(),
-                    s_math(
-                        MathOp::Exp,
-                        s_mul(SExpr::Num(LN2), s_sub(n_t.clone(), SExpr::Num(1.0))),
+                tinn.clone(),
+                s_math(
+                    MathOp::Exp,
+                    s_mul(
+                        s_math(MathOp::Ln, SExpr::Num(0.999)),
+                        s_math(MathOp::Exp, s_mul(tn.clone(), SExpr::Num(LN2))),
                     ),
                 ),
-                len.clone(),
             ),
-        ));
-        inner.push(g.set_temp_pub(&dxf_t, s_mul(s_sub(x2.clone(), x1.clone()), f_t.clone())));
-        inner.push(g.set_temp_pub(&dyf_t, s_mul(s_sub(y2.clone(), y1.clone()), f_t.clone())));
-        inner.push(g.set_temp_pub(
-            &ang_t,
+            SExpr::Num(0.3333),
+        );
+        let entry = track.clone();
+        let mut big_track = entry.clone();
+        let big_stmts = self.hsva_stamp(
+            ctx,
+            &mut big_track,
+            (x.clone(), y.clone(), dir_s.clone(), outer_size.clone()),
+            costume_for(&type_s, SExpr::Num(13.0)),
+            &hp,
+            &no_cam,
+            &no_hue,
+            None,
+        );
+        let mut normal_track = entry.clone();
+        let mut normal_stmts = self.hsva_stamp(
+            ctx,
+            &mut normal_track,
+            (x.clone(), y.clone(), dir_s.clone(), outer_size.clone()),
+            costume_for(&type_s, tn.clone()),
+            &hp,
+            &no_cam,
+            &no_hue,
+            None,
+        );
+        let mut second = self.hsva_stamp(
+            ctx,
+            &mut normal_track,
+            (x, y, dir_s, inner_size),
+            costume_for(&type_s, tn.clone()),
+            &hp,
+            &no_cam,
+            &no_hue,
+            None,
+        );
+        normal_stmts.append(&mut second);
+        *track = Track::merge(&big_track, &normal_track);
+        inner_body.push(SStmt::If {
+            cond: s_gt(tn.clone(), SExpr::Num(13.0)),
+            then: big_stmts,
+            els: normal_stmts,
+        });
+        body.push(SStmt::If {
+            cond: s_lt(SExpr::Num(0.0), tout.clone()),
+            then: inner_body,
+            els: Vec::new(),
+        });
+
+        vec![SStmt::If {
+            cond: s_not(s_eq(tinn.clone(), tout.clone())),
+            then: body,
+            els: Vec::new(),
+        }]
+    }
+
+    fn gen_line(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        let hp = HsvaParams {
+            h: self.lower_ez(&args[5], ctx),
+            s: self.lower_ez(&args[6], ctx),
+            v: self.lower_ez(&args[7], ctx),
+            a: self.lower_ez(&args[8], ctx),
+        };
+        let weighted = self.flag_spec_pub(&args[9], ctx);
+        let shadow_flag = self.flag_spec_pub(&args[10], ctx);
+        let no_cam = self.flag_spec_pub(&args[11], ctx);
+        let no_hue = FlagSpec::konst(false);
+
+        let x1 = self.temp("ln_x1", "~ln_x1", true);
+        let y1 = self.temp("ln_y1", "~ln_y1", true);
+        let x2 = self.temp("ln_x2", "~ln_x2", true);
+        let y2 = self.temp("ln_y2", "~ln_y2", true);
+        let w = self.temp("ln_w", "~ln_w", true);
+        let len = self.temp("ln_len", "~ln_len", true);
+        let dir_t = self.temp("ln_dir", "~ln_dir", true);
+        let ang_t = self.temp("ln_ang", "~ln_ang", true);
+        let hyp_t = self.temp("ln_hyp", "~ln_hyp", true);
+        let ghost_t = self.temp("ln_ghost", "~ln_ghost", true);
+        let cnt_t = self.temp("ln_cnt", "~ln_cnt", true);
+        let t_t = self.temp("ln_t", "~ln_t", true);
+        let n_t = self.temp("ln_n", "~ln_n", true);
+        let f_t = self.temp("ln_f", "~ln_f", true);
+        let dxf_t = self.temp("ln_dxf", "~ln_dxf", true);
+        let dyf_t = self.temp("ln_dyf", "~ln_dyf", true);
+        let w2_t = self.temp("ln_w2", "~ln_w2", true);
+        let mx_t = self.temp("ln_mx", "~ln_mx", true);
+        let my_t = self.temp("ln_my", "~ln_my", true);
+        let nx1_t = self.temp("ln_nx1", "~ln_nx1", true);
+        let ny1_t = self.temp("ln_ny1", "~ln_ny1", true);
+        let nx2_t = self.temp("ln_nx2", "~ln_nx2", true);
+        let ny2_t = self.temp("ln_ny2", "~ln_ny2", true);
+
+        let mut out: Vec<SStmt> = vec![
+            self.set_temp_pub(&x1, self.lower_ez(&args[0], ctx)),
+            self.set_temp_pub(&y1, self.lower_ez(&args[1], ctx)),
+            self.set_temp_pub(&x2, self.lower_ez(&args[2], ctx)),
+            self.set_temp_pub(&y2, self.lower_ez(&args[3], ctx)),
+            self.set_temp_pub(&w, self.lower_ez(&args[4], ctx)),
+        ];
+        let dx_all = s_sub(x2.clone(), x1.clone());
+        let dy_all = s_sub(y2.clone(), y1.clone());
+        out.push(self.set_temp_pub(
+            &len,
             s_math(
-                MathOp::Atan,
-                s_div(s_sub(x2.clone(), x1.clone()), s_sub(y2.clone(), y1.clone())),
+                MathOp::Sqrt,
+                s_add(s_mul(dx_all.clone(), dx_all), s_mul(dy_all.clone(), dy_all)),
             ),
         ));
-        inner.push(g.set_temp_pub(&w2_t, w.clone()));
-        inner.push(SStmt::If {
-            cond: s_gt(n_t.clone(), SExpr::Num(5.0)),
-            then: vec![g.set_temp_pub(
-                &w2_t,
-                s_mul(
-                    w2_t.clone(),
-                    s_math(
-                        MathOp::Exp,
-                        s_mul(SExpr::Num(LN2), s_sub(n_t.clone(), SExpr::Num(5.0))),
+        // 長さが太さより短いときは端を広げて四角にする。
+        out.push(SStmt::If {
+            cond: s_lt(len.clone(), w.clone()),
+            then: vec![
+                self.set_temp_pub(&f_t, s_div(w.clone(), s_mul(len.clone(), SExpr::Num(2.0)))),
+                self.set_temp_pub(&mx_t, s_div(s_add(x1.clone(), x2.clone()), SExpr::Num(2.0))),
+                self.set_temp_pub(&my_t, s_div(s_add(y1.clone(), y2.clone()), SExpr::Num(2.0))),
+                self.set_temp_pub(
+                    &nx1_t,
+                    s_add(
+                        mx_t.clone(),
+                        s_mul(f_t.clone(), s_sub(y2.clone(), y1.clone())),
                     ),
                 ),
-            )],
+                self.set_temp_pub(
+                    &ny1_t,
+                    s_sub(
+                        my_t.clone(),
+                        s_mul(f_t.clone(), s_sub(x2.clone(), x1.clone())),
+                    ),
+                ),
+                self.set_temp_pub(
+                    &nx2_t,
+                    s_sub(
+                        mx_t.clone(),
+                        s_mul(f_t.clone(), s_sub(y2.clone(), y1.clone())),
+                    ),
+                ),
+                self.set_temp_pub(
+                    &ny2_t,
+                    s_add(
+                        my_t.clone(),
+                        s_mul(f_t.clone(), s_sub(x2.clone(), x1.clone())),
+                    ),
+                ),
+                self.set_temp_pub(&x1, nx1_t.clone()),
+                self.set_temp_pub(&y1, ny1_t.clone()),
+                self.set_temp_pub(&x2, nx2_t.clone()),
+                self.set_temp_pub(&y2, ny2_t.clone()),
+                self.set_temp_pub(&len, w.clone()),
+            ],
             els: Vec::new(),
         });
-        let costume_s = s_join(SExpr::Text("Shapes//Line".to_owned()), n_t.clone());
-        let s1 = g.hsva_stamp(
-            ctx,
-            track,
-            (
-                s_add(x1.clone(), dxf_t.clone()),
-                s_add(y1.clone(), dyf_t.clone()),
-                ang_t.clone(),
-                w2_t.clone(),
-            ),
-            costume_s.clone(),
-            &hp,
-            &no_cam,
-            &no_hue,
-            None,
-        );
-        inner.extend(s1);
-        let s2 = g.hsva_stamp(
-            ctx,
-            track,
-            (
-                s_sub(x2.clone(), dxf_t),
-                s_sub(y2.clone(), dyf_t.clone()),
-                ang_t,
-                w2_t,
-            ),
-            costume_s,
-            &hp,
-            &no_cam,
-            &no_hue,
-            None,
-        );
-        inner.extend(s2);
-        stmts.push(SStmt::If {
-            cond: s_lt(n_t.clone(), SExpr::Num(10.0)),
-            then: inner,
-            els: Vec::new(),
-        });
-        stmts
-    };
 
-    let branch_stmts = match (weighted.konst, shadow_flag.konst) {
-        (Some(true), _) => build_weighted(self, track),
-        (Some(false), Some(true)) => build_shadow(self, track),
-        (Some(false), Some(false)) => build_normal(self, track),
-        _ => {
-            let mut weighted_track = entry.clone();
-            let w_stmts = build_weighted(self, &mut weighted_track);
-            let mut shadow_track = entry.clone();
-            let s_stmts = build_shadow(self, &mut shadow_track);
-            let mut normal_track = entry.clone();
-            let n_stmts = build_normal(self, &mut normal_track);
-            let merged1 = Track::merge(&weighted_track, &shadow_track);
-            *track = Track::merge(&merged1, &normal_track);
-            vec![SStmt::If {
-                cond: weighted.expr.clone(),
-                then: w_stmts,
-                els: vec![SStmt::If {
-                    cond: shadow_flag.expr.clone(),
-                    then: s_stmts,
-                    els: n_stmts,
-                }],
-            }]
-        }
-    };
-    out.extend(branch_stmts);
-    out
-}
-
-fn gen_bezier(&mut self, args: &[Expr], outputs: &[Output], ctx: &Ctx) -> Vec<SStmt> {
-    let t_s = self.lower_ez(&args[1], ctx);
-    let points_s = self.lower_ez(&args[0], ctx);
-    let mut out = Vec::new();
-    let (mut first, x_result) = self.bezier_runtime(points_s.clone(), t_s.clone(), 0.0);
-    out.append(&mut first);
-    out.extend(self.write_output(ctx, outputs, 0, x_result));
-    let (mut second, y_result) = self.bezier_runtime(points_s, t_s, 1.0);
-    out.append(&mut second);
-    out.extend(self.write_output(ctx, outputs, 1, y_result));
-    out
-}
-
-fn bezier_runtime(&mut self, points_s: SExpr, t_s: SExpr, selector: f64) -> (Vec<SStmt>, SExpr) {
-    let (list_id, list_name) = self.temp_list_pub("bz_list", "~bz_list");
-    let tok = self.temp("bz_tok", "~bz_tok", false);
-    let i_var = self.temp("bz_i", "~bz_i", true);
-    let n_var = self.temp("bz_n", "~bz_n", true);
-    let letter = |index: SExpr, points: &SExpr| SExpr::Binary {
-        op: ez_core::BinaryOp::LetterOf,
-        a: Box::new(index),
-        b: Box::new(points.clone()),
-    };
-    let mut out: Vec<SStmt> = vec![
-        SStmt::ClearList {
-            id: list_id.clone(),
-            name: list_name.clone(),
-        },
-        self.set_temp_pub(&tok, SExpr::Text(String::new())),
-        self.set_temp_pub(&i_var, SExpr::Num(0.0)),
-    ];
-    out.push(SStmt::Repeat {
-        times: s_length(points_s.clone()),
-        body: vec![
-            self.set_temp_pub(&i_var, s_add(i_var.clone(), SExpr::Num(1.0))),
-            SStmt::If {
-                cond: s_eq(
-                    letter(i_var.clone(), &points_s),
-                    SExpr::Text(",".to_owned()),
+        let entry = track.clone();
+        let build_weighted = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
+            let mut stmts: Vec<SStmt> = Vec::new();
+            stmts.push(g.set_temp_pub(&ang_t, s_math(MathOp::Atan, s_div(w.clone(), len.clone()))));
+            stmts.push(g.set_temp_pub(
+                &dir_t,
+                direction_s(x1.clone(), y1.clone(), x2.clone(), y2.clone()),
+            ));
+            stmts.push(g.set_temp_pub(
+                &hyp_t,
+                s_math(
+                    MathOp::Sqrt,
+                    s_add(s_mul(w.clone(), w.clone()), s_mul(len.clone(), len.clone())),
                 ),
-                then: vec![
-                    SStmt::AddToList {
-                        id: list_id.clone(),
-                        name: list_name.clone(),
-                        item: tok.clone(),
-                    },
-                    self.set_temp_pub(&tok, SExpr::Text(String::new())),
-                ],
-                els: vec![
-                    self.set_temp_pub(&tok, s_join(tok.clone(), letter(i_var.clone(), &points_s))),
-                ],
-            },
-        ],
-    });
-    // x と y は交互に並ぶ。selector=0 は奇数番目、1 は偶数番目。
-    let (list2_id, list2_name) = self.temp_list_pub("bz_list2", "~bz_list2");
-    out.push(SStmt::ClearList {
-        id: list2_id.clone(),
-        name: list2_name.clone(),
-    });
-    out.push(self.set_temp_pub(&i_var, SExpr::Num(0.0)));
-    out.push(SStmt::Repeat {
-        times: SExpr::ListLen {
-            id: list_id.clone(),
-            name: list_name.clone(),
-        },
-        body: vec![
-            self.set_temp_pub(&i_var, s_add(i_var.clone(), SExpr::Num(1.0))),
-            SStmt::If {
-                cond: s_eq(
-                    s_mod(s_add(i_var.clone(), SExpr::Num(selector)), SExpr::Num(2.0)),
-                    SExpr::Num(1.0),
+            ));
+            let a1 = g.gen_arc(
+                ctx,
+                track,
+                x1.clone(),
+                y1.clone(),
+                s_sub(dir_t.clone(), ang_t.clone()),
+                s_add(dir_t.clone(), ang_t.clone()),
+                SExpr::Num(0.0),
+                hyp_t.clone(),
+                &hp,
+                &no_cam,
+            );
+            stmts.extend(a1);
+            let a2 = g.gen_arc(
+                ctx,
+                track,
+                x2.clone(),
+                y2.clone(),
+                s_sub(s_add(dir_t.clone(), SExpr::Num(180.0)), ang_t.clone()),
+                s_add(s_add(dir_t.clone(), SExpr::Num(180.0)), ang_t.clone()),
+                SExpr::Num(0.0),
+                hyp_t,
+                &hp,
+                &no_cam,
+            );
+            stmts.extend(a2);
+            stmts
+        };
+        let build_shadow = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
+            g.needs.shadow = true;
+            let mut stmts: Vec<SStmt> = Vec::new();
+            stmts.push(g.set_temp_pub(
+                &dir_t,
+                direction_s(x1.clone(), y1.clone(), x2.clone(), y2.clone()),
+            ));
+            stmts.push(g.set_temp_pub(
+                &ghost_t,
+                s_mul(
+                    s_lt(w.clone(), SExpr::Num(5.0)),
+                    s_mul(s_sub(SExpr::Num(5.0), w.clone()), SExpr::Num(20.0)),
                 ),
-                then: vec![SStmt::AddToList {
-                    id: list2_id.clone(),
-                    name: list2_name.clone(),
-                    item: SExpr::ListItem {
-                        id: list_id.clone(),
-                        name: list_name.clone(),
-                        index: Box::new(i_var.clone()),
-                    },
-                }],
+            ));
+            stmts.push(g.set_temp_pub(
+                &cnt_t,
+                s_math(
+                    MathOp::Ceiling,
+                    s_div(
+                        len.clone(),
+                        s_mul(s_add(w.clone(), SExpr::Num(5.0)), SExpr::Num(0.5)),
+                    ),
+                ),
+            ));
+            stmts.push(g.set_temp_pub(&t_t, SExpr::Num(0.0)));
+            let stamp_x = s_add(
+                x1.clone(),
+                s_mul(s_sub(x2.clone(), x1.clone()), t_t.clone()),
+            );
+            let stamp_y = s_add(
+                y1.clone(),
+                s_mul(s_sub(y2.clone(), y1.clone()), t_t.clone()),
+            );
+            let overrides = EffectOverride {
+                brightness: Some(SExpr::Num(0.0)),
+                ghost: Some(ghost_t.clone()),
+                ..EffectOverride::default()
+            };
+            let stamp = g.stamp_queue_core(
+                ctx,
+                track,
+                (
+                    stamp_x,
+                    stamp_y,
+                    SExpr::Num(90.0),
+                    s_add(w.clone(), SExpr::Num(5.0)),
+                ),
+                SExpr::Text("Tools//Shadow".to_owned()),
+                &no_cam,
+                &FlagSpec::konst(true),
+                &overrides,
+            );
+            let mut body = stamp;
+            body.push(g.set_temp_pub(
+                &t_t,
+                s_add(t_t.clone(), s_div(SExpr::Num(1.0), cnt_t.clone())),
+            ));
+            stmts.push(SStmt::Repeat {
+                times: s_add(cnt_t.clone(), SExpr::Num(1.0)),
+                body,
+            });
+            stmts
+        };
+        let build_normal = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
+            g.needs.line = true;
+            let mut stmts: Vec<SStmt> = Vec::new();
+            stmts.push(g.set_temp_pub(
+                &n_t,
+                s_math(
+                    MathOp::Floor,
+                    s_math(MathOp::Log, s_div(len.clone(), w.clone())),
+                ),
+            ));
+            let mut inner: Vec<SStmt> = Vec::new();
+            inner.push(g.set_temp_pub(
+                &f_t,
+                s_div(
+                    s_mul(
+                        w.clone(),
+                        s_math(
+                            MathOp::Exp,
+                            s_mul(SExpr::Num(LN2), s_sub(n_t.clone(), SExpr::Num(1.0))),
+                        ),
+                    ),
+                    len.clone(),
+                ),
+            ));
+            inner.push(g.set_temp_pub(&dxf_t, s_mul(s_sub(x2.clone(), x1.clone()), f_t.clone())));
+            inner.push(g.set_temp_pub(&dyf_t, s_mul(s_sub(y2.clone(), y1.clone()), f_t.clone())));
+            inner.push(g.set_temp_pub(
+                &ang_t,
+                s_math(
+                    MathOp::Atan,
+                    s_div(s_sub(x2.clone(), x1.clone()), s_sub(y2.clone(), y1.clone())),
+                ),
+            ));
+            inner.push(g.set_temp_pub(&w2_t, w.clone()));
+            inner.push(SStmt::If {
+                cond: s_gt(n_t.clone(), SExpr::Num(5.0)),
+                then: vec![g.set_temp_pub(
+                    &w2_t,
+                    s_mul(
+                        w2_t.clone(),
+                        s_math(
+                            MathOp::Exp,
+                            s_mul(SExpr::Num(LN2), s_sub(n_t.clone(), SExpr::Num(5.0))),
+                        ),
+                    ),
+                )],
                 els: Vec::new(),
-            },
-        ],
-    });
-    let list_id = list2_id;
-    let list_name = list2_name;
-    out.push(self.set_temp_pub(&i_var, SExpr::Num(0.0)));
-    out.push(self.set_temp_pub(
-        &n_var,
-        s_sub(
-            SExpr::ListLen {
+            });
+            let costume_s = s_join(SExpr::Text("Shapes//Line".to_owned()), n_t.clone());
+            let s1 = g.hsva_stamp(
+                ctx,
+                track,
+                (
+                    s_add(x1.clone(), dxf_t.clone()),
+                    s_add(y1.clone(), dyf_t.clone()),
+                    ang_t.clone(),
+                    w2_t.clone(),
+                ),
+                costume_s.clone(),
+                &hp,
+                &no_cam,
+                &no_hue,
+                None,
+            );
+            inner.extend(s1);
+            let s2 = g.hsva_stamp(
+                ctx,
+                track,
+                (
+                    s_sub(x2.clone(), dxf_t),
+                    s_sub(y2.clone(), dyf_t.clone()),
+                    ang_t,
+                    w2_t,
+                ),
+                costume_s,
+                &hp,
+                &no_cam,
+                &no_hue,
+                None,
+            );
+            inner.extend(s2);
+            stmts.push(SStmt::If {
+                cond: s_lt(n_t.clone(), SExpr::Num(10.0)),
+                then: inner,
+                els: Vec::new(),
+            });
+            stmts
+        };
+
+        let branch_stmts = match (weighted.konst, shadow_flag.konst) {
+            (Some(true), _) => build_weighted(self, track),
+            (Some(false), Some(true)) => build_shadow(self, track),
+            (Some(false), Some(false)) => build_normal(self, track),
+            _ => {
+                let mut weighted_track = entry.clone();
+                let w_stmts = build_weighted(self, &mut weighted_track);
+                let mut shadow_track = entry.clone();
+                let s_stmts = build_shadow(self, &mut shadow_track);
+                let mut normal_track = entry.clone();
+                let n_stmts = build_normal(self, &mut normal_track);
+                let merged1 = Track::merge(&weighted_track, &shadow_track);
+                *track = Track::merge(&merged1, &normal_track);
+                vec![SStmt::If {
+                    cond: weighted.expr.clone(),
+                    then: w_stmts,
+                    els: vec![SStmt::If {
+                        cond: shadow_flag.expr.clone(),
+                        then: s_stmts,
+                        els: n_stmts,
+                    }],
+                }]
+            }
+        };
+        out.extend(branch_stmts);
+        out
+    }
+
+    fn gen_bezier(&mut self, args: &[Expr], outputs: &[Output], ctx: &Ctx) -> Vec<SStmt> {
+        let t_s = self.lower_ez(&args[1], ctx);
+        let points_s = self.lower_ez(&args[0], ctx);
+        let mut out = Vec::new();
+        let (mut first, x_result) = self.bezier_runtime(points_s.clone(), t_s.clone(), 0.0);
+        out.append(&mut first);
+        out.extend(self.write_output(ctx, outputs, 0, x_result));
+        let (mut second, y_result) = self.bezier_runtime(points_s, t_s, 1.0);
+        out.append(&mut second);
+        out.extend(self.write_output(ctx, outputs, 1, y_result));
+        out
+    }
+
+    fn bezier_runtime(
+        &mut self,
+        points_s: SExpr,
+        t_s: SExpr,
+        selector: f64,
+    ) -> (Vec<SStmt>, SExpr) {
+        let (list_id, list_name) = self.temp_list_pub("bz_list", "~bz_list");
+        let tok = self.temp("bz_tok", "~bz_tok", false);
+        let i_var = self.temp("bz_i", "~bz_i", true);
+        let n_var = self.temp("bz_n", "~bz_n", true);
+        let letter = |index: SExpr, points: &SExpr| SExpr::Binary {
+            op: ez_core::BinaryOp::LetterOf,
+            a: Box::new(index),
+            b: Box::new(points.clone()),
+        };
+        let mut out: Vec<SStmt> = vec![
+            SStmt::ClearList {
                 id: list_id.clone(),
                 name: list_name.clone(),
             },
-            SExpr::Num(1.0),
-        ),
-    ));
-    let item = |index: SExpr, list_id: &str, list_name: &str| SExpr::ListItem {
-        id: list_id.to_owned(),
-        name: list_name.to_owned(),
-        index: Box::new(index),
-    };
-    out.push(SStmt::Repeat {
-        times: n_var.clone(),
-        body: vec![
-            SStmt::Repeat {
-                times: n_var.clone(),
-                body: vec![
-                    self.set_temp_pub(&i_var, s_add(i_var.clone(), SExpr::Num(1.0))),
-                    SStmt::AddToList {
-                        id: list_id.clone(),
-                        name: list_name.clone(),
-                        item: s_add(
-                            s_mul(
-                                s_sub(SExpr::Num(1.0), t_s.clone()),
-                                item(i_var.clone(), &list_id, &list_name),
-                            ),
-                            s_mul(
-                                t_s.clone(),
-                                item(s_add(i_var.clone(), SExpr::Num(1.0)), &list_id, &list_name),
-                            ),
+            self.set_temp_pub(&tok, SExpr::Text(String::new())),
+            self.set_temp_pub(&i_var, SExpr::Num(0.0)),
+        ];
+        out.push(SStmt::Repeat {
+            times: s_length(points_s.clone()),
+            body: vec![
+                self.set_temp_pub(&i_var, s_add(i_var.clone(), SExpr::Num(1.0))),
+                SStmt::If {
+                    cond: s_eq(
+                        letter(i_var.clone(), &points_s),
+                        SExpr::Text(",".to_owned()),
+                    ),
+                    then: vec![
+                        SStmt::AddToList {
+                            id: list_id.clone(),
+                            name: list_name.clone(),
+                            item: tok.clone(),
+                        },
+                        self.set_temp_pub(&tok, SExpr::Text(String::new())),
+                    ],
+                    els: vec![
+                        self.set_temp_pub(
+                            &tok,
+                            s_join(tok.clone(), letter(i_var.clone(), &points_s)),
                         ),
-                    },
-                ],
+                    ],
+                },
+            ],
+        });
+        // x と y は交互に並ぶ。selector=0 は奇数番目、1 は偶数番目。
+        let (list2_id, list2_name) = self.temp_list_pub("bz_list2", "~bz_list2");
+        out.push(SStmt::ClearList {
+            id: list2_id.clone(),
+            name: list2_name.clone(),
+        });
+        out.push(self.set_temp_pub(&i_var, SExpr::Num(0.0)));
+        out.push(SStmt::Repeat {
+            times: SExpr::ListLen {
+                id: list_id.clone(),
+                name: list_name.clone(),
             },
-            self.set_temp_pub(&i_var, s_add(i_var.clone(), SExpr::Num(1.0))),
-            self.set_temp_pub(&n_var, s_sub(n_var.clone(), SExpr::Num(1.0))),
-        ],
-    });
-    let result = item(SExpr::Text("last".to_owned()), &list_id, &list_name);
-    (out, result)
+            body: vec![
+                self.set_temp_pub(&i_var, s_add(i_var.clone(), SExpr::Num(1.0))),
+                SStmt::If {
+                    cond: s_eq(
+                        s_mod(s_add(i_var.clone(), SExpr::Num(selector)), SExpr::Num(2.0)),
+                        SExpr::Num(1.0),
+                    ),
+                    then: vec![SStmt::AddToList {
+                        id: list2_id.clone(),
+                        name: list2_name.clone(),
+                        item: SExpr::ListItem {
+                            id: list_id.clone(),
+                            name: list_name.clone(),
+                            index: Box::new(i_var.clone()),
+                        },
+                    }],
+                    els: Vec::new(),
+                },
+            ],
+        });
+        let list_id = list2_id;
+        let list_name = list2_name;
+        out.push(self.set_temp_pub(&i_var, SExpr::Num(0.0)));
+        out.push(self.set_temp_pub(
+            &n_var,
+            s_sub(
+                SExpr::ListLen {
+                    id: list_id.clone(),
+                    name: list_name.clone(),
+                },
+                SExpr::Num(1.0),
+            ),
+        ));
+        let item = |index: SExpr, list_id: &str, list_name: &str| SExpr::ListItem {
+            id: list_id.to_owned(),
+            name: list_name.to_owned(),
+            index: Box::new(index),
+        };
+        out.push(SStmt::Repeat {
+            times: n_var.clone(),
+            body: vec![
+                SStmt::Repeat {
+                    times: n_var.clone(),
+                    body: vec![
+                        self.set_temp_pub(&i_var, s_add(i_var.clone(), SExpr::Num(1.0))),
+                        SStmt::AddToList {
+                            id: list_id.clone(),
+                            name: list_name.clone(),
+                            item: s_add(
+                                s_mul(
+                                    s_sub(SExpr::Num(1.0), t_s.clone()),
+                                    item(i_var.clone(), &list_id, &list_name),
+                                ),
+                                s_mul(
+                                    t_s.clone(),
+                                    item(
+                                        s_add(i_var.clone(), SExpr::Num(1.0)),
+                                        &list_id,
+                                        &list_name,
+                                    ),
+                                ),
+                            ),
+                        },
+                    ],
+                },
+                self.set_temp_pub(&i_var, s_add(i_var.clone(), SExpr::Num(1.0))),
+                self.set_temp_pub(&n_var, s_sub(n_var.clone(), SExpr::Num(1.0))),
+            ],
+        });
+        let result = item(SExpr::Text("last".to_owned()), &list_id, &list_name);
+        (out, result)
+    }
 }
 
 pub enum ResolvedKind {
