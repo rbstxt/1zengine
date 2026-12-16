@@ -1328,7 +1328,7 @@ impl<'a> Gen<'a> {
             if diff <= 0.0 {
                 return;
             }
-            let n = (360.0 / diff).log10() * LOG2_10;
+            let n = crate::ir::scratch_log10(360.0 / diff) * LOG2_10;
             if n.is_finite() && n >= 0.0 {
                 Some(n.ceil() as u32)
             } else {
@@ -1381,7 +1381,7 @@ impl<'a> Gen<'a> {
         if width <= 0.0 || len <= 0.0 {
             return Some(None);
         }
-        let n = (len / width).log10().floor();
+        let n = crate::ir::scratch_log10(len / width).floor();
         if !n.is_finite() || n < 0.0 || n >= 10.0 {
             Some(None)
         } else {
@@ -1414,7 +1414,7 @@ impl<'a> Gen<'a> {
         let n = if inner == 0.0 {
             13.0
         } else {
-            ((inner / outer).ln() * -499.74995831248634).log10() * LOG2_10
+            crate::ir::scratch_log10((inner / outer).ln() * -499.74995831248634) * LOG2_10
         };
         let level = if !n.is_finite() || n > 13.0 {
             13

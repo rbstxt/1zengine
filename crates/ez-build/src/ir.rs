@@ -80,6 +80,11 @@ pub fn format_num(value: f64) -> String {
     format!("{value}")
 }
 
+/// scratch-vm の log 演算と同じ手順で10を底とする対数を取る。
+pub fn scratch_log10(value: f64) -> f64 {
+    value.ln() / std::f64::consts::LN_10
+}
+
 /// 文字列を数値として読めたら返す。空文字は数値にしない。
 fn string_number(text: &str) -> Option<f64> {
     let trimmed = text.trim();
@@ -189,7 +194,7 @@ pub fn const_math(op: MathOp, a: &ConstVal) -> ConstVal {
         MathOp::Acos => n.acos() * 180.0 / std::f64::consts::PI,
         MathOp::Atan => n.atan() * 180.0 / std::f64::consts::PI,
         MathOp::Ln => n.ln(),
-        MathOp::Log => n.log10(),
+        MathOp::Log => scratch_log10(n),
         MathOp::Exp => n.exp(),
         MathOp::Exp10 => 10f64.powf(n),
     };

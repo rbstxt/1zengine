@@ -410,7 +410,9 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     } else {
         format!("{}", project.stage.fps)
     };
-    let comment_text = format!("{{\"framerate\":{framerate},\"hq\":true}} // _twconfig_");
+    let comment_text = format!(
+        "{{\"framerate\":{framerate},\"hq\":true,\"runtimeOptions\":{{\"fencing\":false}}}} // _twconfig_"
+    );
     let stage_comments = json!({
         "0": {
             "blockId": null,
@@ -757,6 +759,10 @@ mod tests {
         let output = build(&sample_file(frame), &BuildOptions::default()).unwrap();
         let json = unzip_project(&output.sb3);
         assert!(json.contains("\"pen\""), "pen 拡張機能がない");
+        assert!(
+            json.contains("\"fencing\":false"),
+            "座標フェンスが残っている"
+        );
         assert!(json.contains("pen_stamp"), "スタンプがない");
         assert!(!json.contains("\"exp\""), "累乗が掛け算になっていない");
         assert!(output.report.block_count > 0);
@@ -942,6 +948,27 @@ mod tests {
                 .count(),
             1,
             "{names:?}"
+        );
+    }
+
+    #[test]
+    fn dynamic_shockwave_grid_is_build_error() {
+        let mut shock = shockwave_block(1, "Circle", 0.0, 100.0, 5.0, 0.0);
+        if let Stmt::Builtin { args, .. } = &mut shock.stmt {
+            args[7] = Some(Expr::Read {
+                place: Place {
+                    var: "grid".to_owned(),
+                    index: None,
+                },
+            });
+        }
+        let result = build(&sample_file(vec![shock]), &BuildOptions::default());
+        let errors = result.expect_err("格子が読めないのにビルドできました");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("ブロック 1")),
+            "{errors:?}"
         );
     }
 

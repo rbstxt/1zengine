@@ -208,7 +208,8 @@ async function main() {
   try { vm.quit(); } catch (e) {}
 
   if (process.env.VM_COMPARE_OUT) {
-    fs.writeFileSync(process.env.VM_COMPARE_OUT, JSON.stringify(records));
+    const withVars = records.map((rec) => Object.assign({}, rec, { vars: rec._vars }));
+    fs.writeFileSync(process.env.VM_COMPARE_OUT, JSON.stringify(withVars));
   }
   if (records.length !== expected.length) {
     console.error(`スタンプの数が合いません: VM=${records.length} 期待=${expected.length}`);

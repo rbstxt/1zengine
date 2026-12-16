@@ -969,6 +969,10 @@ impl Value {
     }
 }
 
+fn scratch_log10(value: f64) -> f64 {
+    value.ln() / std::f64::consts::LN_10
+}
+
 fn format_num(v: f64) -> String {
     if v.is_nan() {
         "NaN".to_owned()
@@ -1069,7 +1073,7 @@ fn eval_math(op: MathOp, v: &Value) -> f64 {
         MathOp::Acos => n.acos() / d,
         MathOp::Atan => n.atan() / d,
         MathOp::Ln => n.ln(),
-        MathOp::Log => n.log10(),
+        MathOp::Log => scratch_log10(n),
         MathOp::Exp => n.exp(),
         MathOp::Exp10 => 10f64.powf(n),
     }
@@ -1639,7 +1643,7 @@ impl Interp {
             s2 = 0.0;
             e2 = 360.0;
         }
-        let n = (360.0 / (e2 - s2)).log10() * LOG2_10;
+        let n = scratch_log10(360.0 / (e2 - s2)) * LOG2_10;
         let n_ceil = n.ceil();
         let end2 = (e2 + 90.0) - 360.0 / (n_ceil * std::f64::consts::LN_2).exp();
         let (prefix, fish) = if inn2 > 0.0 {
@@ -1714,7 +1718,7 @@ impl Interp {
         if out < 0.0 {
             return;
         }
-        let n = (((inn / out).ln() * -499.74995831248634).log10() * LOG2_10).ceil();
+        let n = (scratch_log10((inn / out).ln() * -499.74995831248634) * LOG2_10).ceil();
         if n > 13.0 {
             self.hsva_stamp(
                 x,
@@ -2236,7 +2240,7 @@ impl Interp {
                         t += 1.0 / count;
                     }
                 } else {
-                    let n = (len / w).log10().floor();
+                    let n = scratch_log10(len / w).floor();
                     if n < 10.0 {
                         let f = w * (std::f64::consts::LN_2 * (n - 1.0)).exp() / len;
                         let dxf = (x2 - x1) * f;
