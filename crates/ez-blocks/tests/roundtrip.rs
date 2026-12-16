@@ -507,7 +507,7 @@ fn optional_inputs_can_be_omitted_and_made_explicit() {
     let Stmt::Builtin { args, .. } = &roundtrip.frame[queue_index].stmt else {
         unreachable!();
     };
-    assert_eq!(args[x_index], None);
+    assert!(args[x_index].is_none());
 }
 
 #[test]
