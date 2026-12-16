@@ -168,36 +168,58 @@ impl Curve {
             0.001
         };
 
+        // 曲線の外は平らなので、継ぎ目で必ず区切る。広い範囲を見ても短い曲線を見落とさない。
+        let curve_start = self.start + self.offset;
+        let curve_end = curve_start + self.length;
+        let mut cuts = [
+            start,
+            curve_start,
+            (curve_start + curve_end) * 0.5,
+            curve_end,
+            end,
+        ];
+        for cut in &mut cuts {
+            *cut = if cut.is_finite() {
+                cut.clamp(start, end)
+            } else {
+                start
+            };
+        }
+        cuts.sort_by(f64::total_cmp);
+
+        out.push([start, self.value(start)]);
+        for cut in cuts.windows(2) {
+            self.sample_span(cut[0], cut[1], out, tolerance);
+        }
+    }
+
+    fn sample_span(&self, start: f64, end: f64, out: &mut Vec<[f64; 2]>, tolerance: f64) {
         let span = end - start;
-        let cycles = if self.kind == CurveKind::Elastic {
-            self.speed.abs() * span
-        } else {
-            0.0
-        };
-        let oscillation_segments = if cycles.is_finite() && cycles > 0.0 {
-            (cycles * 12.0).ceil() as usize
+        if span <= 0.0 {
+            return;
+        }
+        let inside = (start + end) * 0.5 - self.start - self.offset;
+        let waves = if self.kind == CurveKind::Elastic && inside > 0.0 && inside < self.length {
+            (self.speed.abs() * span * 12.0).ceil() as usize
         } else {
             1
         };
-        let base_segments = oscillation_segments.clamp(1, MAX_SAMPLE_POINTS / 2);
-        let leaf_budget = (MAX_SAMPLE_POINTS - 1) / base_segments;
-        let max_depth = (usize::BITS - leaf_budget.leading_zeros() - 1).min(MAX_SAMPLE_DEPTH);
-        let first = self.value(start);
-        out.push([start, first]);
-
-        for index in 0..base_segments {
-            if out.len() >= MAX_SAMPLE_POINTS {
-                break;
-            }
-            let a = start + span * index as f64 / base_segments as f64;
-            let b = if index + 1 == base_segments {
+        // 4 つの区間で点の上限を分け合う
+        let budget = (MAX_SAMPLE_POINTS - 1) / 4;
+        let segments = waves.clamp(1, budget / 2);
+        let max_depth = (budget / segments).ilog2().min(MAX_SAMPLE_DEPTH);
+        let mut a = start;
+        let mut fa = self.value(a);
+        for index in 1..=segments {
+            let b = if index == segments {
                 end
             } else {
-                start + span * (index + 1) as f64 / base_segments as f64
+                start + span * index as f64 / segments as f64
             };
-            let fa = if index == 0 { first } else { self.value(a) };
             let fb = self.value(b);
             sample_segment(self, a, fa, b, fb, 0, max_depth, tolerance, out);
+            a = b;
+            fa = fb;
         }
     }
 
@@ -308,7 +330,14 @@ fn raw_time(beat: f64, offset: f64, start: f64, length: f64) -> f64 {
 
 #[inline]
 fn clamp_scratch(value: f64) -> f64 {
-    value.clamp(0.0, 1.0)
+    // NaN（長さ 0 で、ちょうど開始の拍）は Scratch の比較に合わせて 1 にする
+    if value < 0.0 {
+        0.0
+    } else if value <= 1.0 {
+        value
+    } else {
+        1.0
+    }
 }
 
 #[inline]
@@ -470,7 +499,7 @@ mod tests {
         c.length = 0.0;
         close(c.value(0.5), 0.0);
         close(c.value(1.5), 1.0);
-        assert!(c.value(1.0).is_nan());
+        close(c.value(1.0), 1.0);
         assert_eq!(c.velocity(1.0), 0.0);
     }
 
@@ -575,6 +604,14 @@ mod tests {
         );
         close(batch_offset(BatchOrder::CurveIn, 0, 1, 1.0, 3.0, 2.0), 1.0);
         close(batch_offset(BatchOrder::CurveOut, 0, 1, 1.0, 3.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn sample_finds_a_short_curve_in_a_long_range() {
+        let mut points = Vec::new();
+        curve(CurveKind::InOut, 3.0).sample(0.0..1000.0, &mut points, 0.001);
+        assert!(points.iter().any(|p| (p[1] - 0.5).abs() < 0.01));
+        assert!(points.len() > 10);
     }
 
     #[test]
