@@ -1591,7 +1591,7 @@ impl<'a> Gen<'a> {
     fn gen_shockwave(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
         // 格子は sb3 では描けないため、0 でないときは警告して無視する。
         match crate::generate::const_eval(&args[7]) {
-            Some(crate::ir::ConstVal::Num(n)) if n == 0.0 => {}
+            Some(crate::ir::ConstVal::Num(0.0)) => {}
             _ => {
                 self.warn("Shockwave の格子には対応していません");
             }
@@ -1976,8 +1976,8 @@ impl<'a> Gen<'a> {
             &mut big_track,
             (x.clone(), y.clone(), dir_s.clone(), outer_size.clone()),
             costume_for(&type_s, SExpr::Num(13.0)),
-            &hp,
-            &no_cam,
+            hp,
+            no_cam,
             &no_hue,
             None,
         );
@@ -1987,8 +1987,8 @@ impl<'a> Gen<'a> {
             &mut normal_track,
             (x.clone(), y.clone(), dir_s.clone(), outer_size.clone()),
             costume_for(&type_s, tn.clone()),
-            &hp,
-            &no_cam,
+            hp,
+            no_cam,
             &no_hue,
             None,
         );
@@ -1997,8 +1997,8 @@ impl<'a> Gen<'a> {
             &mut normal_track,
             (x, y, inner_dir, inner_size),
             costume_for(&type_s, tn.clone()),
-            &hp,
-            &no_cam,
+            hp,
+            no_cam,
             &no_hue,
             None,
         );

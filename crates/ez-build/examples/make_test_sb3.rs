@@ -1622,7 +1622,6 @@ impl Interp {
         out: f64,
         hp: (f64, f64, f64, f64),
         no_cam: bool,
-        inner_angle: f64,
     ) {
         if inn == out {
             return;
@@ -1697,6 +1696,7 @@ impl Interp {
         dir: f64,
         hp: (f64, f64, f64, f64),
         no_cam: bool,
+        inner_angle: f64,
     ) {
         if inn == out {
             return;
