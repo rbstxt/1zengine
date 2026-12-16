@@ -348,15 +348,15 @@ impl Machine {
                 self.vw(dst, cell);
             }
             Op::VAddTo { slot, src } => {
-                let next = num(to_number(&self.get_val(slot))) + num(self.nr(src));
+                let next = num(to_number(self.val_ref(slot))) + num(self.nr(src));
                 self.set_val(slot, Cell::Num(next));
             }
             Op::VMulTo { slot, src } => {
-                let next = num(to_number(&self.get_val(slot))) * num(self.nr(src));
+                let next = num(to_number(self.val_ref(slot))) * num(self.nr(src));
                 self.set_val(slot, Cell::Num(next));
             }
             Op::VJoinTo { slot, src } => {
-                let joined = join_cells(&self.get_val(slot), &self.vr(src));
+                let joined = join_cells(self.val_ref(slot), self.vref(src));
                 self.set_val(slot, joined);
             }
             Op::VJoin { dst, a, b } => {
@@ -415,7 +415,7 @@ impl Machine {
                 src,
             } => {
                 if let Some(slot) = self.elem(base, len, idx) {
-                    let next = num(to_number(&self.get_val(slot))) + num(self.nr(src));
+                    let next = num(to_number(self.val_ref(slot))) + num(self.nr(src));
                     self.set_val(slot, Cell::Num(next));
                 }
             }
@@ -426,7 +426,7 @@ impl Machine {
                 src,
             } => {
                 if let Some(slot) = self.elem(base, len, idx) {
-                    let next = num(to_number(&self.get_val(slot))) * num(self.nr(src));
+                    let next = num(to_number(self.val_ref(slot))) * num(self.nr(src));
                     self.set_val(slot, Cell::Num(next));
                 }
             }
@@ -437,7 +437,7 @@ impl Machine {
                 src,
             } => {
                 if let Some(slot) = self.elem(base, len, idx) {
-                    let joined = join_cells(&self.get_val(slot), &self.vr(src));
+                    let joined = join_cells(self.val_ref(slot), self.vref(src));
                     self.set_val(slot, joined);
                 }
             }
@@ -448,15 +448,15 @@ impl Machine {
             Op::LLoad { dst, list, idx } => self.vw(dst, self.list_get(list, idx)),
             Op::LStore { list, idx, src } => self.list_set(list, idx, self.vr(src)),
             Op::LAdd { list, idx, src } => {
-                let next = num(to_number(&self.list_get(list, idx))) + num(self.nr(src));
+                let next = num(to_number(self.list_ref(list, idx))) + num(self.nr(src));
                 self.list_set(list, idx, Cell::Num(next));
             }
             Op::LMul { list, idx, src } => {
-                let next = num(to_number(&self.list_get(list, idx))) * num(self.nr(src));
+                let next = num(to_number(self.list_ref(list, idx))) * num(self.nr(src));
                 self.list_set(list, idx, Cell::Num(next));
             }
             Op::LJoin { list, idx, src } => {
-                let joined = join_cells(&self.list_get(list, idx), &self.vr(src));
+                let joined = join_cells(self.list_ref(list, idx), self.vref(src));
                 self.list_set(list, idx, joined);
             }
             Op::LPush { list, src } => self.list_push(list, self.vr(src)),
@@ -1327,7 +1327,7 @@ impl Machine {
                 self.dest_set_num(dest, next);
             }
             HOW_JOIN => {
-                let joined = join_cells(&self.dest_cell(dest), &Cell::Num(value));
+                let joined = self.join_num_dest(dest, value);
                 self.dest_set_cell(dest, joined);
             }
             _ => {}
@@ -1338,28 +1338,29 @@ impl Machine {
         match dest {
             Dest::Num(slot) => self.get_num(slot),
             Dest::NumAt { base, len, idx } => self.load_num_at(base, len, idx).unwrap_or(0.0),
-            Dest::Val(slot) => to_number(&self.get_val(slot)),
+            Dest::Val(slot) => to_number(self.val_ref(slot)),
             Dest::ValAt { base, len, idx } => match self.elem(base, len, idx) {
-                Some(slot) => to_number(&self.get_val(slot)),
+                Some(slot) => to_number(self.val_ref(slot)),
                 None => 0.0,
             },
-            Dest::List { id, idx } => to_number(&self.list_get(id, idx)),
+            Dest::List { id, idx } => to_number(self.list_ref(id, idx)),
         }
     }
 
-    fn dest_cell(&self, dest: Dest) -> Cell {
+    fn join_num_dest(&self, dest: Dest, value: f64) -> Cell {
+        let value = Cell::Num(value);
         match dest {
-            Dest::Num(slot) => Cell::Num(self.get_num(slot)),
+            Dest::Num(slot) => join_cells(&Cell::Num(self.get_num(slot)), &value),
             Dest::NumAt { base, len, idx } => match self.load_num_at(base, len, idx) {
-                Some(value) => Cell::Num(value),
-                None => Cell::Text(Arc::clone(&self.empty)),
+                Some(current) => join_cells(&Cell::Num(current), &value),
+                None => join_cells(&Cell::Text(Arc::clone(&self.empty)), &value),
             },
-            Dest::Val(slot) => self.get_val(slot),
+            Dest::Val(slot) => join_cells(self.val_ref(slot), &value),
             Dest::ValAt { base, len, idx } => match self.elem(base, len, idx) {
-                Some(slot) => self.get_val(slot),
-                None => Cell::Text(Arc::clone(&self.empty)),
+                Some(slot) => join_cells(self.val_ref(slot), &value),
+                None => join_cells(&Cell::Text(Arc::clone(&self.empty)), &value),
             },
-            Dest::List { id, idx } => self.list_get(id, idx),
+            Dest::List { id, idx } => join_cells(self.list_ref(id, idx), &value),
         }
     }
 
@@ -1420,6 +1421,16 @@ impl Machine {
             return Cell::Text(Arc::clone(&self.empty));
         };
         list[at].clone()
+    }
+
+    fn list_ref(&self, id: u32, idx: u16) -> &Cell {
+        let Some(list) = self.lists.get(id as usize) else {
+            return &ZERO_CELL;
+        };
+        let Some(at) = list_index(self.nr(idx), list.len()) else {
+            return &ZERO_CELL;
+        };
+        list.get(at).unwrap_or(&ZERO_CELL)
     }
 
     fn list_set(&mut self, id: u32, idx: u16, cell: Cell) {
@@ -1554,6 +1565,10 @@ impl Machine {
             .get(slot as usize)
             .cloned()
             .unwrap_or_else(|| Cell::num(0.0))
+    }
+
+    fn val_ref(&self, slot: u32) -> &Cell {
+        self.vals.get(slot as usize).unwrap_or(&ZERO_CELL)
     }
 
     fn set_val(&mut self, slot: u32, cell: Cell) {
