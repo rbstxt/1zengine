@@ -273,12 +273,12 @@ impl BlocksEditor {
         } else {
             BTreeMap::new()
         };
-        let viewport = (self.loaded && !self.reset_viewport).then(|| self.editor.viewport());
+        let viewport = (self.loaded && !self.reset_viewport).then(|| self.editor.pan_zoom());
         self.reset_viewport = false;
         let document = document_for_project(&self.project, &positions);
         self.editor.on_event(&Event::ProjectLoaded);
         if let Some((pan, zoom)) = viewport {
-            self.editor.set_viewport(pan, zoom);
+            self.editor.set_pan_zoom(pan, zoom);
         }
         self.editor
             .set_toolbox_xml(Some(document.toolbox_xml.clone()));

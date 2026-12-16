@@ -868,7 +868,9 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
         .flat_map(|function| &function.params)
         .filter(|name| seen_params.insert((**name).clone()))
     {
-        functions.push(sampler.expr(Expr::Arg { name: name.clone() }));
+        functions.push(sampler.expr(Expr::Arg {
+            name: (*name).clone(),
+        }));
     }
 
     let mut xml = String::from("<xml>");

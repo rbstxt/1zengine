@@ -493,6 +493,12 @@ fn project_roundtrip_is_exact() {
     let project = sample_project();
     let (roundtrip, _, _) = roundtrip(&project);
     assert_eq!(roundtrip, project);
+    let document = document_for_project(&project, &BTreeMap::new());
+    assert!(
+        document
+            .definitions_json
+            .contains("%1 の %2 番目 を %3 にする")
+    );
 }
 
 #[test]

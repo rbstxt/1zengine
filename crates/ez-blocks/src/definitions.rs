@@ -104,7 +104,7 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
         definitions.push(definition(
             assign_opcode(how, true),
             rows1(
-                format!("%1 の %2 番目 {verb}"),
+                format!("%1 の %2 番目 {}", verb.replacen("%2", "%3", 1)),
                 vec![
                     dropdown("VAR", vars.clone()),
                     input("INDEX"),
