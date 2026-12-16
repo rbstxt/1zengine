@@ -539,7 +539,7 @@ impl Renderer {
         }
     }
 
-    pub fn paint<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.range.is_empty() {
             return;
         }

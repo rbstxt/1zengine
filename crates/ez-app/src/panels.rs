@@ -1,10 +1,29 @@
-//! 差し替えられる画面領域。今は枠と、タイムラインの基本操作だけを持つ。
+//! 差し替えられる画面領域。本体は配置と配線だけを受け持つ。
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use ez_core::BlockId;
+use std::sync::{Arc, Mutex};
+
+use egui::{Align2, Color32, Rect, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use ez_core::{BlockId, Builtin, DrawCommand};
+use ez_timeline::{
+    CurveEditor, CurveEditorState, CurveEvent, EzCurveMath, Timeline, TimelineEvent, TimelineInput,
+    TimelineState, Track, TrackId,
+};
 use rw_theme::Theme;
 
-use crate::{document::Document, layout, text, transport::Transport};
+use crate::{
+    document::Document,
+    layout,
+    stage::{
+        EmptyFrameSource, FrameSource, StageRenderState, costume_sources, costumes_key,
+        stage_paint_callback,
+    },
+    text,
+    time_ranges::{
+        CURVE_GROUP_SALT, RANGE_GROUP_SALT, TimeRange, collect_time_ranges, easing_args,
+        edit_group, set_curve_field, set_curve_kind, set_range,
+    },
+    transport::Transport,
+};
 
 /// 各領域はこのtraitを実装し、本体は配置と配線だけを受け持つ。
 pub trait Panel {
@@ -17,18 +36,54 @@ pub struct PanelContext<'a> {
     pub selected_block: &'a mut Option<BlockId>,
     /// 時刻範囲を取る引数。ブロックIDと引数番号の組。
     pub selected_time_arg: &'a mut Option<(BlockId, usize)>,
+    /// 開き直した `Document` を区別する番号。
+    pub document_generation: u64,
     pub theme: &'a Theme,
 }
 
 pub struct BlocksPanel;
-pub struct StagePanel;
+
+pub struct StagePanel {
+    render_state: Arc<Mutex<StageRenderState>>,
+    frame_source: Box<dyn FrameSource>,
+    commands: Vec<DrawCommand>,
+    frame_key: Option<(u64, u64, u64)>,
+    costumes_key: Option<u64>,
+    error: Option<String>,
+}
 
 #[derive(Default)]
 pub struct CurvePanel {
-    velocity: bool,
+    state: CurveEditorState,
+    active_drag: bool,
 }
 
-pub struct TimelinePanel;
+#[derive(Default)]
+pub struct TimelinePanel {
+    state: TimelineState,
+    cache_key: Option<(u64, u64)>,
+    ranges: Vec<TimeRange>,
+    active_drag: Option<TrackId>,
+}
+
+impl StagePanel {
+    pub fn new(target_format: Option<wgpu::TextureFormat>) -> Self {
+        Self {
+            render_state: Arc::new(Mutex::new(StageRenderState::new(target_format))),
+            frame_source: Box::new(EmptyFrameSource),
+            commands: Vec::new(),
+            frame_key: None,
+            costumes_key: None,
+            error: None,
+        }
+    }
+
+    /// `ez-vm` が入ったときに差し替える。
+    pub fn set_frame_source(&mut self, source: Box<dyn FrameSource>) {
+        self.frame_source = source;
+        self.frame_key = None;
+    }
+}
 
 fn paint_panel_label(ui: &Ui, rect: Rect, label: &str, theme: &Theme) {
     text::paint(
@@ -40,31 +95,6 @@ fn paint_panel_label(ui: &Ui, rect: Rect, label: &str, theme: &Theme) {
         true,
         theme.text_primary,
     );
-}
-
-fn tab(ui: &mut Ui, rect: Rect, label: &str, selected: bool, theme: &Theme) -> egui::Response {
-    let response = ui.allocate_rect(rect, Sense::click());
-    if selected || response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            3.0,
-            if selected {
-                theme.ui_black_transparent
-            } else {
-                theme.ui_white_transparent
-            },
-        );
-    }
-    text::paint(
-        ui.painter(),
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        text::SMALL,
-        selected,
-        theme.text_primary,
-    );
-    response
 }
 
 impl Panel for BlocksPanel {
@@ -126,188 +156,277 @@ impl Panel for StagePanel {
         let theme = ctx.theme;
         ui.painter().rect_filled(slot, 0.0, theme.ui_secondary);
         let stage = layout::fit_4_3(slot.shrink(4.0));
+
+        let seconds = ctx.transport.seconds();
+        let key = (
+            ctx.document_generation,
+            ctx.document.revision(),
+            seconds.to_bits(),
+        );
+        if self.frame_key != Some(key) {
+            self.commands.clear();
+            self.error = self.frame_source.frame(seconds, &mut self.commands).err();
+            if self.error.is_some() {
+                self.commands.clear();
+            }
+            if let Ok(mut state) = self.render_state.lock() {
+                state.set_commands(&self.commands);
+            }
+            self.frame_key = Some(key);
+        }
+
+        let costume_key = costumes_key(ctx.document.project(), ctx.document.assets());
+        if self.costumes_key != Some(costume_key) {
+            let costumes = costume_sources(ctx.document.project(), ctx.document.assets());
+            if let Ok(mut state) = self.render_state.lock() {
+                state.set_costumes(costumes);
+            }
+            self.costumes_key = Some(costume_key);
+        }
+
         ui.painter().rect_filled(stage, 0.0, Color32::BLACK);
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let viewport = [
+            (stage.width() * pixels_per_point).round().max(1.0) as u32,
+            (stage.height() * pixels_per_point).round().max(1.0) as u32,
+        ];
+        ui.painter().add(stage_paint_callback(
+            stage,
+            Arc::clone(&self.render_state),
+            viewport,
+        ));
         ui.painter().rect_stroke(
             stage,
             0.0,
             Stroke::new(1.0, theme.ui_black_transparent),
             StrokeKind::Inside,
         );
+        if let Some(error) = &self.error {
+            text::paint(
+                ui.painter(),
+                pos2(stage.left() + 8.0, stage.bottom() - 8.0),
+                Align2::LEFT_BOTTOM,
+                error,
+                text::SMALL,
+                false,
+                theme.error_primary,
+            );
+        }
     }
 }
 
 impl Panel for CurvePanel {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut PanelContext) {
         let rect = ui.max_rect();
-        let theme = ctx.theme;
-        ui.painter().rect_filled(rect, 0.0, theme.ui_white);
-
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), 26.0));
-        ui.painter().rect_filled(header, 0.0, theme.ui_tertiary);
-        paint_panel_label(ui, header, "曲線", theme);
-
-        let position_tab =
-            Rect::from_min_size(pos2(rect.left() + 62.0, rect.top() + 3.0), vec2(48.0, 20.0));
-        let velocity_tab = Rect::from_min_size(
-            pos2(rect.left() + 114.0, rect.top() + 3.0),
-            vec2(48.0, 20.0),
-        );
-        if tab(ui, position_tab, "位置", !self.velocity, theme).clicked() {
-            self.velocity = false;
-        }
-        if tab(ui, velocity_tab, "速度", self.velocity, theme).clicked() {
-            self.velocity = true;
-        }
-
-        let graph = Rect::from_min_max(
-            pos2(rect.left() + 8.0, header.bottom() + 8.0),
-            pos2(rect.right() - 8.0, rect.bottom() - 8.0),
-        );
-        if !graph.is_positive() {
+        ui.painter()
+            .rect_filled(rect, 0.0, theme_panel_fill(ctx.theme));
+        let inner = rect.shrink2(vec2(8.0, 5.0));
+        if !inner.is_positive() {
             return;
         }
-        ui.painter().rect_filled(graph, 0.0, theme.ui_secondary);
-        let axis = Stroke::new(1.0, theme.ui_black_transparent);
-        ui.painter()
-            .line_segment([graph.left_bottom(), graph.right_bottom()], axis);
-        ui.painter()
-            .line_segment([graph.left_bottom(), graph.left_top()], axis);
-        let zero_y = graph.bottom() - graph.height() * 0.25;
-        ui.painter().line_segment(
-            [pos2(graph.left(), zero_y), pos2(graph.right(), zero_y)],
-            Stroke::new(1.0, theme.text_primary_transparent),
-        );
-        if self.velocity {
-            ui.painter().line_segment(
-                [graph.left_bottom(), graph.right_top()],
-                Stroke::new(1.5, theme.looks_secondary),
-            );
-        } else {
-            ui.painter().line_segment(
-                [
-                    pos2(graph.left(), graph.bottom() - graph.height() * 0.2),
-                    pos2(graph.right(), graph.top() + graph.height() * 0.2),
-                ],
-                Stroke::new(1.5, theme.looks_secondary),
-            );
-        }
+        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            let selected = (*ctx.selected_time_arg).map(|(block, param)| TrackId { block, param });
+            let Some(id) = selected else {
+                paint_hint(
+                    ui,
+                    inner,
+                    "タイムラインでイージングを選んでください",
+                    ctx.theme,
+                );
+                return;
+            };
+            let Some((_, args)) = easing_args(ctx.document.project(), id) else {
+                paint_hint(ui, inner, "選んだ範囲には曲線がありません", ctx.theme);
+                return;
+            };
+            let playback = ctx.transport.beat(&ctx.document.project().timeline);
+            let height = ui.available_height().max(120.0);
+            let events = CurveEditor::new(args, &EzCurveMath, ctx.theme)
+                .playback_beat(playback)
+                .height(height)
+                .show(ui, &mut self.state);
+            let mut finish_group = false;
+            let mut rollback = false;
+            for event in events {
+                match event {
+                    CurveEvent::KindChanged { kind } => {
+                        ctx.document.end_group();
+                        self.active_drag = false;
+                        set_curve_kind(ctx.document, id, kind);
+                    }
+                    CurveEvent::ValueDragged { field, value } => {
+                        let before = ctx.document.revision();
+                        set_curve_field(
+                            ctx.document,
+                            id,
+                            field,
+                            value,
+                            Some(edit_group(id, CURVE_GROUP_SALT)),
+                        );
+                        self.active_drag |= ctx.document.revision() != before;
+                    }
+                    CurveEvent::ValueCommitted { field, value } => {
+                        let grouped = self.active_drag;
+                        set_curve_field(
+                            ctx.document,
+                            id,
+                            field,
+                            value,
+                            grouped.then_some(edit_group(id, CURVE_GROUP_SALT)),
+                        );
+                        finish_group |= grouped;
+                        self.active_drag = false;
+                    }
+                    CurveEvent::ValueCancelled { .. } => {
+                        if self.active_drag {
+                            rollback = true;
+                        }
+                        self.active_drag = false;
+                    }
+                }
+            }
+            if rollback {
+                ctx.document.rollback_last();
+            } else if finish_group {
+                ctx.document.end_group();
+            }
+        });
     }
+}
+
+fn theme_panel_fill(theme: &Theme) -> Color32 {
+    theme.ui_white
+}
+
+fn paint_hint(ui: &Ui, rect: Rect, label: &str, theme: &Theme) {
+    text::paint(
+        ui.painter(),
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        text::SMALL,
+        false,
+        theme.text_primary_transparent,
+    );
+}
+
+fn track_color(theme: &Theme, builtin: Builtin) -> Color32 {
+    match builtin {
+        Builtin::Easing | Builtin::BatchEasing => theme.motion_primary,
+        Builtin::Queue | Builtin::HsvaQueue | Builtin::Effect => theme.control_primary,
+        Builtin::Cbg | Builtin::Line | Builtin::Arc | Builtin::Shape | Builtin::Shockwave => {
+            theme.looks_secondary
+        }
+        Builtin::Rotate
+        | Builtin::Distance
+        | Builtin::Direction
+        | Builtin::Clamp
+        | Builtin::Bezier => theme.sound_primary,
+    }
+}
+
+fn selected_track(ctx: &PanelContext<'_>) -> Option<TrackId> {
+    (*ctx.selected_time_arg).map(|(block, param)| TrackId { block, param })
 }
 
 impl Panel for TimelinePanel {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut PanelContext) {
-        let rect = ui.max_rect();
-        let theme = ctx.theme;
-        ui.painter().rect_filled(rect, 0.0, theme.ui_white);
-        if rect.width() < 24.0 || rect.height() < 20.0 {
-            return;
+        let cache_key = (ctx.document_generation, ctx.document.revision());
+        if self.cache_key != Some(cache_key) {
+            self.ranges = collect_time_ranges(ctx.document.project());
+            self.cache_key = Some(cache_key);
         }
 
-        let inner = Rect::from_min_max(
-            pos2(rect.left() + 8.0, rect.top() + 4.0),
-            pos2(rect.right() - 8.0, rect.bottom() - 5.0),
-        );
-        let response = ui.allocate_rect(inner, Sense::click_and_drag());
-        let timeline = &ctx.document.project().timeline;
-        let end_beat = timeline.end.max(1.0);
-        let width = inner.width().max(1.0) as f64;
-        let x_of = |beat: f64| inner.left() + (beat / end_beat * width) as f32;
-        let play_beat = timeline.seconds_to_beat(ctx.transport.seconds());
-        let loop_range = ctx.transport.loop_range();
-
-        if let Some((start, end)) = loop_range {
-            let a = x_of(timeline.seconds_to_beat(start));
-            let b = x_of(timeline.seconds_to_beat(end));
-            ui.painter().rect_filled(
-                Rect::from_min_max(pos2(a.min(b), inner.top()), pos2(a.max(b), inner.bottom())),
-                0.0,
-                theme.looks_light_transparent,
-            );
+        if let Some((block, param)) = *ctx.selected_time_arg {
+            let exists = self
+                .ranges
+                .iter()
+                .any(|range| range.id.block == block && range.id.param == param);
+            if !exists {
+                *ctx.selected_time_arg = None;
+            }
         }
 
-        let ruler_h = 22.0_f32.min(inner.height() * 0.45);
-        let ruler = Rect::from_min_size(inner.min, vec2(inner.width(), ruler_h));
-        ui.painter().rect_filled(ruler, 0.0, theme.ui_secondary);
+        let selected = selected_track(ctx);
+        let tracks: Vec<Track> = self
+            .ranges
+            .iter()
+            .map(|range| Track {
+                id: range.id,
+                label: range.label.clone(),
+                color: track_color(ctx.theme, range.builtin),
+                start: range.start,
+                end: range.end,
+                has_range: range.has_range,
+                editable: range.editable,
+                selected: Some(range.id) == selected,
+            })
+            .collect();
+        let pending = self
+            .ranges
+            .iter()
+            .find(|range| Some(range.id) == selected && !range.has_range && range.editable)
+            .map(|range| range.id);
 
-        let px_per_beat = width / end_beat;
-        let tick_step = if px_per_beat < 2.0 {
-            4
-        } else if px_per_beat < 5.0 {
-            2
-        } else {
-            1
+        let events = {
+            let project = ctx.document.project();
+            let mut input = TimelineInput::new(project.timeline.end.max(1.0), &tracks);
+            input.sections = &project.timeline.sections;
+            input.lyrics = &project.timeline.lyrics;
+            input.sync = &project.timeline.sync;
+            input.playback_beat = ctx.transport.beat(&project.timeline);
+            input.playing = ctx.transport.is_playing();
+            input.bpm = project.timeline.bpm;
+            input.pending = pending;
+            Timeline::new(input, ctx.theme)
+                .height(ui.available_height())
+                .show(ui, &mut self.state)
         };
-        let label_step = if px_per_beat >= 18.0 {
-            1
-        } else if px_per_beat >= 9.0 {
-            2
-        } else if px_per_beat >= 4.5 {
-            4
-        } else {
-            8
-        };
-        let end_i = end_beat.ceil() as i32;
-        for beat_i in 0..=end_i {
-            let beat = f64::from(beat_i);
-            if beat > end_beat + 0.001 {
-                break;
-            }
-            if beat_i % tick_step != 0 {
-                continue;
-            }
-            let x = x_of(beat);
-            let major = beat_i % label_step == 0;
-            let tick_bottom = inner.bottom();
-            let tick_top = if major {
-                ruler.top() + 7.0
-            } else {
-                ruler.bottom() - 5.0
-            };
-            ui.painter().line_segment(
-                [pos2(x, tick_top), pos2(x, tick_bottom)],
-                Stroke::new(1.0, theme.ui_black_transparent),
-            );
-            if major {
-                text::paint(
-                    ui.painter(),
-                    pos2(x + 2.0, ruler.top() + 2.0),
-                    Align2::LEFT_TOP,
-                    &beat_i.to_string(),
-                    text::SMALL,
-                    false,
-                    theme.text_primary_transparent,
-                );
-            }
-        }
 
-        for &sync in &timeline.sync {
-            if (0.0..=end_beat).contains(&sync) {
-                let x = x_of(sync);
-                ui.painter().line_segment(
-                    [pos2(x, ruler.bottom()), pos2(x, inner.bottom())],
-                    Stroke::new(1.0, theme.sound_primary),
-                );
+        let bpm = ctx.document.project().timeline.bpm;
+        let offset = ctx.document.project().timeline.offset;
+        for event in events {
+            match event {
+                TimelineEvent::Seek { beat } => {
+                    ctx.transport.seek(offset + beat * 60.0 / bpm);
+                }
+                TimelineEvent::TrackSelected { id } => {
+                    *ctx.selected_time_arg = Some((id.block, id.param));
+                    *ctx.selected_block = Some(id.block);
+                }
+                TimelineEvent::TrackDragged { id, start, end } => {
+                    self.active_drag = Some(id);
+                    set_range(
+                        ctx.document,
+                        id,
+                        start,
+                        end,
+                        Some(edit_group(id, RANGE_GROUP_SALT)),
+                    );
+                }
+                TimelineEvent::TrackCommitted { id, start, end } => {
+                    set_range(
+                        ctx.document,
+                        id,
+                        start,
+                        end,
+                        Some(edit_group(id, RANGE_GROUP_SALT)),
+                    );
+                    ctx.document.end_group();
+                    self.active_drag = None;
+                }
+                TimelineEvent::TrackCancelled { id, .. } => {
+                    if self.active_drag == Some(id) {
+                        ctx.document.rollback_last();
+                    }
+                    self.active_drag = None;
+                }
+                TimelineEvent::RangeCreated { id, start, end } => {
+                    let group = edit_group(id, RANGE_GROUP_SALT);
+                    set_range(ctx.document, id, start, end, Some(group));
+                    ctx.document.end_group();
+                }
             }
-        }
-
-        let play_x = x_of(play_beat.clamp(0.0, end_beat));
-        ui.painter().line_segment(
-            [pos2(play_x, inner.top()), pos2(play_x, inner.bottom())],
-            Stroke::new(2.0, theme.looks_secondary),
-        );
-        ui.painter().rect_stroke(
-            inner,
-            0.0,
-            Stroke::new(1.0, theme.ui_black_transparent),
-            StrokeKind::Inside,
-        );
-
-        if (response.drag_started() || response.dragged() || response.clicked())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let ratio = ((pos.x - inner.left()) / inner.width().max(1.0)).clamp(0.0, 1.0);
-            let beat = f64::from(ratio) * end_beat;
-            ctx.transport.seek(timeline.beat_to_seconds(beat));
         }
     }
 }

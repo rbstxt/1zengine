@@ -957,6 +957,8 @@ dependencies = [
  "egui-wgpu",
  "ez-core",
  "ez-file",
+ "ez-render",
+ "ez-timeline",
  "js-sys",
  "rfd",
  "rw-theme",

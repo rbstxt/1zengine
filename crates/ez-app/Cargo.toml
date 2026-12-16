@@ -23,6 +23,8 @@ eframe = { version = "0.37", default-features = false, features = [
 ] }
 ez-core.workspace = true
 ez-file.workspace = true
+ez-render.workspace = true
+ez-timeline.workspace = true
 rw-theme.workspace = true
 serde.workspace = true
 

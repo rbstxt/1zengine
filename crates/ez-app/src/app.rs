@@ -1,8 +1,8 @@
 //! エディターの外枠。配置、ファイル操作、ショートカット、再生時計をつなぐ。
 
 use egui::{
-    Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Modifiers, Rect, Sense, Stroke, Ui,
-    UiBuilder, pos2, vec2,
+    Align2, CursorIcon, Key, Layout as EguiLayout, Modifiers, Rect, Sense, Stroke, Ui, UiBuilder,
+    pos2, vec2,
 };
 use rw_theme::{Mode, Theme};
 
@@ -41,6 +41,7 @@ pub struct EditorApp {
     dark: bool,
     selected_block: Option<ez_core::BlockId>,
     selected_time_arg: Option<(ez_core::BlockId, usize)>,
+    document_generation: u64,
     status: Option<String>,
 }
 
@@ -79,14 +80,19 @@ impl EditorApp {
             files: Files::default(),
             archive: Box::new(EzFileFormat),
             blocks_panel: Box::new(BlocksPanel),
-            stage_panel: Box::new(StagePanel),
+            stage_panel: Box::new(StagePanel::new(
+                cc.wgpu_render_state
+                    .as_ref()
+                    .map(|state| state.target_format),
+            )),
             curve_panel: Box::new(CurvePanel::default()),
-            timeline_panel: Box::new(TimelinePanel),
+            timeline_panel: Box::new(TimelinePanel::default()),
             layout,
             theme,
             dark,
             selected_block: None,
             selected_time_arg: None,
+            document_generation: 0,
             status: None,
         }
     }
@@ -129,6 +135,7 @@ impl EditorApp {
                             self.transport = Transport::default();
                             self.selected_block = None;
                             self.selected_time_arg = None;
+                            self.document_generation = self.document_generation.wrapping_add(1);
                             self.status = None;
                         }
                         Err(error) => self.status = Some(error),
@@ -369,11 +376,21 @@ impl EditorApp {
                 rect,
                 0.0,
                 if response.dragged() {
+                    self.theme.looks_transparent
+                } else if response.hovered() {
                     self.theme.ui_black_transparent
                 } else {
-                    Color32::TRANSPARENT
+                    self.theme.ui_white_transparent
                 },
             );
+            let center = rect.center();
+            let line = if cursor == CursorIcon::ResizeHorizontal {
+                Rect::from_center_size(center, vec2(1.0, rect.height()))
+            } else {
+                Rect::from_center_size(center, vec2(rect.width(), 1.0))
+            };
+            ui.painter()
+                .rect_filled(line, 0.0, self.theme.ui_black_transparent);
         }
     }
 
@@ -432,6 +449,7 @@ impl eframe::App for EditorApp {
                 transport: &mut self.transport,
                 selected_block: &mut self.selected_block,
                 selected_time_arg: &mut self.selected_time_arg,
+                document_generation: self.document_generation,
                 theme: &self.theme,
             };
             Self::show_panel(
