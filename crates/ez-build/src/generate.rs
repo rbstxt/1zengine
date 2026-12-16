@@ -541,16 +541,16 @@ impl<'a> Gen<'a> {
                     otherwise,
                 } => {
                     self.scan_expr(cond, func, scans);
-                    self.scan_context(then, func, scans);
-                    self.scan_context(otherwise, func, scans);
+                    self.scan_context(then, func, scans, batches, needs_camera);
+                    self.scan_context(otherwise, func, scans, batches, needs_camera);
                 }
                 Stmt::Repeat { times, body } => {
                     self.scan_expr(times, func, scans);
-                    self.scan_context(body, func, scans);
+                    self.scan_context(body, func, scans, batches, needs_camera);
                 }
                 Stmt::RepeatUntil { cond, body } => {
                     self.scan_expr(cond, func, scans);
-                    self.scan_context(body, func, scans);
+                    self.scan_context(body, func, scans, batches, needs_camera);
                 }
                 Stmt::Call { args, outputs, .. } => {
                     for arg in args {
