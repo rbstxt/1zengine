@@ -8,3 +8,6 @@ description = "Project を時刻から描画命令の列へ実行する"
 [dependencies]
 ez-core.workspace = true
 ez-curve = { path = "../ez-curve" }
+
+[dev-dependencies]
+serde_json.workspace = true
