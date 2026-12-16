@@ -40,6 +40,10 @@ Elastic : k = Out を 1 から 0 へ（同じ start, length, offset, power）
 | `curve_in` | `offset + pow(n / (N - 1), offset_power) * (offset_step - offset)` |
 | `curve_out` | `offset + (1 - pow(1 - n / (N - 1), offset_power)) * (offset_step - offset)` |
 
+## 文字列
+
+文字列の長さと `letter of` の番号は UTF-16 です。VM は、サロゲートペアの片側を取ったときだけ置換文字にします。Scratch とはここだけ違います。
+
 ## 色
 
 - `Effect` と `Cbg` は、以後の `Queue` が使う効果を決めます。`Cbg` は色、明るさ、透明度だけを変え、残りはそのままです。毎フレームの初めにすべて 0 に戻ります。
@@ -113,6 +117,10 @@ inner  = outer * (1 - (1 - sqrt(T))^2)  // RB
 3. `inner + stroke_width` から `outer - stroke_width` までを本体の色で描きます。内側が外側以上なら描きません。
 
 カメラ、色、`inner` と `outer` の扱いは `Arc`、`Shape` と同じです。格子の周期にもカメラの倍率を掛けます。
+
+## 実行上限
+
+無限ループを止めるため、`init` は 2 億回、`frame` は 1 億回を超える命令実行をエラーにします。
 
 ## 描画
 
