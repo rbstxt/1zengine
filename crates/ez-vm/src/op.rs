@@ -238,6 +238,12 @@ pub(crate) enum Op {
         list: u32,
         idx: u16,
     },
+    /// リストの値を数値へ直して読む。途中の値レジスタを作らない。
+    LLoadNum {
+        dst: u16,
+        list: u32,
+        idx: u16,
+    },
     LStore {
         list: u32,
         idx: u16,
@@ -521,6 +527,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::VJoinAt { .. } => "VJoinAt",
         Op::LLen { .. } => "LLen",
         Op::LLoad { .. } => "LLoad",
+        Op::LLoadNum { .. } => "LLoadNum",
         Op::LStore { .. } => "LStore",
         Op::LAdd { .. } => "LAdd",
         Op::LMul { .. } => "LMul",

@@ -608,6 +608,9 @@ impl Machine {
                 self.nw(dst, len as f64);
             }
             Op::LLoad { dst, list, idx } => self.vw(dst, self.list_get(list, idx)),
+            Op::LLoadNum { dst, list, idx } => {
+                self.nw(dst, to_number(self.list_ref(list, idx)));
+            }
             Op::LStore { list, idx, src } => self.list_set(list, idx, self.vr(src)),
             Op::LAdd { list, idx, src } => {
                 let next = num(to_number(self.list_ref(list, idx))) + num(self.nr(src));

@@ -850,13 +850,7 @@ impl<'a> Emit<'a> {
             }
             Slot::List(list) => {
                 let idx = self.index_reg(place);
-                let src = self.alloc_v();
-                self.op(Op::LLoad {
-                    dst: src,
-                    list,
-                    idx,
-                });
-                self.op(Op::VToNum { dst, src });
+                self.op(Op::LLoadNum { dst, list, idx });
             }
             Slot::Empty => {
                 let c = self.zero_const();
