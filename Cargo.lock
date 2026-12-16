@@ -955,6 +955,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui-wgpu",
+ "ez-build",
  "ez-core",
  "ez-file",
  "ez-render",

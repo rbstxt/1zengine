@@ -1,7 +1,7 @@
 //! `.1z` から最適化した `.sb3` を作る。
 //!
-//! 出力は Stage とスプライト1つだけにする。旗が押されたら準備をして曲を鳴らし、
-//! 1フレームずつ「ペンを消す -> フレームの定義を呼ぶ」を繰り返す。
+//! 出力は Stage とスプライト1つだけにする。旗が押されたら準備をし、タイマーを
+//! 0に戻して曲を鳴らし、終わりの時刻まで「ペンを消す -> フレームの定義を呼ぶ」を繰り返す。
 //! 描画は Render Queue を作らず、その場でペンにスタンプする。
 
 mod builtins;
@@ -51,6 +51,12 @@ pub struct BuildReport {
     pub project_json_before: usize,
     /// 出力の `project.json` の大きさ。
     pub project_json_after: usize,
+    /// 出力に入れた素材の数。
+    pub asset_count: usize,
+    /// 圧縮前の素材の大きさの合計。
+    pub asset_bytes: usize,
+    /// `.sb3` 全体の大きさ。
+    pub compressed_size: usize,
     /// 消した素材の数。
     pub removed_asset_count: usize,
     /// 消した素材の大きさの合計。
@@ -80,6 +86,31 @@ impl std::fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
+
+fn size_text(bytes: usize) -> String {
+    if bytes >= 1_000_000 {
+        format!("{:.1}MB", bytes as f64 / 1_000_000.0)
+    } else if bytes >= 1_000 {
+        format!("{:.1}KB", bytes as f64 / 1_000.0)
+    } else {
+        format!("{bytes}B")
+    }
+}
+
+impl BuildReport {
+    /// 書き出し結果を1行で示す。
+    pub fn summary_line(&self) -> String {
+        format!(
+            "ブロック{}個、変数{}個、リスト{}個、素材{}個（{}）、圧縮後{}",
+            self.block_count,
+            self.variable_count,
+            self.list_count,
+            self.asset_count,
+            size_text(self.asset_bytes),
+            size_text(self.compressed_size)
+        )
+    }
+}
 
 fn data_format(file: &str) -> Option<&'static str> {
     let ext = file.rsplit('.').next().unwrap_or("");
@@ -473,13 +504,10 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     });
     let project_json_text = serde_json::to_string(&project_json)
         .map_err(|e| vec![BuildError::new(format!("project.json を作れません: {e}"))])?;
-    let sprite_json_len = serde_json::to_string(&project_json["targets"][1])
-        .map(|s| s.len())
-        .unwrap_or(0);
-    if sprite_json_len > 5_000_000 {
+    if project_json_text.len() > 5_000_000 {
         warnings.push(format!(
-            "スプライトの project.json が大きくなっています（約{} MB）",
-            sprite_json_len / 1_000_000
+            "project.json が Scratch の上限 5MB を超えています（{}）",
+            size_text(project_json_text.len())
         ));
     }
     let before = project
@@ -503,6 +531,22 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
         false,
     ));
     zip_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let output_assets: Vec<&(String, Vec<u8>, bool)> = zip_entries
+        .iter()
+        .filter(|entry| entry.0 != "project.json")
+        .collect();
+    let asset_count = output_assets.len();
+    let asset_bytes: usize = output_assets.iter().map(|entry| entry.1.len()).sum();
+    for entry in output_assets {
+        if entry.1.len() > 10_000_000 {
+            warnings.push(format!(
+                "素材 {} が Scratch の上限 10MB を超えています（{}）",
+                entry.0,
+                size_text(entry.1.len())
+            ));
+        }
+    }
 
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let fixed_time = DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).unwrap_or_default();
@@ -535,6 +579,9 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             list_count: program.lists.len(),
             project_json_before: before,
             project_json_after: project_json_text.len(),
+            asset_count,
+            asset_bytes,
+            compressed_size: sb3.len(),
             removed_asset_count,
             removed_asset_bytes,
             warnings,
@@ -703,6 +750,36 @@ mod tests {
     }
 
     #[test]
+    fn playback_uses_project_timer() {
+        let mut file = sample_file(Vec::new());
+        file.project.timeline.music = Some(0);
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let project_text = unzip_project(&output.sb3);
+        let project: Value = serde_json::from_str(&project_text).unwrap();
+        let blocks = project["targets"][1]["blocks"].as_object().unwrap();
+        let mut opcodes = Vec::new();
+        let mut at = blocks.iter().find_map(|(id, block)| {
+            (block["opcode"] == "event_whenflagclicked").then_some(id.as_str())
+        });
+        while let Some(id) = at {
+            let block = &blocks[id];
+            opcodes.push(block["opcode"].as_str().unwrap().to_owned());
+            at = block["next"].as_str();
+        }
+        let reset = opcodes
+            .iter()
+            .position(|opcode| opcode == "sensing_resettimer")
+            .expect("タイマーを戻すブロックがありません");
+        assert_eq!(
+            opcodes.get(reset + 1).map(String::as_str),
+            Some("sound_play")
+        );
+        assert!(project_text.contains("sensing_timer"));
+        assert!(!project_text.contains("control_wait"));
+        assert!(!project_text.contains("~frame"));
+    }
+
+    #[test]
     fn queue_and_easing_power_two() {
         let frame = vec![
             block(
@@ -768,6 +845,9 @@ mod tests {
         assert!(json.contains("pen_stamp"), "スタンプがない");
         assert!(!json.contains("\"exp\""), "累乗が掛け算になっていない");
         assert!(output.report.block_count > 0);
+        assert_eq!(output.report.compressed_size, output.sb3.len());
+        assert!(output.report.asset_count > 0);
+        assert!(output.report.summary_line().contains("圧縮後"));
         // 曲は指定されていないので、音は残らない。
         assert_eq!(output.report.removed_asset_count, 1);
     }

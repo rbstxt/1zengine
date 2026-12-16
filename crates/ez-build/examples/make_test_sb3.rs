@@ -1165,10 +1165,8 @@ impl Interp {
         }
     }
 
-    fn set_clocks(&mut self, frame: f64) {
+    fn set_clocks(&mut self, sec_raw: f64) {
         let tl = &self.project.timeline;
-        let fps = self.project.stage.fps;
-        let sec_raw = frame / fps;
         let beat_raw = (sec_raw - tl.offset) * tl.bpm / 60.0;
         self.section = 0.0;
         let mut secfps = 0.0f64;
@@ -2618,16 +2616,13 @@ impl Interp {
         let tl = self.project.timeline.clone();
         let fps = self.project.stage.fps;
         let end_sec = tl.offset + tl.end * 60.0 / tl.bpm;
-        let frames = if end_sec > 0.0 {
-            (end_sec * fps).ceil() as i64
-        } else {
-            1
-        };
-        for f in 0..frames {
+        let mut frame = 0i64;
+        while fps > 0.0 && frame as f64 / fps < end_sec {
             self.reset_frame_state();
-            self.set_clocks(f as f64);
-            let frame = self.project.frame.clone();
-            self.exec_stmts(&frame, None);
+            self.set_clocks(frame as f64 / fps);
+            let frame_body = self.project.frame.clone();
+            self.exec_stmts(&frame_body, None);
+            frame += 1;
         }
     }
 }

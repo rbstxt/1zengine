@@ -216,6 +216,7 @@ impl Lowerer {
             SStmt::Stamp => self.add_block("pen_stamp", None, false),
             SStmt::PenClear => self.add_block("pen_clear", None, false),
             SStmt::Hide => self.add_block("looks_hide", None, false),
+            SStmt::ResetTimer => self.add_block("sensing_resettimer", None, false),
             SStmt::ClearGfx => self.add_block("looks_cleargraphiceffects", None, false),
             SStmt::PlaySound { name } => {
                 let block = self.add_block("sound_play", None, false);
@@ -486,6 +487,7 @@ impl Lowerer {
             SExpr::Num(n) => ExprVal::Lit(format_num(*n), true),
             SExpr::Text(s) => ExprVal::Lit(s.clone(), false),
             SExpr::Bool(_) => ExprVal::Block(self.bool_block(expr, parent)),
+            SExpr::Timer => ExprVal::Block(self.add_block("sensing_timer", Some(parent), false)),
             SExpr::Var { id, name, .. } => {
                 let block = self.add_block("data_variable", Some(parent), false);
                 self.set_field(&block, "VARIABLE", json!([name, id]));

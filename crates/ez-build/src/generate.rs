@@ -1,6 +1,6 @@
 //! `.1z` のプロジェクトを、Scratch の文の列に変換する。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ez_core::builtin::CAMERA_VARS;
 use ez_core::{
@@ -179,6 +179,7 @@ pub struct Gen<'a> {
     pub file: &'a EzFile,
     pub errors: Vec<BuildError>,
     error_seen: HashSet<String>,
+    block_context: Option<String>,
     pub warnings: Vec<String>,
     warn_seen: HashSet<String>,
     next_id: usize,
@@ -352,12 +353,29 @@ enum Resolved {
     Invalid,
 }
 
+fn block_context(block: &Block) -> String {
+    let kind = match &block.stmt {
+        Stmt::Assign { to, .. } => format!("{}への代入", to.var),
+        Stmt::Push { list, .. } => format!("{list}への追加"),
+        Stmt::Clear { list } => format!("{list}を空にする"),
+        Stmt::If { .. } => "もし".to_owned(),
+        Stmt::Repeat { .. } => "繰り返す".to_owned(),
+        Stmt::RepeatUntil { .. } => "まで繰り返す".to_owned(),
+        Stmt::Call { function, .. } => format!("関数 {function}"),
+        Stmt::Builtin { builtin, .. } => builtin.label().to_owned(),
+        Stmt::Return => "戻る".to_owned(),
+        Stmt::Comment { .. } => "コメント".to_owned(),
+    };
+    format!("ブロック {}「{kind}」", block.id.0)
+}
+
 impl<'a> Gen<'a> {
     pub fn new(file: &'a EzFile) -> Self {
         Self {
             file,
             errors: Vec::new(),
             error_seen: HashSet::new(),
+            block_context: None,
             warnings: Vec::new(),
             warn_seen: HashSet::new(),
             next_id: 0,
@@ -385,16 +403,23 @@ impl<'a> Gen<'a> {
     }
 
     pub fn error(&mut self, message: impl Into<String>) {
-        let message = message.into();
+        let message = self.with_block_context(message.into());
         if self.error_seen.insert(message.clone()) {
             self.errors.push(BuildError::new(message));
         }
     }
 
     pub fn warn(&mut self, message: impl Into<String>) {
-        let message = message.into();
+        let message = self.with_block_context(message.into());
         if self.warn_seen.insert(message.clone()) {
             self.warnings.push(message);
+        }
+    }
+
+    fn with_block_context(&self, message: String) -> String {
+        match &self.block_context {
+            Some(context) => format!("{context}: {message}"),
+            None => message,
         }
     }
 
@@ -474,10 +499,6 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn frame_counter(&mut self) -> SExpr {
-        self.temp("frame_counter", "~frame", true)
-    }
-
     pub fn camera_var_pub(&self, name: &str) -> SExpr {
         if let Some(GlobalPlan::Scalar { id, name: real }) = self.plans.get(name) {
             return SExpr::var(id, real, true);
@@ -525,6 +546,7 @@ impl<'a> Gen<'a> {
         needs_camera: &mut bool,
     ) {
         for block in stmts {
+            let previous = self.block_context.replace(block_context(block));
             match &block.stmt {
                 Stmt::Assign { to, value, .. } => {
                     self.scan_place(to, func, scans);
@@ -603,6 +625,7 @@ impl<'a> Gen<'a> {
                 }
                 _ => {}
             }
+            self.block_context = previous;
         }
     }
 
@@ -1261,7 +1284,7 @@ impl<'a> Gen<'a> {
         {
             let init_writes = self.writes_of_top(&project.init.clone(), None);
             let frame_writes = self.writes_of_top(&project.frame.clone(), None);
-            let mut reads: HashSet<String> = HashSet::new();
+            let mut reads: BTreeMap<String, String> = BTreeMap::new();
             let mut read_contexts: Vec<(Vec<Block>, Option<usize>)> =
                 vec![(project.frame.clone(), None)];
             let mut reachable: HashSet<usize> = HashSet::new();
@@ -1286,12 +1309,14 @@ impl<'a> Gen<'a> {
             for (stmts, func) in &read_contexts {
                 Self::collect_reads(stmts, *func, &self, &mut reads);
             }
-            for name in reads {
+            for (name, context) in reads {
                 if CAMERA_VARS.iter().any(|(n, _)| *n == name) {
                     continue;
                 }
                 if !init_writes.contains(&name) && !frame_writes.contains(&name) {
-                    self.error(format!("変数「{name}」は代入される前に読まれています"));
+                    self.error(format!(
+                        "{context}: 変数「{name}」は代入される前に読まれています"
+                    ));
                 }
             }
         }
@@ -1405,53 +1430,80 @@ impl<'a> Gen<'a> {
         })
     }
 
-    fn collect_reads(stmts: &[Block], func: Option<usize>, g: &Gen<'_>, out: &mut HashSet<String>) {
-        fn read_place(place: &Place, func: Option<usize>, g: &Gen<'_>, out: &mut HashSet<String>) {
+    fn collect_reads(
+        stmts: &[Block],
+        func: Option<usize>,
+        g: &Gen<'_>,
+        out: &mut BTreeMap<String, String>,
+    ) {
+        fn note(out: &mut BTreeMap<String, String>, name: &str, context: &str) {
+            out.entry(name.to_owned())
+                .or_insert_with(|| context.to_owned());
+        }
+        fn read_place(
+            place: &Place,
+            func: Option<usize>,
+            g: &Gen<'_>,
+            out: &mut BTreeMap<String, String>,
+            context: &str,
+        ) {
             if !g.is_shadowed(func, &place.var) {
-                out.insert(place.var.clone());
+                note(out, &place.var, context);
             }
             if let Some(index) = &place.index {
                 let mut places = Vec::new();
                 places_in_expr(index, &mut places);
                 for p in places {
-                    read_place(&p, func, g, out);
+                    read_place(&p, func, g, out, context);
                 }
             }
         }
-        fn walk_expr(expr: &Expr, func: Option<usize>, g: &Gen<'_>, out: &mut HashSet<String>) {
+        fn walk_expr(
+            expr: &Expr,
+            func: Option<usize>,
+            g: &Gen<'_>,
+            out: &mut BTreeMap<String, String>,
+            context: &str,
+        ) {
             match expr {
-                Expr::Read { place } => read_place(place, func, g, out),
+                Expr::Read { place } => read_place(place, func, g, out, context),
                 Expr::Binary { a, b, .. } => {
-                    walk_expr(a, func, g, out);
-                    walk_expr(b, func, g, out);
+                    walk_expr(a, func, g, out, context);
+                    walk_expr(b, func, g, out, context);
                 }
-                Expr::Not { a } => walk_expr(a, func, g, out),
-                Expr::Math { a, .. } => walk_expr(a, func, g, out),
-                Expr::Length { a } => walk_expr(a, func, g, out),
+                Expr::Not { a } => walk_expr(a, func, g, out, context),
+                Expr::Math { a, .. } => walk_expr(a, func, g, out, context),
+                Expr::Length { a } => walk_expr(a, func, g, out, context),
                 Expr::ListLength { list } if !g.is_shadowed(func, list) => {
-                    out.insert(list.clone());
+                    note(out, list, context);
                 }
                 _ => {}
             }
         }
-        fn walk(stmts: &[Block], func: Option<usize>, g: &Gen<'_>, out: &mut HashSet<String>) {
+        fn walk(
+            stmts: &[Block],
+            func: Option<usize>,
+            g: &Gen<'_>,
+            out: &mut BTreeMap<String, String>,
+        ) {
             for block in stmts {
+                let context = block_context(block);
                 match &block.stmt {
                     Stmt::Assign { to, how, value } => {
                         if *how != Assign::Set {
-                            read_place(to, func, g, out);
+                            read_place(to, func, g, out, &context);
                         }
-                        walk_expr(value, func, g, out);
+                        walk_expr(value, func, g, out, &context);
                     }
                     Stmt::Push { list, value } => {
                         if !g.is_shadowed(func, list) {
-                            out.insert(list.clone());
+                            note(out, list, &context);
                         }
-                        walk_expr(value, func, g, out);
+                        walk_expr(value, func, g, out, &context);
                     }
                     Stmt::Clear { list } => {
                         if !g.is_shadowed(func, list) {
-                            out.insert(list.clone());
+                            note(out, list, &context);
                         }
                     }
                     Stmt::If {
@@ -1459,26 +1511,26 @@ impl<'a> Gen<'a> {
                         then,
                         otherwise,
                     } => {
-                        walk_expr(cond, func, g, out);
+                        walk_expr(cond, func, g, out, &context);
                         walk(then, func, g, out);
                         walk(otherwise, func, g, out);
                     }
                     Stmt::Repeat { times, body } => {
-                        walk_expr(times, func, g, out);
+                        walk_expr(times, func, g, out, &context);
                         walk(body, func, g, out);
                     }
                     Stmt::RepeatUntil { cond, body } => {
-                        walk_expr(cond, func, g, out);
+                        walk_expr(cond, func, g, out, &context);
                         walk(body, func, g, out);
                     }
                     Stmt::Call { args, outputs, .. } => {
                         for arg in args {
-                            walk_expr(arg, func, g, out);
+                            walk_expr(arg, func, g, out, &context);
                         }
                         for o in outputs {
-                            read_place(&o.to, func, g, out);
+                            read_place(&o.to, func, g, out, &context);
                             if o.how != Assign::Set {
-                                read_place(&o.to, func, g, out);
+                                read_place(&o.to, func, g, out, &context);
                             }
                         }
                     }
@@ -1488,12 +1540,12 @@ impl<'a> Gen<'a> {
                         outputs,
                     } => {
                         for arg in args.iter().flatten() {
-                            walk_expr(arg, func, g, out);
+                            walk_expr(arg, func, g, out, &context);
                         }
                         let _ = builtin;
                         for o in outputs {
                             if o.how != Assign::Set {
-                                read_place(&o.to, func, g, out);
+                                read_place(&o.to, func, g, out, &context);
                             }
                         }
                     }
@@ -1518,11 +1570,9 @@ impl<'a> Gen<'a> {
         out
     }
 
-    fn clock_compute(&mut self) -> Vec<SStmt> {
+    fn clock_compute(&mut self, source: SExpr) -> Vec<SStmt> {
         let project = self.project().clone();
         let timeline = &project.timeline;
-        let fps = project.stage.fps;
-        let counter = self.frame_counter();
         let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
         let beat_raw = self.temp("clock_beat_raw", "~beatraw", true);
         let secfps = self.temp("clock_secfps", "~secfps", true);
@@ -1530,7 +1580,7 @@ impl<'a> Gen<'a> {
         let sec_var = self.clock_temp_pub(Clock::Seconds);
         let beat_var = self.clock_temp_pub(Clock::Beat);
         let lyric_var = self.clock_temp_pub(Clock::Lyric);
-        let mut out = vec![self.set_temp(&sec_raw, s_div(counter, SExpr::Num(fps)))];
+        let mut out = vec![self.set_temp(&sec_raw, source)];
         out.push(self.set_temp(
             &beat_raw,
             s_div(
@@ -1621,26 +1671,21 @@ impl<'a> Gen<'a> {
         let mut out = vec![SStmt::ClearGfx];
         out.extend(self.camera_resets());
         out.extend(self.list_prefills());
-        out.extend(self.clock_compute());
+        out.extend(self.clock_compute(SExpr::Num(0.0)));
         out
     }
 
     fn frame_prologue(&mut self) -> Vec<SStmt> {
         let mut out = vec![SStmt::ClearGfx];
         out.extend(self.camera_resets());
-        out.extend(self.clock_compute());
+        out.extend(self.clock_compute(SExpr::Timer));
         out
     }
 
     fn gen_flag_body(&mut self, _options: &BuildOptions) -> Vec<SStmt> {
         let project = self.project().clone();
-        let counter = self.frame_counter();
+        let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
         let end_sec = project.timeline.offset + project.timeline.end * 60.0 / project.timeline.bpm;
-        let frames = if end_sec > 0.0 && project.stage.fps > 0.0 {
-            (end_sec * project.stage.fps).ceil()
-        } else {
-            1.0
-        };
         let mut out = vec![
             SStmt::Goto {
                 x: SExpr::Num(0.0),
@@ -1655,11 +1700,13 @@ impl<'a> Gen<'a> {
             SStmt::ClearGfx,
             SStmt::Hide,
             SStmt::PenClear,
-            self.set_temp(&counter, SExpr::Num(0.0)),
+            // init では時刻 0 を使う。曲とタイマーは準備のあとでそろえる。
+            self.set_temp(&sec_raw, SExpr::Num(0.0)),
             SStmt::Call {
                 def: 0,
                 args: Vec::new(),
             },
+            SStmt::ResetTimer,
         ];
         if let Some(name) = self.music_sound.clone() {
             out.push(SStmt::PlaySound {
@@ -1667,20 +1714,12 @@ impl<'a> Gen<'a> {
             });
         }
         out.push(SStmt::RepeatUntil {
-            cond: s_not(s_lt(counter.clone(), SExpr::Num(frames))),
+            cond: s_not(s_lt(sec_raw, SExpr::Num(end_sec))),
             body: vec![
                 SStmt::PenClear,
                 SStmt::Call {
                     def: 1,
                     args: Vec::new(),
-                },
-                self.set_temp(&counter, s_add(counter.clone(), SExpr::Num(1.0))),
-                SStmt::Wait {
-                    duration: if project.stage.fps > 0.0 {
-                        SExpr::Num(1.0 / project.stage.fps)
-                    } else {
-                        SExpr::Num(0.0)
-                    },
                 },
             ],
         });
@@ -2022,7 +2061,8 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_stmt(&mut self, block: &Block, ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-        match &block.stmt {
+        let previous = self.block_context.replace(block_context(block));
+        let out = match &block.stmt {
             Stmt::Assign { to, how, value } => {
                 let lowered = self.lower_ez(value, ctx);
                 self.assign_place(ctx, to, *how, lowered, None)
@@ -2096,7 +2136,9 @@ impl<'a> Gen<'a> {
             } => self.gen_builtin(*builtin, args, outputs, ctx, track, block.id.0),
             Stmt::Return => vec![SStmt::Stop],
             Stmt::Comment { .. } => Vec::new(),
-        }
+        };
+        self.block_context = previous;
+        out
     }
 
     /// 関数に入る前に、効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。

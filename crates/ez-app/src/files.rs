@@ -89,6 +89,12 @@ impl Files {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn download_bytes(name: &str, bytes: &[u8]) -> Result<(), String> {
+    platform::download(name, bytes)
+        .map_err(|error| format!("ダウンロードを始められませんでした: {error:?}"))
+}
+
 /// 拡張子が `.1z` か。大文字小文字は区別しない。
 pub fn is_project_name(name: &str) -> bool {
     name.len() > 3 && name.to_ascii_lowercase().ends_with(".1z")

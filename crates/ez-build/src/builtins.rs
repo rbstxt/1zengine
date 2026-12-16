@@ -2032,7 +2032,7 @@ impl<'a> Gen<'a> {
         if grid_const != Some(0.0) {
             let what = sequence_result.unwrap_err();
             self.error(format!(
-                "格子付き Shockwave の{what}をビルド時に決められません: ブロック {block_id}"
+                "格子付き Shockwave の{what}をビルド時に決められません"
             ));
             return Vec::new();
         }

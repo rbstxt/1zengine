@@ -3,6 +3,7 @@
 pub mod app;
 pub mod archive;
 pub mod document;
+pub mod export;
 pub mod files;
 pub mod layout;
 pub mod panels;

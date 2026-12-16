@@ -226,6 +226,8 @@ pub enum SExpr {
     Arg {
         name: String,
     },
+    /// Scratch のプロジェクトタイマー（秒）。
+    Timer,
     Binary {
         op: BinaryOp,
         a: Box<SExpr>,
@@ -450,6 +452,7 @@ pub enum SStmt {
     Stamp,
     PenClear,
     Hide,
+    ResetTimer,
     ClearGfx,
     PlaySound {
         name: SExpr,
