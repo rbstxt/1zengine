@@ -503,6 +503,19 @@ fn number_input(
         egui::DragValue::new(&mut edited).speed(speed),
     );
     if response.changed() {
+        if response.dragged() {
+            events.push(CurveEvent::ValueDragged {
+                field,
+                value: edited,
+            });
+        } else if !response.drag_stopped() {
+            events.push(CurveEvent::ValueCommitted {
+                field,
+                value: edited,
+            });
+        }
+    }
+    if response.drag_stopped() {
         events.push(CurveEvent::ValueCommitted {
             field,
             value: edited,

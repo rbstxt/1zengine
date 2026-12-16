@@ -659,12 +659,12 @@ fn scrollbar_rects(
     };
     let thumb_height = (body_rect.height() * visible_ratio).max(18.0);
     let movable = (body_rect.height() - thumb_height).max(1.0);
-    let top = body_rect.top()
-        + if max_scroll > 0.0 {
-            scroll / max_scroll
-        } else {
-            0.0
-        } * movable;
+    let ratio = if max_scroll > 0.0 {
+        scroll / max_scroll
+    } else {
+        0.0
+    };
+    let top = body_rect.top() + ratio * movable;
     (
         trough,
         Rect::from_min_size(
