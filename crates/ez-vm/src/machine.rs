@@ -20,8 +20,7 @@ use crate::program::ClockNow;
 use crate::program::{NameKind, Program, lookup_prefix};
 use crate::value::{
     Cell, UN_ROUND, bin_num, cmp_flag, compare, compare_nums, finite_i64, join_cells, list_index,
-    num, number_string, scratch_atan_deg, scratch_mod, to_number, to_string, truth, truth_num,
-    un_num,
+    num, number_string, scratch_atan_deg, scratch_mod, to_number, truth, truth_num, un_num,
 };
 use ez_curve::{BatchOrder, CurveKind};
 
@@ -1293,9 +1292,8 @@ impl Machine {
 
     fn ease_kind(&self, kind: u8, reg: u16) -> Option<CurveKind> {
         if kind == DYN {
-            easing::kind_from_u8(with_cell_str(self.vref(reg), |name| {
-                easing::kind_code(name)?
-            })?)
+            let code = with_cell_str(self.vref(reg), easing::kind_code)?;
+            easing::kind_from_u8(code)
         } else {
             easing::kind_from_u8(kind)
         }
