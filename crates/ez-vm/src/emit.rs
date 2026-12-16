@@ -18,7 +18,7 @@ use crate::op::{
     DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst, EaseInst, HOW_ADD, HOW_JOIN, HOW_MUL, HOW_SET, OneInst,
     Op, PairInst, ShockInst,
 };
-use crate::program::{CameraSlots, ClockData, Program, costume_index};
+use crate::program::{CameraSlots, ClockData, Program, costume_index, init_key, layout_key};
 use crate::value::Cell;
 use crate::value::{
     BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT, UN_ABS, UN_ACOS, UN_ASIN,
@@ -51,6 +51,8 @@ pub(crate) fn emit(project: &Project, sem: Sem) -> Result<Program, Vec<Diagnosti
     }
     let camera = camera_of(&sem);
     let mut program = Program::from_parts(&sem, emit.code, camera);
+    program.init_key = init_key(project);
+    program.layout_key = layout_key(&sem);
     program.costumes = costume_index(&project.costumes);
     program.clock = ClockData::from_timeline(&project.timeline);
     Ok(program)

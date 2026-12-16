@@ -239,6 +239,44 @@ fn cleared_lists_are_restored_before_each_frame() {
 }
 
 #[test]
+fn with_program_reuses_init_only_when_input_is_same() {
+    let vars = vec![var("x", VarKind::Scalar), var("xs", VarKind::List)];
+    let init = vec![
+        block(
+            1,
+            Stmt::Push {
+                list: "xs".into(),
+                value: num(7.0),
+            },
+        ),
+        block(2, set("x", num(5.0))),
+    ];
+    let frame = vec![block(3, set("x", bin(BinaryOp::Add, read("x"), num(1.0))))];
+    let first_project = project(vars.clone(), init.clone(), frame);
+    let mut first = Machine::new(Arc::new(Program::compile(&first_project).unwrap())).unwrap();
+    first.frame(0.0, &mut Vec::new()).unwrap();
+    assert_eq!(num_of(&first, "x"), 6.0);
+
+    let edited_frame = vec![block(3, set("x", bin(BinaryOp::Add, read("x"), num(2.0))))];
+    let edited = project(vars.clone(), init.clone(), edited_frame);
+    let mut reused =
+        Machine::with_program(first, Arc::new(Program::compile(&edited).unwrap())).unwrap();
+    assert!(reused.reused_init());
+    reused.frame(0.0, &mut Vec::new()).unwrap();
+    assert_eq!(num_of(&reused, "x"), 7.0);
+    assert!(matches!(
+        reused.value("xs", Some(1)),
+        Some(Value::Num(value)) if value == 7.0
+    ));
+
+    let changed_init = project(vars, vec![block(2, set("x", num(9.0)))], vec![]);
+    let fresh =
+        Machine::with_program(reused, Arc::new(Program::compile(&changed_init).unwrap())).unwrap();
+    assert!(!fresh.reused_init());
+    assert_eq!(num_of(&fresh, "x"), 9.0);
+}
+
+#[test]
 fn casts_compare_and_math() {
     let frame = vec![
         block(1, set("added", bin(BinaryOp::Add, text(""), num(1.0)))),

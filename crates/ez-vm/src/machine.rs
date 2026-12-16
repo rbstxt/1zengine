@@ -54,6 +54,7 @@ pub struct Machine {
     lists: Vec<Vec<Cell>>,
     list_undo: Vec<Option<ListUndo>>,
     dirty_lists: Vec<u32>,
+    record: bool,
     nreg: Vec<f64>,
     vreg: Vec<Cell>,
     ret: Vec<u32>,
@@ -64,8 +65,12 @@ pub struct Machine {
     step_kind: &'static str,
     bezier_cache: Option<(String, Arc<[Cubic]>)>,
     diags: Vec<Diagnostic>,
+    init_diags: Vec<Diagnostic>,
     miss_names: HashSet<String>,
     miss_prefix: HashSet<(u32, i64)>,
+    init_miss_names: HashSet<String>,
+    init_miss_prefix: HashSet<(u32, i64)>,
+    reused_init: bool,
     empty: Arc<str>,
 }
 
@@ -77,6 +82,32 @@ impl Machine {
         machine.run(machine.program.code.init_ip, &mut Vec::new())?;
         machine.snapshot();
         Ok(machine)
+    }
+
+    /// `init` の入力と変数の並びが同じなら、前の機械の `init` 直後の状態を使い回す。
+    /// 少しでも違えば `init` を実行し直す。
+    pub fn with_program(previous: Machine, program: Arc<Program>) -> Result<Self, RuntimeError> {
+        if previous.program.init_key != program.init_key
+            || previous.program.layout_key != program.layout_key
+        {
+            return Self::new(program);
+        }
+        let mut machine = previous;
+        machine.restore();
+        machine.program = program;
+        machine.effects = Effects::default();
+        machine.block = None;
+        machine.bezier_cache = None;
+        machine.diags = machine.init_diags.clone();
+        machine.miss_names = machine.init_miss_names.clone();
+        machine.miss_prefix = machine.init_miss_prefix.clone();
+        machine.reused_init = true;
+        Ok(machine)
+    }
+
+    /// 直前の `with_program` で `init` を使い回したか。
+    pub fn reused_init(&self) -> bool {
+        self.reused_init
     }
 
     /// `out` を空にして、`init` 直後の変数から `frame` を 1 回実行する。
@@ -167,6 +198,7 @@ impl Machine {
             vals,
             list_undo: (0..lists.len()).map(|_| None).collect(),
             dirty_lists: Vec::new(),
+            record: false,
             lists,
             nreg: vec![0.0; nregs],
             vreg: vec![Cell::num(0.0); vregs],
@@ -182,8 +214,12 @@ impl Machine {
             step_kind: "初期化",
             bezier_cache: None,
             diags: Vec::new(),
+            init_diags: Vec::new(),
             miss_names: HashSet::new(),
             miss_prefix: HashSet::new(),
+            init_miss_names: HashSet::new(),
+            init_miss_prefix: HashSet::new(),
+            reused_init: false,
             empty: Arc::from(""),
             program,
         }
@@ -198,6 +234,10 @@ impl Machine {
         self.num_stamp.fill(0);
         self.val_stamp.fill(0);
         self.list_undo.fill_with(|| None);
+        self.init_diags = self.diags.clone();
+        self.init_miss_names = self.miss_names.clone();
+        self.init_miss_prefix = self.miss_prefix.clone();
+        self.record = true;
     }
 
     fn restore(&mut self) {
@@ -1507,6 +1547,9 @@ impl Machine {
     }
 
     fn touch_list(&mut self, id: u32) {
+        if !self.record {
+            return;
+        }
         let index = id as usize;
         if self.list_undo.get(index).is_none_or(Option::is_some) {
             return;
@@ -1581,7 +1624,7 @@ impl Machine {
     fn set_num(&mut self, slot: u32, value: f64) {
         let index = slot as usize;
         debug_assert!(index < self.nums.len());
-        if self.num_stamp[index] == 0 {
+        if self.record && self.num_stamp[index] == 0 {
             self.num_stamp[index] = 1;
             self.dirty_nums.push(slot);
         }
@@ -1602,7 +1645,7 @@ impl Machine {
 
     fn set_val(&mut self, slot: u32, cell: Cell) {
         let index = slot as usize;
-        if self.val_stamp.get(index).copied() == Some(0) {
+        if self.record && self.val_stamp.get(index).copied() == Some(0) {
             self.val_stamp[index] = 1;
             self.dirty_vals.push(slot);
         }
