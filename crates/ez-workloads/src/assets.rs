@@ -210,17 +210,185 @@ pub fn panel_costumes(count: usize) -> Vec<CostumeArt> {
         .collect()
 }
 
-/// ChangingCostumes 用。`count` 枚の 960x720 PNG。縁は透明。
-pub fn photo_costumes(count: usize) -> Vec<CostumeArt> {
+/// 大きい絵の幅。
+pub(crate) const LARGE_W: usize = 1440;
+/// 大きい絵の高さ。
+pub(crate) const LARGE_H: usize = 1080;
+
+/// ChangingCostumes と ImageSequence 用。1440x1080 PNG を `count` 枚。
+///
+/// 偶数番目は写真風のなめらかなノイズ、奇数番目は単純な図形。半々にする。
+/// 写真風はなめらかなため Fast 圧縮でも1枚1MB前後に収まる。
+pub fn large_costumes(count: usize) -> Vec<CostumeArt> {
     (0..count)
         .map(|i| CostumeArt {
             name: format!("c{i}"),
-            bytes: pattern_png(i, 960, 720, 120),
+            bytes: large_png(i),
             extension: "png",
-            center: [480.0, 360.0],
-            size: [960.0, 720.0],
+            center: [720.0, 540.0],
+            size: [1440.0, 1080.0],
         })
         .collect()
+}
+
+fn large_png(index: usize) -> Vec<u8> {
+    if index.is_multiple_of(2) {
+        photo_png(index)
+    } else {
+        shapes_png(index)
+    }
+}
+
+/// 決定的な乱数。splitmix64。
+struct Seed(u64);
+
+impl Seed {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn range(&mut self, max: usize) -> usize {
+        (self.next_u64() % max as u64) as usize
+    }
+
+    /// `-amp` から `amp` 未満の値。
+    fn value(&mut self, amp: i32) -> i32 {
+        (((self.next_u64() & 0xff) as i32) - 128) * amp / 128
+    }
+}
+
+/// 一辺が `CELL` の格子点の値と、その横の個数。
+fn noise<const CELL: usize>(rng: &mut Seed, amp: i32) -> (Vec<i32>, usize) {
+    let gw = LARGE_W / CELL + 1;
+    let gh = LARGE_H / CELL + 1;
+    ((0..gw * gh).map(|_| rng.value(amp)).collect(), gw)
+}
+
+/// 格子点の双一次補間。
+fn bilinear<const CELL: usize>(grid: &[i32], gw: usize, x: usize, y: usize) -> i32 {
+    let cell = CELL as i32;
+    let gx = x / CELL;
+    let gy = y / CELL;
+    let fx = (x % CELL) as i32;
+    let fy = (y % CELL) as i32;
+    let a = grid[gy * gw + gx];
+    let b = grid[gy * gw + gx + 1];
+    let c = grid[(gy + 1) * gw + gx];
+    let d = grid[(gy + 1) * gw + gx + 1];
+    let top = a * (cell - fx) + b * fx;
+    let bottom = c * (cell - fx) + d * fx;
+    (top * (cell - fy) + bottom * fy) / (cell * cell)
+}
+
+/// 写真風の絵。なめらかな明暗と色のむらに、弱い横と縦の傾斜を重ねる。
+/// 値は4刻みに丸め、大きくなりすぎないようにする。
+fn photo_png(index: usize) -> Vec<u8> {
+    let mut rng = Seed(0x2545_f491_4f6c_dd1d ^ (index as u64).wrapping_mul(0x9e37_79b9));
+    let (coarse, coarse_w) = noise::<120>(&mut rng, 50);
+    let (fine, fine_w) = noise::<40>(&mut rng, 14);
+    let (tint_r, tint_w) = noise::<180>(&mut rng, 10);
+    let (tint_g, _) = noise::<180>(&mut rng, 10);
+    let (tint_b, _) = noise::<180>(&mut rng, 10);
+    let pal = palette(index);
+    let cols: Vec<[i32; 3]> = (0..LARGE_W)
+        .map(|x| {
+            let x = x as i32;
+            let span = (LARGE_W - 1) as i32;
+            [0, 1, 2].map(|ch| {
+                let a = pal[0][ch] as i32;
+                let b = pal[1][ch] as i32;
+                a + (b - a) * x / span
+            })
+        })
+        .collect();
+    let mut img = vec![0u8; LARGE_W * LARGE_H * 4];
+    for (y, row_img) in img.chunks_exact_mut(LARGE_W * 4).enumerate() {
+        let row: [i32; 3] = [0, 1, 2].map(|ch| {
+            (pal[2][ch] as i32 - pal[0][ch] as i32) * y as i32 / (2 * (LARGE_H - 1) as i32)
+        });
+        for (x, px) in row_img.chunks_exact_mut(4).enumerate() {
+            let lum =
+                bilinear::<120>(&coarse, coarse_w, x, y) + bilinear::<40>(&fine, fine_w, x, y);
+            let tint = [
+                bilinear::<180>(&tint_r, tint_w, x, y),
+                bilinear::<180>(&tint_g, tint_w, x, y),
+                bilinear::<180>(&tint_b, tint_w, x, y),
+            ];
+            for ch in 0..3 {
+                let v = (cols[x][ch] + row[ch] + lum + tint[ch]).clamp(0, 255);
+                px[ch] = (v & !3) as u8;
+            }
+            px[3] = 255;
+        }
+    }
+    encode_png(LARGE_W, LARGE_H, &img)
+}
+
+/// 単純な図形だけの絵。四角と円を数個重ねる。
+fn shapes_png(index: usize) -> Vec<u8> {
+    let mut rng = Seed(0x0123_4567_89ab_cdef ^ (index as u64).wrapping_mul(0xbf58_476d));
+    let pal = palette(index);
+    let mut img = vec![0u8; LARGE_W * LARGE_H * 4];
+    for px in img.chunks_exact_mut(4) {
+        px.copy_from_slice(&pal[0]);
+    }
+    for _ in 0..5 {
+        let w = 120 + rng.range(420);
+        let h = 90 + rng.range(300);
+        let x = rng.range(LARGE_W - w);
+        let y = rng.range(LARGE_H - h);
+        fill_rect(&mut img, x, y, w, h, pal[1 + (rng.next_u64() & 1) as usize]);
+    }
+    for _ in 0..4 {
+        let r = 70 + rng.range(360);
+        let cx = rng.range(LARGE_W) as i32;
+        let cy = rng.range(LARGE_H) as i32;
+        fill_circle(
+            &mut img,
+            cx,
+            cy,
+            r as i32,
+            pal[1 + (rng.next_u64() & 1) as usize],
+        );
+    }
+    // 輪。外側を描いて内側を背景色で戻す。
+    let cx = rng.range(LARGE_W) as i32;
+    let cy = rng.range(LARGE_H) as i32;
+    fill_circle(&mut img, cx, cy, 220, pal[2]);
+    fill_circle(&mut img, cx, cy, 130, pal[0]);
+    encode_png(LARGE_W, LARGE_H, &img)
+}
+
+fn fill_rect(img: &mut [u8], x: usize, y: usize, w: usize, h: usize, color: [u8; 4]) {
+    for row in img.chunks_exact_mut(LARGE_W * 4).skip(y).take(h) {
+        for px in row.chunks_exact_mut(4).skip(x).take(w) {
+            px.copy_from_slice(&color);
+        }
+    }
+}
+
+fn fill_circle(img: &mut [u8], cx: i32, cy: i32, r: i32, color: [u8; 4]) {
+    for dy in -r..=r {
+        let y = cy + dy;
+        if !(0..LARGE_H as i32).contains(&y) {
+            continue;
+        }
+        let dx = ((r * r - dy * dy) as f64).sqrt() as i32;
+        if cx + dx < 0 || cx - dx >= LARGE_W as i32 {
+            continue;
+        }
+        let row_start = (y as usize) * LARGE_W * 4;
+        let row = &mut img[row_start..row_start + LARGE_W * 4];
+        let x0 = (cx - dx).max(0) as usize;
+        let x1 = (cx + dx).min(LARGE_W as i32 - 1).max(0) as usize;
+        for px in row.chunks_exact_mut(4).skip(x0).take(x1 + 1 - x0) {
+            px.copy_from_slice(&color);
+        }
+    }
 }
 
 /// HSV を RGB にする。`h` は度、`s` `v` は 0..1。
