@@ -126,6 +126,13 @@ const OFFSET: Param = num("offset", "ずらす拍", ParamKind::Number, 0.0);
 const POWER: Param = num("power", "強さ", ParamKind::Number, 3.0);
 const SPEED: Param = num("speed", "揺れの速さ", ParamKind::Number, 1.0);
 
+/// `const fn` の呼び出しを含む配列を静的な参照にする。
+macro_rules! list {
+    ($($param:expr),* $(,)?) => {
+        const { &[$($param),*] }
+    };
+}
+
 impl Builtin {
     pub const ALL: [Self; 14] = [
         Self::Easing,
@@ -169,8 +176,8 @@ impl Builtin {
         const BRIGHTNESS: Param = num("brightness", "明るさ", ParamKind::Number, 0.0);
         const GHOST: Param = num("ghost", "透明度", ParamKind::Ghost, 0.0);
         match self {
-            Self::Easing => &[KIND, START, LENGTH, FROM, TO, OFFSET, POWER, SPEED],
-            Self::BatchEasing => &[
+            Self::Easing => list![KIND, START, LENGTH, FROM, TO, OFFSET, POWER, SPEED],
+            Self::BatchEasing => list![
                 num("count", "個数", ParamKind::Number, 1.0),
                 KIND,
                 START,
@@ -184,7 +191,7 @@ impl Builtin {
                 text("order", "順番", ParamKind::Choice(BATCH_ORDERS), "forward"),
                 num("offset_power", "間隔の強さ", ParamKind::Number, 1.0),
             ],
-            Self::Queue => &[
+            Self::Queue => list![
                 X,
                 Y,
                 DIRECTION,
@@ -193,7 +200,7 @@ impl Builtin {
                 NO_CAMERA,
                 flag("no_color", "色を変えない"),
             ],
-            Self::HsvaQueue => &[
+            Self::HsvaQueue => list![
                 X,
                 Y,
                 DIRECTION,
@@ -206,7 +213,7 @@ impl Builtin {
                 V,
                 A,
             ],
-            Self::Effect => &[
+            Self::Effect => list![
                 EFFECT_COLOR,
                 BRIGHTNESS,
                 GHOST,
@@ -215,8 +222,8 @@ impl Builtin {
                 num("pixelate", "ピクセル化", ParamKind::Number, 0.0),
                 num("mosaic", "モザイク", ParamKind::Number, 0.0),
             ],
-            Self::Cbg => &[EFFECT_COLOR, BRIGHTNESS, GHOST],
-            Self::Line => &[
+            Self::Cbg => list![EFFECT_COLOR, BRIGHTNESS, GHOST],
+            Self::Line => list![
                 X1,
                 Y1,
                 X2,
@@ -230,7 +237,7 @@ impl Builtin {
                 flag("shadow", "影にする"),
                 NO_CAMERA,
             ],
-            Self::Arc => &[
+            Self::Arc => list![
                 X,
                 Y,
                 num("start_angle", "開始角", ParamKind::Angle, 0.0),
@@ -243,7 +250,7 @@ impl Builtin {
                 A,
                 NO_CAMERA,
             ],
-            Self::Shape => &[
+            Self::Shape => list![
                 text("shape", "形", ParamKind::Choice(SHAPE_KINDS), "Rect"),
                 X,
                 Y,
@@ -256,19 +263,19 @@ impl Builtin {
                 A,
                 NO_CAMERA,
             ],
-            Self::Rotate => &[
+            Self::Rotate => list![
                 X,
                 Y,
                 num("angle", "角度", ParamKind::Angle, 0.0),
                 num("scale", "倍率", ParamKind::Number, 1.0),
             ],
-            Self::Distance | Self::Direction => &[X1, Y1, X2, Y2],
-            Self::Clamp => &[
+            Self::Distance | Self::Direction => list![X1, Y1, X2, Y2],
+            Self::Clamp => list![
                 num("value", "値", ParamKind::Number, 0.0),
                 num("min", "最小", ParamKind::Number, 0.0),
                 num("max", "最大", ParamKind::Number, 1.0),
             ],
-            Self::Bezier => &[
+            Self::Bezier => list![
                 text("points", "点", ParamKind::Number, ""),
                 num("t", "位置", ParamKind::Number, 0.0),
             ],
