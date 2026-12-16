@@ -1,0 +1,10 @@
+[package]
+name = "ez-file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ez-core.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"

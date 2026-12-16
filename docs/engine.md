@@ -26,7 +26,7 @@ Elastic : k = Out を 1 から 0 へ（同じ start, length, offset, power）
           結果 = cos(p) * (from - to) * k + to
 ```
 
-- `length` が 0 のときは Scratch の割り算に従います。正なら `t = 1`、負なら `t = 0`、0 / 0 は NaN で、比較と `toNumber` を通った結果になります。
+- `length` が 0 のときは、`start` で値が切り替わります。分子が負なら `t = 0`、0 以上なら `t = 1` です。0 / 0 は NaN ですが、Scratch の比較では `1 < NaN` が真になるため 1 に丸められます。
 - `InOut` を `Mul` で代入するときは、元のエンジンと同じく前半を掛けて後半を足します。
 
 ## Batch Easing
@@ -74,3 +74,41 @@ Clamp     : value < min なら min、max < value なら max、それ以外は va
 - `Arc` の角度は、上が 0、時計回りです。`inner` と `outer` は直径なので、半径はその半分です。開始角と終了角、内側と外側は、逆に渡されたら入れ替えます。差が 360 以上なら輪になります。
 - `Shape` の `inner` と `outer` は、`ShapeKind::points` に掛ける倍率の 2 倍です。内側と外側の入れ替え、負の値を 0 にする扱いは `Arc` と同じです。
 - 大きさが 0 の図形と、`inner == outer` の図形は描きません。
+
+## 格子
+
+図形の中を、斜め 45 度の縞で塗ります。図形を回す前の座標（中心が原点、x は右、y は下）で、次を満たす点だけを塗ります。
+
+```text
+fract((x + y) / sqrt(2) / 周期) < 0.5
+```
+
+縞の幅は図形が大きくなっても変わりません。`Arc` は、渡された格子の向き（90 が回転なし、時計回り）で縞を回します。
+
+## Shockwave
+
+`start < beat < start + length` のときだけ描きます。`size` は広がりきったときの直径です。`T` は 0 から 1 へ進む割合で、`Out(p)` は `Easing` の `Out` です。
+
+```text
+T      = (beat - start) / length
+outer  = size * Out(5)
+格子の周期 = size * grid / 100          // 大きさの変化に関係なく一定。grid = 0 なら格子なし
+
+inner  = size * Out(3.6) * Out(5)       // RB 以外
+inner  = outer * (1 - (1 - sqrt(T))^2)  // RB
+内側の角度 = -30 * (1 - sqrt(T))         // RB。ほかは 0
+```
+
+| shape | 描くもの |
+|---|---|
+| `Circle`、`Half`、`Quarter`、`Eighth` | `Arc`。開始角は `direction - 90`、開きは 360、180、90、45 度。格子の向きは `direction` |
+| `Rect`、`Hex`、`StarA`、`StarB` | 同じ名前の `Shape` |
+| `RB` | 内側だけが回る `Shape` の `Rect` |
+
+`(x, y)`、回転、格子の縞は、どの形でも元の円の中心を基準にします。`Half`、`Quarter`、`Eighth` でも、扇形だけの中心にはしません。sb3用に作る連番の回転の中心も同じです。
+
+1. `no_shadow` でなければ、`(x + 5, y - 5)` に黒、透明度 90 の影を、縁なしで先に描きます。
+2. `stroke_width` が 0 より大きければ、`inner` から `outer` までを縁の色で描きます。
+3. `inner + stroke_width` から `outer - stroke_width` までを本体の色で描きます。内側が外側以上なら描きません。
+
+カメラ、色、`inner` と `outer` の扱いは `Arc`、`Shape` と同じです。格子の周期にもカメラの倍率を掛けます。
