@@ -9,13 +9,27 @@ use ez_core::{
 
 use crate::error::Diagnostic;
 
-type FlowCache = HashMap<(usize, bool, Vec<bool>), Vec<bool>>;
+type FlowCache = HashMap<(usize, bool), FuncSummary>;
 const FLOW_DEPTH_LIMIT: usize = 32;
+
+#[derive(Clone)]
+struct FuncSummary {
+    writes: Vec<bool>,
+    reads: Vec<ReadEvent>,
+}
+
+#[derive(Clone)]
+struct ReadEvent {
+    global: usize,
+    block: BlockId,
+    name: String,
+}
 
 #[derive(Default)]
 struct FlowState {
     stack: Vec<usize>,
     cache: FlowCache,
+    collect: Option<Vec<ReadEvent>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -576,11 +590,11 @@ fn flow_stmt(
     let id = block.id;
     match &block.stmt {
         Stmt::Assign { to, value, .. } => {
-            flow_expr(value, func, assigned, in_frame, id, sem);
+            flow_expr(value, func, assigned, in_frame, id, sem, state);
             mark_write(to, func, assigned, sem);
         }
         Stmt::Push { value, list } => {
-            flow_expr(value, func, assigned, in_frame, id, sem);
+            flow_expr(value, func, assigned, in_frame, id, sem, state);
             mark_name(list, assigned, sem);
         }
         Stmt::Clear { list } => mark_name(list, assigned, sem),
@@ -589,7 +603,7 @@ fn flow_stmt(
             then,
             otherwise,
         } => {
-            flow_expr(cond, func, assigned, in_frame, id, sem);
+            flow_expr(cond, func, assigned, in_frame, id, sem, state);
             let mut then_set = assigned.clone();
             walk_flow(then, func, &mut then_set, in_frame, project, sem, state);
             let mut else_set = assigned.clone();
@@ -607,7 +621,7 @@ fn flow_stmt(
             }
         }
         Stmt::Repeat { times, body } => {
-            flow_expr(times, func, assigned, in_frame, id, sem);
+            flow_expr(times, func, assigned, in_frame, id, sem, state);
             if positive_repeat(times) {
                 walk_flow(body, func, assigned, in_frame, project, sem, state);
             } else {
@@ -616,7 +630,7 @@ fn flow_stmt(
             }
         }
         Stmt::RepeatUntil { cond, body } => {
-            flow_expr(cond, func, assigned, in_frame, id, sem);
+            flow_expr(cond, func, assigned, in_frame, id, sem, state);
             walk_flow(body, func, assigned, in_frame, project, sem, state);
         }
         Stmt::Call {
@@ -625,34 +639,28 @@ fn flow_stmt(
             outputs,
         } => {
             for arg in args {
-                flow_expr(arg, func, assigned, in_frame, id, sem);
+                flow_expr(arg, func, assigned, in_frame, id, sem, state);
             }
             if let Some(callee) = sem.func_names.get(function).copied()
                 && !state.stack.contains(&callee)
             {
-                let key = (callee, in_frame, assigned.clone());
-                if let Some(result) = state.cache.get(&key).cloned() {
-                    assigned.clone_from_slice(&result);
-                } else if state.stack.len() >= FLOW_DEPTH_LIMIT {
+                if state.stack.len() >= FLOW_DEPTH_LIMIT {
                     let message = "関数の呼び出しが深すぎます".to_string();
                     if !sem.diags.iter().any(|diag| diag.message == message) {
                         sem.diag(id, message);
                     }
                 } else {
-                    state.stack.push(callee);
-                    let mut result = assigned.clone();
-                    walk_flow(
-                        &project.functions[callee].body,
-                        Some(callee),
-                        &mut result,
-                        in_frame,
-                        project,
-                        sem,
-                        state,
-                    );
-                    state.stack.pop();
-                    assigned.clone_from_slice(&result);
-                    state.cache.insert(key, result);
+                    let summary = summarize_func(callee, in_frame, project, sem, state);
+                    for event in &summary.reads {
+                        if !assigned[event.global] {
+                            record_read(event.clone(), sem, state);
+                        }
+                    }
+                    for (index, written) in summary.writes.iter().enumerate() {
+                        if *written {
+                            assigned[index] = true;
+                        }
+                    }
                 }
             }
             for output in outputs {
@@ -661,7 +669,7 @@ fn flow_stmt(
         }
         Stmt::Builtin { args, outputs, .. } => {
             for arg in args.iter().flatten() {
-                flow_expr(arg, func, assigned, in_frame, id, sem);
+                flow_expr(arg, func, assigned, in_frame, id, sem, state);
             }
             for output in outputs {
                 mark_write(&output.to, func, assigned, sem);
@@ -678,6 +686,7 @@ fn flow_expr(
     in_frame: bool,
     id: BlockId,
     sem: &mut Sem,
+    state: &mut FlowState,
 ) {
     if !in_frame {
         return;
@@ -686,27 +695,85 @@ fn flow_expr(
         Expr::Num { .. } | Expr::Text { .. } | Expr::Bool { .. } | Expr::Clock { .. } => {}
         Expr::Read { place } => {
             if global_read(place, func, sem) {
-                note_unassigned(place, func, assigned, id, sem);
+                note_unassigned(place, func, assigned, id, sem, state);
             }
             if let Some(index) = &place.index {
-                flow_expr(index, func, assigned, true, id, sem);
+                flow_expr(index, func, assigned, true, id, sem, state);
             }
         }
         Expr::Arg { .. } => {}
         Expr::Binary { a, b, .. } => {
-            flow_expr(a, func, assigned, true, id, sem);
-            flow_expr(b, func, assigned, true, id, sem);
+            flow_expr(a, func, assigned, true, id, sem, state);
+            flow_expr(b, func, assigned, true, id, sem, state);
         }
         Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
-            flow_expr(a, func, assigned, true, id, sem);
+            flow_expr(a, func, assigned, true, id, sem, state);
         }
         Expr::ListLength { list } => {
             if let Some(&index) = sem.global_names.get(list)
                 && !assigned[index]
             {
-                sem.diag(id, format!("変数「{list}」は代入される前に読まれています"));
+                record_read(
+                    ReadEvent {
+                        global: index,
+                        block: id,
+                        name: list.clone(),
+                    },
+                    sem,
+                    state,
+                );
             }
         }
+    }
+}
+
+fn summarize_func(
+    callee: usize,
+    in_frame: bool,
+    project: &Project,
+    sem: &mut Sem,
+    state: &mut FlowState,
+) -> FuncSummary {
+    let key = (callee, in_frame);
+    if let Some(summary) = state.cache.get(&key).cloned() {
+        return summary;
+    }
+    let mut assigned = sem
+        .globals
+        .iter()
+        .map(|global| global.preassigned)
+        .collect::<Vec<_>>();
+    let saved = state.collect.take();
+    state.collect = Some(Vec::new());
+    state.stack.push(callee);
+    walk_flow(
+        &project.functions[callee].body,
+        Some(callee),
+        &mut assigned,
+        in_frame,
+        project,
+        sem,
+        state,
+    );
+    state.stack.pop();
+    let reads = state.collect.take().unwrap_or_default();
+    state.collect = saved;
+    let summary = FuncSummary {
+        writes: assigned,
+        reads,
+    };
+    state.cache.insert(key, summary.clone());
+    summary
+}
+
+fn record_read(event: ReadEvent, sem: &mut Sem, state: &mut FlowState) {
+    if let Some(events) = state.collect.as_mut() {
+        events.push(event);
+    } else {
+        sem.diag(
+            event.block,
+            format!("変数「{}」は代入される前に読まれています", event.name),
+        );
     }
 }
 
@@ -727,13 +794,19 @@ fn note_unassigned(
     assigned: &[bool],
     id: BlockId,
     sem: &mut Sem,
+    state: &mut FlowState,
 ) {
     if let Some(Loc::Global(index)) = lookup(sem, func, &place.var)
         && !assigned[index]
     {
-        sem.diag(
-            id,
-            format!("変数「{}」は代入される前に読まれています", place.var),
+        record_read(
+            ReadEvent {
+                global: index,
+                block: id,
+                name: place.var.clone(),
+            },
+            sem,
+            state,
         );
     }
 }
