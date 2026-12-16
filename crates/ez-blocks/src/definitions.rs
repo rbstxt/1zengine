@@ -18,13 +18,40 @@ enum Shape {
 }
 
 pub(crate) fn definitions_json(project: &Project) -> String {
-    let mut definitions = Vec::new();
+    let mut definitions = primitive_definitions();
     add_section_definitions(&mut definitions);
     add_statement_definitions(&mut definitions, project);
     add_expression_definitions(&mut definitions, project);
     add_builtin_definitions(&mut definitions, project);
     add_call_definitions(&mut definitions, project);
     serde_json::to_string(&Value::Array(definitions)).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn primitive_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "type":"math_number",
+            "message0":"%1",
+            "args0":[{"type":"field_number","name":"NUM","value":"0"}],
+            "output":"Number",
+            "outputShape":2,
+            "colour":"$textField",
+            "colourSecondary":"$textField",
+            "colourTertiary":"$textField",
+            "colourQuaternary":"$textField"
+        }),
+        json!({
+            "type":"text",
+            "message0":"%1",
+            "args0":[{"type":"field_input","name":"TEXT"}],
+            "output":"String",
+            "outputShape":2,
+            "colour":"$textField",
+            "colourSecondary":"$textField",
+            "colourTertiary":"$textField",
+            "colourQuaternary":"$textField"
+        }),
+    ]
 }
 
 fn add_section_definitions(definitions: &mut Vec<Value>) {
