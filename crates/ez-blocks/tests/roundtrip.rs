@@ -119,6 +119,14 @@ fn sample_project() -> Project {
         Builtin::Queue,
         &[("costume", text("dot")), ("no_color", bool_expr(false))],
     );
+    let batch_args = builtin_args(
+        Builtin::BatchEasing,
+        &[
+            ("kind", text("In")),
+            ("start", num(2.0)),
+            ("length", num(1.0)),
+        ],
+    );
 
     let every_expr = vec![
         num(-1.25),
@@ -171,7 +179,7 @@ fn sample_project() -> Project {
                 index: Some(Box::new(num(1.0))),
             },
             how: Assign::Add,
-            value: every_expr[7].clone(),
+            value: binary(BinaryOp::Add, every_expr[4].clone(), every_expr[6].clone()),
         }),
         block(Stmt::Push {
             list: "items".to_owned(),
@@ -307,6 +315,11 @@ fn sample_project() -> Project {
         block(Stmt::Builtin {
             builtin: Builtin::Shockwave,
             args: shockwave_args,
+            outputs: Vec::new(),
+        }),
+        block(Stmt::Builtin {
+            builtin: Builtin::BatchEasing,
+            args: batch_args,
             outputs: Vec::new(),
         }),
         block(Stmt::Assign {
