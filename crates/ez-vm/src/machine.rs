@@ -164,7 +164,7 @@ impl Machine {
             dirty_vals: Vec::new(),
             vals,
             list_base: lists.clone(),
-            list_undo: vec![None; lists.len()],
+            list_undo: (0..lists.len()).map(|_| None).collect(),
             dirty_lists: Vec::new(),
             lists,
             nreg: vec![0.0; nregs],
@@ -195,7 +195,7 @@ impl Machine {
         self.dirty_lists.clear();
         self.num_stamp.fill(0);
         self.val_stamp.fill(0);
-        self.list_undo.fill(None);
+        self.list_undo.fill_with(|| None);
     }
 
     fn restore(&mut self) {
