@@ -176,6 +176,14 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
 
 fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     let vars = variable_options(project, false);
+    let mut seen_params = std::collections::BTreeSet::new();
+    let params: Vec<_> = project
+        .functions
+        .iter()
+        .flat_map(|function| &function.params)
+        .filter(|name| seen_params.insert(*name))
+        .map(|name| (name.clone(), name.clone()))
+        .collect();
     definitions.push(definition(
         "ez_bool",
         rows1(
@@ -208,7 +216,7 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     ));
     definitions.push(definition(
         "ez_arg",
-        rows1("%1", vec![field_input("NAME", "引数")]),
+        rows1("%1", vec![dropdown("NAME", params)]),
         "more",
         Shape::Round,
     ));

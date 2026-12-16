@@ -130,6 +130,7 @@ impl Writer<'_> {
         for (name, value) in attrs {
             push_attr(&mut self.out, name, value);
         }
+        push_attr(&mut self.out, "deletable", "false");
         self.out.push('>');
         for (name, value) in fields {
             self.write_field(name, value);

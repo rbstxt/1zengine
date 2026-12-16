@@ -69,20 +69,6 @@ pub fn rename_variable(
         let shadowed = function.locals.iter().any(|name| name == old)
             || function.outputs.iter().any(|name| name == old);
         rename_variable_in_blocks(&mut function.body, old, &new, shadowed);
-        if function.locals.iter().any(|name| name == old) {
-            for name in &mut function.locals {
-                if name == old {
-                    name.clone_from(&new);
-                }
-            }
-        }
-        if function.outputs.iter().any(|name| name == old) {
-            for name in &mut function.outputs {
-                if name == old {
-                    name.clone_from(&new);
-                }
-            }
-        }
     }
     Ok(())
 }

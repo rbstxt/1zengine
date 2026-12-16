@@ -214,6 +214,77 @@ fn sample_project() -> Project {
         })],
     }));
 
+    for kind in [
+        BinaryOp::Add,
+        BinaryOp::Sub,
+        BinaryOp::Mul,
+        BinaryOp::Div,
+        BinaryOp::Mod,
+        BinaryOp::Lt,
+        BinaryOp::Gt,
+        BinaryOp::Eq,
+        BinaryOp::And,
+        BinaryOp::Or,
+        BinaryOp::Join,
+        BinaryOp::Contains,
+        BinaryOp::LetterOf,
+    ] {
+        init.push(block(Stmt::Assign {
+            to: Place {
+                var: "score".to_owned(),
+                index: None,
+            },
+            how: Assign::Set,
+            value: binary(kind, num(6.0), num(2.0)),
+        }));
+    }
+    for kind in [
+        MathOp::Abs,
+        MathOp::Floor,
+        MathOp::Ceiling,
+        MathOp::Round,
+        MathOp::Sqrt,
+        MathOp::Sin,
+        MathOp::Cos,
+        MathOp::Tan,
+        MathOp::Asin,
+        MathOp::Acos,
+        MathOp::Atan,
+        MathOp::Ln,
+        MathOp::Log,
+        MathOp::Exp,
+        MathOp::Exp10,
+    ] {
+        init.push(block(Stmt::Assign {
+            to: Place {
+                var: "score".to_owned(),
+                index: None,
+            },
+            how: Assign::Set,
+            value: Expr::Math {
+                kind,
+                a: Box::new(num(0.5)),
+            },
+        }));
+    }
+
+    let shockwave_args = builtin_args(
+        Builtin::Shockwave,
+        &[
+            ("shape", text("Half")),
+            ("start", num(1.5)),
+            ("length", num(2.25)),
+            ("h", num(12.34)),
+            ("s", num(45.67)),
+            ("v", num(89.5)),
+            ("a", num(10.5)),
+            ("stroke_h", num(98.76)),
+            ("stroke_s", num(54.32)),
+            ("stroke_v", num(21.0)),
+            ("stroke_a", num(3.75)),
+        ],
+    );
+
     let frame = vec![
         block(Stmt::Builtin {
             builtin: Builtin::Easing,
@@ -228,6 +299,11 @@ fn sample_project() -> Project {
         block(Stmt::Builtin {
             builtin: Builtin::Queue,
             args: queue_args,
+            outputs: Vec::new(),
+        }),
+        block(Stmt::Builtin {
+            builtin: Builtin::Shockwave,
+            args: shockwave_args,
             outputs: Vec::new(),
         }),
         block(Stmt::Assign {
