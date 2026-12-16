@@ -1676,9 +1676,10 @@ impl<'a> Gen<'a> {
     }
 
     fn frame_prologue(&mut self) -> Vec<SStmt> {
+        let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
         let mut out = vec![SStmt::ClearGfx];
         out.extend(self.camera_resets());
-        out.extend(self.clock_compute(SExpr::Timer));
+        out.extend(self.clock_compute(sec_raw));
         out
     }
 
@@ -1713,13 +1714,22 @@ impl<'a> Gen<'a> {
                 name: SExpr::Text(name),
             });
         }
+        // 繰り返しの条件は前の回の時刻を見る。そのため本体では最初に今回の
+        // timer を1度だけ読み、終わりを越えた回では絵を作らない。
         out.push(SStmt::RepeatUntil {
-            cond: s_not(s_lt(sec_raw, SExpr::Num(end_sec))),
+            cond: s_not(s_lt(sec_raw.clone(), SExpr::Num(end_sec))),
             body: vec![
-                SStmt::PenClear,
-                SStmt::Call {
-                    def: 1,
-                    args: Vec::new(),
+                self.set_temp(&sec_raw, SExpr::Timer),
+                SStmt::If {
+                    cond: s_lt(sec_raw.clone(), SExpr::Num(end_sec)),
+                    then: vec![
+                        SStmt::PenClear,
+                        SStmt::Call {
+                            def: 1,
+                            args: Vec::new(),
+                        },
+                    ],
+                    els: Vec::new(),
                 },
             ],
         });
