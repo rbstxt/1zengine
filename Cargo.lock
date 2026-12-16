@@ -931,6 +931,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ez-render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "ez-core",
+ "image",
+ "resvg",
+ "wgpu",
+]
+
+[[package]]
 name = "ez-timeline"
 version = "0.1.0"
 dependencies = [
