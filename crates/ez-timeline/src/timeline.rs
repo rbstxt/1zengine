@@ -509,13 +509,13 @@ fn hit_range(x: f32, start_x: f32, end_x: f32) -> Option<DragTarget> {
     }
 }
 
-fn hit_track<'a>(
-    tracks: &'a [Track],
+fn hit_track(
+    tracks: &[Track],
     pos: Pos2,
     transform: BeatTransform,
     body_top: f32,
     row_scroll: f32,
-) -> Option<(&'a Track, DragTarget, f64)> {
+) -> Option<(&Track, DragTarget, f64)> {
     let row = ((pos.y - body_top + row_scroll) / ROW_HEIGHT).floor();
     if row < 0.0 {
         return None;
@@ -973,8 +973,7 @@ fn waveform_chunk_mesh(
     mesh.indices.reserve((stop - start) * 6);
     let mut min_x = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
-    for index in start..stop {
-        let (min, max) = channel[index];
+    for (index, &(min, max)) in channel.iter().enumerate().take(stop).skip(start) {
         let x = (index as f64 * dx) as f32;
         let top = center - max.clamp(-1.0, 1.0) * half;
         let bottom = center - min.clamp(-1.0, 1.0) * half;
@@ -1071,8 +1070,12 @@ fn paint_rows(
         .max(0.0) as usize;
     let row_painter = painter.with_clip_rect(body_rect);
     let font = FontId::proportional(10.0);
-    for index in first..last.min(tracks.len()) {
-        let track = &tracks[index];
+    for (index, track) in tracks
+        .iter()
+        .enumerate()
+        .take(last.min(tracks.len()))
+        .skip(first)
+    {
         let top = body_rect.top() + index as f32 * ROW_HEIGHT - state.row_scroll;
         let row = Rect::from_min_max(
             pos2(body_rect.left(), top),
@@ -1155,6 +1158,7 @@ fn paint_rows(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn paint_pending(
     painter: &egui::Painter,
     body_rect: Rect,
