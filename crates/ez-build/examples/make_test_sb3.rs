@@ -885,7 +885,7 @@ impl Value {
             }
         }
     }
-    fn to_string(&self) -> String {
+    fn to_scratch_string(&self) -> String {
         match self {
             Value::Num(n) => format_num(*n),
             Value::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
