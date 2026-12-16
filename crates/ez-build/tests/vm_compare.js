@@ -149,6 +149,8 @@ async function main() {
   const vm = new VM();
   // コンパイル済みコードはペン拡張を直接呼ぶため、比較では通訳にする。
   try { vm.setCompilerOptions({ enabled: false }); } catch (e) {}
+  // 置き換えた描画装置はフェンス計算を返せないため、座標の比較では切る。
+  try { vm.setRuntimeOptions({ fencing: false }); } catch (e) {}
   try { vm.attachRenderer(universalMock()); } catch (e) {}
 
   const records = [];
