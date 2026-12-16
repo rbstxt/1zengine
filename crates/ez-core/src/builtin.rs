@@ -17,6 +17,7 @@ pub enum Builtin {
     Line,
     Arc,
     Shape,
+    Shockwave,
     Rotate,
     Distance,
     Direction,
@@ -66,6 +67,10 @@ pub struct Param {
 
 pub const EASING_KINDS: &[&str] = &["In", "Out", "InOut", "CircIn", "CircOut", "Elastic"];
 pub const SHAPE_KINDS: &[&str] = &["Rect", "Hex", "StarA", "StarB", "Arrow"];
+/// 衝撃波の形。円、半円、四分円、八分円、多角形と星、内側が回る四角。
+pub const SHOCKWAVE_KINDS: &[&str] = &[
+    "Circle", "Half", "Quarter", "Eighth", "Rect", "Hex", "StarA", "StarB", "RB",
+];
 /// `BatchEasing` の順番。前から、後ろから、`offset_power` で間隔を変える、その逆向き。
 pub const BATCH_ORDERS: &[&str] = &["forward", "backward", "curve_in", "curve_out"];
 
@@ -134,7 +139,7 @@ macro_rules! list {
 }
 
 impl Builtin {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Easing,
         Self::BatchEasing,
         Self::Queue,
@@ -144,6 +149,7 @@ impl Builtin {
         Self::Line,
         Self::Arc,
         Self::Shape,
+        Self::Shockwave,
         Self::Rotate,
         Self::Distance,
         Self::Direction,
@@ -163,6 +169,7 @@ impl Builtin {
             Self::Line => "Line",
             Self::Arc => "Arc",
             Self::Shape => "Shape",
+            Self::Shockwave => "Shockwave",
             Self::Rotate => "Rotate2D",
             Self::Distance => "Distance2D",
             Self::Direction => "Direction2D",
@@ -261,6 +268,27 @@ impl Builtin {
                 S,
                 V,
                 A,
+                NO_CAMERA,
+            ],
+            Self::Shockwave => list![
+                text("shape", "形", ParamKind::Choice(SHOCKWAVE_KINDS), "Circle"),
+                START,
+                LENGTH,
+                X,
+                Y,
+                DIRECTION,
+                SIZE,
+                num("grid", "格子の幅", ParamKind::Percent, 0.0),
+                H,
+                S,
+                V,
+                A,
+                flag("no_shadow", "影を付けない"),
+                num("stroke_width", "縁の太さ", ParamKind::Number, 0.0),
+                num("stroke_h", "縁の色相", ParamKind::Hue, 0.0),
+                num("stroke_s", "縁の彩度", ParamKind::Saturation, 0.0),
+                num("stroke_v", "縁の明度", ParamKind::Value, 100.0),
+                num("stroke_a", "縁の透明度", ParamKind::Ghost, 0.0),
                 NO_CAMERA,
             ],
             Self::Rotate => list![
