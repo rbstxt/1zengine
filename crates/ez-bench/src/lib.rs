@@ -1,6 +1,6 @@
 //! VM とレンダラーの速さを測る Web ページの中身。
 //!
-//! `replay` は記録済みの描画命令を流す。1 周目は素材の読み込みのため捨て、2 周目以降の
+//! `replay` は記録済みの描画命令を流す。1 周目はウォームアップとして捨て、2 周目以降の
 //! CPU 時間と GPU が描き終えるまでの時間を返す。
 
 #![cfg(target_arch = "wasm32")]
@@ -34,6 +34,7 @@ struct Gpu {
 
 struct TimestampSet {
     query_set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
     buffer: wgpu::Buffer,
     frames: u32,
     period: f32,
@@ -118,8 +119,7 @@ fn current_target(
 
 fn encode_frame(
     gpu: &Gpu,
-    renderer: &mut Renderer,
-    commands: &[DrawCommand],
+    renderer: &Renderer,
     view: &wgpu::TextureView,
     timestamp: Option<(&wgpu::QuerySet, u32)>,
 ) -> wgpu::CommandBuffer {
@@ -128,7 +128,7 @@ fn encode_frame(
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("ez-bench/frame"),
         });
-    renderer.prepare(&gpu.device, &gpu.queue, &mut encoder, gpu.size, commands);
+
     let timestamp_writes = timestamp.map(|(query_set, frame)| wgpu::RenderPassTimestampWrites {
         query_set,
         beginning_of_pass_write_index: Some(frame * 2),
@@ -160,12 +160,13 @@ fn encode_frame(
 fn draw_frame(
     gpu: &Gpu,
     renderer: &mut Renderer,
-    commands: &[DrawCommand],
+    index: usize,
     timestamp: Option<(&wgpu::QuerySet, u32)>,
 ) -> Result<(f64, f64), Error> {
     let (target, view) = current_target(&gpu.surface)?;
     let started = now();
-    let buffer = encode_frame(gpu, renderer, commands, &view, timestamp);
+    renderer.select_frame(index)?;
+    let buffer = encode_frame(gpu, renderer, &view, timestamp);
     gpu.queue.submit([buffer]);
     let submitted = now();
     gpu.queue.present(target);
@@ -190,6 +191,12 @@ fn make_timestamps(gpu: &Gpu, frames: usize) -> Timestamps {
             ty: wgpu::QueryType::Timestamp,
             count: queries as u32,
         }),
+        resolve: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ez-bench/timestamp-resolve"),
+            size: (frames * 16) as u64,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        }),
         buffer: gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ez-bench/timestamp-buffer"),
             size: (frames * 16) as u64,
@@ -207,7 +214,8 @@ async fn read_timestamps(set: &TimestampSet, gpu: &Gpu) -> Result<Vec<f64>, Erro
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("ez-bench/resolve-timestamps"),
         });
-    encoder.resolve_query_set(&set.query_set, 0..set.frames * 2, &set.buffer, 0);
+    encoder.resolve_query_set(&set.query_set, 0..set.frames * 2, &set.resolve, 0);
+    encoder.copy_buffer_to_buffer(&set.resolve, 0, &set.buffer, 0, set.buffer.size());
     gpu.queue.submit([encoder.finish()]);
     let bytes = read_buffer(&set.buffer).await?;
     let mut values = Vec::with_capacity(set.frames as usize);
@@ -220,14 +228,34 @@ async fn read_timestamps(set: &TimestampSet, gpu: &Gpu) -> Result<Vec<f64>, Erro
     Ok(values)
 }
 
+async fn prepare_frames(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    frames: &[Vec<DrawCommand>],
+) -> Result<(f64, f64, u64), Error> {
+    let start = now();
+    renderer.plan(&gpu.device, gpu.size, frames.iter().map(Vec::as_slice))?;
+    let planned = now();
+    loop {
+        let deadline = now() + 8.;
+        let ready = renderer.prepare_pending(&gpu.device, &gpu.queue, || now() < deadline)?;
+        gpu.queue.submit([]);
+        finish(&gpu.queue).await?;
+        if ready {
+            break;
+        }
+    }
+    Ok((planned - start, now() - planned, renderer.images_created()))
+}
+
 async fn measure_batched(
     gpu: &Gpu,
     renderer: &mut Renderer,
     frames: &[Vec<DrawCommand>],
 ) -> Result<f64, Error> {
     let started = now();
-    for commands in frames {
-        draw_frame(gpu, renderer, commands, None)?;
+    for index in 0..frames.len() {
+        draw_frame(gpu, renderer, index, None)?;
     }
     finish(&gpu.queue).await?;
     Ok((now() - started) / frames.len() as f64)
@@ -267,6 +295,7 @@ async fn measure_replay(
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
     renderer.set_costumes(costumes);
     let loaded = now();
+    let (plan_ms, prepare_ms, created) = prepare_frames(&gpu, &mut renderer, &frames).await?;
 
     let timestamps = make_timestamps(&gpu, frames.len());
     let measured = frames.len() * (rounds as usize - 1);
@@ -281,7 +310,7 @@ async fn measure_replay(
                 Timestamps::Ready(set) if measuring => Some((&set.query_set, index as u32)),
                 _ => None,
             };
-            let (frame_started, cpu) = draw_frame(&gpu, &mut renderer, commands, timestamp)?;
+            let (frame_started, cpu) = draw_frame(&gpu, &mut renderer, index, timestamp)?;
             most = most.max(commands.len());
             if measuring {
                 cpu_ms.push(cpu);
@@ -310,6 +339,12 @@ async fn measure_replay(
         "rounds": rounds,
         "measuredRounds": rounds - 1,
         "resolution": gpu.size,
+        "planMs":plan_ms,
+        "prepareMs":prepare_ms,
+        "preparedImages":created,
+        "atlasBytes":renderer.stats().atlas_capacity*4,
+        "atlasUsedBytes":renderer.stats().atlas_texels*4,
+        "newImages":renderer.images_created()-created,
         "loadMs": loaded - started,
         "mostCommands": most,
         "stats": format!("{:?}", renderer.stats()),
@@ -353,12 +388,20 @@ async fn measure_shot(
     let gpu = setup_gpu(canvas).await?;
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
     renderer.set_costumes(costumes);
-    draw_frame(&gpu, &mut renderer, commands, None)?;
+    let (plan_ms, prepare_ms, created) =
+        prepare_frames(&gpu, &mut renderer, std::slice::from_ref(commands)).await?;
+    draw_frame(&gpu, &mut renderer, 0, None)?;
     finish(&gpu.queue).await?;
     Ok(serde_json::json!({
         "shot": index,
         "commands": commands.len(),
         "resolution": gpu.size,
+        "planMs":plan_ms,
+        "prepareMs":prepare_ms,
+        "preparedImages":created,
+        "atlasBytes":renderer.stats().atlas_capacity*4,
+        "atlasUsedBytes":renderer.stats().atlas_texels*4,
+        "newImages":renderer.images_created()-created,
         "gpuErrors": gpu_errors(),
     })
     .to_string())
