@@ -319,7 +319,9 @@ impl Renderer {
                 }
                 let item = self.atlas.items()[cmd.costume as usize];
                 let [cx, cy, w, h] = item.center_size;
-                let [l, t, r, b] = if warped(cmd) {
+                let [l, t, r, b] = if batch.shader == super::fill::Shader::Fish
+                    || (batch.shader == super::fill::Shader::General && warped(cmd))
+                {
                     [0., 0., 1., 1.]
                 } else if matches!(
                     batch.shader,

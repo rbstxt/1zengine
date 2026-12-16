@@ -589,3 +589,54 @@ fn svg_edges_and_eviction() {
         assert_eq!(at(&frame, 0., 0.), [r, 0, 0, 255]);
     }
 }
+
+#[test]
+fn fill_preserves_order_and_strip_edges() {
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![
+        CostumeSource {
+            bytes: png(2, 2, |_, _| [20, 70, 120, 255]),
+            format: CostumeFormat::Png,
+            center: [260., 200.],
+            size: [520., 400.],
+        },
+        CostumeSource {
+            bytes: png(256, 256, |x, y| {
+                if x.abs_diff(y) < 12 {
+                    [255, 30, 80, 170]
+                } else {
+                    [0; 4]
+                }
+            }),
+            format: CostumeFormat::Png,
+            center: [128.; 2],
+            size: [256.; 2],
+        },
+    ]);
+    let mut commands = vec![DrawCommand::costume(1, 0., 0., 100., 90.); 16];
+    commands.push(DrawCommand::costume(0, 0., 0., 100., 90.));
+    commands.push(DrawCommand::costume(1, 0.25, 0.25, 100., 90.));
+    commands.push(line(-180., 0., 180., 0., 32., [0., 1., 0., 0.4]));
+    let mut fish = DrawCommand::costume(1, 0., 0., 100., 90.);
+    fish.b[1] = 120.;
+    commands.push(fish);
+    let mut draw = |mode| {
+        renderer.set_fill_mode(mode);
+        renderer
+            .render_to_rgba(&device, &queue, [480, 360], &commands)
+            .unwrap()
+    };
+    let before = draw(crate::FillMode::Original);
+    let after = draw(crate::FillMode::Full);
+    assert_eq!(renderer.drawn.len(), 19);
+    assert_eq!(renderer.stats().draw_calls, 4);
+    let diff = before
+        .pixels
+        .iter()
+        .zip(after.pixels)
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    assert!(diff <= 1, "最大差 {diff}");
+}
