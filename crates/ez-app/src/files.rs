@@ -61,6 +61,22 @@ impl Files {
         platform::open(&self.inbox, ctx);
     }
 
+    /// ウィンドウに落とされたファイルを読む。結果は [`Files::take_events`] で受け取る。
+    pub fn drop_open(&self, dropped: Vec<egui::DroppedFileHandle>, ctx: &egui::Context) {
+        let had_files = !dropped.is_empty();
+        let file = dropped.into_iter().find(|file| {
+            file.path()
+                .file_name()
+                .is_some_and(|name| is_project_name(&name.to_string_lossy()))
+        });
+        if let Some(file) = file {
+            platform::drop_open(&self.inbox, file, ctx);
+        } else if had_files {
+            self.inbox
+                .push(FileEvent::Failed("開けるのは `.1z` だけです".into()));
+        }
+    }
+
     /// `ask` が真か `path` がないときは、保存先を尋ねる（Webは常にダウンロード）。
     pub fn save(
         &self,
@@ -96,6 +112,25 @@ mod platform {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         match std::fs::read(&path) {
+            Ok(bytes) => inbox.push(FileEvent::Loaded(Loaded {
+                name,
+                path: Some(path),
+                bytes,
+            })),
+            Err(error) => inbox.push(FileEvent::Failed(format!(
+                "ファイルを読み込めませんでした: {error}"
+            ))),
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn drop_open(inbox: &Inbox, file: egui::DroppedFileHandle, ctx: &egui::Context) {
+        let path = file.path().to_path_buf();
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match file.bytes() {
             Ok(bytes) => inbox.push(FileEvent::Loaded(Loaded {
                 name,
                 path: Some(path),
@@ -199,6 +234,29 @@ mod platform {
         on_change.forget();
         input.click();
         Ok(())
+    }
+
+    pub(super) fn drop_open(inbox: &Inbox, file: egui::DroppedFileHandle, ctx: &egui::Context) {
+        let name = file
+            .path()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let inbox = inbox.clone();
+        let ctx = ctx.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            match file.bytes_async().await {
+                Ok(bytes) => inbox.push(FileEvent::Loaded(Loaded {
+                    name,
+                    path: None,
+                    bytes,
+                })),
+                Err(error) => inbox.push(FileEvent::Failed(format!(
+                    "ファイルを読み込めませんでした: {error}"
+                ))),
+            }
+            ctx.request_repaint();
+        });
     }
 
     pub(super) fn save(
