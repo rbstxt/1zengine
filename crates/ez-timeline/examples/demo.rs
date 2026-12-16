@@ -1,60 +1,9 @@
 use ez_core::project::{BlockId, Lyric, Section};
 use ez_timeline::{
-    CurveEditor, CurveEditorState, CurveEvent, CurveField, CurveMath, EasingArgs, EasingKind,
-    Timeline, TimelineEvent, TimelineInput, TimelineState, Track, TrackId,
+    CurveEditor, CurveEditorState, CurveEvent, CurveField, EasingArgs, EzCurveMath, Timeline,
+    TimelineEvent, TimelineInput, TimelineState, Track, TrackId,
 };
 use rw_theme::Theme;
-
-struct DemoCurve;
-
-impl DemoCurve {
-    fn unit(kind: EasingKind, t: f64, power: f64) -> f64 {
-        let t = t.clamp(0.0, 1.0);
-        match kind {
-            EasingKind::In => t.powf(power),
-            EasingKind::Out => 1.0 - (1.0 - t).powf(power),
-            EasingKind::InOut => {
-                if t < 0.5 {
-                    0.5 * (2.0 * t).powf(power)
-                } else {
-                    1.0 - 0.5 * (2.0 * (1.0 - t)).powf(power)
-                }
-            }
-            EasingKind::CircIn => 1.0 - (1.0 - t.powf(power)).max(0.0).sqrt(),
-            EasingKind::CircOut => (1.0 - (1.0 - t).powf(power)).max(0.0).sqrt(),
-            EasingKind::Elastic => unreachable!(),
-        }
-    }
-
-    fn position_inner(args: &EasingArgs, beat: f64) -> f64 {
-        let length = if args.length.abs() < f64::EPSILON {
-            1e-12
-        } else {
-            args.length
-        };
-        let t = ((beat - args.offset - args.start) / length).clamp(0.0, 1.0);
-        if args.kind == EasingKind::Elastic {
-            let decay = (1.0 - t).powf(args.power);
-            let angle = (beat - args.offset - args.start) * 360.0 * args.speed;
-            angle.to_radians().cos() * (args.from - args.to) * decay + args.to
-        } else {
-            let unit = Self::unit(args.kind, t, args.power);
-            unit * (args.to - args.from) + args.from
-        }
-    }
-}
-
-impl CurveMath for DemoCurve {
-    fn position(&self, args: &EasingArgs, beat: f64) -> f64 {
-        Self::position_inner(args, beat)
-    }
-
-    fn velocity(&self, args: &EasingArgs, beat: f64) -> f64 {
-        let step = 1e-5;
-        (Self::position_inner(args, beat + step) - Self::position_inner(args, beat - step))
-            / (2.0 * step)
-    }
-}
 
 struct Demo {
     theme: Theme,
@@ -222,7 +171,8 @@ impl eframe::App for Demo {
         });
         ui.separator();
 
-        let curve_events = CurveEditor::new(self.args, &DemoCurve, &self.theme)
+        let curve_math = EzCurveMath;
+        let curve_events = CurveEditor::new(self.args, &curve_math, &self.theme)
             .playback_beat(self.playback)
             .height(250.0)
             .show(ui, &mut self.curve_state);

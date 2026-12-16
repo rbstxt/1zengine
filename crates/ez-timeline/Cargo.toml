@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 egui.workspace = true
 ez-core.workspace = true
+ez-curve = { path = "../ez-curve" }
 rw-theme.workspace = true
 
 [dev-dependencies]

@@ -44,6 +44,32 @@ impl EasingKind {
     }
 }
 
+impl From<EasingKind> for ez_curve::CurveKind {
+    fn from(kind: EasingKind) -> Self {
+        match kind {
+            EasingKind::In => Self::In,
+            EasingKind::Out => Self::Out,
+            EasingKind::InOut => Self::InOut,
+            EasingKind::CircIn => Self::CircIn,
+            EasingKind::CircOut => Self::CircOut,
+            EasingKind::Elastic => Self::Elastic,
+        }
+    }
+}
+
+impl From<ez_curve::CurveKind> for EasingKind {
+    fn from(kind: ez_curve::CurveKind) -> Self {
+        match kind {
+            ez_curve::CurveKind::In => Self::In,
+            ez_curve::CurveKind::Out => Self::Out,
+            ez_curve::CurveKind::InOut => Self::InOut,
+            ez_curve::CurveKind::CircIn => Self::CircIn,
+            ez_curve::CurveKind::CircOut => Self::CircOut,
+            ez_curve::CurveKind::Elastic => Self::Elastic,
+        }
+    }
+}
+
 /// `Easing` ブロックの引数。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EasingArgs {
@@ -72,12 +98,65 @@ impl Default for EasingArgs {
     }
 }
 
+impl From<EasingArgs> for ez_curve::Curve {
+    fn from(args: EasingArgs) -> Self {
+        Self {
+            kind: args.kind.into(),
+            start: args.start,
+            length: args.length,
+            from: args.from,
+            to: args.to,
+            offset: args.offset,
+            power: args.power,
+            speed: args.speed,
+        }
+    }
+}
+
+impl From<ez_curve::Curve> for EasingArgs {
+    fn from(curve: ez_curve::Curve) -> Self {
+        Self {
+            kind: curve.kind.into(),
+            start: curve.start,
+            length: curve.length,
+            from: curve.from,
+            to: curve.to,
+            offset: curve.offset,
+            power: curve.power,
+            speed: curve.speed,
+        }
+    }
+}
+
 /// 曲線の計算。`ez-curve` 側が実装し、このウィジェットは式を持たない。
 ///
 /// `position` は `from` から `to` の単位、`velocity` は拍あたりの変化量。
 pub trait CurveMath {
     fn position(&self, args: &EasingArgs, beat: f64) -> f64;
     fn velocity(&self, args: &EasingArgs, beat: f64) -> f64;
+
+    /// 点 `(beat, value)` を通る強さ。逆算できる曲線だけ実装する。
+    fn fit_power(&self, _args: &EasingArgs, _beat: f64, _value: f64) -> Option<f64> {
+        None
+    }
+}
+
+/// `ez-curve` の計算を使う `CurveMath`。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EzCurveMath;
+
+impl CurveMath for EzCurveMath {
+    fn position(&self, args: &EasingArgs, beat: f64) -> f64 {
+        ez_curve::Curve::from(*args).value(beat)
+    }
+
+    fn velocity(&self, args: &EasingArgs, beat: f64) -> f64 {
+        ez_curve::Curve::from(*args).velocity(beat)
+    }
+
+    fn fit_power(&self, args: &EasingArgs, beat: f64, value: f64) -> Option<f64> {
+        ez_curve::Curve::from(*args).fit_power(beat, value)
+    }
 }
 
 /// グラフに出すもの。
@@ -137,6 +216,8 @@ struct CurveDrag {
     current: EasingArgs,
     domain: (f64, f64),
     position_range: (f64, f64),
+    left: f32,
+    top: f32,
     width: f32,
     height: f32,
 }
@@ -475,6 +556,8 @@ fn process_curve_input(
                 current: args,
                 domain: scale.domain,
                 position_range: scale.position_range,
+                left: rect.left(),
+                top: rect.top(),
                 width: rect.width().max(1.0),
                 height: rect.height().max(1.0),
             });
@@ -482,7 +565,7 @@ fn process_curve_input(
     }
 
     if down && let Some(pos) = pointer {
-        update_curve_drag(state, pos, events);
+        update_curve_drag(state, pos, math, events);
     }
 
     if released && let Some(drag) = state.drag.take() {
@@ -523,7 +606,12 @@ fn field_value(args: &EasingArgs, field: CurveField) -> f64 {
     }
 }
 
-fn update_curve_drag(state: &mut CurveEditorState, pos: Pos2, events: &mut Vec<CurveEvent>) {
+fn update_curve_drag(
+    state: &mut CurveEditorState,
+    pos: Pos2,
+    math: &dyn CurveMath,
+    events: &mut Vec<CurveEvent>,
+) {
     let Some(drag) = state.drag.as_mut() else {
         return;
     };
@@ -542,8 +630,16 @@ fn update_curve_drag(state: &mut CurveEditorState, pos: Pos2, events: &mut Vec<C
             drag.current.to = drag.original.to + value_delta;
         }
         CurveDragTarget::Power => {
-            drag.current.power =
-                (drag.original.power - f64::from(pos.y - drag.press.y) / 40.0).max(0.01);
+            let domain_len = (drag.domain.1 - drag.domain.0).max(1e-12);
+            let beat =
+                drag.domain.0 + f64::from(pos.x - drag.left) / f64::from(drag.width) * domain_len;
+            let range_len = (drag.position_range.1 - drag.position_range.0).max(1e-12);
+            let value = drag.position_range.1
+                - f64::from(pos.y - drag.top) / f64::from(drag.height) * range_len;
+            let args = drag.current;
+            let fitted = math.fit_power(&args, beat, value);
+            let fallback = (drag.original.power - f64::from(pos.y - drag.press.y) / 40.0).max(0.01);
+            drag.current.power = fitted.unwrap_or(fallback);
         }
     }
     let target = drag.target;

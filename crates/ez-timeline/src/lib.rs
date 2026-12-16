@@ -8,7 +8,7 @@ mod timeline;
 
 pub use curve::{
     CurveEditor, CurveEditorState, CurveEvent, CurveField, CurveMath, EasingArgs, EasingKind,
-    GraphMode,
+    EzCurveMath, GraphMode,
 };
 pub use timeline::{
     BeatTransform, Timeline, TimelineEvent, TimelineInput, TimelineState, Track, TrackId, snap_beat,
