@@ -533,6 +533,13 @@ fn expr_text(expr: &Expr) -> Option<&str> {
     }
 }
 
+fn is_constant(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Num { .. } | Expr::Text { .. } | Expr::Bool { .. }
+    )
+}
+
 fn input_child(parent: &str, name: &str, kind: &str) -> String {
     format!("{parent}_{name}_{kind}")
 }
@@ -588,19 +595,29 @@ impl Sampler<'_> {
 }
 
 fn output_samples(project: &Project, names: &[&str]) -> Vec<Output> {
+    let assignable: Vec<_> = project
+        .vars
+        .iter()
+        .filter(|var| !matches!(var.kind, VarKind::List))
+        .collect();
     names
         .iter()
         .enumerate()
-        .map(|(index, name)| Output {
-            to: Place {
-                var: project
-                    .vars
-                    .get(index)
-                    .map(|var| var.name.clone())
-                    .unwrap_or_else(|| (*name).to_owned()),
-                index: None,
-            },
-            how: Assign::Set,
+        .map(|(index, name)| {
+            let target = assignable.get(index).copied();
+            Output {
+                to: Place {
+                    var: target
+                        .map(|var| var.name.clone())
+                        .unwrap_or_else(|| (*name).to_owned()),
+                    index: if target.is_some_and(|var| matches!(var.kind, VarKind::Array { .. })) {
+                        Some(Box::new(Expr::Num { value: 1.0 }))
+                    } else {
+                        None
+                    },
+                },
+                how: Assign::Set,
+            }
         })
         .collect()
 }
