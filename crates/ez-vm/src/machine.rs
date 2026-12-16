@@ -302,10 +302,6 @@ impl Machine {
             Op::NCmp { kind, dst, a, b } => {
                 self.nw(dst, cmp_flag(kind, compare_nums(self.nr(a), self.nr(b))))
             }
-            Op::NClamp { dst, v, lo, hi } => self.nw(
-                dst,
-                crate::value::scratch_clamp(self.nr(v), self.nr(lo), self.nr(hi)),
-            ),
             Op::NTruth { dst, src } => self.nw(dst, f64::from(truth_num(self.nr(src)))),
             Op::Jump(ip) => *pc = ip,
             Op::JumpIf { r, ip } => {
@@ -355,7 +351,6 @@ impl Machine {
                 let b = self.vr(b);
                 self.nw(dst, cmp_flag(kind, compare(&a, &b)));
             }
-            Op::VNot { dst, src } => self.nw(dst, f64::from(!truth(&self.vr(src)))),
             Op::VTruth { dst, src } => self.nw(dst, f64::from(truth(&self.vr(src)))),
             Op::VLen { dst, src } => {
                 self.nw(dst, crate::value::utf16_len(&to_string(&self.vr(src))))
@@ -601,7 +596,7 @@ impl Machine {
                     speed: self.nr(inst.speed),
                 },
             );
-            self.write_indexed(inst.store, start + n, inst.how, kind, value, inn, outn);
+            self.write_indexed(inst.store, start + n, inst.how, kind, (value, inn, outn));
             n += 1.0;
         }
         Ok(())
@@ -613,10 +608,9 @@ impl Machine {
         index: f64,
         how: u8,
         kind: CurveKind,
-        value: f64,
-        inn: f64,
-        outn: f64,
+        values: (f64, f64, f64),
     ) {
+        let (value, inn, outn) = values;
         let len = match store {
             BatchStore::Num { len, .. } | BatchStore::Val { len, .. } => len as usize,
             BatchStore::List { id } => self.lists.get(id as usize).map(Vec::len).unwrap_or(0),
@@ -777,7 +771,7 @@ impl Machine {
 
     fn draw_line(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
         let width0 = num(self.nr(inst.r[4]));
-        if !(width0 > 0.0) {
+        if width0 <= 0.0 {
             return;
         }
         let no_camera = truth_num(self.nr(inst.r[11]));

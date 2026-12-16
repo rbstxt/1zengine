@@ -82,12 +82,6 @@ pub(crate) enum Op {
         a: u16,
         b: u16,
     },
-    NClamp {
-        dst: u16,
-        v: u16,
-        lo: u16,
-        hi: u16,
-    },
     NTruth {
         dst: u16,
         src: u16,
@@ -158,10 +152,6 @@ pub(crate) enum Op {
         dst: u16,
         a: u16,
         b: u16,
-    },
-    VNot {
-        dst: u16,
-        src: u16,
     },
     VTruth {
         dst: u16,

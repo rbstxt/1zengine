@@ -213,11 +213,11 @@ fn walk_stmt(block: &Block, func: Option<usize>, project: &Project, sem: &mut Se
     match &block.stmt {
         Stmt::Assign { to, value, .. } => {
             check_place(to, false, func, id, sem);
-            walk_expr(value, func, id, project, sem);
+            walk_expr(value, func, id, sem);
         }
         Stmt::Push { list, value } => {
             expect_list(list, id, sem);
-            walk_expr(value, func, id, project, sem);
+            walk_expr(value, func, id, sem);
         }
         Stmt::Clear { list } => expect_list(list, id, sem),
         Stmt::If {
@@ -225,16 +225,16 @@ fn walk_stmt(block: &Block, func: Option<usize>, project: &Project, sem: &mut Se
             then,
             otherwise,
         } => {
-            walk_expr(cond, func, id, project, sem);
+            walk_expr(cond, func, id, sem);
             walk_blocks(then, func, project, sem);
             walk_blocks(otherwise, func, project, sem);
         }
         Stmt::Repeat { times, body } => {
-            walk_expr(times, func, id, project, sem);
+            walk_expr(times, func, id, sem);
             walk_blocks(body, func, project, sem);
         }
         Stmt::RepeatUntil { cond, body } => {
-            walk_expr(cond, func, id, project, sem);
+            walk_expr(cond, func, id, sem);
             walk_blocks(body, func, project, sem);
         }
         Stmt::Call {
@@ -258,7 +258,7 @@ fn walk_stmt(block: &Block, func: Option<usize>, project: &Project, sem: &mut Se
                 None => sem.diag(id, format!("関数「{function}」は定義されていません")),
             }
             for arg in args {
-                walk_expr(arg, func, id, project, sem);
+                walk_expr(arg, func, id, sem);
             }
             for output in outputs {
                 check_place(&output.to, false, func, id, sem);
@@ -282,7 +282,7 @@ fn walk_stmt(block: &Block, func: Option<usize>, project: &Project, sem: &mut Se
                 );
             }
             for arg in args.iter().flatten() {
-                walk_expr(arg, func, id, project, sem);
+                walk_expr(arg, func, id, sem);
             }
             check_choices(*builtin, args, id, sem);
             if *builtin == Builtin::BatchEasing {
@@ -329,7 +329,7 @@ fn check_choices(builtin: Builtin, args: &[Option<Expr>], id: BlockId, sem: &mut
     }
 }
 
-fn walk_expr(expr: &Expr, func: Option<usize>, id: BlockId, project: &Project, sem: &mut Sem) {
+fn walk_expr(expr: &Expr, func: Option<usize>, id: BlockId, sem: &mut Sem) {
     match expr {
         Expr::Num { .. } | Expr::Text { .. } | Expr::Bool { .. } | Expr::Clock { .. } => {}
         Expr::Read { place } => check_place(place, false, func, id, sem),
@@ -339,11 +339,11 @@ fn walk_expr(expr: &Expr, func: Option<usize>, id: BlockId, project: &Project, s
             }
         }
         Expr::Binary { a, b, .. } => {
-            walk_expr(a, func, id, project, sem);
-            walk_expr(b, func, id, project, sem);
+            walk_expr(a, func, id, sem);
+            walk_expr(b, func, id, sem);
         }
         Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
-            walk_expr(a, func, id, project, sem);
+            walk_expr(a, func, id, sem);
         }
         Expr::ListLength { list } => expect_list(list, id, sem),
     }
@@ -450,13 +450,12 @@ enum Loc {
 }
 
 fn lookup(sem: &Sem, func: Option<usize>, name: &str) -> Option<Loc> {
-    if let Some(func) = func {
-        if let Some(index) = sem.func_locals[func]
+    if let Some(func) = func
+        && let Some(index) = sem.func_locals[func]
             .iter()
             .position(|local| local.name == name && !matches!(local.kind, LocalKind::Param))
-        {
-            return Some(Loc::Local(func, index));
-        }
+    {
+        return Some(Loc::Local(func, index));
     }
     sem.global_names.get(name).copied().map(Loc::Global)
 }
@@ -600,20 +599,20 @@ fn flow_stmt(
             for arg in args {
                 flow_expr(arg, func, assigned, in_frame, id, sem);
             }
-            if let Some(callee) = sem.func_names.get(function).copied() {
-                if !stack.contains(&callee) {
-                    stack.push(callee);
-                    walk_flow(
-                        &project.functions[callee].body,
-                        Some(callee),
-                        assigned,
-                        in_frame,
-                        stack,
-                        project,
-                        sem,
-                    );
-                    stack.pop();
-                }
+            if let Some(callee) = sem.func_names.get(function).copied()
+                && !stack.contains(&callee)
+            {
+                stack.push(callee);
+                walk_flow(
+                    &project.functions[callee].body,
+                    Some(callee),
+                    assigned,
+                    in_frame,
+                    stack,
+                    project,
+                    sem,
+                );
+                stack.pop();
             }
             for output in outputs {
                 mark_write(&output.to, func, assigned, sem);
@@ -661,10 +660,10 @@ fn flow_expr(
             flow_expr(a, func, assigned, true, id, sem);
         }
         Expr::ListLength { list } => {
-            if let Some(&index) = sem.global_names.get(list) {
-                if !assigned[index] {
-                    sem.diag(id, format!("変数「{list}」は代入される前に読まれています"));
-                }
+            if let Some(&index) = sem.global_names.get(list)
+                && !assigned[index]
+            {
+                sem.diag(id, format!("変数「{list}」は代入される前に読まれています"));
             }
         }
     }
@@ -681,13 +680,13 @@ fn note_unassigned(
     id: BlockId,
     sem: &mut Sem,
 ) {
-    if let Some(Loc::Global(index)) = lookup(sem, func, &place.var) {
-        if !assigned[index] {
-            sem.diag(
-                id,
-                format!("変数「{}」は代入される前に読まれています", place.var),
-            );
-        }
+    if let Some(Loc::Global(index)) = lookup(sem, func, &place.var)
+        && !assigned[index]
+    {
+        sem.diag(
+            id,
+            format!("変数「{}」は代入される前に読まれています", place.var),
+        );
     }
 }
 
@@ -1032,10 +1031,10 @@ fn alloc_scalar(
 
 impl Slot {
     fn with_init(self, init: f64, num_init: &mut [f64]) -> Self {
-        if let Slot::Num(slot) = self {
-            if let Some(cell) = num_init.get_mut(slot as usize) {
-                *cell = init;
-            }
+        if let Slot::Num(slot) = self
+            && let Some(cell) = num_init.get_mut(slot as usize)
+        {
+            *cell = init;
         }
         self
     }

@@ -87,7 +87,7 @@ pub(crate) fn un_num(kind: u8, value: f64) -> f64 {
         UN_ABS => value.abs(),
         UN_FLOOR => value.floor(),
         UN_CEIL => value.ceil(),
-        UN_ROUND => (value + 0.5).floor(),
+        UN_ROUND => scratch_round(value),
         UN_SQRT => value.sqrt(),
         UN_SIN => scratch_sin(value),
         UN_COS => scratch_cos(value),
@@ -151,17 +151,6 @@ pub(crate) fn scratch_clamp(value: f64, min: f64, max: f64) -> f64 {
     let value = num(value);
     let min = num(min);
     let max = num(max);
-    if value < min {
-        min
-    } else if max < value {
-        max
-    } else {
-        value
-    }
-}
-
-/// 比較はそのまま通す。NaN は NaN のまま残る。
-pub(crate) fn raw_clamp(value: f64, min: f64, max: f64) -> f64 {
     if value < min {
         min
     } else if max < value {

@@ -1504,14 +1504,13 @@ impl<'a> Emit<'a> {
             a,
             b,
         } = expr
+            && let (Expr::Text { value }, true) = (a.as_ref(), self.numish(b))
         {
-            if let (Expr::Text { value }, true) = (a.as_ref(), self.numish(b)) {
-                let num = self.emit_num(b);
-                return CostumeSrc::Prefix {
-                    prefix: self.intern(value),
-                    num,
-                };
-            }
+            let num = self.emit_num(b);
+            return CostumeSrc::Prefix {
+                prefix: self.intern(value),
+                num,
+            };
         }
         CostumeSrc::Dynamic(self.emit_val(expr))
     }
