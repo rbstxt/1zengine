@@ -35,6 +35,7 @@ use schema::{
     TIME_BIT, block_ref, builtin_features, is_time_pair, number_text, parse_block_ref,
     parse_builtin_opcode,
 };
+use xml_write::toolbox_xml;
 
 const TARGET_INIT: &str = "ez-init";
 const TARGET_FRAME: &str = "ez-frame";
@@ -144,6 +145,15 @@ impl BlocksEditor {
                 .drag_before_workspace()
                 .unwrap_or_else(|| self.editor.workspace());
             root_positions(workspace)
+                .into_iter()
+                .map(|(internal, at)| {
+                    let stable = self
+                        .project_block_id(&internal)
+                        .map(block_ref)
+                        .unwrap_or(internal);
+                    (stable, at)
+                })
+                .collect()
         } else {
             BTreeMap::new()
         }
@@ -258,6 +268,8 @@ impl BlocksEditor {
             self.project = project;
             self.workspace_to_block = id_map;
             if signatures_changed {
+                self.editor
+                    .set_toolbox_xml(Some(toolbox_xml(&self.project)));
                 self.editor.on_event(&Event::ToolboxUpdate {
                     target: Some(self.section.target_id()),
                     xml: String::new(),
