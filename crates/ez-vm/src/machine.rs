@@ -154,7 +154,7 @@ impl Machine {
                 if index.is_some() {
                     return None;
                 }
-                self.nums.get(slot as usize).copied().map(Value::Num)
+                Some(Value::Num(self.get_num(slot)))
             }
             NameKind::Nums { base, len } => {
                 let index = index?;
