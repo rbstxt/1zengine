@@ -410,9 +410,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     } else {
         format!("{}", project.stage.fps)
     };
-    let comment_text = format!(
-        "{{\"framerate\":{framerate},\"hq\":true,\"runtimeOptions\":{{\"fencing\":false}}}} // _twconfig_"
-    );
+    let comment_text = format!("{{\"framerate\":{framerate},\"hq\":true}} // _twconfig_");
     let stage_comments = json!({
         "0": {
             "blockId": null,
@@ -764,8 +762,8 @@ mod tests {
             .as_str()
             .unwrap_or("");
         assert!(
-            config.contains("\"fencing\":false"),
-            "座標フェンスが残っている: {config}"
+            !config.contains("\"fencing\":false"),
+            "出力側の座標フェンスが切られている: {config}"
         );
         assert!(json.contains("pen_stamp"), "スタンプがない");
         assert!(!json.contains("\"exp\""), "累乗が掛け算になっていない");
