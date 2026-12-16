@@ -1,0 +1,539 @@
+// DrawCommand 1 個を 1 インスタンスとして、外接する四角形を描く。
+// コスチュームの効果の式は scratch-render の sprite.frag / ShaderManager.js に合わせる。
+// 色は sRGB に変換せず、乗算済みアルファのまま出す。
+
+const KIND_COSTUME: u32 = 0u;
+const KIND_LINE: u32 = 1u;
+const KIND_ARC: u32 = 2u;
+const KIND_SHAPE: u32 = 3u;
+const KIND_SOFT: u32 = 4u;
+const KIND_TINT: u32 = 5u;
+
+const STAGE_HALF_W: f32 = 240.0;
+const STAGE_HALF_H: f32 = 180.0;
+const PI: f32 = 3.141592653589793;
+const EPSILON: f32 = 1e-3;
+
+struct Frame {
+    viewport: vec2<f32>,
+    pixel: vec2<f32>,
+}
+
+struct AtlasItem {
+    meta: vec4<u32>,
+    origin_atlas: vec4<f32>,
+    center_size: vec4<f32>,
+}
+
+struct VsIn {
+    @location(0) corner: vec2<f32>,
+    @location(1) a: vec4<f32>,
+    @location(2) b: vec4<f32>,
+    @location(3) c: vec4<f32>,
+    @location(4) meta: vec4<u32>,
+}
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) stage: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) a: vec4<f32>,
+    @location(3) @interpolate(flat) b: vec4<f32>,
+    @location(4) @interpolate(flat) c: vec4<f32>,
+    @location(5) @interpolate(flat) meta: vec4<u32>,
+}
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var atlas_tex: texture_2d_array<f32>;
+@group(0) @binding(2) var atlas_samp: sampler;
+@group(0) @binding(3) var<storage, read> items: array<AtlasItem>;
+
+fn px() -> f32 {
+    return max(frame.pixel.x, frame.pixel.y);
+}
+
+fn item_of(costume: u32) -> AtlasItem {
+    if (costume >= arrayLength(&items)) {
+        return AtlasItem(vec4<u32>(0xFFFFFFFFu, 0u, 0u, 0u), vec4<f32>(0.0, 0.0, 1.0, 1.0), vec4<f32>(0.0));
+    }
+    return items[costume];
+}
+
+fn rotate_cw(v: vec2<f32>, degrees: f32) -> vec2<f32> {
+    let rad = radians(degrees);
+    let cs = cos(rad);
+    let sn = sin(rad);
+    return vec2<f32>(v.x * cs + v.y * sn, v.y * cs - v.x * sn);
+}
+
+fn costume_corner(corner: vec2<f32>, a: vec4<f32>, item: AtlasItem) -> vec2<f32> {
+    let scale = a.z / 100.0;
+    let center = item.center_size.xy;
+    let size = item.center_size.zw;
+    let local = vec2<f32>(corner.x * size.x - center.x, center.y - corner.y * size.y) * scale;
+    return a.xy + rotate_cw(local, a.w - 90.0);
+}
+
+fn shape_count(kind: u32) -> u32 {
+    if (kind == 0u) { return 4u; }
+    if (kind == 1u) { return 6u; }
+    if (kind == 2u) { return 16u; }
+    if (kind == 3u) { return 12u; }
+    if (kind == 4u) { return 4u; }
+    return 0u;
+}
+
+// draw.rs の ShapeKind::points と同じ順。y は下が正。
+fn shape_pt(kind: u32, i: u32) -> vec2<f32> {
+    if (kind == 0u) {
+        if (i == 0u) { return vec2<f32>(-1.0, -1.0); }
+        if (i == 1u) { return vec2<f32>(1.0, -1.0); }
+        if (i == 2u) { return vec2<f32>(1.0, 1.0); }
+        return vec2<f32>(-1.0, 1.0);
+    }
+    if (kind == 1u) {
+        if (i == 0u) { return vec2<f32>(0.0, -1.0); }
+        if (i == 1u) { return vec2<f32>(0.8660254, -0.5); }
+        if (i == 2u) { return vec2<f32>(0.8660254, 0.5); }
+        if (i == 3u) { return vec2<f32>(0.0, 1.0); }
+        if (i == 4u) { return vec2<f32>(-0.8660254, 0.5); }
+        return vec2<f32>(-0.8660254, -0.5);
+    }
+    if (kind == 2u) {
+        if (i == 0u) { return vec2<f32>(0.0, -1.0); }
+        if (i == 1u) { return vec2<f32>(0.25512228, -0.6159197); }
+        if (i == 2u) { return vec2<f32>(0.7071068, -0.7071068); }
+        if (i == 3u) { return vec2<f32>(0.6159197, -0.25512228); }
+        if (i == 4u) { return vec2<f32>(1.0, 0.0); }
+        if (i == 5u) { return vec2<f32>(0.6159197, 0.25512228); }
+        if (i == 6u) { return vec2<f32>(0.7071068, 0.7071068); }
+        if (i == 7u) { return vec2<f32>(0.25512228, 0.6159197); }
+        if (i == 8u) { return vec2<f32>(0.0, 1.0); }
+        if (i == 9u) { return vec2<f32>(-0.25512228, 0.6159197); }
+        if (i == 10u) { return vec2<f32>(-0.7071068, 0.7071068); }
+        if (i == 11u) { return vec2<f32>(-0.6159197, 0.25512228); }
+        if (i == 12u) { return vec2<f32>(-1.0, 0.0); }
+        if (i == 13u) { return vec2<f32>(-0.6159197, -0.25512228); }
+        if (i == 14u) { return vec2<f32>(-0.7071068, -0.7071068); }
+        return vec2<f32>(-0.25512228, -0.6159197);
+    }
+    if (kind == 3u) {
+        if (i == 0u) { return vec2<f32>(0.0, -1.0); }
+        if (i == 1u) { return vec2<f32>(0.25, -0.4330127); }
+        if (i == 2u) { return vec2<f32>(0.8660254, -0.5); }
+        if (i == 3u) { return vec2<f32>(0.5, 0.0); }
+        if (i == 4u) { return vec2<f32>(0.8660254, 0.5); }
+        if (i == 5u) { return vec2<f32>(0.25, 0.4330127); }
+        if (i == 6u) { return vec2<f32>(0.0, 1.0); }
+        if (i == 7u) { return vec2<f32>(-0.25, 0.4330127); }
+        if (i == 8u) { return vec2<f32>(-0.8660254, 0.5); }
+        if (i == 9u) { return vec2<f32>(-0.5, 0.0); }
+        if (i == 10u) { return vec2<f32>(-0.8660254, -0.5); }
+        return vec2<f32>(-0.25, -0.4330127);
+    }
+    if (i == 0u) { return vec2<f32>(0.0, 0.0); }
+    if (i == 1u) { return vec2<f32>(1.6681786, -0.33182136); }
+    if (i == 2u) { return vec2<f32>(2.0, 0.0); }
+    return vec2<f32>(1.6681786, 0.33182136);
+}
+
+fn shape_world(p: vec2<f32>, pos: vec2<f32>, direction: f32, mul: f32) -> vec2<f32> {
+    let local = vec2<f32>(p.x * mul, -p.y * mul);
+    return pos + rotate_cw(local, direction - 90.0);
+}
+
+fn shape_corner(corner: vec2<f32>, a: vec4<f32>, b: vec4<f32>, margin: f32) -> vec2<f32> {
+    let kind = u32(round(b.y));
+    let n = shape_count(kind);
+    if (n == 0u) {
+        return a.xy;
+    }
+    let outer = max(max(a.z, 0.0), max(a.w, 0.0));
+    var mn = vec2<f32>(1e9, 1e9);
+    var mx = vec2<f32>(-1e9, -1e9);
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        if (i >= n) {
+            break;
+        }
+        let w = shape_world(shape_pt(kind, i), a.xy, b.x, outer);
+        mn = min(mn, w);
+        mx = max(mx, w);
+    }
+    return mix(mn - vec2<f32>(margin), mx + vec2<f32>(margin), corner);
+}
+
+fn line_corner(corner: vec2<f32>, a: vec4<f32>, reach: f32, pad: f32) -> vec2<f32> {
+    let p1 = a.xy;
+    let p2 = a.zw;
+    let d = p2 - p1;
+    let len = length(d);
+    let dir = select(vec2<f32>(1.0, 0.0), d / max(len, 1e-6), len > 1e-6);
+    let nrm = vec2<f32>(-dir.y, dir.x);
+    let along = mix(-pad, len + pad, corner.x);
+    let across = mix(-reach, reach, corner.y);
+    return p1 + dir * along + nrm * across;
+}
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+    var out: VsOut;
+    out.a = in.a;
+    out.b = in.b;
+    out.c = in.c;
+    out.meta = in.meta;
+    out.uv = in.corner;
+    let kind = in.meta.x;
+    let margin = px();
+    var stage = vec2<f32>(0.0);
+    if (kind == KIND_COSTUME || kind == KIND_TINT) {
+        let item = item_of(in.meta.y);
+        if (item.meta.x == 0xFFFFFFFFu) {
+            stage = vec2<f32>(0.0);
+            out.stage = stage;
+            out.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+            return out;
+        }
+        stage = costume_corner(in.corner, in.a, item);
+    } else if (kind == KIND_LINE) {
+        let width = max(abs(in.b.x), margin);
+        stage = line_corner(in.corner, in.a, width * 0.5 + margin, margin);
+    } else if (kind == KIND_SOFT) {
+        let radius = select(abs(in.b.x) * 0.5, abs(in.b.y), abs(in.b.y) > 0.0);
+        let reach = max(radius, margin) + margin;
+        stage = line_corner(in.corner, in.a, reach, reach);
+    } else if (kind == KIND_ARC) {
+        let outer = max(max(in.a.z, 0.0), max(in.a.w, 0.0)) + margin;
+        let mn = in.a.xy - vec2<f32>(outer);
+        let mx = in.a.xy + vec2<f32>(outer);
+        stage = mix(mn, mx, in.corner);
+    } else if (kind == KIND_SHAPE) {
+        stage = shape_corner(in.corner, in.a, in.b, margin);
+    }
+    out.stage = stage;
+    out.clip = vec4<f32>(stage.x / STAGE_HALF_W, stage.y / STAGE_HALF_H, 0.0, 1.0);
+    return out;
+}
+
+fn sd_box(along: f32, across: f32, len: f32, half_w: f32) -> f32 {
+    let ax = abs(along - len * 0.5) - len * 0.5;
+    let ay = abs(across) - half_w;
+    let outside = length(max(vec2<f32>(ax, ay), vec2<f32>(0.0)));
+    let inside = min(max(ax, ay), 0.0);
+    return outside + inside;
+}
+
+fn sd_line(p: vec2<f32>, a: vec4<f32>, half_w: f32) -> f32 {
+    let p1 = a.xy;
+    let d = a.zw - p1;
+    let len = length(d);
+    let dir = select(vec2<f32>(1.0, 0.0), d / max(len, 1e-6), len > 1e-6);
+    let rel = p - p1;
+    let along = dot(rel, dir);
+    let across = dot(rel, vec2<f32>(-dir.y, dir.x));
+    return sd_box(along, across, len, half_w);
+}
+
+fn dist_segment(p: vec2<f32>, a: vec4<f32>) -> f32 {
+    let p1 = a.xy;
+    let d = a.zw - p1;
+    let len2 = dot(d, d);
+    let t = select(0.0, clamp(dot(p - p1, d) / max(len2, 1e-8), 0.0, 1.0), len2 > 1e-8);
+    return length(p - (p1 + d * t));
+}
+
+// 半径 r の線形な円を間隔 1 で線に沿って重ねた積分。中心が 1、外側が 0。
+fn soft_profile(dist: f32, radius: f32) -> f32 {
+    if (dist >= radius) {
+        return 0.0;
+    }
+    let r = max(radius, 1e-4);
+    let d = clamp(dist, 0.0, r);
+    let x0 = sqrt(max(r * r - d * d, 0.0));
+    var radial = x0;
+    if (d > 1e-3) {
+        radial = x0 - (d * d / r) * log((r + x0) / d);
+    }
+    return clamp(radial / r, 0.0, 1.0);
+}
+
+fn wrap360(d: f32) -> f32 {
+    let w = d - 360.0 * floor(d / 360.0);
+    return select(w + 360.0, w, w >= 0.0);
+}
+
+fn span_of(start: f32, end: f32) -> f32 {
+    if (abs(end - start) >= 360.0) {
+        return 360.0;
+    }
+    return wrap360(end - start);
+}
+
+fn sd_arc(p: vec2<f32>, inner: f32, outer: f32, start: f32, end: f32) -> f32 {
+    var inn = max(inner, 0.0);
+    var outr = max(outer, 0.0);
+    if (inn > outr) {
+        let tmp = inn;
+        inn = outr;
+        outr = tmp;
+    }
+    let r = length(p);
+    var radial = r - outr;
+    if (inn > 1e-4) {
+        radial = max(inn - r, r - outr);
+    }
+    let span = span_of(start, end);
+    if (span >= 359.999) {
+        return radial;
+    }
+    var ang = degrees(atan2(p.x, p.y));
+    if (ang < 0.0) {
+        ang = ang + 360.0;
+    }
+    let start_n = wrap360(start);
+    let delta = wrap360(ang - start_n);
+    let half = span * 0.5;
+    let wedge = radians(abs(delta - half) - half) * r;
+    return max(radial, wedge);
+}
+
+fn sd_polygon(p: vec2<f32>, kind: u32) -> f32 {
+    let n = i32(shape_count(kind));
+    if (n < 3) {
+        return 1e9;
+    }
+    let p0 = shape_pt(kind, 0u);
+    var d = dot(p - p0, p - p0);
+    var s = 1.0;
+    var j = n - 1;
+    for (var i = 0; i < n; i = i + 1) {
+        let vi = shape_pt(kind, u32(i));
+        let vj = shape_pt(kind, u32(j));
+        let e = vj - vi;
+        let w = p - vi;
+        let denom = max(dot(e, e), 1e-8);
+        let t = clamp(dot(w, e) / denom, 0.0, 1.0);
+        let b = w - e * t;
+        d = min(d, dot(b, b));
+        let c0 = p.y >= vi.y;
+        let c1 = p.y < vj.y;
+        let c2 = e.x * w.y > e.y * w.x;
+        if ((c0 && c1 && c2) || (!c0 && !c1 && !c2)) {
+            s = -s;
+        }
+        j = i;
+    }
+    return s * sqrt(d);
+}
+
+fn sd_shape(stage: vec2<f32>, a: vec4<f32>, b: vec4<f32>) -> f32 {
+    var inn = max(a.z, 0.0);
+    var outr = max(a.w, 0.0);
+    if (inn > outr) {
+        let tmp = inn;
+        inn = outr;
+        outr = tmp;
+    }
+    if (outr <= 1e-4) {
+        return 1e9;
+    }
+    let rel = stage - a.xy;
+    let ang = radians(b.x - 90.0);
+    let cs = cos(ang);
+    let sn = sin(ang);
+    let ox = rel.x * cs - rel.y * sn;
+    let oy = rel.x * sn + rel.y * cs;
+    let p = vec2<f32>(ox, -oy);
+    let kind = u32(round(b.y));
+    let outer = sd_polygon(p / outr, kind) * outr;
+    if (inn <= 1e-4) {
+        return outer;
+    }
+    let inner = sd_polygon(p / inn, kind) * inn;
+    return max(outer, -inner);
+}
+
+fn aa(sd: f32, pixel: f32) -> f32 {
+    return clamp(0.5 - sd / max(pixel, 1e-4), 0.0, 1.0);
+}
+
+fn premul(rgb: vec3<f32>, alpha: f32) -> vec4<f32> {
+    let a = clamp(alpha, 0.0, 1.0);
+    return vec4<f32>(rgb * a, a);
+}
+
+fn sample_atlas(uv: vec2<f32>, item: AtlasItem) -> vec4<f32> {
+    if (item.meta.x == 0xFFFFFFFFu || item.meta.w == 0u) {
+        return vec4<f32>(0.0);
+    }
+    let wh = max(vec2<f32>(f32(item.meta.y), f32(item.meta.z)), vec2<f32>(1.0));
+    let clamped = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let px = item.origin_atlas.xy + 0.5 + clamped * (wh - vec2<f32>(1.0));
+    let suv = px / max(item.origin_atlas.zw, vec2<f32>(1.0));
+    return textureSampleLevel(atlas_tex, atlas_samp, suv, i32(item.meta.x), 0.0);
+}
+
+fn active(v: f32) -> bool {
+    return v != 0.0 && v == v;
+}
+
+fn convert_rgb_to_hsv(rgb: vec3<f32>) -> vec3<f32> {
+    let hue_offsets = vec4<f32>(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    let temp1 = select(
+        vec4<f32>(rgb.gb, hue_offsets.xy),
+        vec4<f32>(rgb.bg, hue_offsets.wz),
+        rgb.b > rgb.g,
+    );
+    let temp2 = select(
+        vec4<f32>(temp1.xyw, rgb.r),
+        vec4<f32>(rgb.r, temp1.yzx),
+        rgb.r > temp1.x,
+    );
+    let m = min(temp2.y, temp2.w);
+    let chroma = temp2.x - m;
+    return vec3<f32>(
+        abs(temp2.z + (temp2.w - temp2.y) / (6.0 * chroma + EPSILON)),
+        chroma / (temp2.x + EPSILON),
+        temp2.x,
+    );
+}
+
+fn convert_hue_to_rgb(hue: f32) -> vec3<f32> {
+    let r = abs(hue * 6.0 - 3.0) - 1.0;
+    let g = 2.0 - abs(hue * 6.0 - 2.0);
+    let b = 2.0 - abs(hue * 6.0 - 4.0);
+    return clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn convert_hsv_to_rgb(hsv: vec3<f32>) -> vec3<f32> {
+    let rgb = convert_hue_to_rgb(hsv.x);
+    let c = hsv.z * hsv.y;
+    return rgb * c + vec3<f32>(hsv.z - c);
+}
+
+fn distort_uv(uv_in: vec2<f32>, b: vec4<f32>, c: vec4<f32>, skin: vec2<f32>) -> vec2<f32> {
+    var uv = uv_in;
+    if (active(c.x)) {
+        let mosaic = clamp(floor((abs(c.x) + 10.0) / 10.0 + 0.5), 1.0, 512.0);
+        uv = fract(mosaic * uv);
+    }
+    if (active(b.w)) {
+        let pixelate = abs(b.w) / 10.0;
+        if (pixelate > 1e-4 && skin.x > 0.0 && skin.y > 0.0) {
+            let texel = skin / pixelate;
+            uv = (floor(uv * texel) + vec2<f32>(0.5)) / texel;
+        }
+    }
+    if (active(b.z)) {
+        let whirl = -b.z * PI / 180.0;
+        let offset = uv - vec2<f32>(0.5);
+        let mag = length(offset);
+        let factor = max(1.0 - (mag / 0.5), 0.0);
+        let angle = whirl * factor * factor;
+        let sn = sin(angle);
+        let cs = cos(angle);
+        uv = mat2x2<f32>(cs, -sn, sn, cs) * offset + vec2<f32>(0.5);
+    }
+    if (active(b.y)) {
+        let fisheye = max((b.y + 100.0) / 100.0, 0.0);
+        let v = (uv - vec2<f32>(0.5)) / vec2<f32>(0.5);
+        let len = length(v);
+        if (len > 0.0) {
+            let r = pow(min(len, 1.0), fisheye) * max(1.0, len);
+            let unit = v / len;
+            uv = vec2<f32>(0.5) + r * unit * vec2<f32>(0.5);
+        }
+    }
+    return uv;
+}
+
+fn apply_color(color_in: vec4<f32>, raw_color: f32, raw_brightness: f32) -> vec4<f32> {
+    var color = color_in;
+    let do_color = active(raw_color);
+    let do_bright = active(raw_brightness);
+    if (!do_color && !do_bright) {
+        return color;
+    }
+    var rgb = clamp(color.rgb / (color.a + EPSILON), vec3<f32>(0.0), vec3<f32>(1.0));
+    if (do_color) {
+        var hsv = convert_rgb_to_hsv(rgb);
+        let min_lightness = 0.11 / 2.0;
+        let min_saturation = 0.09;
+        if (hsv.z < min_lightness) {
+            hsv = vec3<f32>(0.0, 1.0, min_lightness);
+        } else if (hsv.y < min_saturation) {
+            hsv = vec3<f32>(0.0, min_saturation, hsv.z);
+        }
+        var hue = hsv.x + fract(raw_color / 200.0);
+        hue = hue - floor(hue);
+        if (hue < 0.0) {
+            hue = hue + 1.0;
+        }
+        hsv.x = hue;
+        rgb = convert_hsv_to_rgb(hsv);
+    }
+    if (do_bright) {
+        let brightness = clamp(raw_brightness, -100.0, 100.0) / 100.0;
+        rgb = clamp(rgb + vec3<f32>(brightness), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return vec4<f32>(rgb * (color.a + EPSILON), color.a);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let kind = in.meta.x;
+    let pixel = px();
+    if (kind == KIND_COSTUME || kind == KIND_TINT) {
+        let item = item_of(in.meta.y);
+        var uv = in.uv;
+        if (kind == KIND_COSTUME && (active(in.b.y) || active(in.b.z) || active(in.b.w) || active(in.c.x))) {
+            let skin = vec2<f32>(f32(item.meta.y), f32(item.meta.z));
+            uv = distort_uv(uv, in.b, in.c, skin);
+        }
+        var color = sample_atlas(uv, item);
+        if (kind == KIND_TINT) {
+            let a = color.a * in.c.a;
+            return premul(in.c.rgb, a);
+        }
+        if (active(in.b.x) || active(in.c.y)) {
+            color = apply_color(color, in.b.x, in.c.y);
+        }
+        if (active(in.c.z)) {
+            color = color * (1.0 - clamp(in.c.z, 0.0, 100.0) / 100.0);
+        }
+        return color;
+    }
+    if (kind == KIND_LINE) {
+        let width = abs(in.b.x);
+        let half = max(width, pixel) * 0.5;
+        let cover = aa(sd_line(in.stage, in.a, half), pixel) * min(width / pixel, 1.0);
+        return premul(in.c.rgb, in.c.a * cover);
+    }
+    if (kind == KIND_SOFT) {
+        let radius = select(abs(in.b.x) * 0.5, abs(in.b.y), abs(in.b.y) > 0.0);
+        let draw_r = max(radius, pixel);
+        let cover = soft_profile(dist_segment(in.stage, in.a), draw_r) * min(radius / pixel, 1.0);
+        return premul(in.c.rgb, in.c.a * cover);
+    }
+    if (kind == KIND_ARC) {
+        var inn = max(in.a.z, 0.0);
+        var outr = max(in.a.w, 0.0);
+        if (inn > outr) {
+            let tmp = inn;
+            inn = outr;
+            outr = tmp;
+        }
+        let thick = outr - inn;
+        let mid = (outr + inn) * 0.5;
+        let thick_draw = max(thick, pixel);
+        let inn_d = max(mid - thick_draw * 0.5, 0.0);
+        let out_d = mid + thick_draw * 0.5;
+        let sd = sd_arc(in.stage - in.a.xy, inn_d, out_d, in.b.x, in.b.y);
+        let cover = aa(sd, pixel) * min(thick / max(pixel, 1e-4), 1.0);
+        return premul(in.c.rgb, in.c.a * cover);
+    }
+    if (kind == KIND_SHAPE) {
+        let cover = aa(sd_shape(in.stage, in.a, in.b), pixel);
+        return premul(in.c.rgb, in.c.a * cover);
+    }
+    return vec4<f32>(0.0);
+}

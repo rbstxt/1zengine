@@ -1,0 +1,453 @@
+use std::future::Future;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+
+use ez_core::{DrawCommand, DrawKind};
+
+use crate::{CostumeFormat, CostumeSource, Renderer};
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    struct ThreadWaker;
+    impl Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {}
+        fn wake_by_ref(self: &Arc<Self>) {}
+    }
+    let waker = Waker::from(Arc::new(ThreadWaker));
+    let mut cx = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+            return value;
+        }
+        std::thread::yield_now();
+    }
+}
+
+fn gpu() -> (wgpu::Device, wgpu::Queue) {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    let backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
+    descriptor.backends = backends;
+    let instance = wgpu::Instance::new(descriptor);
+    let mut errors = Vec::new();
+    for adapter in block_on(instance.enumerate_adapters(backends)) {
+        let info = adapter.get_info();
+        match block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("ez-render/test"),
+            ..Default::default()
+        })) {
+            Ok(device) => return device,
+            Err(err) => errors.push(format!("{}: {err}", info.name)),
+        }
+    }
+    panic!(
+        "wgpu のアダプタがありません ({})",
+        if errors.is_empty() {
+            "none".to_string()
+        } else {
+            errors.join("; ")
+        }
+    );
+}
+
+fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Arc<[u8]> {
+    let mut raw = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            raw.extend_from_slice(&pixel(x, y));
+        }
+    }
+    let image = image::RgbaImage::from_raw(width, height, raw).expect("png");
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("encode png");
+    bytes.into()
+}
+
+fn at(frame: &crate::FrameRgba, x: f32, y: f32) -> [u8; 4] {
+    let i = (x / 480.0 + 0.5) * frame.width as f32 - 0.5;
+    let j = (0.5 - y / 360.0) * frame.height as f32 - 0.5;
+    let px = i.round().clamp(0.0, frame.width as f32 - 1.0) as u32;
+    let py = j.round().clamp(0.0, frame.height as f32 - 1.0) as u32;
+    let offset = ((py * frame.width + px) * 4) as usize;
+    frame.pixels[offset..offset + 4].try_into().unwrap()
+}
+
+fn near(pixel: [u8; 4], expected: [u8; 4], tol: u8) -> bool {
+    pixel
+        .iter()
+        .zip(expected)
+        .all(|(have, want)| have.abs_diff(want) <= tol)
+}
+
+fn shape(kind: u32, x: f32, y: f32, inner: f32, outer: f32, rgba: [f32; 4]) -> DrawCommand {
+    DrawCommand {
+        a: [x, y, inner, outer],
+        b: [90.0, kind as f32, 0.0, 0.0],
+        c: rgba,
+        kind: DrawKind::Shape as u32,
+        ..DrawCommand::default()
+    }
+}
+
+fn line(x1: f32, y1: f32, x2: f32, y2: f32, width: f32, rgba: [f32; 4]) -> DrawCommand {
+    DrawCommand {
+        a: [x1, y1, x2, y2],
+        b: [width, 0.0, 0.0, 0.0],
+        c: rgba,
+        kind: DrawKind::Line as u32,
+        ..DrawCommand::default()
+    }
+}
+
+#[test]
+fn draws_order_shapes_lines_arcs_and_costumes() {
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let view = [480, 360];
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let blue = [0.0, 0.0, 1.0, 1.0];
+
+    let frame = renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[
+                shape(0, 0.0, 0.0, 0.0, 30.0, red),
+                shape(0, 0.0, 0.0, 0.0, 30.0, blue),
+            ],
+        )
+        .expect("overlap");
+    assert!(
+        near(at(&frame, 0.0, 0.0), [0, 0, 255, 255], 4),
+        "重ね順 {:?}",
+        at(&frame, 0.0, 0.0)
+    );
+    assert_eq!(renderer.stats().draw_calls, 1);
+
+    let frame = renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[shape(0, 0.0, 120.0, 0.0, 12.0, red)],
+        )
+        .expect("y");
+    assert!(
+        near(at(&frame, 0.0, 120.0), [255, 0, 0, 255], 4),
+        "上 {:?}",
+        at(&frame, 0.0, 120.0)
+    );
+    assert!(
+        at(&frame, 0.0, -120.0)[3] < 5,
+        "下 {:?}",
+        at(&frame, 0.0, -120.0)
+    );
+
+    let frame = renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[shape(0, 0.0, 0.0, 20.0, 40.0, blue)],
+        )
+        .expect("hole");
+    assert!(at(&frame, 0.0, 0.0)[3] < 5, "穴 {:?}", at(&frame, 0.0, 0.0));
+    assert!(
+        near(at(&frame, 30.0, 0.0), [0, 0, 255, 255], 4),
+        "輪 {:?}",
+        at(&frame, 30.0, 0.0)
+    );
+
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &[shape(3, 0.0, 0.0, 0.0, 40.0, red)])
+        .expect("star");
+    assert!(
+        at(&frame, 0.0, 0.0)[3] > 200,
+        "星の中心 {:?}",
+        at(&frame, 0.0, 0.0)
+    );
+    assert!(
+        at(&frame, 0.0, 28.0)[0] > 200,
+        "星の尖り {:?}",
+        at(&frame, 0.0, 28.0)
+    );
+    assert!(
+        at(&frame, 20.0, 28.0)[3] < 5,
+        "星の凹み {:?}",
+        at(&frame, 20.0, 28.0)
+    );
+
+    let half = [1.0, 0.0, 0.0, 0.5];
+    let frame = renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[line(-80.0, 0.0, 80.0, 0.0, 16.0, half)],
+        )
+        .expect("line");
+    let samples = [
+        at(&frame, -40.0, 0.0),
+        at(&frame, 0.0, 0.0),
+        at(&frame, 40.0, 0.0),
+    ];
+    for sample in samples {
+        assert!(near(sample, samples[0], 3), "線が均一でない {samples:?}");
+    }
+    assert!(samples[0][3] > 40 && samples[0][3] < 220, "{samples:?}");
+
+    let thin = renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[line(-40.0, 0.0, 40.0, 0.0, 0.4, red)],
+        )
+        .expect("thin");
+    let thin_a = at(&thin, 0.0, 0.0)[3];
+    assert!(
+        (30..180).contains(&thin_a),
+        "細い線は幅を保って濃さを下げる {thin_a}"
+    );
+    assert!(
+        at(&thin, 0.0, 4.0)[3] < 5,
+        "細い線の外側 {:?}",
+        at(&thin, 0.0, 4.0)
+    );
+
+    let arc = DrawCommand {
+        a: [0.0, 0.0, 20.0, 36.0],
+        b: [0.0, 360.0, 0.0, 0.0],
+        c: half,
+        kind: DrawKind::Arc as u32,
+        ..DrawCommand::default()
+    };
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &[arc])
+        .expect("arc");
+    let samples = [
+        at(&frame, 0.0, 28.0),
+        at(&frame, 28.0, 0.0),
+        at(&frame, 0.0, -28.0),
+        at(&frame, -28.0, 0.0),
+    ];
+    for sample in samples {
+        assert!(near(sample, samples[0], 4), "弧が均一でない {samples:?}");
+    }
+    assert!(samples[0][3] > 40 && samples[0][3] < 220, "{samples:?}");
+
+    let wedge = DrawCommand {
+        a: [0.0, 0.0, 20.0, 36.0],
+        b: [0.0, 180.0, 0.0, 0.0],
+        c: red,
+        kind: DrawKind::Arc as u32,
+        ..DrawCommand::default()
+    };
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &[wedge])
+        .expect("wedge");
+    assert!(
+        at(&frame, 28.0, 0.0)[3] > 200,
+        "右 {:?}",
+        at(&frame, 28.0, 0.0)
+    );
+    assert!(
+        at(&frame, -28.0, 0.0)[3] < 5,
+        "左 {:?}",
+        at(&frame, -28.0, 0.0)
+    );
+
+    let soft = DrawCommand {
+        a: [-40.0, 0.0, 40.0, 0.0],
+        b: [0.0, 30.0, 0.0, 0.0],
+        c: [0.0, 0.0, 0.0, 1.0],
+        kind: DrawKind::SoftLine as u32,
+        ..DrawCommand::default()
+    };
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &[soft])
+        .expect("soft");
+    let center = at(&frame, 0.0, 0.0)[3];
+    let mid = at(&frame, 0.0, 18.0)[3];
+    let edge = at(&frame, 0.0, 40.0)[3];
+    assert!(center > mid && mid > edge, "ぼけ {center} {mid} {edge}");
+    assert!(edge < 8, "外側 {edge}");
+
+    let white = png(16, 16, |_, _| [255, 255, 255, 255]);
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: white,
+        format: CostumeFormat::Png,
+        center: [8.0, 8.0],
+        size: [16.0, 16.0],
+    }]);
+    let mut ghost = DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0);
+    ghost.c[2] = 50.0;
+    let frame = renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[shape(0, 0.0, 0.0, 0.0, 40.0, red), ghost],
+        )
+        .expect("ghost");
+    assert!(
+        near(at(&frame, 0.0, 0.0), [255, 128, 128, 255], 8),
+        "ghost {:?}",
+        at(&frame, 0.0, 0.0)
+    );
+
+    let split = png(8, 4, |x, _| {
+        if x < 4 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 0, 255, 255]
+        }
+    });
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: Arc::clone(&split),
+        format: CostumeFormat::Png,
+        center: [4.0, 2.0],
+        size: [8.0, 4.0],
+    }]);
+    let frame = renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0)],
+        )
+        .expect("upright");
+    assert!(
+        at(&frame, -2.0, 0.0)[0] > 200,
+        "左 {:?}",
+        at(&frame, -2.0, 0.0)
+    );
+    assert!(
+        at(&frame, 2.0, 0.0)[2] > 200,
+        "右 {:?}",
+        at(&frame, 2.0, 0.0)
+    );
+
+    let frame = renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[DrawCommand::costume(0, 0.0, 0.0, 100.0, 180.0)],
+        )
+        .expect("rotated");
+    assert!(
+        at(&frame, 0.0, 2.0)[0] > 200,
+        "回転後の赤 {:?}",
+        at(&frame, 0.0, 2.0)
+    );
+    assert!(
+        at(&frame, 0.0, -2.0)[2] > 200,
+        "回転後の青 {:?}",
+        at(&frame, 0.0, -2.0)
+    );
+
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: split,
+        format: CostumeFormat::Png,
+        center: [0.0, 2.0],
+        size: [8.0, 4.0],
+    }]);
+    let frame = renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0)],
+        )
+        .expect("center");
+    assert!(
+        at(&frame, -2.0, 0.0)[3] < 5,
+        "中心の外 {:?}",
+        at(&frame, -2.0, 0.0)
+    );
+    assert!(
+        at(&frame, 2.0, 0.0)[0] > 200,
+        "中心の右 {:?}",
+        at(&frame, 2.0, 0.0)
+    );
+
+    let white = png(8, 8, |_, _| [255, 255, 255, 255]);
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: Arc::clone(&white),
+        format: CostumeFormat::Png,
+        center: [4.0, 4.0],
+        size: [8.0, 8.0],
+    }]);
+    let mut tint = DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0);
+    tint.kind = DrawKind::Tint as u32;
+    tint.c = [0.0, 1.0, 0.0, 1.0];
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &[tint])
+        .expect("tint");
+    assert!(
+        near(at(&frame, 0.0, 0.0), [0, 255, 0, 255], 4),
+        "tint {:?}",
+        at(&frame, 0.0, 0.0)
+    );
+
+    renderer.preload(&[0]);
+    let empty = renderer
+        .render_to_rgba(&device, &queue, view, &[])
+        .expect("preload");
+    assert!(empty.pixels.iter().all(|b| *b == 0));
+    assert!(renderer.stats().atlas_texels > 0, "先読み");
+
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>"#;
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: Arc::<[u8]>::from(&svg[..]),
+        format: CostumeFormat::Svg,
+        center: [8.0, 8.0],
+        size: [16.0, 16.0],
+    }]);
+    let frame = renderer
+        .render_to_rgba(
+            &device,
+            &queue,
+            view,
+            &[DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0)],
+        )
+        .expect("svg");
+    assert!(
+        near(at(&frame, 0.0, 0.0), [255, 0, 0, 255], 8),
+        "svg {:?}",
+        at(&frame, 0.0, 0.0)
+    );
+
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: white,
+        format: CostumeFormat::Png,
+        center: [4.0, 4.0],
+        size: [8.0, 8.0],
+    }]);
+    let mut hidden = DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0);
+    hidden.c[2] = 100.0;
+    let cmds = [
+        shape(0, 0.0, 0.0, 0.0, 20.0, red),
+        shape(0, 2000.0, 0.0, 0.0, 20.0, blue),
+        line(0.0, 0.0, 10.0, 0.0, 4.0, [0.0, 0.0, 0.0, 0.0]),
+        shape(0, 0.0, 0.0, 0.0, 0.01, blue),
+        hidden,
+    ];
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &cmds)
+        .expect("cull");
+    let stats = renderer.stats();
+    assert_eq!(stats.received, 5);
+    assert_eq!(stats.discarded, 4, "{stats:?}");
+    assert!(
+        near(at(&frame, 0.0, 0.0), [255, 0, 0, 255], 4),
+        "{:?}",
+        at(&frame, 0.0, 0.0)
+    );
+}
