@@ -2,6 +2,7 @@
 //!
 //! 再帰できないので、関数ごとにレジスタの範囲を固定し、呼び出し元を上書きしない。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ez_core::builtin::DefaultValue;
@@ -41,6 +42,8 @@ struct Emit<'a> {
     v_max: u16,
     v_total: u64,
     reg_overflow: bool,
+    const_regs: HashMap<u64, u16>,
+    const_values: Vec<f64>,
 }
 
 pub(crate) fn emit(project: &Project, sem: Sem) -> Result<Program, Vec<Diagnostic>> {
@@ -78,13 +81,16 @@ fn camera_of(sem: &Sem) -> CameraSlots {
 
 impl<'a> Emit<'a> {
     fn new(project: &'a Project, sem: &'a Sem) -> Self {
+        let (const_regs, const_values) = collect_consts(project);
+        let const_count = const_values.len().min(usize::from(u16::MAX)) as u16;
         Self {
             project,
             sem,
             code: Compiled {
                 ops: Vec::new(),
                 blocks: Vec::new(),
-                consts: Vec::new(),
+                consts: const_values.clone(),
+                const_count,
                 strs: Vec::new(),
                 eases: Vec::new(),
                 batches: Vec::new(),
@@ -107,12 +113,14 @@ impl<'a> Emit<'a> {
             n_base: 0,
             n_top: 0,
             n_max: 0,
-            n_total: 0,
+            n_total: u64::from(const_count),
             v_base: 0,
             v_top: 0,
             v_max: 0,
             v_total: 0,
             reg_overflow: false,
+            const_regs,
+            const_values,
         }
     }
 
@@ -124,6 +132,7 @@ impl<'a> Emit<'a> {
             self.emit_func(index);
         }
         self.code.init_ip = self.code.ops.len() as u32;
+        self.emit_const_regs();
         self.begin_frame();
         self.emit_blocks(&self.project.init);
         self.op(Op::Stop);
@@ -229,12 +238,29 @@ impl<'a> Emit<'a> {
         self.code.blocks.push((at, id));
     }
 
+    fn emit_const_regs(&mut self) {
+        let count = self.const_values.len();
+        for reg in 0..count {
+            self.op(Op::NImm {
+                dst: reg as u16,
+                c: reg as u32,
+            });
+        }
+    }
+
     fn imm_n(&mut self, value: f64) -> u16 {
+        if let Some(&reg) = self.const_regs.get(&value.to_bits()) {
+            return reg;
+        }
         let dst = self.alloc_n();
         let c = self.code.consts.len() as u32;
         self.code.consts.push(value);
         self.op(Op::NImm { dst, c });
         dst
+    }
+
+    fn is_const_reg(&self, reg: u16) -> bool {
+        reg < self.code.const_count
     }
 
     fn imm_text(&mut self, value: &str) -> u16 {
@@ -476,7 +502,17 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_cond_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
-        let left = self.emit_cond(a);
+        let left_src = self.emit_cond(a);
+        let left = if self.is_const_reg(left_src) {
+            let copy = self.alloc_n();
+            self.op(Op::NCopy {
+                dst: copy,
+                src: left_src,
+            });
+            copy
+        } else {
+            left_src
+        };
         let skip = if kind == BinaryOp::And {
             self.jump_if_not(left)
         } else {
@@ -633,37 +669,7 @@ impl<'a> Emit<'a> {
     }
 
     fn const_num(&self, expr: &Expr) -> Option<f64> {
-        match expr {
-            Expr::Num { value } => Some(num(*value)),
-            Expr::Bool { value } => Some(if *value { 1.0 } else { 0.0 }),
-            Expr::Binary { kind, a, b } => {
-                let a = self.const_num(a)?;
-                let b = self.const_num(b)?;
-                Some(match kind {
-                    BinaryOp::Add => bin_num(BIN_ADD, a, b),
-                    BinaryOp::Sub => bin_num(BIN_SUB, a, b),
-                    BinaryOp::Mul => bin_num(BIN_MUL, a, b),
-                    BinaryOp::Div => bin_num(BIN_DIV, a, b),
-                    BinaryOp::Mod => bin_num(BIN_MOD, a, b),
-                    BinaryOp::Lt => cmp_flag(CMP_LT, compare_nums(a, b)),
-                    BinaryOp::Gt => cmp_flag(CMP_GT, compare_nums(a, b)),
-                    BinaryOp::Eq => cmp_flag(CMP_EQ, compare_nums(a, b)),
-                    BinaryOp::And => {
-                        f64::from(crate::value::truth_num(a) && crate::value::truth_num(b))
-                    }
-                    BinaryOp::Or => {
-                        f64::from(crate::value::truth_num(a) || crate::value::truth_num(b))
-                    }
-                    _ => return None,
-                })
-            }
-            Expr::Not { a } => {
-                let a = self.const_num(a)?;
-                Some(if crate::value::truth_num(a) { 0.0 } else { 1.0 })
-            }
-            Expr::Math { kind, a } => Some(un_num(math_kind(*kind), self.const_num(a)?)),
-            _ => None,
-        }
+        const_num(expr)
     }
 
     fn const_cond(&self, expr: &Expr) -> Option<bool> {
@@ -1595,6 +1601,164 @@ impl<'a> Emit<'a> {
             _ => TextArg::Const(default.to_string()),
         }
     }
+}
+
+fn const_num(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Num { value } => Some(num(*value)),
+        Expr::Bool { value } => Some(if *value { 1.0 } else { 0.0 }),
+        Expr::Binary { kind, a, b } => {
+            let a = const_num(a)?;
+            let b = const_num(b)?;
+            Some(match kind {
+                BinaryOp::Add => bin_num(BIN_ADD, a, b),
+                BinaryOp::Sub => bin_num(BIN_SUB, a, b),
+                BinaryOp::Mul => bin_num(BIN_MUL, a, b),
+                BinaryOp::Div => bin_num(BIN_DIV, a, b),
+                BinaryOp::Mod => bin_num(BIN_MOD, a, b),
+                BinaryOp::Lt => cmp_flag(CMP_LT, compare_nums(a, b)),
+                BinaryOp::Gt => cmp_flag(CMP_GT, compare_nums(a, b)),
+                BinaryOp::Eq => cmp_flag(CMP_EQ, compare_nums(a, b)),
+                BinaryOp::And => {
+                    f64::from(crate::value::truth_num(a) && crate::value::truth_num(b))
+                }
+                BinaryOp::Or => f64::from(crate::value::truth_num(a) || crate::value::truth_num(b)),
+                _ => return None,
+            })
+        }
+        Expr::Not { a } => {
+            let a = const_num(a)?;
+            Some(if crate::value::truth_num(a) { 0.0 } else { 1.0 })
+        }
+        Expr::Math { kind, a } => Some(un_num(math_kind(*kind), const_num(a)?)),
+        _ => None,
+    }
+}
+
+struct ConstCollect {
+    regs: HashMap<u64, u16>,
+    values: Vec<f64>,
+}
+
+impl ConstCollect {
+    fn new() -> Self {
+        let mut collect = Self {
+            regs: HashMap::new(),
+            values: Vec::new(),
+        };
+        collect.insert(0.0);
+        collect.insert(1.0);
+        collect
+    }
+
+    fn insert(&mut self, value: f64) {
+        if self.values.len() >= usize::from(u16::MAX) {
+            return;
+        }
+        let bits = value.to_bits();
+        if self.regs.contains_key(&bits) {
+            return;
+        }
+        let reg = self.values.len() as u16;
+        self.values.push(value);
+        self.regs.insert(bits, reg);
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        if let Some(value) = const_num(expr) {
+            self.insert(value);
+            return;
+        }
+        match expr {
+            Expr::Text { value } => self.insert(to_number(&Cell::text(value))),
+            Expr::Read { place } => self.place(place),
+            Expr::Binary { a, b, .. } => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => self.expr(a),
+            Expr::Num { .. }
+            | Expr::Bool { .. }
+            | Expr::Arg { .. }
+            | Expr::Clock { .. }
+            | Expr::ListLength { .. } => {}
+        }
+    }
+
+    fn place(&mut self, place: &Place) {
+        if let Some(index) = &place.index {
+            self.expr(index);
+        }
+    }
+
+    fn blocks(&mut self, blocks: &[Block]) {
+        for block in blocks {
+            self.stmt(&block.stmt);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Assign { to, value, .. } => {
+                self.place(to);
+                self.expr(value);
+            }
+            Stmt::Push { value, .. } => self.expr(value),
+            Stmt::Clear { .. } | Stmt::Return | Stmt::Comment { .. } => {}
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.expr(cond);
+                self.blocks(then);
+                self.blocks(otherwise);
+            }
+            Stmt::Repeat { times, body } => {
+                self.expr(times);
+                self.blocks(body);
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                self.expr(cond);
+                self.blocks(body);
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for arg in args {
+                    self.expr(arg);
+                }
+                for output in outputs {
+                    self.place(&output.to);
+                }
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for arg in args.iter().flatten() {
+                    self.expr(arg);
+                }
+                for output in outputs {
+                    self.place(&output.to);
+                }
+            }
+        }
+    }
+}
+
+fn collect_consts(project: &Project) -> (HashMap<u64, u16>, Vec<f64>) {
+    let mut collect = ConstCollect::new();
+    for builtin in Builtin::ALL {
+        for param in builtin.params() {
+            match param.default {
+                DefaultValue::Num(value) => collect.insert(num(value)),
+                DefaultValue::Flag(value) => collect.insert(f64::from(value)),
+                DefaultValue::Text(value) => collect.insert(to_number(&Cell::text(value))),
+            }
+        }
+    }
+    for func in &project.functions {
+        collect.blocks(&func.body);
+    }
+    collect.blocks(&project.init);
+    collect.blocks(&project.frame);
+    (collect.regs, collect.values)
 }
 
 enum TextArg {

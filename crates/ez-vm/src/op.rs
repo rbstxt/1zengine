@@ -413,6 +413,8 @@ pub(crate) struct Compiled {
     /// 命令位置から元のブロックへの対応。実行時の命令にはしない。
     pub blocks: Vec<(u32, u32)>,
     pub consts: Vec<f64>,
+    /// 先頭の定数レジスタの数。初期化の最初に一度だけ読み込む。
+    pub const_count: u16,
     pub strs: Vec<std::sync::Arc<str>>,
     pub eases: Vec<EaseInst>,
     pub batches: Vec<BatchInst>,

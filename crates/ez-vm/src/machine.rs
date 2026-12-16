@@ -95,6 +95,18 @@ impl Machine {
         let mut machine = previous;
         machine.restore();
         machine.program = program;
+        machine
+            .nreg
+            .resize(machine.program.code.nregs as usize, 0.0);
+        machine
+            .vreg
+            .resize(machine.program.code.vregs as usize, Cell::num(0.0));
+        machine.ret.resize(machine.program.code.func_entry.len(), 0);
+        let const_count = machine.program.code.const_count as usize;
+        let consts = machine.program.code.consts[..const_count].to_vec();
+        for (reg, value) in consts.into_iter().enumerate() {
+            machine.nw(reg as u16, value);
+        }
         machine.effects = Effects::default();
         machine.bezier_cache = None;
         machine.diags = machine.init_diags.clone();
