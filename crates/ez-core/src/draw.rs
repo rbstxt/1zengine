@@ -52,6 +52,8 @@ pub enum ShapeKind {
 
 impl ShapeKind {
     /// 輪郭の頂点。x は右、y は下が正で、向きが 90 のときの形。
+    // 0.707… は元のコスチュームの座標で、45 度の頂点がたまたま定数と同じになる
+    #[allow(clippy::approx_constant)]
     pub const fn points(self) -> &'static [[f32; 2]] {
         match self {
             Self::Rect => &[[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]],
