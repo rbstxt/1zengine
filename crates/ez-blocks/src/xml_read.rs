@@ -143,10 +143,20 @@ fn function_sentinels(workspace: &Workspace, base: &Project) -> Vec<(usize, Stri
         let index = attr(block, "ez_index")
             .and_then(|index| index.parse::<usize>().ok())
             .unwrap_or(base.functions.len() + result.len());
-        let name = field(block, "NAME")
+        let mut name = field(block, "NAME")
             .filter(|name| !name.is_empty())
             .or_else(|| attr(block, "ez_name").map(str::to_owned))
             .unwrap_or_default();
+        let duplicate = base
+            .functions
+            .iter()
+            .enumerate()
+            .any(|(other, function)| other != index && function.name == name);
+        if (name.is_empty() || duplicate)
+            && let Some(original) = base.functions.get(index)
+        {
+            name.clone_from(&original.name);
+        }
         result.push((
             index,
             root.clone(),

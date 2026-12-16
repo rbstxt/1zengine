@@ -232,7 +232,11 @@ pub(crate) fn clock_from_key(key: &str) -> Option<Clock> {
 }
 
 pub(crate) fn number_text(value: f64) -> String {
-    serde_json::to_string(&value).unwrap_or_else(|_| "0".to_owned())
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1.0e15 {
+        format!("{value:.0}")
+    } else {
+        serde_json::to_string(&value).unwrap_or_else(|_| "0".to_owned())
+    }
 }
 
 pub(crate) fn expr_key(expr: &Expr) -> String {
