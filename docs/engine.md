@@ -40,6 +40,10 @@ Elastic : k = Out を 1 から 0 へ（同じ start, length, offset, power）
 | `curve_in` | `offset + pow(n / (N - 1), offset_power) * (offset_step - offset)` |
 | `curve_out` | `offset + (1 - pow(1 - n / (N - 1), offset_power)) * (offset_step - offset)` |
 
+## 文字列
+
+文字列の長さと `letter of` の番号は UTF-16 です。VM は、サロゲートペアの片側を取ったときだけ置換文字にします。Scratch とはここだけ違います。
+
 ## 色
 
 - `Effect` と `Cbg` は、以後の `Queue` が使う効果を決めます。`Cbg` は色、明るさ、透明度だけを変え、残りはそのままです。毎フレームの初めにすべて 0 に戻ります。

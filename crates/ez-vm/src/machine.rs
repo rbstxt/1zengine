@@ -1,6 +1,6 @@
 //! 命令列の実行。数値スロットは書いたところだけ、次のフレームの前に戻す。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ez_core::{BlockId, DrawCommand, DrawKind};
@@ -53,7 +53,7 @@ pub struct Machine {
     dirty_vals: Vec<u32>,
     lists: Vec<Vec<Cell>>,
     list_base: Vec<Vec<Cell>>,
-    list_stamp: Vec<u8>,
+    list_undo: Vec<Option<ListUndo>>,
     dirty_lists: Vec<u32>,
     nreg: Vec<f64>,
     vreg: Vec<Cell>,
@@ -164,7 +164,7 @@ impl Machine {
             dirty_vals: Vec::new(),
             vals,
             list_base: lists.clone(),
-            list_stamp: vec![0; lists.len()],
+            list_undo: vec![None; lists.len()],
             dirty_lists: Vec::new(),
             lists,
             nreg: vec![0.0; nregs],
@@ -195,7 +195,7 @@ impl Machine {
         self.dirty_lists.clear();
         self.num_stamp.fill(0);
         self.val_stamp.fill(0);
-        self.list_stamp.fill(0);
+        self.list_undo.fill(None);
     }
 
     fn restore(&mut self) {
@@ -213,8 +213,22 @@ impl Machine {
         self.dirty_vals.clear();
         for &slot in &self.dirty_lists {
             let index = slot as usize;
-            self.lists[index].clone_from(&self.list_base[index]);
-            self.list_stamp[index] = 0;
+            match self.list_undo[index].take() {
+                Some(ListUndo::Sparse {
+                    original_len,
+                    saved,
+                }) => {
+                    let list = &mut self.lists[index];
+                    list.truncate(original_len);
+                    for (at, cell) in saved {
+                        if let Some(dest) = list.get_mut(at) {
+                            *dest = cell;
+                        }
+                    }
+                }
+                Some(ListUndo::Whole) => self.lists[index].clone_from(&self.list_base[index]),
+                None => {}
+            }
         }
         self.dirty_lists.clear();
     }
@@ -624,8 +638,8 @@ impl Machine {
             BatchStore::List { id } => {
                 if how == HOW_MUL && kind == CurveKind::InOut {
                     let current = num(to_number(&self.lists[id as usize][at]));
+                    self.backup_list_cell(id, at);
                     self.lists[id as usize][at] = Cell::Num(current * num(inn) + num(outn));
-                    self.touch_list(id);
                     return;
                 }
                 self.write_list_cell(id, at, how, value);
@@ -656,8 +670,8 @@ impl Machine {
                 _ => return,
             }
         };
+        self.backup_list_cell(id, at);
         self.lists[id as usize][at] = next;
-        self.touch_list(id);
     }
 
     fn exec_bezier(&mut self, inst: crate::op::BezierInst) {
@@ -1385,36 +1399,58 @@ impl Machine {
         let Some(at) = list_index(self.nr(idx), len) else {
             return;
         };
+        self.backup_list_cell(id, at);
         self.lists[id as usize][at] = cell;
-        self.touch_list(id);
     }
 
     fn list_push(&mut self, id: u32, cell: Cell) {
+        self.touch_list(id);
         if let Some(list) = self.lists.get_mut(id as usize) {
             list.push(cell);
-        } else {
-            return;
         }
-        self.touch_list(id);
     }
 
     fn list_clear(&mut self, id: u32) {
+        self.touch_list(id);
+        if let Some(slot) = self.list_undo.get_mut(id as usize) {
+            *slot = Some(ListUndo::Whole);
+        }
         if let Some(list) = self.lists.get_mut(id as usize) {
             list.clear();
-        } else {
+        }
+    }
+
+    fn backup_list_cell(&mut self, id: u32, at: usize) {
+        self.touch_list(id);
+        let index = id as usize;
+        let Some(ListUndo::Sparse {
+            original_len,
+            saved,
+        }) = self.list_undo.get_mut(index).and_then(Option::as_mut)
+        else {
+            return;
+        };
+        if at >= *original_len || saved.contains_key(&at) {
             return;
         }
-        self.touch_list(id);
+        if let Some(cell) = self.lists.get(index).and_then(|list| list.get(at)).cloned() {
+            saved.insert(at, cell);
+        }
     }
 
     fn touch_list(&mut self, id: u32) {
-        let Some(stamp) = self.list_stamp.get_mut(id as usize) else {
+        let index = id as usize;
+        if self.list_undo.get(index).is_none_or(Option::is_some) {
+            return;
+        }
+        let Some(original_len) = self.lists.get(index).map(Vec::len) else {
             return;
         };
-        if *stamp == 0 {
-            *stamp = 1;
-            self.dirty_lists.push(id);
-        }
+        self.list_undo[index] = Some(ListUndo::Sparse {
+            original_len,
+            saved: HashMap::new(),
+        });
+        self.dirty_lists.push(id);
     }
 
     fn tick(&mut self) -> Result<(), RuntimeError> {
@@ -1516,6 +1552,14 @@ impl Machine {
             .cloned()
             .unwrap_or_else(|| Arc::clone(&self.empty))
     }
+}
+
+enum ListUndo {
+    Sparse {
+        original_len: usize,
+        saved: HashMap<usize, Cell>,
+    },
+    Whole,
 }
 
 #[derive(Clone, Copy)]

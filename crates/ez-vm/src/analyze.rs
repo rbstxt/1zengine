@@ -617,8 +617,7 @@ fn flow_stmt(
         }
         Stmt::RepeatUntil { cond, body } => {
             flow_expr(cond, func, assigned, in_frame, id, sem);
-            let mut body_set = assigned.clone();
-            walk_flow(body, func, &mut body_set, in_frame, project, sem, state);
+            walk_flow(body, func, assigned, in_frame, project, sem, state);
         }
         Stmt::Call {
             function,

@@ -339,24 +339,83 @@ fn parse_js_number(value: &str) -> f64 {
     if text.is_empty() {
         return 0.0;
     }
-    let lower = text.to_ascii_lowercase();
-    if lower == "infinity" || lower == "+infinity" {
-        return f64::INFINITY;
+    match text {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
     }
-    if lower == "-infinity" {
-        return f64::NEG_INFINITY;
+    if let Some(value) = parse_prefixed_integer(text) {
+        return value;
     }
-    if lower == "inf" || lower == "+inf" || lower == "-inf" {
-        return f64::NAN;
-    }
-    if lower.starts_with("0x")
-        || lower.starts_with("+0x")
-        || lower.starts_with("-0x")
-        || lower.contains('_')
-    {
+    if !is_js_decimal(text) {
         return f64::NAN;
     }
     text.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+fn parse_prefixed_integer(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 || bytes[0] != b'0' {
+        return None;
+    }
+    let radix = match bytes[1] {
+        b'x' | b'X' => 16,
+        b'b' | b'B' => 2,
+        b'o' | b'O' => 8,
+        _ => return None,
+    };
+    let mut value = 0.0;
+    for &byte in &bytes[2..] {
+        let digit = match byte {
+            b'0'..=b'9' => u32::from(byte - b'0'),
+            b'a'..=b'f' => u32::from(byte - b'a') + 10,
+            b'A'..=b'F' => u32::from(byte - b'A') + 10,
+            _ => return Some(f64::NAN),
+        };
+        if digit >= radix {
+            return Some(f64::NAN);
+        }
+        value = value * f64::from(radix) + f64::from(digit);
+    }
+    Some(value)
+}
+
+fn is_js_decimal(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = if matches!(bytes.first(), Some(b'+') | Some(b'-')) {
+        1
+    } else {
+        0
+    };
+    let mut digits = 0_usize;
+    while at < bytes.len() && bytes[at].is_ascii_digit() {
+        at += 1;
+        digits += 1;
+    }
+    if at < bytes.len() && bytes[at] == b'.' {
+        at += 1;
+        while at < bytes.len() && bytes[at].is_ascii_digit() {
+            at += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return false;
+    }
+    if at < bytes.len() && matches!(bytes[at], b'e' | b'E') {
+        at += 1;
+        if at < bytes.len() && matches!(bytes[at], b'+' | b'-') {
+            at += 1;
+        }
+        let start = at;
+        while at < bytes.len() && bytes[at].is_ascii_digit() {
+            at += 1;
+        }
+        if at == start {
+            return false;
+        }
+    }
+    at == bytes.len()
 }
 
 pub(crate) fn utf16_len(value: &str) -> f64 {
@@ -441,5 +500,15 @@ mod tests {
         assert!(!truth(&Cell::text("false")));
         assert!(truth(&Cell::text("hello")));
         assert_eq!(to_string(&Cell::Num(12.0)), "12");
+        assert_eq!(to_number(&Cell::text("0x10")), 16.0);
+        assert_eq!(to_number(&Cell::text("0b10")), 2.0);
+        assert_eq!(to_number(&Cell::text("0o10")), 8.0);
+        assert_eq!(to_number(&Cell::text("inf")), 0.0);
+        assert_eq!(to_number(&Cell::text("infinity")), 0.0);
+        assert_eq!(scratch_round(0.49999999999999994), 0.0);
+        assert_eq!(number_string(1e21), "1e+21");
+        assert_eq!(number_string(1e-7), "1e-7");
+        assert_eq!(number_string(1e20), "100000000000000000000");
+        assert_eq!(number_string(0.000001), "0.000001");
     }
 }
