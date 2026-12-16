@@ -130,9 +130,13 @@ async function main() {
   try { vm.attachRenderer(universalMock()); } catch (e) {}
 
   const records = [];
+  await vm.loadProject(data);
+
   const found = findPenPrimitive(vm);
   if (!found) {
     console.error('ペンのスタンプの関数が見つかりません');
+    const prim = vm.runtime && vm.runtime._primitives ? Object.keys(vm.runtime._primitives).filter((k) => k.includes('pen')) : [];
+    console.error('pen を含む primitives:', prim.join(','));
     console.error('runtime keys:', vm.runtime ? Object.keys(vm.runtime).join(',') : 'なし');
     process.exit(2);
   }
@@ -141,8 +145,6 @@ async function main() {
     try { recordStamp(util, records); } catch (e) {}
     try { return original.call(this, args, util); } catch (e) { return 0; }
   });
-
-  await vm.loadProject(data);
   if (vm.runtime && vm.runtime.framerate !== undefined) vm.runtime.framerate = 30;
   vm.start();
   vm.greenFlag();
