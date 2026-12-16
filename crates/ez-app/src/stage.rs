@@ -137,6 +137,8 @@ impl StageRenderState {
         };
         let outcome = {
             let mut shared = crate::stage_vm::lock_vm(&vm);
+            let end_seconds = shared.end_seconds;
+            let fps = shared.fps;
             if shared.machine_version != key.machine {
                 None
             } else if let Some(machine) = shared.machine.as_mut() {
@@ -147,8 +149,8 @@ impl StageRenderState {
                     device,
                     key.viewport,
                     machine,
-                    shared.end_seconds,
-                    shared.fps,
+                    end_seconds,
+                    fps,
                 );
                 Some((result, renderer))
             } else {
@@ -292,15 +294,20 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
         state.advance_planner(device, queue, self.viewport);
         let desired = state.desired_plan_key(self.viewport);
         let commands = Arc::clone(&state.commands);
+        let active_plan = state.active_plan;
+        let mut invalidate_plan = false;
         if let Some(renderer) = state.renderer.as_mut() {
-            if desired.is_some() && state.active_plan == desired {
+            if desired.is_some() && active_plan == desired {
                 if renderer.prepare_frame(device, queue, &commands).is_err() {
-                    state.active_plan = None;
+                    invalidate_plan = true;
                     renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
                 }
             } else {
                 renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
             }
+        }
+        if invalidate_plan {
+            state.active_plan = None;
         }
         Vec::new()
     }
