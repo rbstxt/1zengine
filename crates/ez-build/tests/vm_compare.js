@@ -3,6 +3,7 @@
 
 if (!global.window) global.window = global;
 if (!global.navigator) global.navigator = { userAgent: 'Node.js' };
+if (!global.document) global.document = { hidden: false };
 if (!global.requestAnimationFrame) {
   global.requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 16);
 }

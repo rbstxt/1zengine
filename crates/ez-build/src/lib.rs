@@ -635,6 +635,18 @@ mod tests {
         text
     }
 
+    fn unzip_file(sb3: &[u8], name: &str) -> Vec<u8> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(sb3)).unwrap();
+        let mut bytes = Vec::new();
+        use std::io::Read as _;
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        bytes
+    }
+
     fn costume_names(project_json: &str) -> Vec<String> {
         let json: Value = serde_json::from_str(project_json).unwrap();
         json["targets"][1]["costumes"]
@@ -931,5 +943,40 @@ mod tests {
             1,
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn author_svg_viewbox_expansion_keeps_centered_position() {
+        let mut file = sample_file(vec![block(
+            1,
+            Stmt::Builtin {
+                builtin: Builtin::Queue,
+                args: vec![num(0.0), num(0.0), None, None, text("Red"), None, None],
+                outputs: Vec::new(),
+            },
+        )]);
+        file.assets.insert(
+            "red.svg".to_owned(),
+            Arc::from(
+                br##"<svg width="100" height="100" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="100" height="100" fill="none" stroke="#f00" stroke-width="20"/></svg>"##
+                    .to_vec()
+                    .into_boxed_slice(),
+            ),
+        );
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let json = unzip_project(&output.sb3);
+        let project: Value = serde_json::from_str(&json).unwrap();
+        let costume = project["targets"][1]["costumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Red")
+            .unwrap();
+        assert_eq!(costume["rotationCenterX"], 60.0);
+        assert_eq!(costume["rotationCenterY"], 60.0);
+        let asset_name = costume["md5ext"].as_str().unwrap();
+        let svg = String::from_utf8(unzip_file(&output.sb3, asset_name)).unwrap();
+        assert!(svg.contains("width=\"120\""), "{svg}");
+        assert!(svg.contains("viewBox=\"-10 -10 120 120\""), "{svg}");
     }
 }
