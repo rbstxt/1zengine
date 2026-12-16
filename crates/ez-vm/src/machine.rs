@@ -65,6 +65,7 @@ pub struct Machine {
     step_kind: &'static str,
     bezier_cache: Option<(String, Arc<[Cubic]>)>,
     cam_cache: Option<Cam>,
+    letter_cache: HashMap<u16, Arc<str>>,
     diags: Vec<Diagnostic>,
     init_diags: Vec<Diagnostic>,
     miss_names: HashSet<String>,
@@ -243,6 +244,7 @@ impl Machine {
             step_kind: "初期化",
             bezier_cache: None,
             cam_cache: None,
+            letter_cache: HashMap::new(),
             diags: Vec::new(),
             init_diags: Vec::new(),
             miss_names: HashSet::new(),
@@ -525,9 +527,13 @@ impl Machine {
                 self.nw(dst, len);
             }
             Op::VLetter { dst, s, i } => {
-                let letter = with_cell_str(self.vref(s), |text| {
-                    crate::value::letter_of(self.nr(i), text)
+                let unit = with_cell_str(self.vref(s), |text| {
+                    crate::value::letter_unit(self.nr(i), text)
                 });
+                let letter = match unit {
+                    Some(unit) => self.letter_cell(unit),
+                    None => Cell::Text(Arc::clone(&self.empty)),
+                };
                 self.vw(dst, letter);
             }
             Op::VContains { dst, hay, needle } => {
@@ -1762,6 +1768,15 @@ impl Machine {
         if let Some(slot) = self.vreg.get_mut(reg as usize) {
             *slot = cell;
         }
+    }
+
+    fn letter_cell(&mut self, unit: u16) -> Cell {
+        if let Some(text) = self.letter_cache.get(&unit) {
+            return Cell::Text(Arc::clone(text));
+        }
+        let text: Arc<str> = String::from_utf16_lossy(&[unit]).into();
+        self.letter_cache.insert(unit, Arc::clone(&text));
+        Cell::Text(text)
     }
 
     fn raw_num(&self, slot: u32) -> f64 {
