@@ -892,7 +892,16 @@ mod tests {
             },
         )];
         let result = build(&sample_file(frame), &BuildOptions::default());
-        assert!(result.is_err());
+        let Err(errors) = result else {
+            panic!("未定義の関数呼び出しがエラーになっていません");
+        };
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("ブロック1")
+                    && error.message.contains("関数が見つかりません")),
+            "原因のブロックがエラーに出ていません: {errors:?}"
+        );
     }
 
     #[test]

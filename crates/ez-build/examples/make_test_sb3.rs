@@ -1969,7 +1969,7 @@ impl Interp {
         } else {
             size * (1.0 - (1.0 - progress).powf(3.6)) * out5
         };
-        let frame = (progress * f64::from(frames))
+        let frame = (progress * f64::from(frames) + 1.0e-9)
             .floor()
             .min(f64::from(frames - 1)) as u32;
         let base = Self::shock_prefix(kind, grid, frames, ratio);

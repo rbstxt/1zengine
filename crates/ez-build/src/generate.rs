@@ -171,7 +171,6 @@ pub struct EffectOverride {
 struct VarScan {
     dynamic: bool,
     max_const: usize,
-    first_const_oob: bool,
     used: bool,
 }
 
@@ -684,7 +683,6 @@ impl<'a> Gen<'a> {
                         if n.fract() == 0.0 && n >= 1.0 && (n as usize) <= len {
                             scan.max_const = scan.max_const.max(n as usize);
                         } else {
-                            scan.first_const_oob = true;
                             scan.max_const = scan.max_const.max(n as usize);
                         }
                     }
@@ -781,11 +779,6 @@ impl<'a> Gen<'a> {
             let mut direct_params: Vec<String> = Vec::new();
             for param in &function.params {
                 if indexed.contains(param) {
-                    if used.contains(&index) {
-                        self.error(format!(
-                            "関数の引数を配列として使うことには対応していません: {param}"
-                        ));
-                    }
                     params.insert(
                         param.clone(),
                         ParamPlan::Backing {
@@ -827,9 +820,6 @@ impl<'a> Gen<'a> {
             }
             let mut outputs: HashMap<String, (String, String)> = HashMap::new();
             for output in &function.outputs {
-                if indexed.contains(output) && used.contains(&index) {
-                    self.error(format!("関数 の出力は配列として使えません: {output}"));
-                }
                 let (id, name) = if used.contains(&index) {
                     self.alloc_scalar(&format!("~{}:{}", index, output))
                 } else {
@@ -1089,11 +1079,8 @@ impl<'a> Gen<'a> {
             call_targets(&function.body, &mut targets);
             let mut resolved = Vec::new();
             for name in targets {
-                match self.func_by_name.get(&name) {
-                    Some(&idx) => resolved.push(idx),
-                    None => {
-                        self.error(format!("関数が見つかりません: {name}"));
-                    }
+                if let Some(&idx) = self.func_by_name.get(&name) {
+                    resolved.push(idx);
                 }
             }
             graph.push(resolved);
@@ -1241,9 +1228,6 @@ impl<'a> Gen<'a> {
                         self.plans
                             .insert(var.name.clone(), GlobalPlan::List { id, name, init_len });
                     } else {
-                        if scan.first_const_oob {
-                            self.error(format!("配列「{}」の添字が範囲外です", var.name));
-                        }
                         let mut elems = Vec::new();
                         for i in 1..=*len {
                             elems.push(self.alloc_scalar(&format!("{}[{}]", var.name, i)));
@@ -1775,6 +1759,13 @@ impl<'a> Gen<'a> {
                 };
             }
             if function.outputs.contains(&place.var) {
+                if place.index.is_some() {
+                    self.error(format!(
+                        "関数の出力を配列として使うことには対応していません: {}",
+                        place.var
+                    ));
+                    return Resolved::Invalid;
+                }
                 return match self.func_plans[func_idx].outputs.get(&place.var) {
                     Some((id, name)) => Resolved::Var {
                         id: id.clone(),

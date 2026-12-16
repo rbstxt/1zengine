@@ -1787,9 +1787,14 @@ impl<'a> Gen<'a> {
         let size_set = self.temp(&size_set_key, &size_set_name, true);
         let beat = self.clock_temp_pub(Clock::Beat);
 
+        // コマの境界では timer の最後の1桁だけで前のコマになることがある。
+        // 計時の誤差よりずっと小さい値を足して、境界を次のコマにそろえる。
         let idx_expr = s_math(
             MathOp::Floor,
-            s_mul(t_temp.clone(), SExpr::Num(f64::from(frames))),
+            s_add(
+                s_mul(t_temp.clone(), SExpr::Num(f64::from(frames))),
+                SExpr::Num(1.0e-9),
+            ),
         );
         let outer_costume = s_join(SExpr::Text(need.outer_prefix()), frame_temp.clone());
         let body_costume = s_join(SExpr::Text(need.body_prefix()), frame_temp.clone());
