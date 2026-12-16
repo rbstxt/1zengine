@@ -70,7 +70,9 @@ fn visible(cmd: &DrawCommand, center: [f32; 2], bounds: [f32; 4]) -> Option<[f32
 }
 
 impl Renderer {
-    /// 同じ画面寸法で再生する全フレームを登録する。通常の prepare に戻ると計画を破棄する。
+    /// 同じ画面寸法で再生するフレームを順に調べる。命令列は保持しない。
+    /// prepare_pending が完了したら、描くたびに同じ命令を prepare_frame に渡す。
+    /// 通常の prepare に戻ると計画を破棄する。
     pub fn plan(
         &mut self,
         device: &wgpu::Device,
@@ -211,6 +213,7 @@ impl Renderer {
         );
         self.range = 0..0;
         self.drawn.clear();
+        self.batches.clear();
         self.pages.clear();
         self.plan = Some(plan);
         Ok(())
@@ -297,12 +300,11 @@ impl Renderer {
             .filter(|p| p.ready)
             .ok_or("準備が終わっていません")?;
         let pixel = geom::pixel_stage(p.viewport);
-        std::mem::swap(&mut self.previous, &mut self.drawn);
-        self.drawn.clear();
+        self.previous.clear();
         for &cmd in commands {
             if !textured(&cmd) {
                 if !geom::discard(&cmd, 0., pixel) {
-                    self.drawn.push(cmd);
+                    self.previous.push(cmd);
                 }
                 continue;
             }
@@ -316,7 +318,7 @@ impl Renderer {
                 .slots
                 .get(&(cmd.costume, level, warped(&cmd)))
                 .ok_or("計画にない絵です")?;
-            self.drawn.push(super::with_skin(
+            self.previous.push(super::with_skin(
                 DrawCommand {
                     costume: slot,
                     ..cmd
@@ -324,10 +326,12 @@ impl Renderer {
                 c.source.size,
             ));
         }
-        let discarded = commands.len() - self.drawn.len();
-        if std::mem::size_of_val(self.drawn.as_slice()) as u64 > device.limits().max_buffer_size {
+        let discarded = commands.len() - self.previous.len();
+        if std::mem::size_of_val(self.previous.as_slice()) as u64 > device.limits().max_buffer_size
+        {
             return Err("1フレームの命令がバッファーの上限を超えました");
         }
+        std::mem::swap(&mut self.previous, &mut self.drawn);
         let skipped = self.upload_frame(device, queue);
         self.stats.received = commands.len() as u32;
         self.stats.discarded = (discarded + skipped) as u32;
@@ -339,6 +343,9 @@ impl Renderer {
     #[cfg(feature = "measure-fill")]
     pub fn frame_fill(&self) -> [f64; 5] {
         let mut fill = [0.; 5];
+        if !self.plan.as_ref().is_some_and(|p| p.ready) {
+            return fill;
+        }
         for batch in &self.batches {
             for cmd in &self.drawn[batch.instances.start as usize..batch.instances.end as usize] {
                 if !textured(cmd) {
