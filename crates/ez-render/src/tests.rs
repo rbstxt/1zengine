@@ -508,6 +508,13 @@ fn svg_edges_and_eviction() {
         .unwrap();
     assert!(at(&frame, -1.5, 0.)[3] < 10);
     assert!(at(&frame, 1.5, 0.)[2] > 245);
+    let mut whirl = cmd(25600.);
+    whirl.b[2] = 1.;
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &[whirl])
+        .unwrap();
+    assert!(at(&frame, -1.5, 0.)[3] < 10);
+    assert!(at(&frame, 1.5, 0.)[2] > 245);
     renderer.set_costumes(
         [20, 100, 220]
             .map(|r| CostumeSource {

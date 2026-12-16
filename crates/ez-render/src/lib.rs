@@ -55,7 +55,8 @@ pub struct FrameRgba {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct FrameUniform {
-    viewport: [f32; 2],
+    page_base: u32,
+    padding: u32,
     pixel: [f32; 2],
 }
 
@@ -85,6 +86,9 @@ pub struct Renderer {
     fonts: Arc<fontdb::Database>,
     preload: Vec<u32>,
     drawn: Vec<DrawCommand>,
+    pages: Vec<AtlasItem>,
+    old_pages: Vec<AtlasItem>,
+    page_base: u32,
     previous: Vec<DrawCommand>,
     viewport: [u32; 2],
     export: bool,
@@ -276,6 +280,9 @@ impl Renderer {
             fonts: Arc::default(),
             preload: Vec::new(),
             drawn: Vec::new(),
+            pages: Vec::new(),
+            old_pages: Vec::new(),
+            page_base: 0,
             previous: Vec::new(),
             viewport: [0; 2],
             export: false,
@@ -333,6 +340,8 @@ impl Renderer {
         self.atlas.begin_frame();
         std::mem::swap(&mut self.previous, &mut self.drawn);
         self.drawn.clear();
+        std::mem::swap(&mut self.pages, &mut self.old_pages);
+        self.pages.clear();
         self.budget = if self.export { usize::MAX } else { 2 };
         self.incomplete = false;
         let mut accepted = 0;
@@ -358,10 +367,10 @@ impl Renderer {
             }
             let level = geom::mip_bucket(cmd.a[2], pixel);
             let mut fallback = level;
-            if costume.source.format == CostumeFormat::Svg && !warped(cmd) {
+            if costume.source.format == CostumeFormat::Svg {
                 let [_, _, w, h] = costume.bounds;
                 let side = w.max(h);
-                if side * 2f32.powi(level.into()) > 1024. {
+                if side * 2f32.powi(level.into()) > if warped(cmd) { 2048. } else { 1024. } {
                     if self.tiles(device, queue, cmd, level) {
                         accepted += 1;
                         continue;
@@ -395,17 +404,33 @@ impl Renderer {
         }
         let mut rebind = *self.atlas.texture() != texture;
         let mut dirty = self.atlas.take_dirty();
+        let items = self.atlas.items();
+        let total = items.len() + self.pages.len();
+        let resized = (total * size_of::<AtlasItem>()) as u64 > self.items.size();
+        if resized {
+            self.items = items_buffer(device, total.next_power_of_two());
+            dirty = 0..items.len();
+            rebind = true;
+        }
         if !dirty.is_empty() {
-            let items = self.atlas.items();
-            if std::mem::size_of_val(items) as u64 > self.items.size() {
-                self.items = items_buffer(device, items.len().next_power_of_two());
-                dirty = 0..items.len();
-                rebind = true;
-            }
             queue.write_buffer(
                 &self.items,
                 (dirty.start * size_of::<AtlasItem>()) as u64,
                 bytemuck::cast_slice(&items[dirty]),
+            );
+        }
+        let page_base = if self.pages.is_empty() {
+            0
+        } else {
+            items.len() as u32
+        };
+        if !self.pages.is_empty()
+            && (resized || self.page_base != page_base || self.pages != self.old_pages)
+        {
+            queue.write_buffer(
+                &self.items,
+                std::mem::size_of_val(items) as u64,
+                bytemuck::cast_slice(&self.pages),
             );
         }
         if rebind {
@@ -419,10 +444,12 @@ impl Renderer {
             );
         }
         let frame = FrameUniform {
-            viewport: [viewport[0] as f32, viewport[1] as f32],
+            page_base,
+            padding: 0,
             pixel,
         };
-        if self.viewport != viewport {
+        if self.viewport != viewport || self.page_base != page_base {
+            self.page_base = page_base;
             self.viewport = viewport;
             queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
         }
@@ -719,6 +746,17 @@ impl Renderer {
         let dy = (240. * sn.abs() + 180. * cs.abs()) * inv.abs();
         let unit = 2f32.powi(-i32::from(level));
         let span = STEP as f32 * unit;
+        let warp = warped(cmd);
+        let fit = 2048. / w.max(h);
+        let skin = [
+            (w * fit).round().max(1.) as u32,
+            (h * fit).round().max(1.) as u32,
+        ];
+        let [mx, my, dx, dy] = if warp {
+            geom::warped_bounds(cmd, costume.bounds, [mx, my, dx, dy], skin)
+        } else {
+            [mx, my, dx, dy]
+        };
         let left = ((mx - dx).max(x) / span).floor() as i32;
         let top = ((my - dy).max(y) / span).floor() as i32;
         let right = ((mx + dx).min(x + w) / span).ceil() as i32;
@@ -730,6 +768,21 @@ impl Renderer {
             return false;
         }
         let start = self.drawn.len();
+        let page = self.pages.len();
+        if warp {
+            // 効果をかけた後の座標から、参照するタイルを選ぶ。
+            self.pages.push(AtlasItem {
+                place: [1, skin[0], skin[1], (right - left) as u32],
+                center_size: [cx - x, cy - y, w, h],
+                crop: [
+                    x / span - left as f32,
+                    y / span - top as f32,
+                    w / span,
+                    h / span,
+                ],
+                origin: [(right - left) as f32, (bottom - top) as f32, 0., 0.],
+            });
+        }
         for j in top..bottom {
             for i in left..right {
                 let xy = [i, j];
@@ -756,14 +809,25 @@ impl Renderer {
                     )
                 });
                 let Some(slot) = slot else {
+                    self.pages.truncate(page);
                     self.drawn.truncate(start);
                     return false;
                 };
-                self.drawn.push(DrawCommand {
-                    costume: slot,
-                    ..*cmd
-                });
+                if warp {
+                    self.pages.push(self.atlas.items()[slot as usize]);
+                } else {
+                    self.drawn.push(DrawCommand {
+                        costume: slot,
+                        ..*cmd
+                    });
+                }
             }
+        }
+        if warp {
+            self.drawn.push(DrawCommand {
+                costume: (page as u32) | 0x8000_0000,
+                ..*cmd
+            });
         }
         true
     }

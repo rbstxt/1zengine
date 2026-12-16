@@ -15,7 +15,8 @@ const PI: f32 = 3.141592653589793;
 const EPSILON: f32 = 1e-3;
 
 struct Frame {
-    viewport: vec2<f32>,
+    page_base: u32,
+    padding: u32,
     pixel: vec2<f32>,
 }
 
@@ -180,7 +181,12 @@ fn vs_main(input_data: VsIn) -> VsOut {
     let margin = px();
     var stage = vec2<f32>(0.0);
     if (kind == KIND_COSTUME || kind == KIND_TINT) {
-        let item = items[input_data.info.y];
+        var slot = input_data.info.y;
+        if ((slot & 0x80000000u) != 0u) {
+            slot = frame.page_base + (slot & 0x7fffffffu);
+            result_data.info.y = slot;
+        }
+        let item = items[slot];
         let warp = kind == KIND_COSTUME && (any(input_data.b.yzw != vec3<f32>(0.0)) || input_data.c.x != 0.0);
         if (!warp) {
             result_data.uv = mix(item.crop.xy, item.crop.zw, input_data.corner);
@@ -506,7 +512,16 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
             let skin = vec2<f32>(f32(item.place.y), f32(item.place.z));
             uv = distort_uv(uv, input_data.b, input_data.c, skin);
         }
-        var color = sample_atlas(uv, item);
+        var color: vec4<f32>;
+        if (item.place.w != 0u) {
+            let p = item.crop.xy + clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * item.crop.zw;
+            let cell = clamp(floor(p), vec2<f32>(0.0), item.origin.xy - vec2<f32>(1.0));
+            let index = input_data.info.y + 1u + u32(cell.y) * item.place.w + u32(cell.x);
+            let local_uv = ((p - cell) * 336.0 + vec2<f32>(1.0)) / 338.0;
+            color = sample_atlas(local_uv, items[index]);
+        } else {
+            color = sample_atlas(uv, item);
+        }
         if (kind == KIND_TINT) {
             let a = color.a * input_data.c.a;
             return premul(input_data.c.rgb, a);

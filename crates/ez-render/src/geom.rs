@@ -194,6 +194,65 @@ pub fn mip_bucket(draw_scale_percent: f32, pixel: [f32; 2]) -> i16 {
     s.log2().ceil().clamp(-6.0, 20.0) as i16
 }
 
+/// 画面を覆う範囲を効果の順に変換する。回転と魚眼では円で誤差を包む。
+pub fn warped_bounds(
+    cmd: &DrawCommand,
+    [x, y, w, h]: [f32; 4],
+    [mx, my, dx, dy]: [f32; 4],
+    skin: [u32; 2],
+) -> [f32; 4] {
+    let repeats = ((cmd.c[0].abs() + 10.) / 10.).round().clamp(1., 512.);
+    let axis = |mid: f32, extent: f32, origin: f32, len: f32, n: u32| {
+        let mut a = ((mid - extent - origin) / len).clamp(0., 1.) * repeats;
+        let mut b = ((mid + extent - origin) / len).clamp(0., 1.) * repeats;
+        if cmd.c[0] != 0. {
+            if a.floor() != b.floor() {
+                a = 0.;
+                b = 1.;
+            } else {
+                a = a.fract();
+                b = b.fract();
+            }
+        }
+        let block = cmd.b[3].abs() / 10.;
+        if block > 1e-4 {
+            let steps = n as f32 / block;
+            a = ((a * steps).floor() + 0.5) / steps;
+            b = ((b * steps).floor() + 0.5) / steps;
+        }
+        (a + b - 1., b - a)
+    };
+    let (u, du) = axis(mx, dx, x, w, skin[0]);
+    let (v, dv) = axis(my, dy, y, h, skin[1]);
+    let r = u.hypot(v);
+    let mut error = du.hypot(dv);
+    let angle = cmd.b[2].to_radians();
+    let (sn, cs) = (angle * (1. - r).max(0.).powi(2)).sin_cos();
+    let low = (r - error).max(0.);
+    let high = r + error;
+    error += r * (angle.abs() * 2. * (1. - low).max(0.) * error).min(2.);
+    let power = (1. + cmd.b[1] / 100.).max(0.);
+    let radial = |d: f32| if d >= 1. { d } else { d.powf(power) };
+    let radius = radial(r);
+    let gain = if r > 0. { radius / r } else { 0. };
+    let delta = (radial(high) - radius).max(radius - radial(low));
+    let pad = if low > 0. {
+        delta + radius * (error / low).min(2.)
+    } else {
+        radial(high) + radius
+    };
+    let center = |p: f32, origin: f32, len: f32| {
+        let mid = ((p * gain + 1.) * 0.5).clamp(0., 1.);
+        origin + mid * len
+    };
+    [
+        center(cs * u - sn * v, x, w),
+        center(sn * u + cs * v, y, h),
+        pad * w * 0.5 + 1e-5 * w,
+        pad * h * 0.5 + 1e-5 * h,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
