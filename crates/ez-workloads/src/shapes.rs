@@ -82,186 +82,190 @@ pub fn build(scale: f64) -> EzFile {
 
     // --- Arc ---
     // 内側と外側は直径。開始角から30〜149度の弧を描く。
-    let mut body = Vec::with_capacity(6);
-    body.push(t.incr("i"));
-    body.push(t.set(
-        "px",
-        sub(
-            md(
-                add(mul(var("i"), num(59.0)), mul(beat(), num(3.0))),
-                num(440.0),
+    let body = vec![
+        t.incr("i"),
+        t.set(
+            "px",
+            sub(
+                md(
+                    add(mul(var("i"), num(59.0)), mul(beat(), num(3.0))),
+                    num(440.0),
+                ),
+                num(220.0),
             ),
-            num(220.0),
         ),
-    ));
-    body.push(t.set(
-        "py",
-        sub(
-            md(
-                add(mul(var("i"), num(71.0)), mul(beat(), num(2.0))),
-                num(320.0),
+        t.set(
+            "py",
+            sub(
+                md(
+                    add(mul(var("i"), num(71.0)), mul(beat(), num(2.0))),
+                    num(320.0),
+                ),
+                num(160.0),
             ),
-            num(160.0),
         ),
-    ));
-    body.push(t.set(
-        "an",
-        md(
-            add(mul(var("i"), num(53.0)), mul(beat(), num(15.0))),
-            num(360.0),
+        t.set(
+            "an",
+            md(
+                add(mul(var("i"), num(53.0)), mul(beat(), num(15.0))),
+                num(360.0),
+            ),
         ),
-    ));
-    body.push(t.set("u", add(num(5.0), md(mul(var("i"), num(3.0)), num(20.0)))));
-    body.push(arc(
-        &mut t,
-        var("px"),
-        var("py"),
-        var("an"),
-        add(
+        t.set("u", add(num(5.0), md(mul(var("i"), num(3.0)), num(20.0)))),
+        arc(
+            &mut t,
+            var("px"),
+            var("py"),
             var("an"),
-            add(num(30.0), md(mul(var("i"), num(7.0)), num(120.0))),
-        ),
-        var("u"),
-        add(
+            add(
+                var("an"),
+                add(num(30.0), md(mul(var("i"), num(7.0)), num(120.0))),
+            ),
             var("u"),
-            add(num(10.0), md(mul(var("i"), num(5.0)), num(60.0))),
+            add(
+                var("u"),
+                add(num(10.0), md(mul(var("i"), num(5.0)), num(60.0))),
+            ),
+            md(
+                add(mul(var("i"), num(19.0)), mul(beat(), num(8.0))),
+                num(100.0),
+            ),
+            add(num(45.0), md(mul(var("i"), num(5.0)), num(55.0))),
+            add(num(45.0), md(mul(var("i"), num(13.0)), num(55.0))),
+            add(num(20.0), md(mul(var("i"), num(3.0)), num(50.0))),
+            boolean(false),
         ),
-        md(
-            add(mul(var("i"), num(19.0)), mul(beat(), num(8.0))),
-            num(100.0),
-        ),
-        add(num(45.0), md(mul(var("i"), num(5.0)), num(55.0))),
-        add(num(45.0), md(mul(var("i"), num(13.0)), num(55.0))),
-        add(num(20.0), md(mul(var("i"), num(3.0)), num(50.0))),
-        boolean(false),
-    ));
+    ];
     frame.push(t.set("i", num(0.0)));
     frame.push(t.repeat(num(arcs as f64), body));
 
     // --- Shape ---
     // 形は init で入れた一覧から番号で選ぶ。
-    let mut body = Vec::with_capacity(5);
-    body.push(t.incr("i"));
-    body.push(t.set(
-        "px",
-        sub(md(mul(var("i"), num(83.0)), num(440.0)), num(220.0)),
-    ));
-    body.push(t.set(
-        "py",
-        sub(
-            md(
-                add(mul(var("i"), num(97.0)), mul(beat(), num(4.0))),
-                num(320.0),
+    let body = vec![
+        t.incr("i"),
+        t.set(
+            "px",
+            sub(md(mul(var("i"), num(83.0)), num(440.0)), num(220.0)),
+        ),
+        t.set(
+            "py",
+            sub(
+                md(
+                    add(mul(var("i"), num(97.0)), mul(beat(), num(4.0))),
+                    num(320.0),
+                ),
+                num(160.0),
             ),
-            num(160.0),
         ),
-    ));
-    body.push(t.set("u", add(num(8.0), md(mul(var("i"), num(5.0)), num(25.0)))));
-    body.push(shape(
-        &mut t,
-        var_at("shapes", add(md(var("i"), num(5.0)), num(1.0))),
-        var("px"),
-        var("py"),
-        var("u"),
-        add(
+        t.set("u", add(num(8.0), md(mul(var("i"), num(5.0)), num(25.0)))),
+        shape(
+            &mut t,
+            var_at("shapes", add(md(var("i"), num(5.0)), num(1.0))),
+            var("px"),
+            var("py"),
             var("u"),
-            add(num(12.0), md(mul(var("i"), num(7.0)), num(40.0))),
+            add(
+                var("u"),
+                add(num(12.0), md(mul(var("i"), num(7.0)), num(40.0))),
+            ),
+            md(
+                add(mul(var("i"), num(41.0)), mul(beat(), num(15.0))),
+                num(360.0),
+            ),
+            md(
+                add(mul(var("i"), num(23.0)), mul(beat(), num(12.0))),
+                num(100.0),
+            ),
+            add(num(50.0), md(mul(var("i"), num(9.0)), num(50.0))),
+            add(num(50.0), md(mul(var("i"), num(4.0)), num(50.0))),
+            add(num(20.0), md(mul(var("i"), num(4.0)), num(60.0))),
+            boolean(false),
         ),
-        md(
-            add(mul(var("i"), num(41.0)), mul(beat(), num(15.0))),
-            num(360.0),
-        ),
-        md(
-            add(mul(var("i"), num(23.0)), mul(beat(), num(12.0))),
-            num(100.0),
-        ),
-        add(num(50.0), md(mul(var("i"), num(9.0)), num(50.0))),
-        add(num(50.0), md(mul(var("i"), num(4.0)), num(50.0))),
-        add(num(20.0), md(mul(var("i"), num(4.0)), num(60.0))),
-        boolean(false),
-    ));
+    ];
     frame.push(t.set("i", num(0.0)));
     frame.push(t.repeat(num(shapes_n as f64), body));
 
     // --- 影の Line ---
     // width が5未満なので、端にいくほど薄い影になる。
-    let mut body = Vec::with_capacity(4);
-    body.push(t.incr("i"));
-    body.push(t.set(
-        "px",
-        sub(md(mul(var("i"), num(71.0)), num(440.0)), num(220.0)),
-    ));
-    body.push(t.set(
-        "py",
-        sub(
-            md(
-                add(mul(var("i"), num(43.0)), mul(beat(), num(5.0))),
-                num(320.0),
+    let body = vec![
+        t.incr("i"),
+        t.set(
+            "px",
+            sub(md(mul(var("i"), num(71.0)), num(440.0)), num(220.0)),
+        ),
+        t.set(
+            "py",
+            sub(
+                md(
+                    add(mul(var("i"), num(43.0)), mul(beat(), num(5.0))),
+                    num(320.0),
+                ),
+                num(160.0),
             ),
-            num(160.0),
         ),
-    ));
-    body.push(line(
-        &mut t,
-        var("px"),
-        var("py"),
-        add(
+        line(
+            &mut t,
             var("px"),
-            sub(md(mul(var("i"), num(13.0)), num(60.0)), num(30.0)),
-        ),
-        add(
             var("py"),
-            sub(md(mul(var("i"), num(7.0)), num(40.0)), num(20.0)),
+            add(
+                var("px"),
+                sub(md(mul(var("i"), num(13.0)), num(60.0)), num(30.0)),
+            ),
+            add(
+                var("py"),
+                sub(md(mul(var("i"), num(7.0)), num(40.0)), num(20.0)),
+            ),
+            add(num(2.0), md(var("i"), num(3.0))),
+            md(mul(var("i"), num(17.0)), num(100.0)),
+            num(80.0),
+            add(num(10.0), md(var("i"), num(20.0))),
+            num(40.0),
+            boolean(false),
+            boolean(true),
+            boolean(false),
         ),
-        add(num(2.0), md(var("i"), num(3.0))),
-        md(mul(var("i"), num(17.0)), num(100.0)),
-        num(80.0),
-        add(num(10.0), md(var("i"), num(20.0))),
-        num(40.0),
-        boolean(false),
-        boolean(true),
-        boolean(false),
-    ));
+    ];
     frame.push(t.set("i", num(0.0)));
     frame.push(t.repeat(num(shadows as f64), body));
 
     // --- HSVA Queue ---
-    let mut body = Vec::with_capacity(4);
-    body.push(t.incr("i"));
-    body.push(t.set(
-        "px",
-        sub(md(mul(var("i"), num(97.0)), num(440.0)), num(220.0)),
-    ));
-    body.push(t.set(
-        "py",
-        sub(
-            md(
-                add(mul(var("i"), num(53.0)), mul(beat(), num(3.0))),
-                num(320.0),
+    let body = vec![
+        t.incr("i"),
+        t.set(
+            "px",
+            sub(md(mul(var("i"), num(97.0)), num(440.0)), num(220.0)),
+        ),
+        t.set(
+            "py",
+            sub(
+                md(
+                    add(mul(var("i"), num(53.0)), mul(beat(), num(3.0))),
+                    num(320.0),
+                ),
+                num(160.0),
             ),
-            num(160.0),
         ),
-    ));
-    body.push(hsva_queue(
-        &mut t,
-        var("px"),
-        var("py"),
-        md(
-            add(mul(var("i"), num(29.0)), mul(beat(), num(18.0))),
-            num(360.0),
+        hsva_queue(
+            &mut t,
+            var("px"),
+            var("py"),
+            md(
+                add(mul(var("i"), num(29.0)), mul(beat(), num(18.0))),
+                num(360.0),
+            ),
+            add(num(60.0), md(mul(var("i"), num(7.0)), num(120.0))),
+            join(text("s"), md(var("i"), num(8.0))),
+            boolean(false),
+            boolean(false),
+            md(
+                add(mul(var("i"), num(23.0)), mul(beat(), num(12.0))),
+                num(100.0),
+            ),
+            add(num(50.0), md(mul(var("i"), num(5.0)), num(50.0))),
+            add(num(50.0), md(mul(var("i"), num(9.0)), num(50.0))),
+            add(num(20.0), md(var("i"), num(40.0))),
         ),
-        add(num(60.0), md(mul(var("i"), num(7.0)), num(120.0))),
-        join(text("s"), md(var("i"), num(8.0))),
-        boolean(false),
-        boolean(false),
-        md(
-            add(mul(var("i"), num(23.0)), mul(beat(), num(12.0))),
-            num(100.0),
-        ),
-        add(num(50.0), md(mul(var("i"), num(5.0)), num(50.0))),
-        add(num(50.0), md(mul(var("i"), num(9.0)), num(50.0))),
-        add(num(20.0), md(var("i"), num(40.0))),
-    ));
+    ];
     frame.push(t.set("i", num(0.0)));
     frame.push(t.repeat(num(hsva_queues as f64), body));
 
