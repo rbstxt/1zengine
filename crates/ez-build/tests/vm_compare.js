@@ -135,6 +135,8 @@ async function main() {
   const data = fs.readFileSync(sb3Path);
 
   const vm = new VM();
+  // コンパイル済みコードはペン拡張を直接呼ぶため、比較では通訳にする。
+  try { vm.setCompilerOptions({ enabled: false }); } catch (e) {}
   try { vm.attachRenderer(universalMock()); } catch (e) {}
 
   const records = [];

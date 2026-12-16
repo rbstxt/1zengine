@@ -2309,6 +2309,9 @@ impl Interp {
                 let sw = num(13);
                 let hp_stroke = (num(14), num(15), num(16), num(17));
                 let no_cam = boo(18);
+                if length <= 0.0 || size <= 0.0 {
+                    return;
+                }
                 let sequence_plan = (|| {
                     let shape_v = Self::const_arg(raw_args, 0)?;
                     let start_v = Self::const_arg(raw_args, 1)?;

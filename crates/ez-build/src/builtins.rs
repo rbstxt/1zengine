@@ -2003,6 +2003,12 @@ impl<'a> Gen<'a> {
             return Vec::new();
         }
 
+        if crate::generate::const_eval(&args[2]).is_some_and(|v| v.to_number() <= 0.0)
+            || crate::generate::const_eval(&args[6]).is_some_and(|v| v.to_number() <= 0.0)
+        {
+            return Vec::new();
+        }
+
         // 連番にできるときは1コマ1回のスタンプにする。格子付きは連番以外では描けない。
         let sequence_result = self.shockwave_sequence_plan(args);
         if let Ok((kind, grid, frames, ratio, fps)) = sequence_result.as_ref() {
