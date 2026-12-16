@@ -167,7 +167,7 @@ fn scratch_pow(base: f64, exponent: f64) -> f64 {
         if exponent >= 0.0 {
             return 0.0;
         }
-        return if exponent < 0 {
+        return if exponent < 0.0 {
             f64::INFINITY
         } else {
             f64::NAN
