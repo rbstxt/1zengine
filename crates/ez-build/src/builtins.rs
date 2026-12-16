@@ -1650,7 +1650,10 @@ impl<'a> Gen<'a> {
         });
 
         out_body.push(SStmt::If {
-            cond: s_not(s_eq(tinn.clone(), tout.clone())),
+            cond: s_and(
+                s_not(s_eq(tinn.clone(), tout.clone())),
+                s_gt(tout.clone(), SExpr::Num(0.0)),
+            ),
             then: body,
             els: Vec::new(),
         });
@@ -2317,15 +2320,17 @@ impl<'a> Gen<'a> {
         ctx: &Ctx,
         track: &mut Track,
     ) -> Vec<SStmt> {
+        if let Some(name) = shape_const.as_deref()
+            && !["Rect", "Hex", "StarA", "StarB", "Arrow"].contains(&name)
+        {
+            self.warn(format!("Shape の形が分かりません: {name}"));
+            return Vec::new();
+        }
         self.needs.shape = true;
-        if let Some(name) = shape_const.as_deref() {
-            if ["Rect", "Hex", "StarA", "StarB", "Arrow"].contains(&name) {
-                if !self.needs.shape_kinds.contains(&name.to_owned()) {
-                    self.needs.shape_kinds.push(name.to_owned());
-                }
-            } else {
-                self.warn(format!("Shape の形が分かりません: {name}"));
-            }
+        if let Some(name) = shape_const.as_deref()
+            && !self.needs.shape_kinds.contains(&name.to_owned())
+        {
+            self.needs.shape_kinds.push(name.to_owned());
         }
         self.record_shape_need(shape_const.as_deref(), &inn_s, &out_s_v);
         let no_hue = FlagSpec::konst(false);

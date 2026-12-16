@@ -1632,8 +1632,11 @@ impl Interp {
         if inn == out {
             return;
         }
-        let inn2 = inn.min(out);
+        let inn2 = inn.min(out).max(0.0);
         let out2 = inn.max(out);
+        if out2 <= 0.0 {
+            return;
+        }
         let (mut s2, mut e2) = if start > end {
             (end, start)
         } else {

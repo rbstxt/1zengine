@@ -956,6 +956,36 @@ mod tests {
     }
 
     #[test]
+    fn invalid_shape_writes_no_shape_costumes() {
+        let shape = block(
+            1,
+            Stmt::Builtin {
+                builtin: Builtin::Shape,
+                args: vec![
+                    text("Missing"),
+                    num(0.0),
+                    num(0.0),
+                    num(0.0),
+                    num(100.0),
+                    num(90.0),
+                    num(0.0),
+                    num(100.0),
+                    num(100.0),
+                    num(0.0),
+                    flag(false),
+                ],
+                outputs: Vec::new(),
+            },
+        );
+        let output = build(&sample_file(vec![shape]), &BuildOptions::default()).unwrap();
+        let names = costume_names(&unzip_project(&output.sb3));
+        assert!(
+            !names.iter().any(|name| name.starts_with("Shapes//")),
+            "使わない形が残っている: {names:?}"
+        );
+    }
+
+    #[test]
     fn dynamic_shockwave_grid_is_build_error() {
         let mut shock = shockwave_block(1, "Circle", 0.0, 100.0, 5.0, 0.0);
         if let Stmt::Builtin { args, .. } = &mut shock.stmt {
