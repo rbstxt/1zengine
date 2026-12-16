@@ -443,19 +443,18 @@ impl Lowerer {
                 self.set_input(&block, "OPERAND", input);
                 block
             }
-            SExpr::Binary { op, .. }
-                if matches!(op, BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Eq) =>
-            {
-                match self.expr_val(expr, parent) {
-                    ExprVal::Block(id) => id,
-                    ExprVal::Lit(_, _) => {
-                        let block = self.add_block("operator_equals", Some(parent), false);
-                        self.set_input(&block, "OPERAND1", json!([1, [10, "1"]]));
-                        self.set_input(&block, "OPERAND2", json!([1, [10, "1"]]));
-                        block
-                    }
+            SExpr::Binary {
+                op: BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Eq,
+                ..
+            } => match self.expr_val(expr, parent) {
+                ExprVal::Block(id) => id,
+                ExprVal::Lit(_, _) => {
+                    let block = self.add_block("operator_equals", Some(parent), false);
+                    self.set_input(&block, "OPERAND1", json!([1, [10, "1"]]));
+                    self.set_input(&block, "OPERAND2", json!([1, [10, "1"]]));
+                    block
                 }
-            }
+            },
             _ => {
                 // 真偽値への変換。`x = "true"` か `x != 0`。
                 let eq_true = self.add_block("operator_equals", Some(parent), false);

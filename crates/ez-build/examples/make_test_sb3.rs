@@ -1199,7 +1199,7 @@ impl Interp {
 
     fn set_place_value(
         &mut self,
-        env: Option<&mut Env>,
+        mut env: Option<&mut Env>,
         place: &Place,
         index: Option<f64>,
         how: Assign,
@@ -1718,7 +1718,7 @@ impl Interp {
     #[allow(clippy::too_many_arguments)]
     fn assign_with_easing(
         &mut self,
-        env: Option<&mut Env>,
+        mut env: Option<&mut Env>,
         place: &Place,
         index: Option<f64>,
         how: Assign,
@@ -1736,7 +1736,13 @@ impl Interp {
             "InOut" => {
                 let mid = (from + to) / 2.0;
                 let front = self.easing_value("In", start, length / 2.0, from, mid, offset, power);
-                self.set_place_value(env_opt(&mut env), place, index, how, front_value(front));
+                self.set_place_value(
+                    env.as_mut().map(|e| &mut **e),
+                    place,
+                    index,
+                    how,
+                    front_value(front),
+                );
                 let back = self.easing_value(
                     "Out",
                     start + length / 2.0,
@@ -1771,7 +1777,7 @@ impl Interp {
         builtin: Builtin,
         raw_args: &[Option<Expr>],
         outputs: &[Output],
-        env: Option<&mut Env>,
+        mut env: Option<&mut Env>,
     ) {
         let args: Vec<Value> = {
             let env_ref = env.as_deref();
@@ -1897,7 +1903,7 @@ impl Interp {
                             _ => num(6) + nf * num(7),
                         };
                         self.assign_with_easing(
-                            env_opt(&mut env),
+                            env.as_mut().map(|e| &mut **e),
                             &place,
                             Some(first_idx + nf),
                             how,
@@ -2026,7 +2032,7 @@ impl Interp {
                 let a = angle * std::f64::consts::PI / 180.0;
                 let rx = scale * (x * a.cos() + y * a.sin());
                 let ry = scale * (y * a.cos() - x * a.sin());
-                write_out(self, env, 0, Value::Num(rx));
+                write_out(self, env.as_mut().map(|e| &mut **e), 0, Value::Num(rx));
                 write_out(self, env, 1, Value::Num(ry));
             }
             Builtin::Distance => {
@@ -2050,7 +2056,7 @@ impl Interp {
                 let points = txt(0);
                 let t = num(1);
                 let (x, y) = bezier_eval(&points, t);
-                write_out(self, env, 0, Value::Num(x));
+                write_out(self, env.as_mut().map(|e| &mut **e), 0, Value::Num(x));
                 write_out(self, env, 1, Value::Num(y));
             }
         }
@@ -2062,7 +2068,7 @@ impl Interp {
             if self.steps > 2_000_000 {
                 panic!("解釈の回数が多すぎます");
             }
-            match self.exec_stmt(block, env_opt(&mut env)) {
+            match self.exec_stmt(block, env.as_mut().map(|e| &mut **e)) {
                 Flow::Return => return Flow::Return,
                 Flow::Normal => {}
             }
@@ -2106,7 +2112,10 @@ impl Interp {
                 let n = self.eval(times, env.as_deref()).to_number();
                 let count = if n > 0.0 { n.floor() as i64 } else { 0 };
                 for _ in 0..count {
-                    if matches!(self.exec_stmts(body, env_opt(&mut env)), Flow::Return) {
+                    if matches!(
+                        self.exec_stmts(body, env.as_mut().map(|e| &mut **e)),
+                        Flow::Return
+                    ) {
                         return Flow::Return;
                     }
                 }
@@ -2118,7 +2127,10 @@ impl Interp {
                     if c {
                         break;
                     }
-                    if matches!(self.exec_stmts(body, env_opt(&mut env)), Flow::Return) {
+                    if matches!(
+                        self.exec_stmts(body, env.as_mut().map(|e| &mut **e)),
+                        Flow::Return
+                    ) {
                         return Flow::Return;
                     }
                     self.steps += 1;
@@ -2183,7 +2195,13 @@ impl Interp {
                         };
                         let place = output.to.clone();
                         let how = output.how;
-                        self.set_place_value(env_opt(&mut env), &place, index, how, value);
+                        self.set_place_value(
+                            env.as_mut().map(|e| &mut **e),
+                            &place,
+                            index,
+                            how,
+                            value,
+                        );
                     }
                 }
                 Flow::Normal
@@ -2228,10 +2246,6 @@ impl Interp {
             self.exec_stmts(&frame, None);
         }
     }
-}
-
-fn env_opt<'a>(env: &'a mut Option<&'a mut Env>) -> Option<&'a mut Env> {
-    env.as_mut().map(|e| *e)
 }
 
 fn front_value(v: f64) -> Value {

@@ -13,7 +13,6 @@ pub enum ConstVal {
     Bool(bool),
 }
 
-#[allow(clippy::to_string_trait_impl)]
 impl ConstVal {
     pub fn to_number(&self) -> f64 {
         match self {
@@ -29,6 +28,7 @@ impl ConstVal {
         }
     }
 
+    #[allow(clippy::to_string_trait_impl)]
     pub fn to_string(&self) -> String {
         match self {
             Self::Num(n) => format_num(*n),

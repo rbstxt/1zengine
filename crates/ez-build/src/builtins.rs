@@ -996,8 +996,8 @@ impl<'a> Gen<'a> {
             None => s_mul(hue, s_sub(SExpr::Num(1.0), no_hue.expr.clone())),
         };
 
-        let mut out: Vec<SStmt> = Vec::new();
-        out.push(self.set_temp_pub(&hv_h, s_mul(s_add(hp.h.clone(), hue_term), SExpr::Num(3.6))));
+        let mut out: Vec<SStmt> =
+            vec![self.set_temp_pub(&hv_h, s_mul(s_add(hp.h.clone(), hue_term), SExpr::Num(3.6)))];
         out.push(self.set_temp_pub(&hv_s, s_mul(hp.s.clone(), SExpr::Num(0.01))));
         out.push(self.set_temp_pub(&hv_v, s_mul(hp.v.clone(), SExpr::Num(0.01))));
         out.push(self.set_temp_pub(&hv_c, s_mul(hv_s.clone(), hv_v.clone())));
