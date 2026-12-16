@@ -1,0 +1,163 @@
+//! 画面の分割。比率だけを持ち、小さい窓では最小の大きさを守るように縮める。
+
+use egui::{Rect, pos2, vec2};
+use serde::{Deserialize, Serialize};
+
+pub const MENU_HEIGHT: f32 = 36.0;
+/// 領域の間の幅。ドラッグで動かせる境目になる。
+pub const GAP: f32 = 5.0;
+
+const MIN_BLOCKS_W: f32 = 120.0;
+const MIN_RIGHT_W: f32 = 140.0;
+const MIN_TOP_H: f32 = 80.0;
+const MIN_TIMELINE_H: f32 = 64.0;
+const MIN_STAGE_H: f32 = 80.0;
+const MIN_CURVE_H: f32 = 56.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    /// 上の段の幅のうち、ブロックが使う割合。
+    pub blocks_w: f32,
+    /// 右の列の高さのうち、ステージが使う割合。
+    pub stage_h: f32,
+    /// ブロックなどの下の段（メニューを除く高さ）のうち、タイムラインが使う割合。
+    pub timeline_h: f32,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            blocks_w: 0.6,
+            stage_h: 0.7,
+            timeline_h: 0.3,
+        }
+    }
+}
+
+/// 保存した値が壊れていても、画面を出せるようにする。
+fn sane(value: f32, default: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        default
+    }
+}
+
+impl Layout {
+    pub fn sanitized(self) -> Self {
+        let default = Self::default();
+        Self {
+            blocks_w: sane(self.blocks_w, default.blocks_w, 0.05, 0.95),
+            stage_h: sane(self.stage_h, default.stage_h, 0.05, 0.95),
+            timeline_h: sane(self.timeline_h, default.timeline_h, 0.05, 0.8),
+        }
+    }
+
+    pub fn drag_blocks(&mut self, areas: &Areas, x: f32) {
+        self.blocks_w = (x - areas.top.left() - GAP / 2.0) / areas.top.width().max(1.0);
+        *self = self.sanitized();
+    }
+
+    pub fn drag_stage(&mut self, areas: &Areas, y: f32) {
+        self.stage_h = (y - areas.right.top() - GAP / 2.0) / areas.right.height().max(1.0);
+        *self = self.sanitized();
+    }
+
+    pub fn drag_timeline(&mut self, areas: &Areas, y: f32) {
+        self.timeline_h = (areas.body.bottom() - y - GAP / 2.0) / areas.body.height().max(1.0);
+        *self = self.sanitized();
+    }
+}
+
+pub struct Areas {
+    pub menu: Rect,
+    pub body: Rect,
+    /// ブロックとステージ/曲線を並べた上の段。
+    pub top: Rect,
+    pub right: Rect,
+    pub blocks: Rect,
+    pub stage_slot: Rect,
+    pub curve: Rect,
+    pub timeline: Rect,
+    pub split_blocks: Rect,
+    pub split_stage: Rect,
+    pub split_timeline: Rect,
+}
+
+/// `total` を `GAP` を挟んで2つに分け、前の大きさを返す。両方の最小を満たせないときは、最小の比で縮める。
+fn split(total: f32, want_first: f32, min_first: f32, min_second: f32) -> f32 {
+    let available = (total - GAP).max(0.0);
+    if available <= min_first + min_second {
+        available * min_first / (min_first + min_second)
+    } else {
+        want_first.clamp(min_first, available - min_second)
+    }
+}
+
+pub fn compute(full: Rect, layout: &Layout) -> Areas {
+    let layout = layout.sanitized();
+    let menu_h = MENU_HEIGHT.min(full.height());
+    let menu = Rect::from_min_size(full.min, vec2(full.width(), menu_h));
+    let body = Rect::from_min_max(pos2(full.left(), menu.bottom()), full.max);
+
+    let timeline_want = body.height() * layout.timeline_h;
+    let top_h = split(
+        body.height(),
+        body.height() - GAP - timeline_want,
+        MIN_TOP_H,
+        MIN_TIMELINE_H,
+    );
+    let top = Rect::from_min_size(body.min, vec2(body.width(), top_h));
+    let split_timeline = Rect::from_min_max(
+        pos2(body.left(), top.bottom()),
+        pos2(body.right(), top.bottom() + GAP),
+    );
+    let timeline = Rect::from_min_max(pos2(body.left(), split_timeline.bottom()), body.max);
+
+    let blocks_w = split(
+        top.width(),
+        top.width() * layout.blocks_w,
+        MIN_BLOCKS_W,
+        MIN_RIGHT_W,
+    );
+    let blocks = Rect::from_min_size(top.min, vec2(blocks_w, top.height()));
+    let split_blocks = Rect::from_min_max(
+        pos2(blocks.right(), top.top()),
+        pos2(blocks.right() + GAP, top.bottom()),
+    );
+    let right = Rect::from_min_max(pos2(split_blocks.right(), top.top()), top.max);
+
+    let stage_h = split(
+        right.height(),
+        right.height() * layout.stage_h,
+        MIN_STAGE_H,
+        MIN_CURVE_H,
+    );
+    let stage_slot = Rect::from_min_size(right.min, vec2(right.width(), stage_h));
+    let split_stage = Rect::from_min_max(
+        pos2(right.left(), stage_slot.bottom()),
+        pos2(right.right(), stage_slot.bottom() + GAP),
+    );
+    let curve = Rect::from_min_max(pos2(right.left(), split_stage.bottom()), right.max);
+
+    Areas {
+        menu,
+        body,
+        top,
+        right,
+        blocks,
+        stage_slot,
+        curve,
+        timeline,
+        split_blocks,
+        split_stage,
+        split_timeline,
+    }
+}
+
+/// `slot` に収まる最大の4:3を、中央に置く。
+pub fn fit_4_3(slot: Rect) -> Rect {
+    let width = slot.width().min(slot.height() * 4.0 / 3.0).max(0.0);
+    Rect::from_center_size(slot.center(), vec2(width, width * 3.0 / 4.0))
+}

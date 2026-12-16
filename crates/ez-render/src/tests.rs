@@ -269,6 +269,7 @@ fn draws_order_shapes_lines_arcs_and_costumes() {
     let center = at(&frame, 0.0, 0.0)[3];
     let mid = at(&frame, 0.0, 18.0)[3];
     let edge = at(&frame, 0.0, 40.0)[3];
+    assert!((14..=16).contains(&center), "影の中心 {center}");
     assert!(center > mid && mid > edge, "ぼけ {center} {mid} {edge}");
     assert!(edge < 8, "外側 {edge}");
 
@@ -515,6 +516,24 @@ fn svg_edges_and_eviction() {
         .unwrap();
     assert!(at(&frame, -1.5, 0.)[3] < 10);
     assert!(at(&frame, 1.5, 0.)[2] > 245);
+    let frames = [[cmd(100.)], [cmd(25600.)], [whirl]];
+    renderer
+        .plan(&device, view, frames.iter().map(|f| f.as_slice()))
+        .unwrap();
+    assert!(!renderer.prepare_pending(&device, &queue, || false).unwrap());
+    assert!(renderer.select_frame(0).is_err());
+    let before = renderer.images_created();
+    assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+    for index in [2, 1, 2] {
+        renderer.select_frame(index).unwrap();
+        let encoder = device.create_command_encoder(&Default::default());
+        let frame = renderer
+            .read_frame(&device, &queue, encoder, view[0], view[1])
+            .unwrap();
+        assert!(at(&frame, -1.5, 0.)[3] < 10);
+        assert!(at(&frame, 1.5, 0.)[2] > 245);
+    }
+    assert_eq!(renderer.images_created() - before, 3);
     renderer.set_costumes(
         [20, 100, 220]
             .map(|r| CostumeSource {
@@ -537,6 +556,35 @@ fn svg_edges_and_eviction() {
                     ..cmd(100.)
                 }],
             )
+            .unwrap();
+        assert_eq!(at(&frame, 0., 0.), [r, 0, 0, 255]);
+    }
+    let frames = [0, 1, 2].map(|costume| {
+        [DrawCommand {
+            costume,
+            ..cmd(100.)
+        }]
+    });
+    renderer
+        .plan(&device, view, frames.iter().map(|f| f.as_slice()))
+        .unwrap();
+    let mut budget = 1;
+    assert!(
+        !renderer
+            .prepare_pending(&device, &queue, || {
+                let remaining = budget > 0;
+                budget -= 1;
+                remaining
+            })
+            .unwrap()
+    );
+    assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+    assert!(renderer.stats().atlas_capacity <= 2 * 16 * 16);
+    for (index, r) in [20, 100, 220].into_iter().enumerate() {
+        renderer.select_frame(index).unwrap();
+        let encoder = device.create_command_encoder(&Default::default());
+        let frame = renderer
+            .read_frame(&device, &queue, encoder, view[0], view[1])
             .unwrap();
         assert_eq!(at(&frame, 0., 0.), [r, 0, 0, 255]);
     }

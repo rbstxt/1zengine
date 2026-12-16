@@ -251,7 +251,7 @@ fn dist_segment(p: vec2<f32>, a: vec4<f32>) -> f32 {
     return length(p - (p1 + d * t));
 }
 
-// 半径 r の線形な円を間隔 1 で線に沿って重ねた積分。中心が 1、外側が 0。
+// 半径 r の線形な円を間隔 r で線に沿って重ねた積分。中心が 1、外側が 0。
 fn soft_profile(dist: f32, radius: f32) -> f32 {
     if (dist >= radius) {
         return 0.0;
@@ -509,11 +509,15 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
         let item = items[input_data.info.y];
         var uv = input_data.uv;
         if (kind == KIND_COSTUME && (is_set(input_data.b.y) || is_set(input_data.b.z) || is_set(input_data.b.w) || is_set(input_data.c.x))) {
-            let skin = vec2<f32>(f32(item.place.y), f32(item.place.z));
+            let skin = select(vec2<f32>(item.place.yz),
+                vec2<f32>(f32((item.place.w >> 16u) & 0x7fffu), f32(item.place.w & 0xffffu)),
+                (item.place.w & 0x80000000u) != 0u);
             uv = distort_uv(uv, input_data.b, input_data.c, skin);
         }
         var color: vec4<f32>;
-        if (item.place.w != 0u) {
+        if ((item.place.w & 0x80000000u) != 0u) {
+            color = sample_atlas(item.crop.xy + uv * item.crop.zw, item);
+        } else if (item.place.w != 0u) {
             let p = item.crop.xy + clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * item.crop.zw;
             let cell = clamp(floor(p), vec2<f32>(0.0), item.origin.xy - vec2<f32>(1.0));
             let index = input_data.info.y + 1u + u32(cell.y) * item.place.w + u32(cell.x);
@@ -543,7 +547,7 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
     if (kind == KIND_SOFT) {
         let radius = select(abs(input_data.b.x) * 0.5, abs(input_data.b.y), abs(input_data.b.y) > 0.0);
         let draw_r = max(radius, pixel);
-        let cover = soft_profile(dist_segment(input_data.stage, input_data.a), draw_r) * min(radius / pixel, 1.0);
+        let cover = 0.06 * soft_profile(dist_segment(input_data.stage, input_data.a), draw_r) * min(radius / pixel, 1.0);
         return premul(input_data.c.rgb, input_data.c.a * cover);
     }
     if (kind == KIND_ARC) {

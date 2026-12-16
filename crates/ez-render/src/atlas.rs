@@ -12,7 +12,7 @@ const LEVEL_OFFSET: i16 = 6;
 const NONE: u32 = u32::MAX;
 const SIDE: u32 = 2048;
 /// ここまでは古い層を空けずに増やす。2048×2048 の 16 層で 256MB。
-const SOFT_LAYERS: u32 = 16;
+pub(crate) const SOFT_LAYERS: u32 = 16;
 /// 1 フレームで使う絵だけで埋まったときに増やせる上限。
 const HARD_LAYERS: u32 = 64;
 
@@ -250,25 +250,33 @@ impl Atlas {
     }
 
     fn fit(&mut self, w: u32, h: u32) -> Option<(u32, u32, u32)> {
-        // 高さが近い棚だけに入れる。低い絵で高い棚を埋めると、すき間が大きくなる。
-        for (index, layer) in self.layers.iter_mut().enumerate() {
-            for shelf in &mut layer.shelves {
-                if shelf.h >= h && shelf.h <= h + h / 2 + 8 && shelf.x + w <= self.side {
-                    let x = shelf.x;
-                    shelf.x += w;
-                    return Some((index as u32, x, shelf.y));
+        fit(&mut self.layers, self.side, w, h)
+    }
+
+    pub fn planned_layers(&self, sizes: impl Iterator<Item = [u32; 2]>) -> Option<u32> {
+        let mut layers = Vec::new();
+        for [w, h] in sizes {
+            if fit(&mut layers, self.side, w, h).is_none() {
+                if layers.len() >= SOFT_LAYERS.min(self.max_layers) as usize {
+                    return None;
                 }
+                layers.push(Layer::default());
+                fit(&mut layers, self.side, w, h)?;
             }
         }
-        for (index, layer) in self.layers.iter_mut().enumerate() {
-            if layer.used_y + h <= self.side {
-                let y = layer.used_y;
-                layer.shelves.push(Shelf { y, h, x: w });
-                layer.used_y += h;
-                return Some((index as u32, 0, y));
-            }
+        Some(layers.len().max(1) as u32)
+    }
+
+    pub fn reserve(&mut self, device: &wgpu::Device, count: u32) {
+        self.reset(self.table.len());
+        self.layers.resize_with(count as usize, Layer::default);
+        if self.texture.depth_or_array_layers() != count {
+            self.texture = create_texture(device, self.side, count);
         }
-        None
+    }
+
+    pub fn item_mut(&mut self, slot: u32) -> &mut AtlasItem {
+        &mut self.items[slot as usize]
     }
 
     fn evict(&mut self) -> bool {
@@ -356,4 +364,26 @@ fn create_texture(device: &wgpu::Device, side: u32, layers: u32) -> wgpu::Textur
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     })
+}
+
+fn fit(layers: &mut [Layer], side: u32, w: u32, h: u32) -> Option<(u32, u32, u32)> {
+    // 高さが近い棚だけに入れる。低い絵で高い棚を埋めると、すき間が大きくなる。
+    for (index, layer) in layers.iter_mut().enumerate() {
+        for shelf in &mut layer.shelves {
+            if shelf.h >= h && shelf.h <= h + h / 2 + 8 && shelf.x + w <= side {
+                let x = shelf.x;
+                shelf.x += w;
+                return Some((index as u32, x, shelf.y));
+            }
+        }
+    }
+    for (index, layer) in layers.iter_mut().enumerate() {
+        if layer.used_y + h <= side {
+            let y = layer.used_y;
+            layer.shelves.push(Shelf { y, h, x: w });
+            layer.used_y += h;
+            return Some((index as u32, 0, y));
+        }
+    }
+    None
 }
