@@ -103,7 +103,7 @@ fn collect_rows(blocks: &[Block], env: &Env, editable_context: bool, rows: &mut 
     }
 }
 
-fn arg<'a>(args: &'a [Option<Expr>], index: usize) -> Option<&'a Expr> {
+fn arg(args: &[Option<Expr>], index: usize) -> Option<&Expr> {
     args.get(index).and_then(Option::as_ref)
 }
 
@@ -405,7 +405,7 @@ fn push_edit(document: &mut Document, edit: BlockArgSwap, group: Option<u64>) {
     }
 }
 
-fn current_expr<'a>(project: &'a Project, id: TrackId, param: usize) -> Option<&'a Expr> {
+fn current_expr(project: &Project, id: TrackId, param: usize) -> Option<&Expr> {
     let block = find_block(project, id.block)?;
     let Stmt::Builtin { args, .. } = &block.stmt else {
         return None;
