@@ -1005,6 +1005,20 @@ impl<'a> Emit<'a> {
             }
             Assign::Set => {
                 if is_num_slot(slot) && self.numish(expr) {
+                    if place.index.is_none()
+                        && let (Slot::Num(num_slot), Expr::Binary { kind, a, b }) = (slot, expr)
+                        && let Some(kind) = arithmetic_kind(*kind)
+                    {
+                        let a = self.emit_num(a);
+                        let b = self.emit_num(b);
+                        self.op(Op::NBinStore {
+                            kind,
+                            slot: num_slot,
+                            a,
+                            b,
+                        });
+                        return;
+                    }
                     let src = self.emit_num(expr);
                     let indexed = place.index.is_some();
                     let idx = if indexed { self.index_reg(place) } else { 0 };
@@ -1734,6 +1748,17 @@ impl<'a> Emit<'a> {
             _ => TextArg::Const(default.to_string()),
         }
     }
+}
+
+fn arithmetic_kind(kind: BinaryOp) -> Option<u8> {
+    Some(match kind {
+        BinaryOp::Add => BIN_ADD,
+        BinaryOp::Sub => BIN_SUB,
+        BinaryOp::Mul => BIN_MUL,
+        BinaryOp::Div => BIN_DIV,
+        BinaryOp::Mod => BIN_MOD,
+        _ => return None,
+    })
 }
 
 fn const_num(expr: &Expr) -> Option<f64> {

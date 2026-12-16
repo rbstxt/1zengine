@@ -374,6 +374,10 @@ impl Machine {
             Op::NCopy { dst, src } => self.nw(dst, self.nr(src)),
             Op::NLoad { dst, slot } => self.nw(dst, self.get_num(slot)),
             Op::NStore { slot, src } => self.set_num(slot, self.nr(src)),
+            Op::NBinStore { kind, slot, a, b } => {
+                let value = bin_num(kind, self.nr(a), self.nr(b));
+                self.set_num(slot, value);
+            }
             Op::NAddTo { slot, src } => {
                 let next = num(self.get_num(slot)) + num(self.nr(src));
                 self.set_num(slot, next);
