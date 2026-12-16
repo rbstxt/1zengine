@@ -328,10 +328,8 @@ fn walk_stmt(block: &Block, func: Option<usize>, project: &Project, sem: &mut Se
                 }
             }
         }
-        Stmt::Return => return true,
-        Stmt::Comment { .. } => {}
+        Stmt::Return | Stmt::Comment { .. } => {}
     }
-    false
 }
 
 fn check_choices(builtin: Builtin, args: &[Option<Expr>], id: BlockId, sem: &mut Sem) {
