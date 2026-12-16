@@ -6,8 +6,8 @@ use crate::generate::{
     Ctx, EFF_BRIGHT, EFF_COLOR, EFF_FISHEYE, EFF_GHOST, EffectOverride, FlagSpec, Gen, Track,
 };
 use crate::ir::{
-    ConstVal, SExpr, SStmt, s_add, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt, s_math,
-    s_mod, s_mul, s_not, s_or, s_pow, s_sub,
+    ConstVal, SExpr, SStmt, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt,
+    s_math, s_mod, s_mul, s_not, s_or, s_pow, s_sub,
 };
 
 const LOG2_10: f64 = 3.321928094887363;
