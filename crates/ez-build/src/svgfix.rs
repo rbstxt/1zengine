@@ -255,8 +255,8 @@ pub fn expand_viewbox(bytes: &[u8]) -> Option<(Vec<u8>, [f64; 2])> {
         let offset_x = (width - viewbox[2] * scale) * align_x;
         let offset_y = (height - viewbox[3] * scale) * align_y;
         [
-            viewbox[0] + (pad_left - offset_x) / scale,
-            viewbox[1] + (pad_top - offset_y) / scale,
+            viewbox[0] - (pad_left + offset_x) / scale,
+            viewbox[1] - (pad_top + offset_y) / scale,
             new_width / scale,
             new_height / scale,
         ]
