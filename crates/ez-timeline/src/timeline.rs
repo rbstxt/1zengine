@@ -1510,12 +1510,15 @@ mod tests {
         let theme = Theme::default();
         let ctx = egui::Context::default();
         theme.install(&ctx);
-        let tracks = [];
-        let mut timeline_input = input(&tracks);
-        let id = TrackId {
+        let mut row = track(0.0, 0.0);
+        row.id = TrackId {
             block: BlockId(9),
             param: 1,
         };
+        row.has_range = false;
+        let tracks = [row];
+        let mut timeline_input = input(&tracks);
+        let id = tracks[0].id;
         timeline_input.pending = Some(id);
         let mut state = TimelineState::default();
         run_frame(&ctx, &theme, &mut state, &timeline_input, vec![]);
