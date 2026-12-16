@@ -918,6 +918,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ez-curve"
+version = "0.1.0"
+
+[[package]]
 name = "ez-file"
 version = "0.1.0"
 dependencies = [
