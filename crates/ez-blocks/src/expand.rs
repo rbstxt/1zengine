@@ -160,9 +160,9 @@ fn optional_constant_input(
     let active = value.map(|expr| {
         let id = unique_id(workspace, reserved, &format!("{parent}_{name}_a"));
         let expr = if is_constant(expr) {
-            expr.clone()
+            (*expr).clone()
         } else {
-            default.clone()
+            (*default).clone()
         };
         blocks.push((id.clone(), primitive_block(&expr, false)));
         id
