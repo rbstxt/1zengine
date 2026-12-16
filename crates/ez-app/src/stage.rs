@@ -81,8 +81,9 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
         {
             renderer.set_costumes(costumes);
         }
+        let commands = Arc::clone(&state.commands);
         if let Some(renderer) = state.renderer.as_mut() {
-            renderer.prepare(device, queue, egui_encoder, self.viewport, &state.commands);
+            renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
         }
         Vec::new()
     }

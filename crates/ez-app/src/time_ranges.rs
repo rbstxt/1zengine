@@ -492,7 +492,7 @@ fn numeric_param(builtin: Builtin, args: &[Option<Expr>], name: &str) -> Option<
 fn numeric_default(builtin: Builtin, name: &str) -> Option<f64> {
     let param = builtin.params().iter().find(|param| param.name == name)?;
     match param.default {
-        ez_core::DefaultValue::Num(value) => Some(value),
+        ez_core::builtin::DefaultValue::Num(value) => Some(value),
         _ => None,
     }
 }
@@ -504,7 +504,7 @@ fn text_param(builtin: Builtin, args: &[Option<Expr>], name: &str) -> Option<Str
     }
     let param = builtin.params().iter().find(|param| param.name == name)?;
     match param.default {
-        ez_core::DefaultValue::Text(value) => Some(value.to_owned()),
+        ez_core::builtin::DefaultValue::Text(value) => Some(value.to_owned()),
         _ => None,
     }
 }
