@@ -333,7 +333,7 @@ impl Machine {
             Op::VBool { dst, v } => self.vw(dst, Cell::Bool(v != 0)),
             Op::VFromNum { dst, src } => self.vw(dst, Cell::Num(self.nr(src))),
             Op::VFromFlag { dst, src } => self.vw(dst, Cell::Bool(truth_num(self.nr(src)))),
-            Op::VToNum { dst, src } => self.nw(dst, to_number(&self.vr(src))),
+            Op::VToNum { dst, src } => self.nw(dst, to_number(self.vref(src))),
             Op::VLoad { dst, slot } => self.vw(dst, self.get_val(slot)),
             Op::VStore { slot, src } => self.set_val(slot, self.vr(src)),
             Op::VLoadNumAt {
@@ -360,23 +360,31 @@ impl Machine {
                 let joined = join_cells(&self.get_val(slot), &self.vr(src));
                 self.set_val(slot, joined);
             }
-            Op::VJoin { dst, a, b } => self.vw(dst, join_cells(&self.vr(a), &self.vr(b))),
+            Op::VJoin { dst, a, b } => {
+                let joined = join_cells(self.vref(a), self.vref(b));
+                self.vw(dst, joined);
+            }
             Op::VCmp { kind, dst, a, b } => {
-                let a = self.vr(a);
-                let b = self.vr(b);
-                self.nw(dst, cmp_flag(kind, compare(&a, &b)));
+                let order = compare(self.vref(a), self.vref(b));
+                self.nw(dst, cmp_flag(kind, order));
             }
-            Op::VTruth { dst, src } => self.nw(dst, f64::from(truth(&self.vr(src)))),
+            Op::VTruth { dst, src } => self.nw(dst, f64::from(truth(self.vref(src)))),
             Op::VLen { dst, src } => {
-                self.nw(dst, crate::value::utf16_len(&to_string(&self.vr(src))))
+                let len = with_cell_str(self.vref(src), crate::value::utf16_len);
+                self.nw(dst, len);
             }
-            Op::VLetter { dst, s, i } => self.vw(
-                dst,
-                crate::value::letter_of(self.nr(i), &to_string(&self.vr(s))),
-            ),
+            Op::VLetter { dst, s, i } => {
+                let letter = with_cell_str(self.vref(s), |text| {
+                    crate::value::letter_of(self.nr(i), text)
+                });
+                self.vw(dst, letter);
+            }
             Op::VContains { dst, hay, needle } => {
-                let yes =
-                    crate::value::contains(&to_string(&self.vr(hay)), &to_string(&self.vr(needle)));
+                let yes = with_cell_str(self.vref(hay), |hay| {
+                    with_cell_str(self.vref(needle), |needle| {
+                        crate::value::contains(hay, needle)
+                    })
+                });
                 self.nw(dst, f64::from(yes));
             }
             Op::VLoadAt {
@@ -678,8 +686,7 @@ impl Machine {
     fn exec_bezier(&mut self, inst: crate::op::BezierInst) {
         let t = self.nr(inst.t);
         let (x, y) = if inst.points_const == u32::MAX {
-            let text = to_string(&self.vr(inst.points));
-            let segments = parse_points(&text);
+            let segments = with_cell_str(self.vref(inst.points), parse_points);
             bezier_at(&segments, t)
         } else {
             let Some(segments) = self.program.code.curves.get(inst.points_const as usize) else {
@@ -914,8 +921,7 @@ impl Machine {
 
     fn draw_shape(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
         let kind = if inst.shape == DYN {
-            let name = to_string(&self.vr(inst.shape_reg));
-            let Some(kind) = shape_kind(&name) else {
+            let Some(kind) = with_cell_str(self.vref(inst.shape_reg), shape_kind) else {
                 return;
             };
             kind
@@ -1209,10 +1215,12 @@ impl Machine {
                 None
             }
             CostumeSrc::Dynamic(reg) => {
-                let name = to_string(&self.vr(reg));
-                if let Some(index) = self.program.costumes.by_name.get(&name).copied() {
+                if let Some(index) = with_cell_str(self.vref(reg), |name| {
+                    self.program.costumes.by_name.get(name).copied()
+                }) {
                     Some(index)
                 } else {
+                    let name = with_cell_str(self.vref(reg), str::to_owned);
                     self.note_missing_name(name, block);
                     None
                 }
@@ -1285,7 +1293,9 @@ impl Machine {
 
     fn ease_kind(&self, kind: u8, reg: u16) -> Option<CurveKind> {
         if kind == DYN {
-            easing::kind_from_u8(easing::kind_code(&to_string(&self.vr(reg)))?)
+            easing::kind_from_u8(with_cell_str(self.vref(reg), |name| {
+                easing::kind_code(name)?
+            })?)
         } else {
             easing::kind_from_u8(kind)
         }
@@ -1293,7 +1303,7 @@ impl Machine {
 
     fn batch_order(&self, order: u8, reg: u16) -> Option<BatchOrder> {
         if order == DYN {
-            BatchOrder::from_name(&to_string(&self.vr(reg)))
+            with_cell_str(self.vref(reg), BatchOrder::from_name)
         } else {
             easing::order_from_u8(order)
         }
@@ -1301,7 +1311,7 @@ impl Machine {
 
     fn shock_shape(&self, shape: u8, reg: u16) -> Option<u8> {
         if shape == DYN {
-            easing::shock_code(&to_string(&self.vr(reg)))
+            with_cell_str(self.vref(reg), easing::shock_code)
         } else {
             Some(shape)
         }
@@ -1513,6 +1523,10 @@ impl Machine {
             .unwrap_or_else(|| Cell::num(0.0))
     }
 
+    fn vref(&self, reg: u16) -> &Cell {
+        self.vreg.get(reg as usize).unwrap_or(&ZERO_CELL)
+    }
+
     fn vw(&mut self, reg: u16, cell: Cell) {
         if let Some(slot) = self.vreg.get_mut(reg as usize) {
             *slot = cell;
@@ -1571,6 +1585,16 @@ impl Machine {
             .get(index as usize)
             .cloned()
             .unwrap_or_else(|| Arc::clone(&self.empty))
+    }
+}
+
+static ZERO_CELL: Cell = Cell::Num(0.0);
+
+fn with_cell_str<R>(cell: &Cell, f: impl FnOnce(&str) -> R) -> R {
+    match cell {
+        Cell::Num(value) => f(&number_string(*value)),
+        Cell::Text(value) => f(value),
+        Cell::Bool(value) => f(if *value { "true" } else { "false" }),
     }
 }
 
