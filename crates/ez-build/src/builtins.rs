@@ -7,7 +7,7 @@ use crate::generate::{
 };
 use crate::ir::{
     ConstVal, SExpr, SStmt, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt,
-    s_math, s_mul, s_not, s_or, s_pow, s_sub,
+    s_math, s_mod, s_mul, s_not, s_or, s_pow, s_sub,
 };
 
 const LN2: f64 = 0.6931471805599453;
@@ -1277,7 +1277,7 @@ impl<'a> Gen<'a> {
     fn channel_term_if(&mut self, idx: &SExpr, c_var: &SExpr, x_var: &SExpr) -> SStmt {
         let term = self.temp("hv_term", "~hv_term", true);
         let mut current = vec![self.set_temp_pub(&term, c_var.clone())];
-        for (value, var) in [
+        for (num_value, var) in [
             ((4.0, Some(x_var.clone()))),
             ((3.0, None)),
             ((2.0, None)),
@@ -1289,7 +1289,7 @@ impl<'a> Gen<'a> {
                 None => SExpr::Num(0.0),
             };
             current = vec![SStmt::If {
-                cond: s_eq(idx.clone(), SExpr::Num(value.0)),
+                cond: s_eq(idx.clone(), SExpr::Num(num_value)),
                 then: vec![self.set_temp_pub(&term, value_expr)],
                 els: current,
             }];
@@ -1542,9 +1542,11 @@ impl<'a> Gen<'a> {
         let tn = self.temp("shp_n", "~shp_n", true);
         let ttmp = self.temp("shp_tmp", "~shp_tmp", true);
 
+        let inn_s = self.lower_ez(&args[3], ctx);
+        let out_s_v = self.lower_ez(&args[4], ctx);
         let mut body: Vec<SStmt> = vec![
-            self.set_temp_pub(&tinn, self.lower_ez(&args[3], ctx)),
-            self.set_temp_pub(&tout, self.lower_ez(&args[4], ctx)),
+            self.set_temp_pub(&tinn, inn_s),
+            self.set_temp_pub(&tout, out_s_v),
         ];
         body.push(SStmt::If {
             cond: s_gt(tinn.clone(), tout.clone()),
@@ -1687,12 +1689,17 @@ impl<'a> Gen<'a> {
         let nx2_t = self.temp("ln_nx2", "~ln_nx2", true);
         let ny2_t = self.temp("ln_ny2", "~ln_ny2", true);
 
+        let x1_s = self.lower_ez(&args[0], ctx);
+        let y1_s = self.lower_ez(&args[1], ctx);
+        let x2_s = self.lower_ez(&args[2], ctx);
+        let y2_s = self.lower_ez(&args[3], ctx);
+        let w_s = self.lower_ez(&args[4], ctx);
         let mut out: Vec<SStmt> = vec![
-            self.set_temp_pub(&x1, self.lower_ez(&args[0], ctx)),
-            self.set_temp_pub(&y1, self.lower_ez(&args[1], ctx)),
-            self.set_temp_pub(&x2, self.lower_ez(&args[2], ctx)),
-            self.set_temp_pub(&y2, self.lower_ez(&args[3], ctx)),
-            self.set_temp_pub(&w, self.lower_ez(&args[4], ctx)),
+            self.set_temp_pub(&x1, x1_s),
+            self.set_temp_pub(&y1, y1_s),
+            self.set_temp_pub(&x2, x2_s),
+            self.set_temp_pub(&y2, y2_s),
+            self.set_temp_pub(&w, w_s),
         ];
         let dx_all = s_sub(x2.clone(), x1.clone());
         let dy_all = s_sub(y2.clone(), y1.clone());

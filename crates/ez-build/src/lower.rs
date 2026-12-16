@@ -103,7 +103,8 @@ impl Lowerer {
 
     pub fn lower_program(mut self, flag_body: &[SStmt]) -> Map<String, Value> {
         let mut def_ids: Vec<(String, String)> = Vec::new();
-        for (i, def) in self.defs.iter().enumerate() {
+        let def_infos = self.defs.clone();
+        for (i, def) in def_infos.iter().enumerate() {
             let def_block = self.add_block("procedures_definition", None, false);
             self.set_top_level(&def_block, 48.0, 64.0 + (i as f64) * 140.0);
             let proto = self.add_block("procedures_prototype", Some(&def_block), false);

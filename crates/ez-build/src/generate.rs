@@ -501,7 +501,7 @@ impl<'a> Gen<'a> {
         SExpr::Num(default)
     }
 
-    fn project(&self) -> &Project {
+    pub fn project(&self) -> &Project {
         &self.file.project
     }
 
@@ -625,7 +625,7 @@ impl<'a> Gen<'a> {
         func: Option<usize>,
         scans: &mut HashMap<String, VarScan>,
         batches: &mut HashMap<String, Vec<(Option<f64>, Option<f64>)>>,
-        _needs_camera: &mut bool,
+        needs_camera: &mut bool,
     ) {
         match expr {
             Expr::Read { place } => self.scan_place(place, func, scans),
@@ -1312,7 +1312,7 @@ impl<'a> Gen<'a> {
                 }
             }
             for (stmts, func) in &read_contexts {
-                Self::collect_reads(stmts, *func, self, &mut reads);
+                Self::collect_reads(stmts, *func, &self, &mut reads);
             }
             for name in reads {
                 if CAMERA_VARS.iter().any(|(n, _)| *n == name) {
@@ -1434,8 +1434,8 @@ impl<'a> Gen<'a> {
         })
     }
 
-    fn collect_reads(stmts: &[Block], func: Option<usize>, g: &Self, out: &mut HashSet<String>) {
-        fn read_place(place: &Place, func: Option<usize>, g: &Self, out: &mut HashSet<String>) {
+    fn collect_reads(stmts: &[Block], func: Option<usize>, g: &Gen<'_>, out: &mut HashSet<String>) {
+        fn read_place(place: &Place, func: Option<usize>, g: &Gen<'_>, out: &mut HashSet<String>) {
             if !g.is_shadowed(func, &place.var) {
                 out.insert(place.var.clone());
             }
@@ -1447,7 +1447,7 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        fn walk_expr(expr: &Expr, func: Option<usize>, g: &Self, out: &mut HashSet<String>) {
+        fn walk_expr(expr: &Expr, func: Option<usize>, g: &Gen<'_>, out: &mut HashSet<String>) {
             match expr {
                 Expr::Read { place } => read_place(place, func, g, out),
                 Expr::Binary { a, b, .. } => {
@@ -1465,7 +1465,7 @@ impl<'a> Gen<'a> {
                 _ => {}
             }
         }
-        fn walk(stmts: &[Block], func: Option<usize>, g: &Self, out: &mut HashSet<String>) {
+        fn walk(stmts: &[Block], func: Option<usize>, g: &Gen<'_>, out: &mut HashSet<String>) {
             for block in stmts {
                 match &block.stmt {
                     Stmt::Assign { to, how, value } => {
@@ -1859,7 +1859,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn assign_place(
+    pub fn assign_place(
         &mut self,
         ctx: &Ctx,
         place: &Place,
