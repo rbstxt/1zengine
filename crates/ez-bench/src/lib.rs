@@ -21,7 +21,17 @@ use ez_vm::{Machine, Program};
 type Error = Box<dyn std::error::Error>;
 
 thread_local! {
+    static FILL: Cell<ez_render::FillMode> = Cell::new(ez_render::FillMode::Full);
     static GPU_ERRORS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+}
+
+#[wasm_bindgen]
+pub fn variant(name: &str) {
+    FILL.set(match name {
+        "original" => ez_render::FillMode::Original,
+        "shaders" => ez_render::FillMode::Shaders,
+        _ => ez_render::FillMode::Full,
+    });
 }
 
 struct Gpu {
@@ -234,6 +244,7 @@ async fn prepare_frames(
     frames: &[Vec<DrawCommand>],
 ) -> Result<(f64, f64, u64), Error> {
     let start = now();
+    renderer.set_fill_mode(FILL.get());
     renderer.plan(&gpu.device, gpu.size, frames.iter().map(Vec::as_slice))?;
     let planned = now();
     loop {
@@ -303,6 +314,7 @@ async fn measure_replay(
     let mut gpu_ms = Vec::with_capacity(measured);
     let mut pass_gpu_ms = Vec::with_capacity(measured);
     let mut most = 0;
+    let mut calls = 0u64;
     for round in 0..rounds {
         let measuring = round != 0;
         for (index, commands) in frames.iter().enumerate() {
@@ -311,6 +323,9 @@ async fn measure_replay(
                 _ => None,
             };
             let (frame_started, cpu) = draw_frame(&gpu, &mut renderer, index, timestamp)?;
+            if !measuring {
+                calls += u64::from(renderer.stats().draw_calls);
+            }
             most = most.max(commands.len());
             if measuring {
                 cpu_ms.push(cpu);
@@ -335,6 +350,8 @@ async fn measure_replay(
     };
     Ok(serde_json::json!({
         "mode": "replay",
+        "fillGeneralImageFishSolidBright":renderer.mean_fill(),
+        "meanDrawCalls": calls as f64 / frames.len() as f64,
         "frames": frames.len(),
         "rounds": rounds,
         "measuredRounds": rounds - 1,
