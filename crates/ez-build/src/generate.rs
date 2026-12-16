@@ -2093,7 +2093,7 @@ impl<'a> Gen<'a> {
                 builtin,
                 args,
                 outputs,
-            } => self.gen_builtin(*builtin, args, outputs, ctx, track),
+            } => self.gen_builtin(*builtin, args, outputs, ctx, track, block.id.0),
             Stmt::Return => vec![SStmt::Stop],
             Stmt::Comment { .. } => Vec::new(),
         }

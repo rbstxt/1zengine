@@ -2,18 +2,83 @@
 //!
 //! 線、Arc、Shape、影のSVGは元のエンジンと同じ形と名前にする。
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use ez_core::draw::ShapeKind;
+
+use crate::ir::format_num;
 
 /// 作るコスチュームの範囲。
 #[derive(Clone, Debug, Default)]
 pub struct ShapeNeeds {
     pub line: bool,
+    /// 実行時に段が決まらないときは全部作る。
+    pub line_all: bool,
+    pub line_levels: BTreeSet<u32>,
     pub arc: bool,
+    pub arc_a_all: bool,
+    pub arc_b_all: bool,
+    pub arc_a_levels: BTreeSet<u32>,
+    pub arc_b_levels: BTreeSet<u32>,
     pub shadow: bool,
     pub shape: bool,
     /// 形の名前 (`Rect` など)。空なら全部作る。
     pub shape_kinds: Vec<String>,
+    /// 形ごとの段。`shape_all_levels` に入る形は全部作る。
+    pub shape_levels: BTreeMap<String, BTreeSet<u32>>,
+    pub shape_all_levels: BTreeSet<String>,
+    /// 衝撃波の連番。同じキーの絵は共有する。
+    pub shockwaves: Vec<ShockwaveNeed>,
     pub size_trick: bool,
+}
+
+/// 衝撃波の連番を決める値。色と位置は絵に入れない。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShockwaveNeed {
+    pub kind: String,
+    /// 最後の大きさを 100 とした格子の幅。
+    pub grid: f64,
+    pub frames: u32,
+    /// `stroke_width / size`。0 なら縁で内側がずれない。
+    pub stroke_ratio: f64,
+}
+
+impl ShockwaveNeed {
+    pub fn new(kind: &str, grid: f64, frames: u32, stroke_ratio: f64) -> Self {
+        let round = |v: f64| (v * 1.0e9).round() / 1.0e9;
+        Self {
+            kind: kind.to_owned(),
+            grid: round(grid),
+            frames,
+            stroke_ratio: round(stroke_ratio),
+        }
+    }
+
+    fn base_name(&self) -> String {
+        format!(
+            "Shock//{}_g{}_f{}_s{}",
+            self.kind,
+            format_num(self.grid),
+            self.frames,
+            format_num(self.stroke_ratio)
+        )
+    }
+
+    pub fn outer_prefix(&self) -> String {
+        format!("{}_o", self.base_name())
+    }
+
+    pub fn body_prefix(&self) -> String {
+        if self.stroke_ratio == 0.0 {
+            self.outer_prefix()
+        } else {
+            format!("{}_b", self.base_name())
+        }
+    }
+
+    fn costume_name(prefix: &str, frame: u32) -> String {
+        format!("{prefix}{frame}")
+    }
 }
 
 /// 生成した1つのコスチューム。
@@ -222,16 +287,238 @@ fn size_costumes() -> Vec<GeneratedCostume> {
     ]
 }
 
+fn rotate_cw(x: f64, y: f64, angle_deg: f64) -> (f64, f64) {
+    let rad = angle_deg * std::f64::consts::PI / 180.0;
+    (x * rad.cos() - y * rad.sin(), x * rad.sin() + y * rad.cos())
+}
+
+fn polygon_ring_path(
+    kind: ShapeKind,
+    center: f64,
+    outer_scale: f64,
+    inner_scale: f64,
+    inner_angle: f64,
+) -> String {
+    if outer_scale <= 0.0 {
+        return String::new();
+    }
+    let mut path = String::new();
+    let mut push_polygon = |scale: f64, angle: f64, path: &mut String| {
+        for (i, p) in kind.points().iter().enumerate() {
+            let (mut x, mut y) = (f64::from(p[0]) * scale, f64::from(p[1]) * scale);
+            if angle != 0.0 {
+                let rotated = rotate_cw(x, y, angle);
+                x = rotated.0;
+                y = rotated.1;
+            }
+            path.push_str(&format!(
+                "{} {} ",
+                if i == 0 { "M" } else { "L" },
+                point(center + x, center + y)
+            ));
+        }
+        path.push_str("Z ");
+    };
+    push_polygon(outer_scale, 0.0, &mut path);
+    if inner_scale > 0.0 {
+        push_polygon(inner_scale, inner_angle, &mut path);
+    }
+    path
+}
+
+fn sector_point(center: f64, radius: f64, angle_deg: f64) -> (f64, f64) {
+    let rad = angle_deg * std::f64::consts::PI / 180.0;
+    (center + radius * rad.sin(), center - radius * rad.cos())
+}
+
+fn circle_piece(center: f64, radius: f64, reverse: bool) -> String {
+    let top = sector_point(center, radius, 0.0);
+    let bottom = sector_point(center, radius, 180.0);
+    let sweep = if reverse { 0 } else { 1 };
+    format!(
+        "M {} A {},{} 0 1,{} {} A {},{} 0 1,{} {} Z ",
+        point(top.0, top.1),
+        svg_num(radius),
+        svg_num(radius),
+        sweep,
+        point(bottom.0, bottom.1),
+        svg_num(radius),
+        svg_num(radius),
+        sweep,
+        point(top.0, top.1),
+    )
+}
+
+fn sector_ring_path(center: f64, outer: f64, inner: f64, spread: f64) -> String {
+    if outer <= 0.0 {
+        return String::new();
+    }
+    if spread >= 360.0 {
+        let mut path = circle_piece(center, outer, false);
+        if inner > 0.0 {
+            path.push_str(&circle_piece(center, inner, true));
+        }
+        return path;
+    }
+    let outer_start = sector_point(center, outer, 0.0);
+    let outer_end = sector_point(center, outer, spread);
+    let large = if spread > 180.0 { 1 } else { 0 };
+    if inner <= 0.0 {
+        return format!(
+            "M {} L {} A {},{} 0 {},1 {} Z ",
+            point(center, center),
+            point(outer_start.0, outer_start.1),
+            svg_num(outer),
+            svg_num(outer),
+            large,
+            point(outer_end.0, outer_end.1),
+        );
+    }
+    let inner_end = sector_point(center, inner, spread);
+    let inner_start = sector_point(center, inner, 0.0);
+    format!(
+        "M {} A {},{} 0 {},1 {} L {} A {},{} 0 {},0 {} Z ",
+        point(outer_start.0, outer_start.1),
+        svg_num(outer),
+        svg_num(outer),
+        large,
+        point(outer_end.0, outer_end.1),
+        point(inner_end.0, inner_end.1),
+        svg_num(inner),
+        svg_num(inner),
+        large,
+        point(inner_start.0, inner_start.1),
+    )
+}
+
+fn shockwave_frame_costume(
+    prefix: &str,
+    frame: u32,
+    kind: &str,
+    grid_px: f64,
+    outer_scale: f64,
+    inner_scale: f64,
+    inner_angle: f64,
+) -> GeneratedCostume {
+    const SIZE: f64 = 340.0;
+    let center = SIZE / 2.0;
+    let spread = match kind {
+        "Half" => 180.0,
+        "Quarter" => 90.0,
+        "Eighth" => 45.0,
+        _ => 360.0,
+    };
+    let path = match kind {
+        "Circle" | "Half" | "Quarter" | "Eighth" => {
+            sector_ring_path(center, outer_scale, inner_scale, spread)
+        }
+        "RB" => polygon_ring_path(
+            ShapeKind::Rect,
+            center,
+            outer_scale,
+            inner_scale,
+            inner_angle,
+        ),
+        "Rect" => polygon_ring_path(ShapeKind::Rect, center, outer_scale, inner_scale, 0.0),
+        "Hex" => polygon_ring_path(ShapeKind::Hex, center, outer_scale, inner_scale, 0.0),
+        "StarA" => polygon_ring_path(ShapeKind::StarA, center, outer_scale, inner_scale, 0.0),
+        "StarB" => polygon_ring_path(ShapeKind::StarB, center, outer_scale, inner_scale, 0.0),
+        _ => String::new(),
+    };
+    let (defs, fill) = if grid_px > 0.0 {
+        let half = grid_px / 2.0;
+        (
+            format!(
+                "<defs><pattern id=\"g\" width=\"{}\" height=\"{}\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"{}\" height=\"{}\" fill=\"#ff0000\"/></pattern></defs>",
+                svg_num(grid_px),
+                svg_num(grid_px),
+                svg_num(half),
+                svg_num(grid_px),
+            ),
+            "url(#g)",
+        )
+    } else {
+        (String::new(), "#ff0000")
+    };
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"340\" height=\"340\" viewBox=\"0 0 340 340\">{}<rect width=\"340\" height=\"340\" fill=\"none\"/><path fill-rule=\"evenodd\" fill=\"{}\" d=\"{}\"/></svg>",
+        defs,
+        fill,
+        path.trim_end(),
+    );
+    GeneratedCostume {
+        name: ShockwaveNeed::costume_name(prefix, frame),
+        bytes: svg.into_bytes(),
+        center: [center, center],
+    }
+}
+
+fn shockwave_costumes(need: &ShockwaveNeed) -> Vec<GeneratedCostume> {
+    let mut out = Vec::new();
+    let frames = need.frames.max(1);
+    // 最後の直径を 300px に置く。スタンプの大きさは size / 3 で一定にする。
+    let grid_px = if need.grid > 0.0 {
+        need.grid * 3.0
+    } else {
+        0.0
+    };
+    let quant = |v: f64| (v * 4.0).round() / 4.0;
+    for frame in 0..frames {
+        let t = (f64::from(frame) + 0.5) / f64::from(frames);
+        let out5 = 1.0 - (1.0 - t).powf(5.0);
+        let inner_frac = if need.kind == "RB" {
+            out5 * (1.0 - (1.0 - t.sqrt()).powi(2))
+        } else {
+            (1.0 - (1.0 - t).powf(3.6)) * out5
+        };
+        let inner_angle = -30.0 * (1.0 - t.sqrt());
+        let outer = quant(150.0 * out5);
+        let inner = quant(150.0 * inner_frac);
+        let angle = quant(inner_angle);
+        out.push(shockwave_frame_costume(
+            &need.outer_prefix(),
+            frame,
+            &need.kind,
+            grid_px,
+            outer,
+            inner,
+            angle,
+        ));
+        if need.stroke_ratio != 0.0 {
+            let stroke = 150.0 * need.stroke_ratio;
+            out.push(shockwave_frame_costume(
+                &need.body_prefix(),
+                frame,
+                &need.kind,
+                grid_px,
+                quant(outer - stroke),
+                quant(inner + stroke),
+                angle,
+            ));
+        }
+    }
+    out
+}
+
+fn levels_or_all(levels: &BTreeSet<u32>, all: bool, max: u32) -> Vec<u32> {
+    if all {
+        return (0..=max).collect();
+    }
+    levels.iter().copied().filter(|n| *n <= max).collect()
+}
+
 pub fn generated_costumes(needs: &ShapeNeeds) -> Vec<GeneratedCostume> {
     let mut out = Vec::new();
     if needs.line {
-        for n in 0..=9 {
+        for n in levels_or_all(&needs.line_levels, needs.line_all, 9) {
             out.push(line_costume(n));
         }
     }
     if needs.arc {
-        for n in 0..=16 {
+        for n in levels_or_all(&needs.arc_a_levels, needs.arc_a_all, 16) {
             out.push(arc_a_costume(n));
+        }
+        for n in levels_or_all(&needs.arc_b_levels, needs.arc_b_all, 16) {
             out.push(arc_b_costume(n));
         }
     }
@@ -247,13 +534,27 @@ pub fn generated_costumes(needs: &ShapeNeeds) -> Vec<GeneratedCostume> {
         } else {
             needs.shape_kinds.clone()
         };
+        let unknown_kind = needs.shape_kinds.is_empty();
         for kind_name in &kinds {
             if let Some(kind) = shape_kind(kind_name) {
-                for n in 0..=13 {
+                let all = unknown_kind || needs.shape_all_levels.contains(kind_name);
+                let levels = if all {
+                    (0..=13).collect()
+                } else {
+                    needs
+                        .shape_levels
+                        .get(kind_name)
+                        .map(|levels| levels_or_all(levels, false, 13))
+                        .unwrap_or_default()
+                };
+                for n in levels {
                     out.push(shape_costume(kind_name, kind, n));
                 }
             }
         }
+    }
+    for need in &needs.shockwaves {
+        out.extend(shockwave_costumes(need));
     }
     if needs.size_trick {
         out.extend(size_costumes());

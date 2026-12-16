@@ -9,6 +9,7 @@ mod generate;
 mod ir;
 mod lower;
 mod shapes;
+mod svgfix;
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::{Cursor, Write as _};
@@ -21,6 +22,7 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 use crate::generate::Gen;
 use crate::lower::Lowerer;
 use crate::shapes::{blank_svg, generated_costumes};
+use crate::svgfix::expand_viewbox;
 
 /// ビルドの条件。
 #[derive(Clone, Debug, Default)]
@@ -254,20 +256,23 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             continue;
         };
         used_files.insert(costume.file.clone());
-        let id = format!("{:x}", md5::compute(bytes));
-        let resolution = bitmap_resolution(bytes, format, costume.size);
-        sprite_costumes.push(costume_json(
-            &costume.name,
-            &id,
-            format,
-            costume.center,
-            resolution,
-        ));
+        let mut asset_bytes = bytes.to_vec();
+        let mut center = costume.center;
+        if format == "svg"
+            && let Some((fixed, shift)) = expand_viewbox(bytes)
+        {
+            asset_bytes = fixed;
+            center[0] += shift[0];
+            center[1] += shift[1];
+        }
+        let id = format!("{:x}", md5::compute(&asset_bytes));
+        let resolution = bitmap_resolution(&asset_bytes, format, costume.size);
+        sprite_costumes.push(costume_json(&costume.name, &id, format, center, resolution));
         let file_name = format!("{id}.{format}");
         if seen_files.insert(file_name.clone()) {
             entries.push(AssetEntry {
                 file_name,
-                bytes: bytes.to_vec(),
+                bytes: asset_bytes,
                 stored: format != "svg",
             });
         }

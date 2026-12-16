@@ -915,6 +915,7 @@ dependencies = [
  "ez-core",
  "ez-file",
  "md5",
+ "resvg",
  "serde",
  "serde_json",
  "zip",

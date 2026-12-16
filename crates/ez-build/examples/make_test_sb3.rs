@@ -1117,6 +1117,7 @@ struct Interp {
     lyric: f64,
     hv167: f64,
     steps: usize,
+    shock_sizes: HashMap<u32, f64>,
 }
 
 fn normalize_dir(d: f64) -> f64 {
@@ -1141,6 +1142,7 @@ impl Interp {
             lyric: 0.0,
             hv167: 0.0,
             steps: 0,
+            shock_sizes: HashMap::new(),
         }
     }
 
@@ -1887,12 +1889,155 @@ impl Interp {
         }
     }
 
+    fn const_expr(expr: &Expr) -> Option<Value> {
+        match expr {
+            Expr::Num { value } => Some(Value::Num(*value)),
+            Expr::Text { value } => Some(Value::Text(value.clone())),
+            Expr::Bool { value } => Some(Value::Bool(*value)),
+            Expr::Binary { kind, a, b } => {
+                let x = Self::const_expr(a)?;
+                let y = Self::const_expr(b)?;
+                Some(eval_binary(*kind, &x, &y))
+            }
+            Expr::Not { a } => {
+                let x = Self::const_expr(a)?;
+                Some(Value::Bool(!x.to_bool()))
+            }
+            Expr::Math { kind, a } => {
+                let x = Self::const_expr(a)?;
+                Some(Value::Num(eval_math(*kind, &x)))
+            }
+            Expr::Length { a } => {
+                let x = Self::const_expr(a)?;
+                Some(Value::Num(
+                    x.to_scratch_string().encode_utf16().count() as f64
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn const_arg(raw_args: &[Option<Expr>], index: usize) -> Option<Value> {
+        raw_args
+            .get(index)
+            .and_then(|e| e.as_ref())
+            .and_then(Self::const_expr)
+    }
+
+    fn shock_prefix(kind: &str, grid: f64, frames: u32, ratio: f64) -> String {
+        let round = |v: f64| (v * 1.0e9).round() / 1.0e9;
+        format!(
+            "Shock//{}_g{}_f{}_s{}",
+            kind,
+            format_num(round(grid)),
+            frames,
+            format_num(round(ratio))
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec_shockwave_sequence(
+        &mut self,
+        block_id: u32,
+        kind: &str,
+        start: f64,
+        length: f64,
+        x: f64,
+        y: f64,
+        dir: f64,
+        size: f64,
+        grid: f64,
+        hp: (f64, f64, f64, f64),
+        no_shadow: bool,
+        sw: f64,
+        hp_stroke: (f64, f64, f64, f64),
+        no_cam: bool,
+        frames: u32,
+        ratio: f64,
+        fps: f64,
+    ) {
+        let progress = (self.beat - start) / length;
+        let out5 = 1.0 - (1.0 - progress).powf(5.0);
+        let outer = size * out5;
+        let inner = if kind == "RB" {
+            outer * (1.0 - (1.0 - progress.sqrt()).powi(2))
+        } else {
+            size * (1.0 - (1.0 - progress).powf(3.6)) * out5
+        };
+        let frame = (progress * f64::from(frames)).floor() as u32;
+        let base = Self::shock_prefix(kind, grid, frames, ratio);
+        let outer_costume = format!("{base}_o{frame}");
+        let body_costume = if ratio == 0.0 {
+            outer_costume.clone()
+        } else {
+            format!("{base}_b{frame}")
+        };
+        let frame_beat = if fps > 0.0 {
+            self.project.timeline.bpm / (60.0 * fps)
+        } else {
+            0.0
+        };
+        if self.beat <= start + frame_beat || !self.shock_sizes.contains_key(&block_id) {
+            self.shock_sizes.insert(block_id, size);
+        }
+        let stamp_size = self.shock_sizes.get(&block_id).copied().unwrap_or(size) / 3.0;
+        if !no_shadow {
+            self.hsva_stamp(
+                x + 5.0,
+                y - 5.0,
+                dir,
+                stamp_size,
+                outer_costume.clone(),
+                0.0,
+                0.0,
+                0.0,
+                90.0,
+                no_cam,
+                false,
+                None,
+            );
+        }
+        if ratio > 0.0 {
+            self.hsva_stamp(
+                x,
+                y,
+                dir,
+                stamp_size,
+                outer_costume,
+                hp_stroke.0,
+                hp_stroke.1,
+                hp_stroke.2,
+                hp_stroke.3,
+                no_cam,
+                false,
+                None,
+            );
+        }
+        if inner + sw < outer - sw {
+            self.hsva_stamp(
+                x,
+                y,
+                dir,
+                stamp_size,
+                body_costume,
+                hp.0,
+                hp.1,
+                hp.2,
+                hp.3,
+                no_cam,
+                false,
+                None,
+            );
+        }
+    }
+
     fn exec_builtin(
         &mut self,
         builtin: Builtin,
         raw_args: &[Option<Expr>],
         outputs: &[Output],
         mut env: Option<&mut Env>,
+        block_id: u32,
     ) {
         let args: Vec<Value> = {
             let env_ref = env.as_deref();
@@ -2157,59 +2302,113 @@ impl Interp {
                 let y = num(4);
                 let dir = num(5);
                 let size = num(6);
+                let grid = num(7);
                 let hp = (num(8), num(9), num(10), num(11));
                 let no_shadow = boo(12);
                 let sw = num(13);
                 let hp_stroke = (num(14), num(15), num(16), num(17));
                 let no_cam = boo(18);
-                if start < self.beat && self.beat < start + length {
-                    let progress = (self.beat - start) / length;
-                    let out5 = 1.0 - (1.0 - progress).powf(5.0);
-                    let outer = size * out5;
-                    let inner = if kind == "RB" {
-                        outer * (1.0 - (1.0 - progress.sqrt()).powi(2))
+                let sequence_plan = (|| {
+                    let shape_v = Self::const_arg(raw_args, 0)?;
+                    let start_v = Self::const_arg(raw_args, 1)?;
+                    let length_v = Self::const_arg(raw_args, 2)?;
+                    let grid_v = Self::const_arg(raw_args, 7)?;
+                    let stroke_v = Self::const_arg(raw_args, 13)?;
+                    let start_c = start_v.to_number();
+                    let length_c = length_v.to_number();
+                    let grid_c = grid_v.to_number();
+                    let stroke_c = stroke_v.to_number();
+                    if length_c <= 0.0 {
+                        return Some((
+                            shape_v.to_scratch_string(),
+                            grid_c,
+                            1,
+                            0.0,
+                            self.project.stage.fps,
+                        ));
+                    }
+                    let mut fps = self.project.stage.fps;
+                    for section in &self.project.timeline.sections {
+                        if section.start <= start_c
+                            && start_c < section.end
+                            && section.fps.is_some_and(|v| v > 0.0)
+                        {
+                            fps = section.fps.unwrap_or(fps);
+                        }
+                    }
+                    let frame_value = length_c * 60.0 / self.project.timeline.bpm * fps;
+                    if !frame_value.is_finite() || frame_value <= 0.0 {
+                        return None;
+                    }
+                    let frames = frame_value.ceil().max(1.0) as u32;
+                    let ratio = if stroke_c <= 0.0 {
+                        0.0
                     } else {
-                        size * (1.0 - (1.0 - progress).powf(3.6)) * out5
+                        let size_v = Self::const_arg(raw_args, 6)?;
+                        let size_c = size_v.to_number();
+                        if size_c == 0.0 {
+                            0.0
+                        } else {
+                            stroke_c / size_c
+                        }
                     };
-                    let inner_angle = -30.0 * (1.0 - progress.sqrt());
-                    if !no_shadow {
-                        self.exec_shockwave_draw(
-                            &kind,
-                            x + 5.0,
-                            y - 5.0,
-                            dir,
-                            inner,
-                            outer,
-                            (0.0, 0.0, 0.0, 90.0),
-                            no_cam,
-                            inner_angle,
+                    Some((shape_v.to_scratch_string(), grid_c, frames, ratio, fps))
+                })();
+                if start < self.beat && self.beat < start + length {
+                    if let Some((kind_c, grid_c, frames, ratio, fps)) = sequence_plan {
+                        self.exec_shockwave_sequence(
+                            block_id, &kind_c, start, length, x, y, dir, size, grid_c, hp,
+                            no_shadow, sw, hp_stroke, no_cam, frames, ratio, fps,
                         );
-                    }
-                    if sw > 0.0 {
-                        self.exec_shockwave_draw(
-                            &kind,
-                            x,
-                            y,
-                            dir,
-                            inner,
-                            outer,
-                            hp_stroke,
-                            no_cam,
-                            inner_angle,
-                        );
-                    }
-                    if inner + sw < outer - sw {
-                        self.exec_shockwave_draw(
-                            &kind,
-                            x,
-                            y,
-                            dir,
-                            inner + sw,
-                            outer - sw,
-                            hp,
-                            no_cam,
-                            inner_angle,
-                        );
+                    } else {
+                        let progress = (self.beat - start) / length;
+                        let out5 = 1.0 - (1.0 - progress).powf(5.0);
+                        let outer = size * out5;
+                        let inner = if kind == "RB" {
+                            outer * (1.0 - (1.0 - progress.sqrt()).powi(2))
+                        } else {
+                            size * (1.0 - (1.0 - progress).powf(3.6)) * out5
+                        };
+                        let inner_angle = -30.0 * (1.0 - progress.sqrt());
+                        if !no_shadow {
+                            self.exec_shockwave_draw(
+                                &kind,
+                                x + 5.0,
+                                y - 5.0,
+                                dir,
+                                inner,
+                                outer,
+                                (0.0, 0.0, 0.0, 90.0),
+                                no_cam,
+                                inner_angle,
+                            );
+                        }
+                        if sw > 0.0 {
+                            self.exec_shockwave_draw(
+                                &kind,
+                                x,
+                                y,
+                                dir,
+                                inner,
+                                outer,
+                                hp_stroke,
+                                no_cam,
+                                inner_angle,
+                            );
+                        }
+                        if inner + sw < outer - sw {
+                            self.exec_shockwave_draw(
+                                &kind,
+                                x,
+                                y,
+                                dir,
+                                inner + sw,
+                                outer - sw,
+                                hp,
+                                no_cam,
+                                inner_angle,
+                            );
+                        }
                     }
                 }
             }
@@ -2385,7 +2584,7 @@ impl Interp {
                 args,
                 outputs,
             } => {
-                self.exec_builtin(*builtin, args, outputs, env);
+                self.exec_builtin(*builtin, args, outputs, env, block.id.0);
                 Flow::Normal
             }
             Stmt::Return => Flow::Return,

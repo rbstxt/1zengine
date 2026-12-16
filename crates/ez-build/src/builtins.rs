@@ -9,6 +9,7 @@ use crate::ir::{
     ConstVal, SExpr, SStmt, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt,
     s_math, s_mod, s_mul, s_not, s_or, s_pow, s_sub,
 };
+use crate::shapes::ShockwaveNeed;
 
 const LOG2_10: f64 = 3.321928094887363;
 
@@ -90,6 +91,7 @@ impl<'a> Gen<'a> {
         outputs: &[Output],
         ctx: &Ctx,
         track: &mut Track,
+        block_id: u32,
     ) -> Vec<SStmt> {
         if raw_args.len() > builtin.params().len() {
             self.error(format!("{} の引数の数が合いません", builtin.label()));
@@ -111,7 +113,7 @@ impl<'a> Gen<'a> {
             Builtin::Line => self.gen_line(&args, ctx, track),
             Builtin::Arc => self.gen_arc_builtin(&args, ctx, track),
             Builtin::Shape => self.gen_shape(&args, ctx, track),
-            Builtin::Shockwave => self.gen_shockwave(&args, ctx, track),
+            Builtin::Shockwave => self.gen_shockwave(&args, ctx, track, block_id),
             Builtin::Rotate => {
                 let x = self.lower_ez(&args[0], ctx);
                 let y = self.lower_ez(&args[1], ctx);
@@ -1298,6 +1300,110 @@ impl<'a> Gen<'a> {
         current.into_iter().next().unwrap()
     }
 
+    fn const_num(expr: &SExpr) -> Option<f64> {
+        expr.const_val().map(|v| v.to_number())
+    }
+
+    fn record_arc_need(&mut self, start: &SExpr, end: &SExpr, inn: &SExpr, out_s: &SExpr) {
+        let (Some(a), Some(b), Some(mut inner), Some(mut outer)) = (
+            Self::const_num(start),
+            Self::const_num(end),
+            Self::const_num(inn),
+            Self::const_num(out_s),
+        ) else {
+            self.needs.arc_a_all = true;
+            self.needs.arc_b_all = true;
+            return;
+        };
+        if inner > outer {
+            std::mem::swap(&mut inner, &mut outer);
+        }
+        if inner == outer || outer <= 0.0 || a == b {
+            return;
+        }
+        let (mut start_v, mut end_v) = if a > b { (b, a) } else { (a, b) };
+        if (start_v - end_v).abs() > 360.0 {
+            start_v = 0.0;
+            end_v = 360.0;
+        }
+        let diff = end_v - start_v;
+        if diff <= 0.0 {
+            return;
+        }
+        let n = (360.0 / diff).log10() * LOG2_10;
+        if !n.is_finite() || n < 0.0 {
+            return;
+        }
+        let level = n.ceil() as u32;
+        if inner > 0.0 {
+            self.needs.arc_b_levels.insert(level);
+        } else {
+            self.needs.arc_a_levels.insert(level);
+        }
+    }
+
+    fn line_level(args: &[Expr]) -> Option<Option<u32>> {
+        let nums: Option<Vec<f64>> = args
+            .iter()
+            .take(5)
+            .map(|e| crate::generate::const_eval(e).map(|v| v.to_number()))
+            .collect();
+        let nums = nums?;
+        let dx = nums[2] - nums[0];
+        let dy = nums[3] - nums[1];
+        let width = nums[4];
+        let mut len = (dx * dx + dy * dy).sqrt();
+        if len < width {
+            len = width;
+        }
+        if width <= 0.0 || len <= 0.0 {
+            return Some(None);
+        }
+        let n = (len / width).log10().floor();
+        if !n.is_finite() || n < 0.0 || n >= 10.0 {
+            Some(None)
+        } else {
+            Some(Some(n as u32))
+        }
+    }
+
+    fn record_shape_need(&mut self, shape_const: Option<&str>, inn: &SExpr, out_s: &SExpr) {
+        let Some(kind) = shape_const else {
+            return;
+        };
+        let (Some(mut inner), Some(mut outer)) = (Self::const_num(inn), Self::const_num(out_s))
+        else {
+            self.needs.shape_all_levels.insert(kind.to_owned());
+            return;
+        };
+        if inner > outer {
+            std::mem::swap(&mut inner, &mut outer);
+        }
+        if inner < 0.0 {
+            inner = 0.0;
+        }
+        if inner == outer || outer <= 0.0 {
+            return;
+        }
+        let n = if inner == 0.0 {
+            13.0
+        } else {
+            ((inner / outer).ln() * -499.74995831248634).log10() * LOG2_10
+        };
+        let level = if !n.is_finite() || n > 13.0 {
+            13
+        } else if n < 0.0 {
+            0
+        } else {
+            n.ceil() as u32
+        };
+        self.needs
+            .shape_levels
+            .entry(kind.to_owned())
+            .or_default()
+            .insert(level);
+    }
+
     // ---------- Line, Arc, Shape ----------
 
     fn gen_arc_builtin(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
@@ -1332,6 +1438,7 @@ impl<'a> Gen<'a> {
         no_cam: &FlagSpec,
     ) -> Vec<SStmt> {
         self.needs.arc = true;
+        self.record_arc_need(&start, &end, &inn, &out_s);
         let tx = self.temp("arc_x", "~arc_x", true);
         let ty = self.temp("arc_y", "~arc_y", true);
         let tstart = self.temp("arc_start", "~arc_start", true);
@@ -1588,14 +1695,225 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn gen_shockwave(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-        // 格子は sb3 では描けないため、0 でないときは警告して無視する。
-        match crate::generate::const_eval(&args[7]) {
-            Some(crate::ir::ConstVal::Num(0.0)) => {}
-            _ => {
-                self.warn("Shockwave の格子には対応していません");
+    #[allow(clippy::too_many_arguments)]
+    fn gen_shockwave_sequence(
+        &mut self,
+        args: &[Expr],
+        ctx: &Ctx,
+        track: &mut Track,
+        block_id: u32,
+        kind: &str,
+        grid: f64,
+        frames: u32,
+        stroke_ratio: f64,
+        fps: f64,
+    ) -> Vec<SStmt> {
+        let need = ShockwaveNeed::new(kind, grid, frames, stroke_ratio);
+        if !self.needs.shockwaves.contains(&need) {
+            self.needs.shockwaves.push(need.clone());
+        }
+
+        let start_s = self.lower_ez(&args[1], ctx);
+        let length_s = self.lower_ez(&args[2], ctx);
+        let x_s = self.lower_ez(&args[3], ctx);
+        let y_s = self.lower_ez(&args[4], ctx);
+        let dir_s = self.lower_ez(&args[5], ctx);
+        let size_s = self.lower_ez(&args[6], ctx);
+        let hp = HsvaParams {
+            h: self.lower_ez(&args[8], ctx),
+            s: self.lower_ez(&args[9], ctx),
+            v: self.lower_ez(&args[10], ctx),
+            a: self.lower_ez(&args[11], ctx),
+        };
+        let no_shadow = self.flag_spec_pub(&args[12], ctx);
+        let sw_s = self.lower_ez(&args[13], ctx);
+        let hp_stroke = HsvaParams {
+            h: self.lower_ez(&args[14], ctx),
+            s: self.lower_ez(&args[15], ctx),
+            v: self.lower_ez(&args[16], ctx),
+            a: self.lower_ez(&args[17], ctx),
+        };
+        let no_cam = self.flag_spec_pub(&args[18], ctx);
+        let no_hue = FlagSpec::konst(false);
+
+        let t_temp = self.temp("sw_t", "~sw_t", true);
+        let sqrt_temp = self.temp("sw_sqrt", "~sw_sqrt", true);
+        let outer_temp = self.temp("sw_outer", "~sw_outer", true);
+        let inner_temp = self.temp("sw_inner", "~sw_inner", true);
+        let inner_rb_temp = self.temp("sw_inner_rb", "~sw_inner_rb", true);
+        let frame_temp = self.temp("sw_frame", "~sw_frame", true);
+        let size_key = format!("sw_size_{block_id}");
+        let size_name = format!("~swsize{block_id}");
+        let size_store = self.temp(&size_key, &size_name, true);
+        let beat = self.clock_temp_pub(Clock::Beat);
+
+        let idx_expr = s_math(
+            MathOp::Floor,
+            s_mul(t_temp.clone(), SExpr::Num(f64::from(frames))),
+        );
+        let outer_costume = s_join(SExpr::Text(need.outer_prefix()), frame_temp.clone());
+        let body_costume = s_join(SExpr::Text(need.body_prefix()), frame_temp.clone());
+        // 340px の絵に最後の直径 300px を描いてあるため、大きさは size / 3 で固定する。
+        let stamp_size = s_div(size_store.clone(), SExpr::Num(3.0));
+        let draw = |g: &mut Gen<'a>,
+                    track: &mut Track,
+                    x: SExpr,
+                    y: SExpr,
+                    costume: SExpr,
+                    hp: &HsvaParams|
+         -> Vec<SStmt> {
+            g.hsva_stamp(
+                ctx,
+                track,
+                (x, y, dir_s.clone(), stamp_size.clone()),
+                costume,
+                hp,
+                &no_cam,
+                &no_hue,
+                None,
+            )
+        };
+
+        let hp_shadow = HsvaParams {
+            h: SExpr::Num(0.0),
+            s: SExpr::Num(0.0),
+            v: SExpr::Num(0.0),
+            a: SExpr::Num(90.0),
+        };
+        let mut stmts: Vec<SStmt> = Vec::new();
+        match no_shadow.konst {
+            Some(true) => {}
+            Some(false) => stmts.extend(draw(
+                self,
+                track,
+                s_add(x_s.clone(), SExpr::Num(5.0)),
+                s_sub(y_s.clone(), SExpr::Num(5.0)),
+                outer_costume.clone(),
+                &hp_shadow,
+            )),
+            None => {
+                let entry = track.clone();
+                let then_track = entry.clone();
+                let mut else_track = entry.clone();
+                let shadow_stmts = draw(
+                    self,
+                    &mut else_track,
+                    s_add(x_s.clone(), SExpr::Num(5.0)),
+                    s_sub(y_s.clone(), SExpr::Num(5.0)),
+                    outer_costume.clone(),
+                    &hp_shadow,
+                );
+                *track = Track::merge(&then_track, &else_track);
+                stmts.push(SStmt::If {
+                    cond: no_shadow.expr.clone(),
+                    then: Vec::new(),
+                    els: shadow_stmts,
+                });
             }
         }
+        if stroke_ratio > 0.0 {
+            stmts.extend(draw(
+                self,
+                track,
+                x_s.clone(),
+                y_s.clone(),
+                outer_costume,
+                &hp_stroke,
+            ));
+        }
+        let inner_var = if kind == "RB" {
+            inner_rb_temp.clone()
+        } else {
+            inner_temp.clone()
+        };
+        let body_inner = s_add(inner_var, sw_s.clone());
+        let body_outer = s_sub(outer_temp.clone(), sw_s);
+        let body_stmts = draw(self, track, x_s, y_s, body_costume, &hp);
+        stmts.push(SStmt::If {
+            cond: s_lt(body_inner, body_outer),
+            then: body_stmts,
+            els: Vec::new(),
+        });
+
+        let frame_beat = if fps > 0.0 {
+            self.project().timeline.bpm / (60.0 * fps)
+        } else {
+            0.0
+        };
+        let first_frame = s_not(s_gt(
+            beat.clone(),
+            s_add(start_s.clone(), SExpr::Num(frame_beat)),
+        ));
+        let mut inner_stmts = vec![
+            self.set_temp_pub(
+                &t_temp,
+                s_div(s_sub(beat.clone(), start_s.clone()), length_s.clone()),
+            ),
+            self.set_temp_pub(&sqrt_temp, s_math(MathOp::Sqrt, t_temp.clone())),
+            self.set_temp_pub(
+                &outer_temp,
+                s_mul(
+                    size_s.clone(),
+                    s_sub(
+                        SExpr::Num(1.0),
+                        s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(5.0)),
+                    ),
+                ),
+            ),
+            self.set_temp_pub(
+                &inner_temp,
+                s_mul(
+                    s_mul(
+                        size_s.clone(),
+                        s_sub(
+                            SExpr::Num(1.0),
+                            s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(3.6)),
+                        ),
+                    ),
+                    s_sub(
+                        SExpr::Num(1.0),
+                        s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(5.0)),
+                    ),
+                ),
+            ),
+            self.set_temp_pub(
+                &inner_rb_temp,
+                s_mul(
+                    outer_temp.clone(),
+                    s_sub(
+                        SExpr::Num(1.0),
+                        s_pow(s_sub(SExpr::Num(1.0), sqrt_temp.clone()), SExpr::Num(2.0)),
+                    ),
+                ),
+            ),
+            self.set_temp_pub(&frame_temp, idx_expr),
+            SStmt::If {
+                cond: first_frame,
+                then: vec![self.set_temp_pub(&size_store, size_s)],
+                els: Vec::new(),
+            },
+        ];
+        inner_stmts.extend(stmts);
+
+        let cond = s_and(
+            s_gt(beat.clone(), start_s.clone()),
+            s_lt(beat, s_add(start_s, length_s)),
+        );
+        vec![SStmt::If {
+            cond,
+            then: inner_stmts,
+            els: Vec::new(),
+        }]
+    }
+
+    fn gen_shockwave(
+        &mut self,
+        args: &[Expr],
+        ctx: &Ctx,
+        track: &mut Track,
+        block_id: u32,
+    ) -> Vec<SStmt> {
+        let grid_const = crate::generate::const_eval(&args[7]).map(|v| v.to_number());
         let shape_const = crate::generate::const_eval(&args[0]).map(|v| v.to_scratch_string());
         const KINDS: [&str; 9] = [
             "Circle", "Half", "Quarter", "Eighth", "Rect", "Hex", "StarA", "StarB", "RB",
@@ -1606,6 +1924,77 @@ impl<'a> Gen<'a> {
             self.warn(format!("Shockwave の形が分かりません: {name}"));
             return Vec::new();
         }
+
+        // 連番にできるときは1コマ1回のスタンプにする。格子付きは連番以外では描けない。
+        let start_const = crate::generate::const_eval(&args[1]).map(|v| v.to_number());
+        let length_const = crate::generate::const_eval(&args[2]).map(|v| v.to_number());
+        let size_const = crate::generate::const_eval(&args[6]).map(|v| v.to_number());
+        let stroke_const = crate::generate::const_eval(&args[13]).map(|v| v.to_number());
+        let mut sequence_error: Option<String> = None;
+        let sequence = (|| {
+            let Some(kind) = shape_const.as_deref() else {
+                sequence_error = Some("形".to_owned());
+                return None;
+            };
+            let Some(grid) = grid_const else {
+                sequence_error = Some("格子の幅".to_owned());
+                return None;
+            };
+            let Some(start) = start_const else {
+                sequence_error = Some("開始時刻".to_owned());
+                return None;
+            };
+            let Some(length) = length_const else {
+                sequence_error = Some("長さ".to_owned());
+                return None;
+            };
+            if length <= 0.0 {
+                return Some((kind, grid, 1, 0.0, self.project().stage.fps));
+            }
+            let mut fps = self.project().stage.fps;
+            for section in &self.project().timeline.sections {
+                if section.start <= start
+                    && start < section.end
+                    && section.fps.is_some_and(|v| v > 0.0)
+                {
+                    fps = section.fps.unwrap_or(fps);
+                }
+            }
+            let bpm = self.project().timeline.bpm;
+            let frame_value = length * 60.0 / bpm * fps;
+            if !frame_value.is_finite() || frame_value <= 0.0 || fps <= 0.0 || bpm <= 0.0 {
+                sequence_error = Some("長さ".to_owned());
+                return None;
+            }
+            let frames = frame_value.ceil().max(1.0) as u32;
+            let stroke = stroke_const.unwrap_or(f64::NAN);
+            let ratio = if stroke.is_finite() && stroke <= 0.0 {
+                0.0
+            } else if let (Some(size), Some(sw)) = (size_const, stroke_const) {
+                if size != 0.0 && sw > 0.0 {
+                    sw / size
+                } else {
+                    0.0
+                }
+            } else {
+                sequence_error = Some("縁の太さと大きさ".to_owned());
+                return None;
+            };
+            Some((kind, grid, frames, ratio, fps))
+        })();
+        if let Some((kind, grid, frames, ratio, fps)) = sequence {
+            return self.gen_shockwave_sequence(
+                args, ctx, track, block_id, kind, grid, frames, ratio, fps,
+            );
+        }
+        if grid_const != Some(0.0) {
+            let what = sequence_error.unwrap_or_else(|| "値".to_owned());
+            self.error(format!(
+                "格子付き Shockwave の{what}をビルド時に決められません: ブロック {block_id}"
+            ));
+            return Vec::new();
+        }
+
         let start_s = self.lower_ez(&args[1], ctx);
         let length_s = self.lower_ez(&args[2], ctx);
         let x_s = self.lower_ez(&args[3], ctx);
@@ -1899,6 +2288,7 @@ impl<'a> Gen<'a> {
                 self.warn(format!("Shape の形が分かりません: {name}"));
             }
         }
+        self.record_shape_need(shape_const.as_deref(), &inn_s, &out_s_v);
         let no_hue = FlagSpec::konst(false);
 
         let tinn = self.temp("shp_inn", "~shp_inn", true);
@@ -2123,6 +2513,7 @@ impl<'a> Gen<'a> {
             els: Vec::new(),
         });
 
+        let static_line_level = Self::line_level(&args[..5]);
         let entry = track.clone();
         let build_weighted = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
             let mut stmts: Vec<SStmt> = Vec::new();
@@ -2230,6 +2621,13 @@ impl<'a> Gen<'a> {
         };
         let build_normal = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
             g.needs.line = true;
+            match static_line_level {
+                Some(Some(level)) => {
+                    g.needs.line_levels.insert(level);
+                }
+                Some(None) => {}
+                None => g.needs.line_all = true,
+            }
             let mut stmts: Vec<SStmt> = vec![g.set_temp_pub(
                 &n_t,
                 s_math(
