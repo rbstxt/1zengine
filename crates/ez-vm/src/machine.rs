@@ -178,7 +178,7 @@ impl Machine {
                 lyric: 0.0,
             },
             block: None,
-            steps: STEP_LIMIT,
+            steps: FRAME_STEP_LIMIT,
             diags: Vec::new(),
             miss_names: HashSet::new(),
             miss_prefix: HashSet::new(),
