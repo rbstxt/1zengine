@@ -1,4 +1,4 @@
-//! リリースビルドで 1 フレームの時間を出す。CI のテストには入れない。
+//! リリースビルドで初期化と 1 フレームの時間を出す。CI のテストには入れない。
 //!
 //! `cargo run -p ez-vm --release --example bench`
 
@@ -11,7 +11,62 @@ use ez_core::{
 };
 use ez_vm::{Machine, Program};
 
+const FIXTURE_JSON: &str = include_str!("../tests/data/project.json");
+
 fn main() {
+    let synthetic = synthetic_project();
+    measure("synthetic", &synthetic);
+
+    let fixture = Project::from_json(FIXTURE_JSON).expect("fixture project");
+    measure("fixture", &fixture);
+}
+
+fn measure(name: &str, project: &Project) {
+    let compile_start = Instant::now();
+    let compile_times = 20;
+    let mut program = None;
+    for _ in 0..compile_times {
+        program = Some(Arc::new(
+            Program::compile(project).expect("計測用のプロジェクト"),
+        ));
+    }
+    let compile_ms = compile_start.elapsed().as_secs_f64() * 1.0e3 / f64::from(compile_times);
+    let program = program.expect("コンパイル");
+
+    let mut init_ms = Vec::new();
+    for _ in 0..3 {
+        let start = Instant::now();
+        let machine = Machine::new(Arc::clone(&program)).expect("初期化");
+        init_ms.push(start.elapsed().as_secs_f64() * 1.0e3);
+        drop(machine);
+    }
+
+    let mut machine = Machine::new(program).expect("初期化");
+    let mut out = Vec::new();
+    machine.frame(0.0, &mut out).expect("準備");
+    let times = 120;
+    let mut frames = Vec::with_capacity(times);
+    let mut draws = 0_usize;
+    for index in 0..times {
+        let seconds = index as f64 * 0.05;
+        let start = Instant::now();
+        machine.frame(seconds, &mut out).expect("フレーム");
+        frames.push(start.elapsed().as_secs_f64() * 1.0e6);
+        draws += out.len();
+    }
+    let average = frames.iter().sum::<f64>() / frames.len() as f64;
+    frames.sort_by(f64::total_cmp);
+    let p95 = frames[((frames.len() - 1) as f64 * 0.95) as usize];
+    init_ms.sort_by(f64::total_cmp);
+    let init_mid = init_ms[init_ms.len() / 2];
+    println!(
+        "{name} compile_ms={compile_ms:.3} init_ms={init_mid:.3} frame_us_avg={average:.1} frame_us_p95={p95:.1} draws_avg={:.1} value={}",
+        draws as f64 / times as f64,
+        out_value(&machine),
+    );
+}
+
+fn synthetic_project() -> Project {
     let frame = vec![
         Block {
             id: BlockId(1),
@@ -99,7 +154,7 @@ fn main() {
             },
         },
     ];
-    let project = Project {
+    Project {
         format: FORMAT,
         name: "bench".into(),
         stage: Stage {
@@ -136,24 +191,7 @@ fn main() {
             size: [8.0, 8.0],
         }],
         sounds: vec![],
-    };
-    let program = Arc::new(Program::compile(&project).expect("計測用のプロジェクト"));
-    let mut machine = Machine::new(program).expect("初期化");
-    let mut out = Vec::new();
-    machine.frame(0.0, &mut out).expect("準備");
-    let start = Instant::now();
-    let times = 20;
-    for index in 0..times {
-        machine
-            .frame(index as f64 * 0.05, &mut out)
-            .expect("フレーム");
     }
-    let micros = start.elapsed().as_secs_f64() * 1.0e6 / f64::from(times);
-    println!(
-        "1フレーム {micros:.1} us  描画 {}  変数 {}",
-        out.len(),
-        out_value(&machine)
-    );
 }
 
 fn out_value(machine: &Machine) -> f64 {

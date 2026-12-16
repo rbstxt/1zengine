@@ -2,7 +2,7 @@ name: 計測ページ
 on:
   workflow_dispatch:
   push:
-    branches: [bench, "bench-*"]
+    branches: [bench, "bench-*", vm-speed]
 permissions:
   contents: read
 jobs:
@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - run: rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown && rustup default 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
@@ -17,6 +19,15 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@0.2.130
+      - name: VMのベンチ
+        run: |
+          mkdir -p "$RUNNER_TEMP/base"
+          git archive origin/main | tar -x -C "$RUNNER_TEMP/base"
+          cp crates/ez-vm/examples/bench.rs "$RUNNER_TEMP/base/crates/ez-vm/examples/bench.rs"
+          echo '--- base ---'
+          cargo run --manifest-path "$RUNNER_TEMP/base/Cargo.toml" -p ez-vm --release --example bench | tee "$RUNNER_TEMP/base-bench.txt"
+          echo '--- current ---'
+          cargo run -p ez-vm --release --example bench | tee "$RUNNER_TEMP/current-bench.txt"
       - run: cargo build -p ez-bench --release --target wasm32-unknown-unknown --features vm
       - run: |
           curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz | tar xz -C "$RUNNER_TEMP"
