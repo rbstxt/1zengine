@@ -1213,6 +1213,45 @@ fn flow_reads_compound_assignments_and_stops_after_return() {
         &messages(&after_return),
         "変数「x」は代入される前に読まれています"
     ));
+
+    let branch_return = bare(
+        vec![var("x", VarKind::Scalar), var("y", VarKind::Scalar)],
+        vec![func(
+            "f",
+            &[],
+            &[],
+            &[],
+            vec![
+                block(
+                    1,
+                    Stmt::If {
+                        cond: num(1.0),
+                        then: vec![block(2, Stmt::Return)],
+                        otherwise: vec![block(3, Stmt::Return)],
+                    },
+                ),
+                block(4, set("x", num(1.0))),
+            ],
+        )],
+        vec![],
+        vec![
+            block(
+                5,
+                Stmt::Call {
+                    function: "f".into(),
+                    args: vec![],
+                    outputs: vec![],
+                },
+            ),
+            block(6, set("y", read("x"))),
+        ],
+        vec![],
+        Timeline::default_for_test(),
+    );
+    assert!(has(
+        &messages(&branch_return),
+        "変数「x」は代入される前に読まれています"
+    ));
 }
 
 #[test]

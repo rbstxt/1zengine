@@ -328,8 +328,10 @@ fn walk_stmt(block: &Block, func: Option<usize>, project: &Project, sem: &mut Se
                 }
             }
         }
-        Stmt::Return | Stmt::Comment { .. } => {}
+        Stmt::Return => return true,
+        Stmt::Comment { .. } => {}
     }
+    false
 }
 
 fn check_choices(builtin: Builtin, args: &[Option<Expr>], id: BlockId, sem: &mut Sem) {
@@ -572,13 +574,13 @@ fn walk_flow(
     project: &Project,
     sem: &mut Sem,
     state: &mut FlowState,
-) {
+) -> bool {
     for block in blocks {
-        flow_stmt(block, func, assigned, in_frame, project, sem, state);
-        if matches!(block.stmt, Stmt::Return) {
-            break;
+        if flow_stmt(block, func, assigned, in_frame, project, sem, state) {
+            return true;
         }
     }
+    false
 }
 
 fn flow_stmt(
@@ -589,7 +591,7 @@ fn flow_stmt(
     project: &Project,
     sem: &mut Sem,
     state: &mut FlowState,
-) {
+) -> bool {
     let id = block.id;
     match &block.stmt {
         Stmt::Assign { to, how, value } => {
@@ -614,9 +616,9 @@ fn flow_stmt(
         } => {
             flow_expr(cond, func, assigned, in_frame, id, sem, state);
             let mut then_set = assigned.clone();
-            walk_flow(then, func, &mut then_set, in_frame, project, sem, state);
+            let then_returns = walk_flow(then, func, &mut then_set, in_frame, project, sem, state);
             let mut else_set = assigned.clone();
-            walk_flow(
+            let else_returns = walk_flow(
                 otherwise,
                 func,
                 &mut else_set,
@@ -625,14 +627,28 @@ fn flow_stmt(
                 sem,
                 state,
             );
-            for index in 0..assigned.len() {
-                assigned[index] = then_set[index] && else_set[index];
+            if then_returns && else_returns {
+                for index in 0..assigned.len() {
+                    assigned[index] = then_set[index] && else_set[index];
+                }
+                return true;
+            }
+            if then_returns {
+                assigned.clone_from_slice(&else_set);
+            } else if else_returns {
+                assigned.clone_from_slice(&then_set);
+            } else {
+                for index in 0..assigned.len() {
+                    assigned[index] = then_set[index] && else_set[index];
+                }
             }
         }
         Stmt::Repeat { times, body } => {
             flow_expr(times, func, assigned, in_frame, id, sem, state);
             if positive_repeat(times) {
-                walk_flow(body, func, assigned, in_frame, project, sem, state);
+                if walk_flow(body, func, assigned, in_frame, project, sem, state) {
+                    return true;
+                }
             } else {
                 let mut body_set = assigned.clone();
                 walk_flow(body, func, &mut body_set, in_frame, project, sem, state);
@@ -684,8 +700,10 @@ fn flow_stmt(
                 mark_write(&output.to, func, assigned, sem);
             }
         }
-        Stmt::Return | Stmt::Comment { .. } => {}
+        Stmt::Return => return true,
+        Stmt::Comment { .. } => {}
     }
+    false
 }
 
 fn flow_expr(
