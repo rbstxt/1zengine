@@ -310,10 +310,10 @@ fn check_place(place: &Place, scope: &Scope, errs: &mut Vec<String>) {
         }
         None => {
             // 配列とリストは添字が要る。
-            if let Some(kind) = scope.kinds.get(&place.var) {
-                if matches!(kind, VarKind::Array { .. } | VarKind::List) {
-                    errs.push(format!("配列に添字がない: {}", place.var));
-                }
+            if let Some(kind) = scope.kinds.get(&place.var)
+                && matches!(kind, VarKind::Array { .. } | VarKind::List)
+            {
+                errs.push(format!("配列に添字がない: {}", place.var));
             }
         }
     }
