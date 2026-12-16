@@ -28,8 +28,18 @@ pub(crate) fn workspace_to_project(
     base: &Project,
     previous_ids: &BTreeMap<String, BlockId>,
 ) -> WorkspaceConversion {
-    let mut project = base.clone();
-    project.vars = parse_variables(workspace);
+    let mut project = Project {
+        format: base.format,
+        name: base.name.clone(),
+        stage: base.stage,
+        timeline: base.timeline.clone(),
+        vars: parse_variables(workspace),
+        functions: Vec::new(),
+        init: Vec::new(),
+        frame: Vec::new(),
+        costumes: base.costumes.clone(),
+        sounds: base.sounds.clone(),
+    };
 
     let mut ids = IdAllocator::new(base, previous_ids);
     let system_functions: BTreeSet<String> = base
@@ -78,7 +88,6 @@ pub(crate) fn workspace_to_project(
     project.init = section_chain(workspace, OP_INIT, &mut ids, &renames);
     merge_system_calls(&base.init, &mut project.init, &system_functions);
     project.frame = section_chain(workspace, OP_FRAME, &mut ids, &renames);
-    merge_system_calls(&base.frame, &mut project.frame, &system_functions);
 
     // パレットから置いたばかりのブロックや、いったん外したブロックも消さない。
     // 並べ替えの途中でも残るよう、孤立した文は frame の後ろへ移す。
@@ -94,11 +103,12 @@ pub(crate) fn workspace_to_project(
             .get(root)
             .is_some_and(|block| is_statement_opcode(&block.opcode))
         {
-            project
-                .frame
-                .extend(parse_chain(workspace, root, &mut ids, &renames));
+            let mut chain = parse_chain(workspace, root, &mut ids, &renames);
+            merge_nested_system_calls(base, &mut chain, &system_functions);
+            project.frame.extend(chain);
         }
     }
+    merge_system_calls(&base.frame, &mut project.frame, &system_functions);
 
     WorkspaceConversion {
         project,
@@ -106,27 +116,69 @@ pub(crate) fn workspace_to_project(
     }
 }
 
+fn merge_nested_system_calls(
+    base: &Project,
+    parsed: &mut [ProjectBlock],
+    system_functions: &BTreeSet<String>,
+) {
+    for block in parsed {
+        if let Some(original) = find_project_block(base, block.id) {
+            merge_stmt_system_calls(&mut block.stmt, &original.stmt, system_functions);
+        }
+    }
+}
+
+fn find_project_block(project: &Project, id: BlockId) -> Option<&ProjectBlock> {
+    find_in_chain(&project.init, id)
+        .or_else(|| find_in_chain(&project.frame, id))
+        .or_else(|| {
+            project
+                .functions
+                .iter()
+                .find_map(|function| find_in_chain(&function.body, id))
+        })
+}
+
+fn find_in_chain(blocks: &[ProjectBlock], id: BlockId) -> Option<&ProjectBlock> {
+    for block in blocks {
+        if block.id == id {
+            return Some(block);
+        }
+        let found = match &block.stmt {
+            Stmt::If {
+                then, otherwise, ..
+            } => find_in_chain(then, id).or_else(|| find_in_chain(otherwise, id)),
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => find_in_chain(body, id),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
 fn merge_system_calls(
     base: &[ProjectBlock],
     parsed: &mut Vec<ProjectBlock>,
     system_functions: &BTreeSet<String>,
 ) {
+    let originals: BTreeMap<BlockId, &ProjectBlock> =
+        base.iter().map(|block| (block.id, block)).collect();
     for block in parsed.iter_mut() {
-        if let Some(original) = base.iter().find(|candidate| candidate.id == block.id) {
+        if let Some(original) = originals.get(&block.id) {
             merge_stmt_system_calls(&mut block.stmt, &original.stmt, system_functions);
         }
     }
+    let mut positions: BTreeMap<BlockId, usize> = parsed
+        .iter()
+        .enumerate()
+        .map(|(index, block)| (block.id, index))
+        .collect();
     for (index, original) in base.iter().enumerate() {
-        if !is_system_call(original, system_functions)
-            || parsed.iter().any(|block| block.id == original.id)
-        {
+        if !is_system_call(original, system_functions) || positions.contains_key(&original.id) {
             continue;
         }
-        let positions: BTreeMap<BlockId, usize> = parsed
-            .iter()
-            .enumerate()
-            .map(|(index, block)| (block.id, index))
-            .collect();
         let predecessor = base[..index]
             .iter()
             .rev()
@@ -142,6 +194,12 @@ fn merge_system_calls(
             parsed.len()
         };
         let at = insertion.min(parsed.len());
+        for position in positions.values_mut() {
+            if *position >= at {
+                *position += 1;
+            }
+        }
+        positions.insert(original.id, at);
         parsed.insert(at, original.clone());
     }
 }

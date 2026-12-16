@@ -50,6 +50,7 @@ pub struct BlocksEditor {
     project: Project,
     loaded: bool,
     reload_needed: bool,
+    reset_viewport: bool,
     workspace_to_block: BTreeMap<String, BlockId>,
     selected: Option<BlockId>,
     last_field: Option<(String, String)>,
@@ -70,6 +71,7 @@ impl BlocksEditor {
             project,
             loaded: false,
             reload_needed: false,
+            reset_viewport: false,
             selected: None,
             last_field: None,
             reveal_pending: None,
@@ -89,6 +91,7 @@ impl BlocksEditor {
     pub fn replace_project(&mut self, project: Project) {
         self.project = project;
         self.reload_needed = true;
+        self.reset_viewport = true;
     }
 
     /// ブロックまでスクロールし、短く点滅させる。
@@ -270,8 +273,13 @@ impl BlocksEditor {
         } else {
             BTreeMap::new()
         };
+        let viewport = (self.loaded && !self.reset_viewport).then(|| self.editor.viewport());
+        self.reset_viewport = false;
         let document = document_for_project(&self.project, &positions);
         self.editor.on_event(&Event::ProjectLoaded);
+        if let Some((pan, zoom)) = viewport {
+            self.editor.set_viewport(pan, zoom);
+        }
         self.editor
             .set_toolbox_xml(Some(document.toolbox_xml.clone()));
         self.editor.on_event(&Event::WorkspaceUpdate {

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use ez_blocks::{
-    delete_variable, document_for_project, format_time_range, parse_time_range,
+    delete_function, delete_variable, document_for_project, format_time_range, parse_time_range,
     project_from_workspace, rename_function, rename_variable,
 };
 use ez_core::{
@@ -77,6 +77,25 @@ fn builtin_args(builtin: Builtin, values: &[(&str, Expr)]) -> Vec<Option<Expr>> 
         args[index] = Some(value.clone());
     }
     args
+}
+
+fn find_repeat_id(blocks: &[Block]) -> Option<BlockId> {
+    for block in blocks {
+        if matches!(block.stmt, Stmt::Repeat { .. }) {
+            return Some(block.id);
+        }
+        let found = match &block.stmt {
+            Stmt::If {
+                then, otherwise, ..
+            } => find_repeat_id(then).or_else(|| find_repeat_id(otherwise)),
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => find_repeat_id(body),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }
 
 fn sample_project() -> Project {
@@ -344,6 +363,11 @@ fn sample_project() -> Project {
             args: Vec::new(),
             outputs: Vec::new(),
         }),
+        block(Stmt::Call {
+            function: "system fn".to_owned(),
+            args: Vec::new(),
+            outputs: Vec::new(),
+        }),
     ];
 
     let user_body = vec![
@@ -545,6 +569,49 @@ fn system_calls_are_hidden_and_preserved() {
 }
 
 #[test]
+fn detaching_a_control_block_keeps_hidden_system_calls_inside() {
+    let project = sample_project();
+    let repeat = find_repeat_id(&project.init).expect("Repeat がある");
+    let internal = format!("b{}", repeat.0);
+    let document = document_for_project(&project, &BTreeMap::new());
+    let mut workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
+    let parent = workspace
+        .blocks
+        .iter()
+        .find_map(|(id, block)| {
+            block
+                .inputs
+                .values()
+                .any(|input| input.active.as_deref() == Some(internal.as_str()))
+                .then(|| id.clone())
+        })
+        .expect("Repeat の親がある");
+    workspace
+        .blocks
+        .get_mut(&parent)
+        .expect("親ブロックがある")
+        .inputs
+        .values_mut()
+        .find(|input| input.active.as_deref() == Some(internal.as_str()))
+        .expect("入力がある")
+        .active = None;
+    workspace.roots.push(internal);
+
+    let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let repeat_block = roundtrip
+        .frame
+        .iter()
+        .find(|block| block.id == repeat)
+        .expect("外した Repeat が残る");
+    let Stmt::Repeat { body, .. } = &repeat_block.stmt else {
+        unreachable!();
+    };
+    assert!(body.iter().any(
+        |block| matches!(&block.stmt, Stmt::Call { function, .. } if function == "system fn")
+    ));
+}
+
+#[test]
 fn time_range_is_one_field_and_expression_start_stays_an_input() {
     let project = sample_project();
     let (_, _, workspace) = roundtrip(&project);
@@ -657,6 +724,8 @@ fn delete_refuses_a_used_variable() {
     });
     assert!(delete_variable(&mut project, "camera.x").is_err());
     assert!(rename_variable(&mut project, "camera.x", "camera2.x").is_err());
+    assert!(delete_function(&mut project, "library fn").is_err());
+    assert!(rename_function(&mut project, "system fn", "visible fn").is_err());
 }
 
 #[test]

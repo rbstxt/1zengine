@@ -766,6 +766,7 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
         }));
     }
     for expr in [
+        Expr::Bool { value: false },
         Expr::Not {
             a: Box::new(Expr::Bool { value: false }),
         },
@@ -858,6 +859,16 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
             args: vec![Expr::Num { value: 0.0 }; function.params.len()],
             outputs,
         }));
+    }
+    let mut seen_params = std::collections::BTreeSet::new();
+    for name in project
+        .functions
+        .iter()
+        .filter(|function| function.role == FunctionRole::User)
+        .flat_map(|function| &function.params)
+        .filter(|name| seen_params.insert((**name).clone()))
+    {
+        functions.push(sampler.expr(Expr::Arg { name: name.clone() }));
     }
 
     let mut xml = String::from("<xml>");

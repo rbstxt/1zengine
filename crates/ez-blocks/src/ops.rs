@@ -23,7 +23,7 @@ impl fmt::Display for EditError {
             Self::NotFound(name) => write!(f, "「{name}」が見つかりません"),
             Self::InvalidArrayLength => write!(f, "配列の長さは 1 以上にしてください"),
             Self::ProtectedName(name) => {
-                write!(f, "「{name}」はカメラの変数なので変更できません")
+                write!(f, "「{name}」は保護されているので変更できません")
             }
         }
     }
@@ -150,6 +150,14 @@ pub fn rename_function(
     {
         return Err(EditError::DuplicateName(new));
     }
+    if project
+        .functions
+        .iter()
+        .find(|function| function.name == old)
+        .is_some_and(|function| function.role != FunctionRole::User)
+    {
+        return Err(EditError::ProtectedName(old.to_owned()));
+    }
     if let Some(function) = project
         .functions
         .iter_mut()
@@ -172,6 +180,14 @@ pub fn delete_function(project: &mut Project, name: &str) -> Result<(), EditErro
         .any(|function| function.name == name)
     {
         return Err(EditError::NotFound(name.to_owned()));
+    }
+    if project
+        .functions
+        .iter()
+        .find(|function| function.name == name)
+        .is_some_and(|function| function.role != FunctionRole::User)
+    {
+        return Err(EditError::ProtectedName(name.to_owned()));
     }
     if function_used_in_blocks(&project.init, name)
         || function_used_in_blocks(&project.frame, name)

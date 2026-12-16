@@ -636,6 +636,17 @@ impl Editor {
             .map(|edit| (edit.block.as_str(), edit.field.arg.name.as_str()))
     }
 
+    /// キャンバスの位置と倍率。埋め込み側が再読み込みの前後で保てるようにする。
+    pub fn viewport(&self) -> (Vec2, f32) {
+        (self.pan, self.zoom)
+    }
+
+    /// キャンバスの位置と倍率を戻す。
+    pub fn set_viewport(&mut self, pan: Vec2, zoom: f32) {
+        self.pan = pan;
+        self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
+    }
+
     /// ワークスペースを 1 回の undo 単位として書き換える。
     pub fn update_workspace(
         &mut self,
