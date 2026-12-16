@@ -99,7 +99,7 @@ fn tile(
     let offset = rect.min.to_vec2() * ppp - tile.min.to_vec2();
     let font = layout.style.canvas_font();
     let rtl = layout.style.resolved_direction().is_rtl();
-    let mut id = egui::Id::new((
+    let mut id = egui::Id::unique((
         &font,
         rtl,
         foreground,

@@ -1,0 +1,283 @@
+//! 画面外と極小の命令を捨てるための範囲。
+//!
+//! fisheye、whirl、pixelate、mosaic はフラグメントシェーダーが四角形の内側で
+//! UV を曲げるだけなので、コスチュームの広がりは元の四角形まで。向きを計算しなくて済むよう、
+//! 回転の中心から一番遠い角までの円で調べる。
+
+use ez_core::draw::{DrawCommand, DrawKind, ShapeKind};
+
+pub const STAGE_W: f32 = 480.0;
+pub const STAGE_H: f32 = 360.0;
+
+#[derive(Clone, Copy, Debug)]
+struct Aabb {
+    min: [f32; 2],
+    max: [f32; 2],
+}
+
+impl Aabb {
+    fn point(p: [f32; 2]) -> Self {
+        Self { min: p, max: p }
+    }
+
+    fn add(&mut self, p: [f32; 2]) {
+        self.min[0] = self.min[0].min(p[0]);
+        self.min[1] = self.min[1].min(p[1]);
+        self.max[0] = self.max[0].max(p[0]);
+        self.max[1] = self.max[1].max(p[1]);
+    }
+
+    fn inflate(self, m: f32) -> Self {
+        Self {
+            min: [self.min[0] - m, self.min[1] - m],
+            max: [self.max[0] + m, self.max[1] + m],
+        }
+    }
+
+    fn overlaps_stage(self) -> bool {
+        self.max[0] >= -STAGE_W * 0.5
+            && self.min[0] <= STAGE_W * 0.5
+            && self.max[1] >= -STAGE_H * 0.5
+            && self.min[1] <= STAGE_H * 0.5
+    }
+
+    fn max_extent_px(self, pixel: [f32; 2]) -> f32 {
+        let w = (self.max[0] - self.min[0]).max(0.0) / pixel[0];
+        let h = (self.max[1] - self.min[1]).max(0.0) / pixel[1];
+        w.max(h)
+    }
+}
+
+pub fn pixel_stage(viewport: [u32; 2]) -> [f32; 2] {
+    let w = viewport[0].max(1) as f32;
+    let h = viewport[1].max(1) as f32;
+    [STAGE_W / w, STAGE_H / h]
+}
+
+/// 回転の中心から、一番遠い角までの長さ。
+pub fn costume_radius(center: [f32; 2], size: [f32; 2]) -> f32 {
+    let x = center[0].abs().max((size[0] - center[0]).abs());
+    let y = center[1].abs().max((size[1] - center[1]).abs());
+    x.hypot(y)
+}
+
+/// 描かない命令なら `true`。`radius` は、コスチュームを使う命令なら [`costume_radius`]。
+pub fn discard(cmd: &DrawCommand, radius: f32, pixel: [f32; 2]) -> bool {
+    if !finite(cmd) || cmd.is_transparent() {
+        return true;
+    }
+    let px = pixel[0].max(pixel[1]);
+    let Some(core) = core_bounds(cmd, radius) else {
+        return true;
+    };
+    if !core.min[0].is_finite() || core.max_extent_px(pixel) < 0.1 {
+        return true;
+    }
+    !core.inflate(px).overlaps_stage()
+}
+
+fn finite(cmd: &DrawCommand) -> bool {
+    cmd.a
+        .iter()
+        .chain(cmd.b.iter())
+        .chain(cmd.c.iter())
+        .all(|v| v.is_finite())
+}
+
+fn core_bounds(cmd: &DrawCommand, radius: f32) -> Option<Aabb> {
+    let kind = cmd.kind;
+    if kind == DrawKind::Costume as u32 || kind == DrawKind::Tint as u32 {
+        let reach = cmd.a[2].abs() / 100.0 * radius;
+        return (reach > 0.0).then(|| Aabb::point([cmd.a[0], cmd.a[1]]).inflate(reach));
+    }
+    if kind == DrawKind::Line as u32 || kind == DrawKind::SoftLine as u32 {
+        let p1 = [cmd.a[0], cmd.a[1]];
+        let p2 = [cmd.a[2], cmd.a[3]];
+        let len = dist(p1, p2);
+        let width = cmd.b[0].abs();
+        let radius = if kind == DrawKind::SoftLine as u32 {
+            let r = cmd.b[1].abs();
+            if r > 0.0 { r } else { width * 0.5 }
+        } else {
+            width * 0.5
+        };
+        if len < 1e-4 && radius < 1e-4 {
+            return None;
+        }
+        let reach = radius.max(width * 0.5);
+        return Some(segment_bounds(p1, p2, reach));
+    }
+    if kind == DrawKind::Arc as u32 {
+        let (inner, outer) = ordered_radii(cmd.a[2], cmd.a[3]);
+        if outer <= 0.0 || (outer - inner) <= 1e-4 {
+            return None;
+        }
+        let c = [cmd.a[0], cmd.a[1]];
+        return Some(Aabb {
+            min: [c[0] - outer, c[1] - outer],
+            max: [c[0] + outer, c[1] + outer],
+        });
+    }
+    if kind == DrawKind::Shape as u32 {
+        let (inner, outer) = ordered_radii(cmd.a[2], cmd.a[3]);
+        if outer <= 0.0 || (outer - inner) <= 1e-4 {
+            return None;
+        }
+        let kind = shape_kind(cmd.b[1])?;
+        let mut aabb: Option<Aabb> = None;
+        for p in kind.points() {
+            let w = shape_point_stage(*p, [cmd.a[0], cmd.a[1]], cmd.b[0], outer);
+            aabb = Some(match aabb {
+                None => Aabb::point(w),
+                Some(mut a) => {
+                    a.add(w);
+                    a
+                }
+            });
+        }
+        return aabb;
+    }
+    None
+}
+
+fn shape_point_stage(p: [f32; 2], pos: [f32; 2], direction: f32, mul: f32) -> [f32; 2] {
+    let ox = p[0] * mul;
+    let oy = -p[1] * mul;
+    let (rx, ry) = rotate_cw(ox, oy, direction - 90.0);
+    [pos[0] + rx, pos[1] + ry]
+}
+
+fn rotate_cw(x: f32, y: f32, degrees: f32) -> (f32, f32) {
+    let rad = degrees.to_radians();
+    let (sn, cs) = rad.sin_cos();
+    (x * cs + y * sn, y * cs - x * sn)
+}
+
+fn ordered_radii(a: f32, b: f32) -> (f32, f32) {
+    let a = a.max(0.0);
+    let b = b.max(0.0);
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+fn shape_kind(v: f32) -> Option<ShapeKind> {
+    if !v.is_finite() {
+        return None;
+    }
+    match v.round() as i32 {
+        0 => Some(ShapeKind::Rect),
+        1 => Some(ShapeKind::Hex),
+        2 => Some(ShapeKind::StarA),
+        3 => Some(ShapeKind::StarB),
+        4 => Some(ShapeKind::Arrow),
+        _ => None,
+    }
+}
+
+fn segment_bounds(p1: [f32; 2], p2: [f32; 2], reach: f32) -> Aabb {
+    Aabb {
+        min: [p1[0].min(p2[0]) - reach, p1[1].min(p2[1]) - reach],
+        max: [p1[0].max(p2[0]) + reach, p1[1].max(p2[1]) + reach],
+    }
+}
+
+fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    dx.hypot(dy)
+}
+
+/// SVG を作り直す段。0 がステージ座標の 1 を 1 画素にする大きさで、1 増えるごとに 2 倍になる。
+pub fn mip_bucket(draw_scale_percent: f32, pixel: [f32; 2]) -> i16 {
+    let unit = pixel[0].min(pixel[1]);
+    let screen = (draw_scale_percent.abs() / 100.0) / unit.max(1e-6);
+    let s = screen.max(1.0 / 64.0);
+    s.log2().ceil().clamp(-6.0, 20.0) as i16
+}
+
+/// 画面を覆う範囲を効果の順に変換する。回転と魚眼では円で誤差を包む。
+pub fn warped_bounds(
+    cmd: &DrawCommand,
+    [x, y, w, h]: [f32; 4],
+    [mx, my, dx, dy]: [f32; 4],
+    skin: [u32; 2],
+) -> [f32; 4] {
+    let repeats = ((cmd.c[0].abs() + 10.) / 10.).round().clamp(1., 512.);
+    let axis = |mid: f32, extent: f32, origin: f32, len: f32, n: u32| {
+        let mut a = ((mid - extent - origin) / len).clamp(0., 1.) * repeats;
+        let mut b = ((mid + extent - origin) / len).clamp(0., 1.) * repeats;
+        if cmd.c[0] != 0. {
+            if a.floor() != b.floor() {
+                a = 0.;
+                b = 1.;
+            } else {
+                a = a.fract();
+                b = b.fract();
+            }
+        }
+        let block = cmd.b[3].abs() / 10.;
+        if block > 1e-4 {
+            let steps = n as f32 / block;
+            a = ((a * steps).floor() + 0.5) / steps;
+            b = ((b * steps).floor() + 0.5) / steps;
+        }
+        (a + b - 1., b - a)
+    };
+    let (u, du) = axis(mx, dx, x, w, skin[0]);
+    let (v, dv) = axis(my, dy, y, h, skin[1]);
+    let r = u.hypot(v);
+    let mut error = du.hypot(dv);
+    let angle = cmd.b[2].to_radians();
+    let (sn, cs) = (angle * (1. - r).max(0.).powi(2)).sin_cos();
+    let low = (r - error).max(0.);
+    let high = r + error;
+    error += r * (angle.abs() * 2. * (1. - low).max(0.) * error).min(2.);
+    let power = (1. + cmd.b[1] / 100.).max(0.);
+    let radial = |d: f32| if d >= 1. { d } else { d.powf(power) };
+    let radius = radial(r);
+    let gain = if r > 0. { radius / r } else { 0. };
+    let delta = (radial(high) - radius).max(radius - radial(low));
+    let pad = if low > 0. {
+        delta + radius * (error / low).min(2.)
+    } else {
+        radial(high) + radius
+    };
+    let center = |p: f32, origin: f32, len: f32| {
+        let mid = ((p * gain + 1.) * 0.5).clamp(0., 1.);
+        origin + mid * len
+    };
+    [
+        center(cs * u - sn * v, x, w),
+        center(sn * u + cs * v, y, h),
+        pad * w * 0.5 + 1e-5 * w,
+        pad * h * 0.5 + 1e-5 * h,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn costume_at(x: f32, y: f32) -> DrawCommand {
+        DrawCommand::costume(0, x, y, 100.0, 90.0)
+    }
+
+    #[test]
+    fn mip_bucket_steps_by_powers_of_two() {
+        assert_eq!(mip_bucket(100.0, pixel_stage([480, 360])), 0);
+        assert_eq!(mip_bucket(200.0, pixel_stage([480, 360])), 1);
+        assert_eq!(mip_bucket(100.0, pixel_stage([960, 720])), 1);
+    }
+
+    #[test]
+    fn offscreen_and_tiny_and_transparent_are_discarded() {
+        let radius = costume_radius([5.0, 5.0], [10.0, 10.0]);
+        let pixel = pixel_stage([480, 360]);
+        assert!(!discard(&costume_at(0.0, 0.0), radius, pixel));
+        assert!(discard(&costume_at(1000.0, 0.0), radius, pixel));
+        let mut ghost = costume_at(0.0, 0.0);
+        ghost.c[2] = 100.0;
+        assert!(discard(&ghost, radius, pixel));
+        let tiny = DrawCommand::costume(0, 0.0, 0.0, 0.01, 90.0);
+        assert!(discard(&tiny, radius, pixel));
+    }
+}
