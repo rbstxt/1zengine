@@ -306,11 +306,16 @@ fn photo_png(index: usize) -> Vec<u8> {
         })
         .collect();
     let mut img = vec![0u8; LARGE_W * LARGE_H * 4];
-    for (y, row_img) in img.chunks_exact_mut(LARGE_W * 4).enumerate() {
+    for (y, row_img) in img
+        .as_chunks_mut::<{ LARGE_W * 4 }>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         let row: [i32; 3] = [0, 1, 2].map(|ch| {
             (pal[2][ch] as i32 - pal[0][ch] as i32) * y as i32 / (2 * (LARGE_H - 1) as i32)
         });
-        for (x, px) in row_img.chunks_exact_mut(4).enumerate() {
+        for (x, px) in row_img.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let lum =
                 bilinear::<120>(&coarse, coarse_w, x, y) + bilinear::<40>(&fine, fine_w, x, y);
             let tint = [
@@ -333,7 +338,7 @@ fn shapes_png(index: usize) -> Vec<u8> {
     let mut rng = Seed(0x0123_4567_89ab_cdef ^ (index as u64).wrapping_mul(0xbf58_476d));
     let pal = palette(index);
     let mut img = vec![0u8; LARGE_W * LARGE_H * 4];
-    for px in img.chunks_exact_mut(4) {
+    for px in img.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&pal[0]);
     }
     for _ in 0..5 {
@@ -364,8 +369,14 @@ fn shapes_png(index: usize) -> Vec<u8> {
 }
 
 fn fill_rect(img: &mut [u8], x: usize, y: usize, w: usize, h: usize, color: [u8; 4]) {
-    for row in img.chunks_exact_mut(LARGE_W * 4).skip(y).take(h) {
-        for px in row.chunks_exact_mut(4).skip(x).take(w) {
+    for row in img
+        .as_chunks_mut::<{ LARGE_W * 4 }>()
+        .0
+        .iter_mut()
+        .skip(y)
+        .take(h)
+    {
+        for px in row.as_chunks_mut::<4>().0.iter_mut().skip(x).take(w) {
             px.copy_from_slice(&color);
         }
     }
@@ -385,7 +396,13 @@ fn fill_circle(img: &mut [u8], cx: i32, cy: i32, r: i32, color: [u8; 4]) {
         let row = &mut img[row_start..row_start + LARGE_W * 4];
         let x0 = (cx - dx).max(0) as usize;
         let x1 = (cx + dx).min(LARGE_W as i32 - 1).max(0) as usize;
-        for px in row.chunks_exact_mut(4).skip(x0).take(x1 + 1 - x0) {
+        for px in row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .skip(x0)
+            .take(x1 + 1 - x0)
+        {
             px.copy_from_slice(&color);
         }
     }
