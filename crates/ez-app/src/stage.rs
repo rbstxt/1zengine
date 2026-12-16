@@ -102,7 +102,7 @@ impl StageRenderState {
         self.costumes_generation = self.costumes_generation.wrapping_add(1);
     }
 
-    pub fn set_vm(&mut self, vm: Arc<Mutex<crate::stage_vm::VmShared>>) {
+    pub(crate) fn set_vm(&mut self, vm: Arc<Mutex<crate::stage_vm::VmShared>>) {
         self.vm = Some(vm);
     }
 

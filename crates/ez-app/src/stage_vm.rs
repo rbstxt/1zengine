@@ -56,9 +56,11 @@ pub struct VmFrameSource {
     shared: Arc<Mutex<VmShared>>,
     document_key: Option<(u64, u64)>,
     pending_compile: bool,
+    pending_since: f64,
     last_change: f64,
     last_compile: Option<f64>,
     version: u64,
+    wakeups: u8,
     cache: Vec<DrawCommand>,
     cache_key: Option<(u64, u64)>,
     compile_error: Option<String>,
@@ -78,9 +80,11 @@ impl VmFrameSource {
             shared,
             document_key: None,
             pending_compile: false,
+            pending_since: 0.0,
             last_change: 0.0,
             last_compile: None,
             version: 0,
+            wakeups: 0,
             cache: Vec::new(),
             cache_key: None,
             compile_error: None,
@@ -90,11 +94,11 @@ impl VmFrameSource {
     }
 
     fn compile_due(&self, now: f64) -> bool {
-        let Some(last_compile) = self.last_compile else {
+        if self.last_compile.is_none() {
             return true;
-        };
+        }
         now - self.last_change >= COMPILE_QUIET_SECONDS
-            || now - last_compile >= COMPILE_INTERVAL_SECONDS
+            || now - self.pending_since >= COMPILE_INTERVAL_SECONDS
     }
 
     fn compile(&mut self, project: &Project) {
@@ -130,6 +134,7 @@ impl VmFrameSource {
             }
         }
         self.version = self.version.wrapping_add(1);
+        self.wakeups = 2;
     }
 }
 
@@ -176,6 +181,9 @@ impl FrameSource for VmFrameSource {
         let key = (generation, revision);
         if self.document_key != Some(key) {
             self.document_key = Some(key);
+            if !self.pending_compile {
+                self.pending_since = now;
+            }
             self.pending_compile = true;
             self.last_change = now;
         }
@@ -184,9 +192,15 @@ impl FrameSource for VmFrameSource {
             self.last_compile = Some(now);
             self.compile(project);
         }
+        let wake = if self.wakeups == 0 {
+            false
+        } else {
+            self.wakeups -= 1;
+            true
+        };
         let shared = lock_vm(&self.shared);
         self.plan_error = shared.plan_error.clone();
-        self.pending_compile || shared.preparing
+        wake || self.pending_compile || shared.preparing
     }
 
     fn error(&self) -> Option<&str> {
