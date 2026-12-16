@@ -1,0 +1,13 @@
+[package]
+name = "ez-timeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egui.workspace = true
+ez-core.workspace = true
+rw-theme.workspace = true
+
+[dev-dependencies]
+eframe.workspace = true

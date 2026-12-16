@@ -931,6 +931,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ez-timeline"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "ez-core",
+ "rw-theme",
+]
+
+[[package]]
 name = "fax"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
