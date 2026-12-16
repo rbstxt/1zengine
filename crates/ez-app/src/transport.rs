@@ -282,7 +282,7 @@ mod tests {
     fn invalid_loop_range_is_dropped() {
         let mut transport = Transport::default();
         transport.set_loop_range(Some((4.0, 2.0)));
-        assert_eq!(transport.loop_range(), None);
+        assert!(transport.loop_range().is_none());
         transport.set_loop_range(Some((1.0, 2.0)));
         let range = transport.loop_range().unwrap();
         assert_close(range.0, 1.0);
@@ -297,7 +297,7 @@ mod tests {
 
         transport.seek(1.5);
         assert_close(transport.take_seek_request().unwrap(), 1.5);
-        assert_eq!(transport.take_seek_request(), None);
+        assert!(transport.take_seek_request().is_none());
         // 0.5秒から始まる120BPMでは、1.5秒は2拍目。
         assert_close(transport.beat(&timeline(120.0, 0.5)), 2.0);
     }

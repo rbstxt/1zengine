@@ -41,12 +41,12 @@ pub fn set_player_root_font_size(ctx: &egui::Context, size: f32) {
     } else {
         1.0
     };
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("rw_player_rem_scale"), scale));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("rw_player_rem_scale"), scale));
 }
 
 pub fn player_rem_scale(ctx: &egui::Context) -> f32 {
     ctx.data(|data| {
-        data.get_temp(egui::Id::new("rw_player_rem_scale")).unwrap_or(1.0)
+        data.get_temp(egui::Id::unique("rw_player_rem_scale")).unwrap_or(1.0)
     })
 }
 

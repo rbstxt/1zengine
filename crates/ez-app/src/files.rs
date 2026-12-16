@@ -25,7 +25,7 @@ impl Inbox {
     fn push(&self, event: FileEvent) {
         self.0
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(event);
     }
 
@@ -34,7 +34,7 @@ impl Inbox {
             &mut *self
                 .0
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
     }
 }

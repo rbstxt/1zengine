@@ -4,7 +4,7 @@ use egui::{
     Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Modifiers, Rect, Sense, Stroke, Ui,
     UiBuilder, pos2, vec2,
 };
-use rw_theme::{Accent, Mode, Theme, blocks::BlockTheme};
+use rw_theme::{Mode, Theme};
 
 use crate::{
     archive::{ArchiveFormat, EzFileFormat},
@@ -48,19 +48,26 @@ impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let layout: Layout = cc
             .storage
-            .and_then(|storage| eframe::get_value(storage, LAYOUT_KEY))
+            .and_then(|storage| eframe::get_value::<Layout>(storage, LAYOUT_KEY))
             .unwrap_or_default()
             .sanitized();
         let detected = Theme::detect(&cc.egui_ctx);
+        let detected_dark = detected.mode == Mode::Dark;
+        let detected_accent = detected.accent;
+        let detected_blocks = detected.blocks;
         let dark = cc
             .storage
             .and_then(|storage| eframe::get_value::<bool>(storage, DARK_KEY))
-            .unwrap_or(detected.mode == Mode::Dark);
-        let theme = Theme::new(
-            if dark { Mode::Dark } else { Mode::Light },
-            Accent::Red,
-            BlockTheme::Three,
-        );
+            .unwrap_or(detected_dark);
+        let theme = if dark == detected_dark {
+            detected
+        } else {
+            Theme::new(
+                if dark { Mode::Dark } else { Mode::Light },
+                detected_accent,
+                detected_blocks,
+            )
+        };
         theme.install(&cc.egui_ctx);
         cc.egui_ctx.options_mut(|options| {
             options.input_options.max_click_duration = 2.0;
@@ -84,7 +91,7 @@ impl EditorApp {
         }
     }
 
-    /// `ez-file` ができたら、ここで実装を差し替える。
+    /// ファイル形式を、描画や入力の実装から切り離す。
     pub fn set_archive_format(&mut self, archive: Box<dyn ArchiveFormat>) {
         self.archive = archive;
     }
@@ -205,8 +212,8 @@ impl EditorApp {
         self.dark = !self.dark;
         self.theme = Theme::new(
             if self.dark { Mode::Dark } else { Mode::Light },
-            Accent::Red,
-            BlockTheme::Three,
+            self.theme.accent,
+            self.theme.blocks,
         );
         self.theme.apply(ctx);
     }

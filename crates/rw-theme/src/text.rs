@@ -20,7 +20,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::{
-    Align2, Color32, Context, Painter, Pos2, Rect, Response, Sense, Ui, Vec2, Widget, pos2, vec2,
+    Align2, Color32, Context, Painter, Pos2, Response, Sense, Ui, Vec2, Widget, pos2, vec2,
 };
 
 static RTL: AtomicBool = AtomicBool::new(false);
@@ -67,7 +67,7 @@ pub use opaque::{paint_opaque_into, paint_opaque_raw};
 ///
 /// The zoom is published by `rw_blocks::Editor::show` under `rw_workspace_zoom`.
 pub fn lcd_text_enabled(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp::<f32>(egui::Id::new("rw_workspace_zoom")))
+    ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("rw_workspace_zoom")))
         .is_none_or(|zoom| zoom < 2.0)
 }
 
@@ -81,7 +81,7 @@ pub fn lcd_text_enabled(ctx: &Context) -> bool {
 pub fn paint_opaque(
     ctx: &Context,
     painter: &Painter,
-    rect: Rect,
+    rect: egui::Rect,
     layout: &TextLayout,
     foreground: Color32,
     background: Color32,
@@ -529,7 +529,7 @@ pub fn cached_gui_layout(
             Overflow::Ellipsis(px) => (2, px.to_bits()),
             Overflow::EllipsisKeepingSpace(px) => (3, px.to_bits()),
         };
-        let id = egui::Id::new((
+        let id = egui::Id::unique((
             value, style.font, style.weight, style.size.to_bits(),
             style.line_height.map(f32::to_bits), width,
             style.letter_spacing.to_bits(),
