@@ -1877,6 +1877,14 @@ impl<'a> Gen<'a> {
 
         let first_frame = s_eq(size_set.clone(), SExpr::Num(0.0));
         let mut inner_stmts = vec![
+            SStmt::If {
+                cond: first_frame,
+                then: vec![
+                    self.set_temp_pub(&size_store, size_s),
+                    self.set_temp_pub(&size_set, SExpr::Num(1.0)),
+                ],
+                els: Vec::new(),
+            },
             self.set_temp_pub(
                 &t_temp,
                 s_div(s_sub(beat.clone(), start_s.clone()), length_s.clone()),
@@ -1885,7 +1893,7 @@ impl<'a> Gen<'a> {
             self.set_temp_pub(
                 &outer_temp,
                 s_mul(
-                    size_s.clone(),
+                    size_store.clone(),
                     s_sub(
                         SExpr::Num(1.0),
                         s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(5.0)),
@@ -1896,7 +1904,7 @@ impl<'a> Gen<'a> {
                 &inner_temp,
                 s_mul(
                     s_mul(
-                        size_s.clone(),
+                        size_store.clone(),
                         s_sub(
                             SExpr::Num(1.0),
                             s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(3.6)),
@@ -1924,14 +1932,6 @@ impl<'a> Gen<'a> {
                 then: vec![self.set_temp_pub(&frame_temp, SExpr::Num(f64::from(frames - 1)))],
                 els: Vec::new(),
             },
-            SStmt::If {
-                cond: first_frame,
-                then: vec![
-                    self.set_temp_pub(&size_store, size_s),
-                    self.set_temp_pub(&size_set, SExpr::Num(1.0)),
-                ],
-                els: Vec::new(),
-            },
         ];
         inner_stmts.extend(stmts);
 
@@ -1942,7 +1942,7 @@ impl<'a> Gen<'a> {
         vec![SStmt::If {
             cond,
             then: inner_stmts,
-            els: Vec::new(),
+            els: vec![self.set_temp_pub(&size_set, SExpr::Num(0.0))],
         }]
     }
 
