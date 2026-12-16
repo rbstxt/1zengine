@@ -13,10 +13,8 @@ use rw_theme::Theme;
 use crate::{
     document::Document,
     layout,
-    stage::{
-        EmptyFrameSource, FrameSource, StageRenderState, costume_sources, costumes_key,
-        stage_paint_callback,
-    },
+    stage::{FrameSource, StageRenderState, costume_sources, costumes_key, stage_paint_callback},
+    stage_vm::VmFrameSource,
     text,
     time_ranges::{
         CURVE_GROUP_SALT, RANGE_GROUP_SALT, TimeRange, collect_time_ranges, easing_args,
@@ -47,7 +45,7 @@ pub struct StagePanel {
     render_state: Arc<Mutex<StageRenderState>>,
     frame_source: Box<dyn FrameSource>,
     commands: Vec<DrawCommand>,
-    frame_key: Option<(u64, u64, u64)>,
+    frame_key: Option<(u64, u64)>,
     costumes_key: Option<u64>,
     error: Option<String>,
 }
@@ -68,20 +66,16 @@ pub struct TimelinePanel {
 
 impl StagePanel {
     pub fn new(target_format: Option<wgpu::TextureFormat>) -> Self {
+        let render_state = Arc::new(Mutex::new(StageRenderState::new(target_format)));
+        let frame_source = VmFrameSource::new(&render_state);
         Self {
-            render_state: Arc::new(Mutex::new(StageRenderState::new(target_format))),
-            frame_source: Box::new(EmptyFrameSource),
+            render_state,
+            frame_source: Box::new(frame_source),
             commands: Vec::new(),
             frame_key: None,
             costumes_key: None,
             error: None,
         }
-    }
-
-    /// `ez-vm` が入ったときに差し替える。
-    pub fn set_frame_source(&mut self, source: Box<dyn FrameSource>) {
-        self.frame_source = source;
-        self.frame_key = None;
     }
 }
 
@@ -155,25 +149,35 @@ impl Panel for StagePanel {
         let slot = ui.max_rect();
         let theme = ctx.theme;
         ui.painter().rect_filled(slot, 0.0, theme.ui_secondary);
-        let stage = layout::fit_4_3(slot.shrink(4.0));
 
-        let seconds = ctx.transport.seconds();
-        let key = (
+        let now = ui.ctx().input(|input| input.time);
+        if self.frame_source.update_document(
+            ctx.document.project(),
             ctx.document_generation,
             ctx.document.revision(),
-            seconds.to_bits(),
-        );
+            now,
+        ) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
+        }
+        let seconds = ctx.transport.seconds();
+        let key = (self.frame_source.version(), seconds.to_bits());
+        let mut frame_error = None;
         if self.frame_key != Some(key) {
-            self.commands.clear();
-            self.error = self.frame_source.frame(seconds, &mut self.commands).err();
-            if self.error.is_some() {
-                self.commands.clear();
-            }
+            frame_error = self.frame_source.frame(seconds, &mut self.commands).err();
             if let Ok(mut state) = self.render_state.lock() {
                 state.set_commands(&self.commands);
             }
             self.frame_key = Some(key);
         }
+        self.error = frame_error.or_else(|| self.frame_source.error().map(str::to_owned));
+
+        let mut stage_area = slot.shrink(4.0);
+        if self.error.is_some() {
+            let bottom = (stage_area.bottom() - 20.0).max(stage_area.top() + 1.0);
+            stage_area = Rect::from_min_max(stage_area.min, pos2(stage_area.right(), bottom));
+        }
+        let stage = layout::fit_4_3(stage_area);
 
         let costume_key = costumes_key(ctx.document.project(), ctx.document.assets());
         if self.costumes_key != Some(costume_key) {
@@ -204,7 +208,7 @@ impl Panel for StagePanel {
         if let Some(error) = &self.error {
             text::paint(
                 ui.painter(),
-                pos2(stage.left() + 8.0, stage.bottom() - 8.0),
+                pos2(slot.left() + 8.0, slot.bottom() - 4.0),
                 Align2::LEFT_BOTTOM,
                 error,
                 text::SMALL,

@@ -25,6 +25,7 @@ ez-core.workspace = true
 ez-file.workspace = true
 ez-render.workspace = true
 ez-timeline.workspace = true
+ez-vm = { path = "../ez-vm" }
 rw-theme.workspace = true
 serde.workspace = true
 
@@ -58,6 +59,7 @@ web-sys = { workspace = true, features = [
     "HtmlCanvasElement",
     "HtmlElement",
     "HtmlInputElement",
+    "Performance",
     "Url",
     "Window",
     "console",
