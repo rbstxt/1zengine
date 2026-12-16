@@ -987,6 +987,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ez-blocks"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "ez-core",
+ "rw-blocks",
+ "rw-bridge",
+ "rw-core",
+ "rw-theme",
+ "serde",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
 name = "ez-build"
 version = "0.1.0"
 dependencies = [

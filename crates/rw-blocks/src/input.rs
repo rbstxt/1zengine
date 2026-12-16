@@ -1401,7 +1401,7 @@ impl Editor {
             {
                 self.clipboard = Some((self.workspace.clone(), id.clone(), block.at, true));
             }
-            if delete || (cut && movable) {
+            if (delete || (cut && movable)) && deletable {
                 self.remove_block(&id, heal, rt);
             }
         }

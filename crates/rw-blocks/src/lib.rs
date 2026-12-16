@@ -361,6 +361,7 @@ pub struct Editor {
     flyout: Flyout,
     flyout_fields: BTreeMap<(Id, String), model::Field>,
     defaults: Option<toolbox::Defaults>,
+    custom_toolbox_xml: Option<String>,
     layout: Layout,
     palette_signature: Option<PaletteSignature>,
     /// Whether the debugger addon's block appearance patches apply (`api.js:509-534`).
@@ -534,6 +535,7 @@ impl Editor {
             flyout: Flyout::default(),
             flyout_fields: BTreeMap::new(),
             defaults: None,
+            custom_toolbox_xml: None,
             layout: Layout::default(),
             palette_signature: None,
             debugger_blocks: false,
@@ -605,6 +607,55 @@ impl Editor {
         self.base_options.clone_from(&options);
         self.options = options;
         self.zoom = self.zoom.clamp(self.min_zoom(), self.max_zoom());
+    }
+
+    /// 組み込みの Scratch パレットの代わりに、指定した XML 全体をパレットにする。
+    /// `None` に戻すと Scratch のテンプレートを使う。
+    pub fn set_toolbox_xml(&mut self, xml: Option<String>) {
+        if self.custom_toolbox_xml != xml {
+            self.custom_toolbox_xml = xml;
+            self.defaults = None;
+            self.flyout_dirty = true;
+        }
+    }
+
+    /// 現在のワークスペース。埋め込み側からの読み取り専用。
+    pub fn workspace(&self) -> &blocks_model::Workspace {
+        &self.workspace
+    }
+
+    /// 選択中のワークスペースブロック。
+    pub fn selected_block(&self) -> Option<&str> {
+        self.selected_block.as_deref()
+    }
+
+    /// 開いているインライン入力またはメニューのブロックと欄名。
+    pub fn editing_field(&self) -> Option<(&str, &str)> {
+        self.field
+            .as_ref()
+            .map(|edit| (edit.block.as_str(), edit.field.arg.name.as_str()))
+    }
+
+    /// キャンバスの位置と倍率。埋め込み側が再読み込みの前後で保てるようにする。
+    pub fn pan_zoom(&self) -> (Vec2, f32) {
+        (self.pan, self.zoom)
+    }
+
+    /// キャンバスの位置と倍率を戻す。
+    pub fn set_pan_zoom(&mut self, pan: Vec2, zoom: f32) {
+        self.pan = pan;
+        self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
+    }
+
+    /// ワークスペースを 1 回の undo 単位として書き換える。
+    pub fn update_workspace(
+        &mut self,
+        rt: &mut dyn Runtime,
+        update: impl FnOnce(&mut blocks_model::Workspace),
+    ) {
+        let before = self.workspace.clone();
+        update(&mut self.workspace);
+        self.finish(before, rt);
     }
 
     pub fn set_hooks(&mut self, hooks: Option<Arc<dyn Hooks>>) {
@@ -1102,7 +1153,8 @@ impl Editor {
             self.flyout_dirty = true;
         }
         layout::set_context_flatten(ctx, self.zoom, ctx.pixels_per_point());
-        let defaults = toolbox::Defaults::new(state);
+        let mut defaults = toolbox::Defaults::new(state);
+        defaults.set_xml_override(self.custom_toolbox_xml.clone());
         if self.defaults.as_ref() != Some(&defaults) {
             self.defaults = Some(defaults);
             self.flyout_fields.clear();

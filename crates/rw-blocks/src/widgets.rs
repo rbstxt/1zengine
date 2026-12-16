@@ -3467,9 +3467,10 @@ impl Editor {
             if edit.popup_size.is_none() {
                 let rows = edit.cached_options.as_ref().map_or(0, Vec::len);
                 let search_h = if rows > 1
-                    && settings
-                        .as_deref()
-                        .is_some_and(|s| s.enabled("editor-searchable-dropdowns"))
+                    && (arg.kind == "field_dropdown_search"
+                        || settings
+                            .as_deref()
+                            .is_some_and(|s| s.enabled("editor-searchable-dropdowns")))
                 {
                     dropdown_ui::SEARCH_RESERVE_H
                 } else {
@@ -3785,9 +3786,10 @@ impl Editor {
                             }
                         };
                         let all_options = edit.cached_options.as_deref().unwrap_or(&[]);
-                        let search_enabled = settings
-                            .as_deref()
-                            .is_some_and(|s| s.enabled("editor-searchable-dropdowns"))
+                        let search_enabled = (arg.kind == "field_dropdown_search"
+                            || settings
+                                .as_deref()
+                                .is_some_and(|s| s.enabled("editor-searchable-dropdowns")))
                             && (broadcast_menu || all_options.len() > 1);
 
                         // Build localized variable/list action rows (hidden while searching,
@@ -4343,7 +4345,12 @@ impl Editor {
                                 .to_rgba_unmultiplied()
                                 .map(|v| (v * 255.0).round() as u8);
                             rgb = Color32::from_rgb(r, g, b);
-                            edit.value = format!("#{r:02x}{g:02x}{b:02x}");
+                            let alpha = if edit.value.len() == 9 {
+                                edit.value[7..9].to_owned()
+                            } else {
+                                String::new()
+                            };
+                            edit.value = format!("#{r:02x}{g:02x}{b:02x}{alpha}");
                             edit.hsv = Some(hsv);
                         }
                         if let Some(color) = settings.as_deref().and_then(|settings| {
@@ -4352,8 +4359,13 @@ impl Editor {
                             )
                         }) && color != rgb
                         {
+                            let alpha = if edit.value.len() == 9 {
+                                edit.value[7..9].to_owned()
+                            } else {
+                                String::new()
+                            };
                             edit.value = format!(
-                                "#{:02x}{:02x}{:02x}",
+                                "#{:02x}{:02x}{:02x}{alpha}",
                                 color.r(),
                                 color.g(),
                                 color.b()
@@ -4660,6 +4672,33 @@ impl Editor {
         });
     }
 
+    fn activate_edited_optional_shadow(&mut self, id: &str, shadow: Block) {
+        let replacement = self.new_id();
+        self.workspace.blocks.insert(replacement.clone(), shadow);
+        let parent = self.workspace.blocks.iter().find_map(|(parent, block)| {
+            block
+                .inputs
+                .values()
+                .any(|input| input.shadow.as_deref() == Some(id))
+                .then(|| parent.clone())
+        });
+        if let Some(parent) = parent
+            && let Some(block) = self.workspace.blocks.get_mut(&parent)
+        {
+            for input in block.inputs.values_mut() {
+                if input.shadow.as_deref() == Some(id) {
+                    input.shadow = Some(replacement.clone());
+                    input.active = Some(id.to_owned());
+                }
+            }
+        }
+        if let Some(active) = self.workspace.blocks.get_mut(id) {
+            active.shadow = false;
+            active.attrs.remove("ez_none");
+            active.attrs.remove("ez_default");
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn commit_field(
         &mut self,
@@ -4673,6 +4712,7 @@ impl Editor {
     ) {
         let name = edit.field.arg.name;
         let variable = edit.field.arg.kind == "field_variable";
+        let committed_text = if variable { label.clone() } else { value.clone() };
         let field = Field {
             text: if variable { label } else { value.clone() },
             id: variable.then(|| value.clone()),
@@ -4690,6 +4730,18 @@ impl Editor {
             return;
         }
         let previous = self.workspace.clone();
+        let optional_shadow = self
+            .workspace
+            .blocks
+            .get(&edit.block)
+            .filter(|block| block.shadow && block.attrs.contains_key("ez_none"))
+            .cloned();
+        let previous_text = self
+            .workspace
+            .blocks
+            .get(&edit.block)
+            .and_then(|block| block.fields.get(&name))
+            .map(|field| field.text.clone());
         if let Some(block) = self.workspace.blocks.get_mut(&edit.block) {
             if block.opcode == "control_stop" && name == "STOP_OPTION" {
                 let has_next = value.starts_with("other scripts");
@@ -4710,6 +4762,11 @@ impl Editor {
                 .expect("edited block exists")
                 .fields
                 .insert(name, field);
+        }
+        if let Some(shadow) = optional_shadow
+            && previous_text.as_deref() != Some(committed_text.as_str())
+        {
+            self.activate_edited_optional_shadow(&edit.block, shadow);
         }
         let target_root = {
             let parents = self.workspace.parents();

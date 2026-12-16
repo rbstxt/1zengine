@@ -1,0 +1,753 @@
+use std::collections::BTreeMap;
+
+use ez_blocks::{
+    delete_function, delete_variable, document_for_project, format_time_range, parse_time_range,
+    project_from_workspace, rename_function, rename_variable,
+};
+use ez_core::{
+    Assign, BinaryOp, Block, BlockId, Builtin, Clock, Expr, FORMAT, Function, FunctionRole, MathOp,
+    Output, Place, Project, Stage, Stmt, Timeline, Var, VarKind,
+};
+use rw_blocks::blocks_model::Workspace;
+
+fn num(value: f64) -> Expr {
+    Expr::Num { value }
+}
+
+fn text(value: &str) -> Expr {
+    Expr::Text {
+        value: value.to_owned(),
+    }
+}
+
+fn bool_expr(value: bool) -> Expr {
+    Expr::Bool { value }
+}
+
+fn read(name: &str) -> Expr {
+    Expr::Read {
+        place: Place {
+            var: name.to_owned(),
+            index: None,
+        },
+    }
+}
+
+fn read_at(name: &str, index: Expr) -> Expr {
+    Expr::Read {
+        place: Place {
+            var: name.to_owned(),
+            index: Some(Box::new(index)),
+        },
+    }
+}
+
+fn binary(kind: BinaryOp, a: Expr, b: Expr) -> Expr {
+    Expr::Binary {
+        kind,
+        a: Box::new(a),
+        b: Box::new(b),
+    }
+}
+
+fn output(name: &str, how: Assign) -> Output {
+    Output {
+        to: Place {
+            var: name.to_owned(),
+            index: None,
+        },
+        how,
+    }
+}
+
+fn output_at(name: &str, how: Assign) -> Output {
+    Output {
+        to: Place {
+            var: name.to_owned(),
+            index: Some(Box::new(num(2.0))),
+        },
+        how,
+    }
+}
+
+fn builtin_args(builtin: Builtin, values: &[(&str, Expr)]) -> Vec<Option<Expr>> {
+    let mut args = vec![None; builtin.params().len()];
+    for (name, value) in values {
+        let index = builtin.param_index(name).expect("引数がある");
+        args[index] = Some(value.clone());
+    }
+    args
+}
+
+fn find_repeat_id(blocks: &[Block]) -> Option<BlockId> {
+    for block in blocks {
+        if matches!(block.stmt, Stmt::Repeat { .. }) {
+            return Some(block.id);
+        }
+        let found = match &block.stmt {
+            Stmt::If {
+                then, otherwise, ..
+            } => find_repeat_id(then).or_else(|| find_repeat_id(otherwise)),
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => find_repeat_id(body),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+fn sample_project() -> Project {
+    let next = std::cell::Cell::new(1);
+    let block = move |stmt| {
+        let id = BlockId(next.get());
+        next.set(id.0 + 1);
+        Block { id, stmt }
+    };
+
+    let mut easing_args = builtin_args(
+        Builtin::Easing,
+        &[
+            ("kind", text("In")),
+            ("start", num(4.0)),
+            ("length", num(4.0)),
+            ("from", num(0.25)),
+            ("to", read("score")),
+        ],
+    );
+    easing_args[Builtin::Easing.param_index("power").unwrap()] = Some(Expr::Math {
+        kind: MathOp::Sqrt,
+        a: Box::new(num(9.0)),
+    });
+
+    let hsva_args = builtin_args(
+        Builtin::HsvaQueue,
+        &[
+            ("x", num(10.0)),
+            ("y", binary(BinaryOp::Add, read("x"), num(2.0))),
+            ("costume", text("dot")),
+            ("no_hue", bool_expr(true)),
+            ("h", num(20.0)),
+            ("s", num(50.0)),
+            ("v", num(80.0)),
+            ("a", num(10.0)),
+        ],
+    );
+    let queue_args = builtin_args(
+        Builtin::Queue,
+        &[("costume", text("dot")), ("no_color", bool_expr(false))],
+    );
+    let batch_args = builtin_args(
+        Builtin::BatchEasing,
+        &[
+            ("kind", text("In")),
+            ("start", num(2.0)),
+            ("length", num(1.0)),
+        ],
+    );
+
+    let every_expr = vec![
+        num(-1.25),
+        text("a & b <	c\""),
+        bool_expr(true),
+        read("score"),
+        read_at("table", num(2.0)),
+        Expr::Arg {
+            name: "amount".to_owned(),
+        },
+        Expr::Clock {
+            clock: Clock::Lyric,
+        },
+        binary(BinaryOp::Mod, num(8.0), num(3.0)),
+        binary(BinaryOp::Lt, num(1.0), num(2.0)),
+        binary(BinaryOp::And, bool_expr(true), bool_expr(false)),
+        binary(BinaryOp::Join, text("a"), text("b")),
+        binary(BinaryOp::Contains, text("abc"), text("b")),
+        binary(BinaryOp::LetterOf, num(2.0), text("abc")),
+        Expr::Not {
+            a: Box::new(bool_expr(false)),
+        },
+        Expr::Math {
+            kind: MathOp::Atan,
+            a: Box::new(num(1.0)),
+        },
+        Expr::Length {
+            a: Box::new(text("abcd")),
+        },
+        Expr::ListLength {
+            list: "items".to_owned(),
+        },
+    ];
+
+    let mut init = vec![
+        block(Stmt::Comment {
+            text: "コメント & <タグ>".to_owned(),
+        }),
+        block(Stmt::Assign {
+            to: Place {
+                var: "score".to_owned(),
+                index: None,
+            },
+            how: Assign::Set,
+            value: every_expr[1].clone(),
+        }),
+        block(Stmt::Assign {
+            to: Place {
+                var: "table".to_owned(),
+                index: Some(Box::new(num(1.0))),
+            },
+            how: Assign::Add,
+            value: binary(BinaryOp::Add, every_expr[4].clone(), every_expr[6].clone()),
+        }),
+        block(Stmt::Push {
+            list: "items".to_owned(),
+            value: every_expr[2].clone(),
+        }),
+        block(Stmt::Clear {
+            list: "items".to_owned(),
+        }),
+    ];
+    init.push(block(Stmt::If {
+        cond: every_expr[8].clone(),
+        then: vec![
+            block(Stmt::Repeat {
+                times: num(2.0),
+                body: vec![
+                    block(Stmt::Return),
+                    block(Stmt::Call {
+                        function: "system fn".to_owned(),
+                        args: Vec::new(),
+                        outputs: Vec::new(),
+                    }),
+                ],
+            }),
+            block(Stmt::Call {
+                function: "user fn".to_owned(),
+                args: vec![num(3.0), text("x")],
+                outputs: vec![
+                    output("score", Assign::Set),
+                    output_at("table", Assign::Add),
+                ],
+            }),
+        ],
+        otherwise: vec![block(Stmt::RepeatUntil {
+            cond: every_expr[9].clone(),
+            body: vec![block(Stmt::Assign {
+                to: Place {
+                    var: "score".to_owned(),
+                    index: None,
+                },
+                how: Assign::Join,
+                value: every_expr[10].clone(),
+            })],
+        })],
+    }));
+
+    for kind in [
+        BinaryOp::Add,
+        BinaryOp::Sub,
+        BinaryOp::Mul,
+        BinaryOp::Div,
+        BinaryOp::Mod,
+        BinaryOp::Lt,
+        BinaryOp::Gt,
+        BinaryOp::Eq,
+        BinaryOp::And,
+        BinaryOp::Or,
+        BinaryOp::Join,
+        BinaryOp::Contains,
+        BinaryOp::LetterOf,
+    ] {
+        init.push(block(Stmt::Assign {
+            to: Place {
+                var: "score".to_owned(),
+                index: None,
+            },
+            how: Assign::Set,
+            value: binary(kind, num(6.0), num(2.0)),
+        }));
+    }
+    for kind in [
+        MathOp::Abs,
+        MathOp::Floor,
+        MathOp::Ceiling,
+        MathOp::Round,
+        MathOp::Sqrt,
+        MathOp::Sin,
+        MathOp::Cos,
+        MathOp::Tan,
+        MathOp::Asin,
+        MathOp::Acos,
+        MathOp::Atan,
+        MathOp::Ln,
+        MathOp::Log,
+        MathOp::Exp,
+        MathOp::Exp10,
+    ] {
+        init.push(block(Stmt::Assign {
+            to: Place {
+                var: "score".to_owned(),
+                index: None,
+            },
+            how: Assign::Set,
+            value: Expr::Math {
+                kind,
+                a: Box::new(num(0.5)),
+            },
+        }));
+    }
+
+    let shockwave_args = builtin_args(
+        Builtin::Shockwave,
+        &[
+            ("shape", text("Half")),
+            ("start", num(1.5)),
+            ("length", num(2.25)),
+            ("h", num(12.34)),
+            ("s", num(45.67)),
+            ("v", num(89.5)),
+            ("a", num(10.5)),
+            ("stroke_h", num(98.76)),
+            ("stroke_s", num(54.32)),
+            ("stroke_v", num(21.0)),
+            ("stroke_a", num(3.75)),
+        ],
+    );
+
+    let frame = vec![
+        block(Stmt::Builtin {
+            builtin: Builtin::Easing,
+            args: easing_args,
+            outputs: vec![output("score", Assign::Set)],
+        }),
+        block(Stmt::Builtin {
+            builtin: Builtin::HsvaQueue,
+            args: hsva_args,
+            outputs: Vec::new(),
+        }),
+        block(Stmt::Builtin {
+            builtin: Builtin::Queue,
+            args: queue_args,
+            outputs: Vec::new(),
+        }),
+        block(Stmt::Builtin {
+            builtin: Builtin::Shockwave,
+            args: shockwave_args,
+            outputs: Vec::new(),
+        }),
+        block(Stmt::Builtin {
+            builtin: Builtin::BatchEasing,
+            args: batch_args,
+            outputs: Vec::new(),
+        }),
+        block(Stmt::Assign {
+            to: Place {
+                var: "score".to_owned(),
+                index: None,
+            },
+            how: Assign::Mul,
+            value: binary(
+                BinaryOp::Div,
+                every_expr[11].clone(),
+                binary(BinaryOp::Or, every_expr[12].clone(), bool_expr(false)),
+            ),
+        }),
+        block(Stmt::Call {
+            function: "library fn".to_owned(),
+            args: Vec::new(),
+            outputs: Vec::new(),
+        }),
+        block(Stmt::Call {
+            function: "system fn".to_owned(),
+            args: Vec::new(),
+            outputs: Vec::new(),
+        }),
+        block(Stmt::Call {
+            function: "system fn".to_owned(),
+            args: Vec::new(),
+            outputs: Vec::new(),
+        }),
+    ];
+
+    let user_body = vec![
+        block(Stmt::Assign {
+            to: Place {
+                var: "local".to_owned(),
+                index: None,
+            },
+            how: Assign::Set,
+            value: every_expr[5].clone(),
+        }),
+        block(Stmt::Assign {
+            to: Place {
+                var: "out".to_owned(),
+                index: None,
+            },
+            how: Assign::Set,
+            value: binary(
+                BinaryOp::Sub,
+                every_expr[13].clone(),
+                Expr::Math {
+                    kind: MathOp::Floor,
+                    a: Box::new(every_expr[14].clone()),
+                },
+            ),
+        }),
+        block(Stmt::Assign {
+            to: Place {
+                var: "out2".to_owned(),
+                index: None,
+            },
+            how: Assign::Set,
+            value: every_expr[15].clone(),
+        }),
+    ];
+
+    Project {
+        format: FORMAT,
+        name: "roundtrip".to_owned(),
+        stage: Stage {
+            width: 480,
+            height: 360,
+            fps: 60.0,
+        },
+        timeline: Timeline {
+            bpm: 120.0,
+            offset: 0.0,
+            end: 16.0,
+            music: None,
+            sync: vec![1.0, 2.5],
+            sections: Vec::new(),
+            lyrics: Vec::new(),
+        },
+        vars: vec![
+            Var {
+                name: "score".to_owned(),
+                kind: VarKind::Scalar,
+            },
+            Var {
+                name: "table".to_owned(),
+                kind: VarKind::Array { len: 4 },
+            },
+            Var {
+                name: "items".to_owned(),
+                kind: VarKind::List,
+            },
+        ],
+        functions: vec![
+            Function {
+                name: "system fn".to_owned(),
+                params: Vec::new(),
+                outputs: Vec::new(),
+                locals: Vec::new(),
+                body: vec![Block {
+                    id: BlockId(900),
+                    stmt: Stmt::Return,
+                }],
+                role: FunctionRole::System,
+            },
+            Function {
+                name: "user fn".to_owned(),
+                params: vec!["amount".to_owned(), "word".to_owned()],
+                outputs: vec!["out".to_owned(), "out2".to_owned()],
+                locals: vec!["local".to_owned()],
+                body: user_body,
+                role: FunctionRole::User,
+            },
+            Function {
+                name: "library fn".to_owned(),
+                params: Vec::new(),
+                outputs: Vec::new(),
+                locals: Vec::new(),
+                body: vec![Block {
+                    id: BlockId(901),
+                    stmt: Stmt::Comment {
+                        text: "hidden".to_owned(),
+                    },
+                }],
+                role: FunctionRole::Library,
+            },
+        ],
+        init,
+        frame,
+        costumes: vec![ez_core::Costume {
+            name: "dot".to_owned(),
+            file: "dot.svg".to_owned(),
+            center: [0.0, 0.0],
+            size: [10.0, 10.0],
+        }],
+        sounds: Vec::new(),
+    }
+}
+
+fn roundtrip(project: &Project) -> (Project, BTreeMap<String, BlockId>, Workspace) {
+    let document = document_for_project(project, &BTreeMap::new());
+    let workspace = Workspace::parse(&document.workspace_xml).expect("ワークスペース XML が読める");
+    let (roundtrip, ids) = project_from_workspace(&workspace, project, &BTreeMap::new());
+    (roundtrip, ids, workspace)
+}
+
+#[test]
+fn project_roundtrip_is_exact() {
+    let project = sample_project();
+    let (roundtrip, _, _) = roundtrip(&project);
+    assert_eq!(roundtrip, project);
+    let document = document_for_project(&project, &BTreeMap::new());
+    assert!(
+        document
+            .definitions_json
+            .contains("%1 の %2 番目 を %3 にする")
+    );
+}
+
+#[test]
+fn optional_inputs_can_be_omitted_and_made_explicit() {
+    let mut project = sample_project();
+    let queue_index = project
+        .frame
+        .iter()
+        .position(|block| {
+            matches!(
+                &block.stmt,
+                Stmt::Builtin {
+                    builtin: Builtin::Queue,
+                    ..
+                }
+            )
+        })
+        .expect("Queue がある");
+    let x_index = Builtin::Queue.param_index("x").expect("x がある");
+    let Stmt::Builtin { args, .. } = &mut project.frame[queue_index].stmt else {
+        unreachable!();
+    };
+    args[x_index] = Some(num(5.0));
+
+    let document = document_for_project(&project, &BTreeMap::new());
+    let type_position = document
+        .workspace_xml
+        .find("type=\"ez_builtin_queue_")
+        .expect("Queue のブロックがある");
+    let block_start = document.workspace_xml[..type_position]
+        .rfind("<block id=\"")
+        .expect("開始タグがある");
+    let id_start = block_start + "<block id=\"".len();
+    let id_end = document.workspace_xml[id_start..]
+        .find('"')
+        .map(|end| id_start + end)
+        .expect("ID が終わる");
+    let active = format!("{}_P_x_a", &document.workspace_xml[id_start..id_end]);
+    let active_start = document
+        .workspace_xml
+        .find(&format!("<block id=\"{active}\""))
+        .expect("明示した入力がある");
+    let active_end = document.workspace_xml[active_start..]
+        .find("</block>")
+        .map(|end| active_start + end + "</block>".len())
+        .expect("入力ブロックが終わる");
+    let xml = format!(
+        "{}{}",
+        &document.workspace_xml[..active_start],
+        &document.workspace_xml[active_end..]
+    );
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let Stmt::Builtin { args, .. } = &roundtrip.frame[queue_index].stmt else {
+        unreachable!();
+    };
+    assert!(args[x_index].is_none());
+}
+
+#[test]
+fn system_calls_are_hidden_and_preserved() {
+    let project = sample_project();
+    let document = document_for_project(&project, &BTreeMap::new());
+    assert!(!document.workspace_xml.contains("system fn"));
+    assert!(document.workspace_xml.contains("library fn"));
+    assert!(!document.workspace_xml.contains("hidden"));
+    let workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
+    let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    assert_eq!(roundtrip, project);
+    assert!(matches!(
+        roundtrip.frame.last().map(|block| &block.stmt),
+        Some(Stmt::Call { function, .. }) if function == "system fn"
+    ));
+}
+
+#[test]
+fn detaching_a_control_block_keeps_hidden_system_calls_inside() {
+    let project = sample_project();
+    let repeat = find_repeat_id(&project.init).expect("Repeat がある");
+    let internal = format!("b{}", repeat.0);
+    let document = document_for_project(&project, &BTreeMap::new());
+    let mut workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
+    let parent = workspace
+        .blocks
+        .iter()
+        .find_map(|(id, block)| {
+            block
+                .inputs
+                .values()
+                .any(|input| input.active.as_deref() == Some(internal.as_str()))
+                .then(|| id.clone())
+        })
+        .expect("Repeat の親がある");
+    workspace
+        .blocks
+        .get_mut(&parent)
+        .expect("親ブロックがある")
+        .inputs
+        .values_mut()
+        .find(|input| input.active.as_deref() == Some(internal.as_str()))
+        .expect("入力がある")
+        .active = None;
+    workspace.roots.push(internal);
+
+    let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let repeat_block = roundtrip
+        .frame
+        .iter()
+        .find(|block| block.id == repeat)
+        .expect("外した Repeat が残る");
+    let Stmt::Repeat { body, .. } = &repeat_block.stmt else {
+        unreachable!();
+    };
+    assert!(body.iter().any(
+        |block| matches!(&block.stmt, Stmt::Call { function, .. } if function == "system fn")
+    ));
+}
+
+#[test]
+fn time_range_is_one_field_and_expression_start_stays_an_input() {
+    let project = sample_project();
+    let (_, _, workspace) = roundtrip(&project);
+    let easing = project.frame[0].id;
+    let block = &workspace.blocks[&format!("b{}", easing.0)];
+    assert!(block.opcode.ends_with("_5"));
+    assert_eq!(block.fields["T_start"].text, format_time_range(4.0, 4.0));
+    assert_eq!(
+        parse_time_range(&block.fields["T_start"].text),
+        Some((4.0, 4.0))
+    );
+    assert_eq!(parse_time_range("1.5-3"), Some((1.5, 1.5)));
+    assert_eq!(parse_time_range("-2--1"), Some((-2.0, 1.0)));
+    assert_eq!(parse_time_range("1e-3-2"), Some((1e-3, 2.0 - 1e-3)));
+
+    let mut changed = project.clone();
+    let Stmt::Builtin { args, .. } = &mut changed.frame[0].stmt else {
+        panic!("Easing がある");
+    };
+    let start = Builtin::Easing.param_index("start").unwrap();
+    args[start] = Some(binary(BinaryOp::Add, num(1.0), num(1.0)));
+    let document = document_for_project(&changed, &BTreeMap::new());
+    let workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
+    let block = &workspace.blocks[&format!("b{}", easing.0)];
+    assert!(block.opcode.ends_with("_4"));
+    assert!(block.inputs.contains_key("P_start"));
+    let (roundtrip, _) = project_from_workspace(&workspace, &changed, &BTreeMap::new());
+    assert_eq!(roundtrip, changed);
+}
+
+#[test]
+fn editing_the_time_field_updates_start_and_length() {
+    let project = sample_project();
+    let document = document_for_project(&project, &BTreeMap::new());
+    let original = format_time_range(4.0, 4.0);
+    let xml = document
+        .workspace_xml
+        .replace(&format!(">{original}</field>"), ">5 – 9</field>");
+    assert_ne!(xml, document.workspace_xml);
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (changed, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let Stmt::Builtin { builtin, args, .. } = &changed.frame[0].stmt else {
+        panic!("Easing がある");
+    };
+    assert_eq!(*builtin, Builtin::Easing);
+    let start = Builtin::Easing.param_index("start").unwrap();
+    let length = Builtin::Easing.param_index("length").unwrap();
+    assert_eq!(args[start], Some(num(5.0)));
+    assert_eq!(args[length], Some(num(4.0)));
+
+    let xml = document
+        .workspace_xml
+        .replace(&format!(">{original}</field>"), ">読めない範囲</field>");
+    assert_ne!(xml, document.workspace_xml);
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (unchanged, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    assert_eq!(unchanged, project);
+}
+
+#[test]
+fn renaming_a_function_hat_updates_calls() {
+    let project = sample_project();
+    let document = document_for_project(&project, &BTreeMap::new());
+    let xml = document.workspace_xml.replace(
+        r#"<field name="NAME">user fn</field>"#,
+        r#"<field name="NAME">renamed fn</field>"#,
+    );
+    assert_ne!(xml, document.workspace_xml);
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (changed, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    assert!(
+        changed.functions.iter().any(|function| {
+            function.role == FunctionRole::User && function.name == "renamed fn"
+        })
+    );
+    let calls_renamed = changed.init.iter().any(|block| {
+        let Stmt::If { then, .. } = &block.stmt else {
+            return false;
+        };
+        then.iter().any(
+            |block| matches!(&block.stmt, Stmt::Call { function, .. } if function == "renamed fn"),
+        )
+    });
+    assert!(calls_renamed);
+}
+
+#[test]
+fn rename_updates_every_use() {
+    let mut project = sample_project();
+    rename_variable(&mut project, "score", "total").unwrap();
+    let serialized = serde_json::to_string(&project).unwrap();
+    assert!(serialized.contains("total"));
+    assert!(!serialized.contains("\"score\""));
+
+    rename_function(&mut project, "user fn", "renamed fn").unwrap();
+    let serialized = serde_json::to_string(&project).unwrap();
+    assert!(serialized.contains("renamed fn"));
+    assert!(!serialized.contains("user fn"));
+}
+
+#[test]
+fn delete_refuses_a_used_variable() {
+    let mut project = sample_project();
+    assert!(delete_variable(&mut project, "score").is_err());
+    assert!(project.vars.iter().any(|var| var.name == "score"));
+
+    project.vars.push(Var {
+        name: "camera.x".to_owned(),
+        kind: VarKind::Scalar,
+    });
+    assert!(delete_variable(&mut project, "camera.x").is_err());
+    assert!(rename_variable(&mut project, "camera.x", "camera2.x").is_err());
+    assert!(delete_function(&mut project, "library fn").is_err());
+    assert!(rename_function(&mut project, "system fn", "visible fn").is_err());
+}
+
+#[test]
+fn new_internal_ids_get_fresh_stable_project_ids() {
+    let mut project = sample_project();
+    project.init.truncate(1);
+    project.frame.clear();
+    project.functions[1].body.clear();
+    let document = document_for_project(&project, &BTreeMap::new());
+    let xml = document.workspace_xml.replace("id=\"b1\"", "id=\"copied\"");
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (first, ids) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let assigned = first.init[0].id;
+    assert_ne!(assigned, BlockId(1));
+    assert!(assigned.0 > 901);
+
+    let (second, _) = project_from_workspace(&workspace, &first, &ids);
+    assert_eq!(second.init[0].id, assigned);
+}
