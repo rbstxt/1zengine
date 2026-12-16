@@ -559,4 +559,33 @@ fn svg_edges_and_eviction() {
             .unwrap();
         assert_eq!(at(&frame, 0., 0.), [r, 0, 0, 255]);
     }
+    let frames = [0, 1, 2].map(|costume| {
+        [DrawCommand {
+            costume,
+            ..cmd(100.)
+        }]
+    });
+    renderer
+        .plan(&device, view, frames.iter().map(|f| f.as_slice()))
+        .unwrap();
+    let mut budget = 1;
+    assert!(
+        !renderer
+            .prepare_pending(&device, &queue, || {
+                let remaining = budget > 0;
+                budget -= 1;
+                remaining
+            })
+            .unwrap()
+    );
+    assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+    assert!(renderer.stats().atlas_capacity <= 2 * 16 * 16);
+    for (index, r) in [20, 100, 220].into_iter().enumerate() {
+        renderer.select_frame(index).unwrap();
+        let encoder = device.create_command_encoder(&Default::default());
+        let frame = renderer
+            .read_frame(&device, &queue, encoder, view[0], view[1])
+            .unwrap();
+        assert_eq!(at(&frame, 0., 0.), [r, 0, 0, 255]);
+    }
 }

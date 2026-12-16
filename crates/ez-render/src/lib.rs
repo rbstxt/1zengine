@@ -355,6 +355,9 @@ impl Renderer {
         self.pages.clear();
         self.budget = if self.export { usize::MAX } else { 1 };
         self.incomplete = false;
+        if !self.export {
+            self.preview_missing(device, queue, commands, pixel);
+        }
         let mut accepted = 0;
         for cmd in commands {
             if !textured(cmd) {
@@ -378,17 +381,7 @@ impl Renderer {
             }
             let level = geom::mip_bucket(cmd.a[2], pixel);
             let mut fallback = level;
-            if !self.export && costume.source.format == CostumeFormat::Svg {
-                let side = costume.bounds[2].max(costume.bounds[3]);
-                let preview = ((256. / side).log2().floor() as i16).clamp(-6, level);
-                if preview < level
-                    && self.atlas.find(cmd.costume, preview).is_none()
-                    && self.atlas.find(cmd.costume, level).is_none()
-                {
-                    fallback = preview;
-                }
-            }
-            if fallback == level && costume.source.format == CostumeFormat::Svg {
+            if costume.source.format == CostumeFormat::Svg {
                 let [_, _, w, h] = costume.bounds;
                 let side = w.max(h);
                 if side * 2f32.powi(level.into()) > if warped(cmd) { 2048. } else { 1024. } {
@@ -407,12 +400,7 @@ impl Renderer {
                     fallback = ((256. / side).log2().floor() as i16).clamp(-6, level);
                 }
             }
-            let slot = self.slot(device, queue, cmd.costume, fallback);
-            if let Some(slot) = slot.or_else(|| {
-                (-6..fallback)
-                    .rev()
-                    .find_map(|l| self.atlas.find(cmd.costume, l))
-            }) {
+            if let Some(slot) = self.slot(device, queue, cmd.costume, fallback) {
                 accepted += 1;
                 self.drawn.push(DrawCommand {
                     costume: slot,
@@ -522,6 +510,38 @@ impl Renderer {
         pass.draw_indexed(0..6, 0, self.range.clone());
     }
 
+    // 先頭の大きな絵のタイルを待たず、後ろの絵にも先に代替画像を用意する。
+    fn preview_missing(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        commands: &[DrawCommand],
+        pixel: [f32; 2],
+    ) {
+        for cmd in commands {
+            if !textured(cmd) || cmd.is_transparent() || cmd.a[2] == 0. {
+                continue;
+            }
+            let Some(c) = self.costumes.get_mut(cmd.costume as usize) else {
+                continue;
+            };
+            c.open(&self.fonts);
+            if geom::discard(cmd, c.radius, pixel) || matches!(c.image, Some(raster::Image::Broken))
+            {
+                continue;
+            }
+            let level = geom::mip_bucket(cmd.a[2], pixel);
+            let side = c.bounds[2].max(c.bounds[3]);
+            let preview = ((256. / side).log2().floor() as i16).clamp(-6, level);
+            if self.atlas.find(cmd.costume, level).is_none() {
+                self.slot(device, queue, cmd.costume, preview);
+                if self.budget == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
     /// 表示倍率に合う段の絵を載せる。
     fn slot(
         &mut self,
@@ -546,7 +566,10 @@ impl Renderer {
         if let Some(slot) = self.atlas.find(index, level) {
             return Some(slot);
         }
-        self.budget = self.budget.checked_sub(1)?;
+        if self.budget == 0 {
+            return (-6..level).rev().find_map(|l| self.atlas.find(index, l));
+        }
+        self.budget -= 1;
         let scale = 2f32.powi(i32::from(level));
         let (pw, ph) = match image {
             raster::Image::Bitmap(w, h) => (*w as f32 * scale, *h as f32 * scale),

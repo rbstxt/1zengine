@@ -140,7 +140,8 @@ impl Renderer {
                         level,
                         rect,
                         scale,
-                        weight: 0.,
+                        // 小さい絵を何枚も縮めても棚はほとんど空かない。
+                        weight: 256. * 256.,
                         size: [0; 2],
                         skin,
                     });
@@ -177,8 +178,12 @@ impl Renderer {
             let width = (r + pad).min(x + w) - left;
             let height = (b + pad).min(y + h) - top;
             pic.rect = [left, top, width, height];
-            pic.size = [width, height]
-                .map(|n| (n * pic.scale).ceil().clamp(1., self.atlas.side() as f32) as u32);
+            let mut limit = self.atlas.side();
+            if c.image.as_ref().is_some_and(raster::soft_gradient) {
+                limit = limit.min(512);
+            }
+            pic.size =
+                [width, height].map(|n| (n * pic.scale).ceil().clamp(1., limit as f32) as u32);
         }
         // 棚に入ることまで確認する。節約できる画素あたりの表示面積と不透明度が小さい順に下げる。
         let mut order: Vec<_> = (0..plan.pictures.len()).collect();
