@@ -570,6 +570,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
         .finish()
         .map_err(|e| vec![BuildError::new(format!("ZIPを書けません: {e}"))])?;
     let sb3 = cursor.into_inner();
+    let compressed_size = sb3.len();
 
     Ok(BuildOutput {
         sb3,
@@ -581,7 +582,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             project_json_after: project_json_text.len(),
             asset_count,
             asset_bytes,
-            compressed_size: sb3.len(),
+            compressed_size,
             removed_asset_count,
             removed_asset_bytes,
             warnings,
