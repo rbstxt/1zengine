@@ -282,9 +282,7 @@ pub(crate) enum Op {
         dst: u16,
         kind: u8,
     },
-    Call {
-        func: u16,
-    },
+    Call(u32),
     Return {
         func: u16,
     },
@@ -310,6 +308,18 @@ pub(crate) enum Dest {
     Val(u32),
     ValAt { base: u32, len: u32, idx: u16 },
     List { id: u32, idx: u16 },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CallMove {
+    Num { slot: u32, src: u16 },
+    Val { slot: u32, src: u16 },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CallInst {
+    pub func: u16,
+    pub moves: Vec<CallMove>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -461,6 +471,7 @@ pub(crate) struct Compiled {
     /// 固定レジスタへ置いた値スロットとレジスタ。フレームのたびに初期値へ戻す。
     pub val_reg_slots: Vec<(u32, u16)>,
     pub strs: Vec<std::sync::Arc<str>>,
+    pub calls: Vec<CallInst>,
     pub eases: Vec<EaseInst>,
     pub batches: Vec<BatchInst>,
     pub beziers: Vec<BezierInst>,
@@ -537,7 +548,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::ZeroNum { .. } => "ZeroNum",
         Op::ZeroVal { .. } => "ZeroVal",
         Op::Clock { .. } => "Clock",
-        Op::Call { .. } => "Call",
+        Op::Call(_) => "Call",
         Op::Return { .. } => "Return",
         Op::Ease(_) => "Ease",
         Op::Batch(_) => "Batch",

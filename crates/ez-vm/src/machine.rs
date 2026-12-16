@@ -636,8 +636,25 @@ impl Machine {
                 self.set_val(slot, cell);
             }
             Op::Clock { dst, kind } => self.nw(dst, self.clock_kind(kind)),
-            Op::Call { func } => {
-                let Some(entry) = self.program.code.func_entry.get(func as usize).copied() else {
+            Op::Call(index) => {
+                let program = Arc::clone(&self.program);
+                let Some(inst) = program.code.calls.get(index as usize) else {
+                    return Err(self.internal(ip));
+                };
+                for mv in &inst.moves {
+                    match *mv {
+                        crate::op::CallMove::Num { slot, src } => {
+                            let value = self.nr(src);
+                            self.set_num(slot, value);
+                        }
+                        crate::op::CallMove::Val { slot, src } => {
+                            let value = self.vr(src);
+                            self.set_val(slot, value);
+                        }
+                    }
+                }
+                let func = inst.func;
+                let Some(entry) = program.code.func_entry.get(func as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 if let Some(slot) = self.ret.get_mut(func as usize) {

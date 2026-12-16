@@ -15,9 +15,9 @@ use crate::easing::{self, DYN};
 use crate::error::Diagnostic;
 use crate::geom::{parse_points, shape_kind};
 use crate::op::{
-    BatchInst, BatchStore, BezierInst, Compiled, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE,
-    DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst, EaseInst, HOW_ADD, HOW_JOIN, HOW_MUL, HOW_SET, OneInst,
-    Op, PairInst, ShockInst,
+    BatchInst, BatchStore, BezierInst, CallInst, CallMove, Compiled, CostumeSrc, DRAW_ARC,
+    DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst, EaseInst, HOW_ADD, HOW_JOIN,
+    HOW_MUL, HOW_SET, OneInst, Op, PairInst, ShockInst,
 };
 use crate::program::{CameraSlots, ClockData, Program, costume_index, init_key, layout_key};
 use crate::value::Cell;
@@ -131,6 +131,7 @@ impl<'a> Emit<'a> {
                 clamps: Vec::new(),
                 draws: Vec::new(),
                 shocks: Vec::new(),
+                calls: Vec::new(),
                 func_entry: vec![0; sem.funcs.len()],
                 init_ip: 0,
                 frame_ip: 0,
@@ -1145,11 +1146,36 @@ impl<'a> Emit<'a> {
         };
         let params = self.project.functions[callee].params.clone();
         let output_names = self.project.functions[callee].outputs.clone();
+        let mut params_moves = Vec::new();
         for (param, arg) in params.iter().zip(args) {
             let Some(slot) = crate::analyze::param_slot(self.sem, callee, param) else {
                 continue;
             };
-            self.store_slot(slot, arg);
+            match slot {
+                Slot::Num(slot) => {
+                    let src = if self.numish(arg) {
+                        self.emit_num(arg)
+                    } else {
+                        let value = self.emit_val(arg);
+                        let dst = self.alloc_n();
+                        self.op(Op::VToNum { dst, src: value });
+                        dst
+                    };
+                    params_moves.push(CallMove::Num { slot, src });
+                }
+                Slot::Val(slot) => {
+                    let src = if self.numish(arg) {
+                        let value = self.emit_num(arg);
+                        let dst = self.alloc_v();
+                        self.op(Op::VFromNum { dst, src: value });
+                        dst
+                    } else {
+                        self.emit_val(arg)
+                    };
+                    params_moves.push(CallMove::Val { slot, src });
+                }
+                _ => self.store_slot(slot, arg),
+            }
         }
         let mut moves = Vec::new();
         for (output, name) in outputs.iter().zip(&output_names) {
@@ -1158,9 +1184,12 @@ impl<'a> Emit<'a> {
             };
             moves.push((src, self.dest_of(&output.to), output.how));
         }
-        self.op(Op::Call {
+        let index = self.code.calls.len() as u32;
+        self.code.calls.push(CallInst {
             func: callee as u16,
+            moves: params_moves,
         });
+        self.op(Op::Call(index));
         for (src, dest, how) in moves {
             self.transfer(src, dest, how);
         }
