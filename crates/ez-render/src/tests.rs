@@ -17,6 +17,9 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
+// ソフトウェア GPU の初期化と破棄が複数のテストで重ならないようにする。
+static GPU_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn gpu() -> (wgpu::Device, wgpu::Queue) {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     let backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
@@ -99,6 +102,7 @@ fn line(x1: f32, y1: f32, x2: f32, y2: f32, width: f32, rgba: [f32; 4]) -> DrawC
 
 #[test]
 fn draws_order_shapes_lines_arcs_and_costumes() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let (device, queue) = gpu();
     let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let view = [480, 360];
@@ -488,6 +492,7 @@ fn draws_order_shapes_lines_arcs_and_costumes() {
 fn svg_edges_and_eviction() {
     fn check<T: Send + Sync>() {}
     check::<Renderer>();
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let (device, queue) = gpu();
     let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100"><path d="M0 20V80" stroke="red" stroke-width="12"/><rect x="50" y="20" width="20" height="60" fill="blue"/></svg>"#;
@@ -592,6 +597,7 @@ fn svg_edges_and_eviction() {
 
 #[test]
 fn fill_preserves_order_and_strip_edges() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let (device, queue) = gpu();
     let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     renderer.set_costumes(vec![
@@ -643,6 +649,7 @@ fn fill_preserves_order_and_strip_edges() {
 
 #[test]
 fn planned_fish_and_brightness_match_original() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let (device, queue) = gpu();
     let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     renderer.set_costumes(vec![CostumeSource {
