@@ -254,6 +254,12 @@ impl Machine {
 
     fn snapshot(&mut self) {
         self.num_base.clone_from(&self.nums);
+        let num_reg_slots = &self.program.code.num_reg_slots;
+        let nreg = &self.nreg;
+        let num_base = &mut self.num_base;
+        for &(slot, reg) in num_reg_slots {
+            num_base[slot as usize] = nreg[reg as usize];
+        }
         self.val_base.clone_from(&self.vals);
         self.dirty_nums.clear();
         self.dirty_vals.clear();
@@ -268,12 +274,16 @@ impl Machine {
     }
 
     fn restore(&mut self) {
+        let num_reg_slots = &self.program.code.num_reg_slots;
+        let num_base = &self.num_base;
+        let nreg = &mut self.nreg;
+        for &(slot, reg) in num_reg_slots {
+            nreg[reg as usize] = num_base[slot as usize];
+        }
         for dirty_index in 0..self.dirty_nums.len() {
             let slot = self.dirty_nums[dirty_index];
             let index = slot as usize;
-            let value = self.num_base[index];
-            self.nums[index] = value;
-            self.write_num_reg(slot, value);
+            self.nums[index] = self.num_base[index];
             self.num_stamp[index] = 0;
         }
         self.dirty_nums.clear();
@@ -373,7 +383,7 @@ impl Machine {
                 src,
             } => {
                 if let Some(at) = self.elem(base, len, idx) {
-                    let next = num(self.get_num(at)) + num(self.nr(src));
+                    let next = num(self.raw_num(at)) + num(self.nr(src));
                     self.set_num(at, next);
                 }
             }
@@ -384,7 +394,7 @@ impl Machine {
                 src,
             } => {
                 if let Some(at) = self.elem(base, len, idx) {
-                    let next = num(self.get_num(at)) * num(self.nr(src));
+                    let next = num(self.raw_num(at)) * num(self.nr(src));
                     self.set_num(at, next);
                 }
             }
@@ -457,7 +467,7 @@ impl Machine {
                 idx,
             } => {
                 let cell = match self.elem(base, len, idx) {
-                    Some(slot) => Cell::Num(self.get_num(slot)),
+                    Some(slot) => Cell::Num(self.raw_num(slot)),
                     None => Cell::Text(Arc::clone(&self.empty)),
                 };
                 self.vw(dst, cell);
@@ -1570,7 +1580,7 @@ impl Machine {
     }
 
     fn load_num_at(&self, base: u32, len: u32, idx: u16) -> Option<f64> {
-        self.elem(base, len, idx).map(|slot| self.get_num(slot))
+        self.elem(base, len, idx).map(|slot| self.raw_num(slot))
     }
 
     fn list_get(&self, id: u32, idx: u16) -> Cell {
@@ -1727,14 +1737,31 @@ impl Machine {
         }
     }
 
-    fn get_num(&self, slot: u32) -> f64 {
+    fn raw_num(&self, slot: u32) -> f64 {
         let index = slot as usize;
         debug_assert!(index < self.nums.len());
         // SAFETY: スロット番号は変換時に `nums.len()` 未満。
         unsafe { *self.nums.get_unchecked(index) }
     }
 
+    fn num_reg(&self, slot: u32) -> Option<u16> {
+        let reg = *self.program.code.num_to_reg.get(slot as usize)?;
+        (reg != u16::MAX).then_some(reg)
+    }
+
+    fn get_num(&self, slot: u32) -> f64 {
+        if let Some(reg) = self.num_reg(slot) {
+            self.nr(reg)
+        } else {
+            self.raw_num(slot)
+        }
+    }
+
     fn set_num(&mut self, slot: u32, value: f64) {
+        if let Some(reg) = self.num_reg(slot) {
+            self.nw(reg, value);
+            return;
+        }
         let index = slot as usize;
         debug_assert!(index < self.nums.len());
         if self.record && self.num_stamp[index] == 0 {
@@ -1743,27 +1770,15 @@ impl Machine {
         }
         // SAFETY: スロット番号は変換時に範囲内。書いた要素だけ次のフレームで戻す。
         unsafe { *self.nums.get_unchecked_mut(index) = value }
-        self.write_num_reg(slot, value);
-    }
-
-    fn write_num_reg(&mut self, slot: u32, value: f64) {
-        let Some(&reg) = self.program.code.num_to_reg.get(slot as usize) else {
-            return;
-        };
-        if reg != u16::MAX {
-            self.nw(reg, value);
-        }
     }
 
     fn sync_num_regs(&mut self) {
-        let num_to_reg = &self.program.code.num_to_reg;
-        let nums = &self.nums;
+        let num_reg_slots = &self.program.code.num_reg_slots;
+        let num_base = &self.num_base;
         let nreg = &mut self.nreg;
-        for (slot, &reg) in num_to_reg.iter().enumerate() {
-            if reg != u16::MAX
-                && let Some(dest) = nreg.get_mut(reg as usize)
-            {
-                *dest = nums[slot];
+        for &(slot, reg) in num_reg_slots {
+            if let Some(dest) = nreg.get_mut(reg as usize) {
+                *dest = num_base[slot as usize];
             }
         }
     }

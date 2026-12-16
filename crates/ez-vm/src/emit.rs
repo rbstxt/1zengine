@@ -88,8 +88,11 @@ impl<'a> Emit<'a> {
         let available = usize::from(u16::MAX).saturating_sub(const_count as usize);
         let scalar_count = scalar_slots.len().min(available);
         let mut num_to_reg = vec![u16::MAX; sem.num_init.len()];
+        let mut num_reg_slots = Vec::with_capacity(scalar_count);
         for (index, slot) in scalar_slots.iter().take(scalar_count).enumerate() {
-            num_to_reg[*slot as usize] = const_count + index as u16;
+            let reg = const_count + index as u16;
+            num_to_reg[*slot as usize] = reg;
+            num_reg_slots.push((*slot, reg));
         }
         Self {
             project,
@@ -100,6 +103,7 @@ impl<'a> Emit<'a> {
                 consts: const_values.clone(),
                 const_count,
                 num_to_reg,
+                num_reg_slots,
                 strs: Vec::new(),
                 eases: Vec::new(),
                 batches: Vec::new(),

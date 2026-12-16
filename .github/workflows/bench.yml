@@ -21,6 +21,7 @@ jobs:
           tool: wasm-bindgen@0.2.130
       - name: VMのベンチ
         run: |
+          set -o pipefail
           mkdir -p "$RUNNER_TEMP/base"
           git archive origin/main | tar -x -C "$RUNNER_TEMP/base"
           cp crates/ez-vm/examples/bench.rs "$RUNNER_TEMP/base/crates/ez-vm/examples/bench.rs"

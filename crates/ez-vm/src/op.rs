@@ -433,6 +433,8 @@ pub(crate) struct Compiled {
     pub const_count: u16,
     /// 数値スロットから固定レジスタへの対応。配列の要素や置ききれない変数は `u16::MAX`。
     pub num_to_reg: Vec<u16>,
+    /// 固定レジスタへ置いた数値スロットとレジスタ。フレームのたびに初期値へ戻す。
+    pub num_reg_slots: Vec<(u32, u16)>,
     pub strs: Vec<std::sync::Arc<str>>,
     pub eases: Vec<EaseInst>,
     pub batches: Vec<BatchInst>,
