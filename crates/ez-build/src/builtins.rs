@@ -1391,6 +1391,10 @@ impl<'a> Gen<'a> {
 
     fn record_shape_need(&mut self, shape_const: Option<&str>, inn: &SExpr, out_s: &SExpr) {
         let Some(kind) = shape_const else {
+            // 形は5種に絞れる。大きさが読めないので、各形の全段を残す。
+            for kind in ["Rect", "Hex", "StarA", "StarB", "Arrow"] {
+                self.needs.shape_all_levels.insert(kind.to_owned());
+            }
             return;
         };
         let (Some(mut inner), Some(mut outer)) = (Self::const_num(inn), Self::const_num(out_s))
@@ -1490,6 +1494,11 @@ impl<'a> Gen<'a> {
             els: Vec::new(),
         });
         body.push(SStmt::If {
+            cond: s_lt(tinn.clone(), SExpr::Num(0.0)),
+            then: vec![self.set_temp_pub(&tinn, SExpr::Num(0.0))],
+            els: Vec::new(),
+        });
+        body.push(SStmt::If {
             cond: s_gt(tstart.clone(), tend.clone()),
             then: vec![
                 self.set_temp_pub(&ttmp, tstart.clone()),
@@ -1509,6 +1518,8 @@ impl<'a> Gen<'a> {
             ],
             els: Vec::new(),
         });
+        let mut out_body = std::mem::take(&mut body);
+        let mut body: Vec<SStmt> = Vec::new();
         body.push(self.set_temp_pub(
             &tn,
             s_math(
@@ -1638,11 +1649,12 @@ impl<'a> Gen<'a> {
             els: a_stmts,
         });
 
-        vec![SStmt::If {
+        out_body.push(SStmt::If {
             cond: s_not(s_eq(tinn.clone(), tout.clone())),
             then: body,
             els: Vec::new(),
-        }]
+        });
+        out_body
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2342,6 +2354,7 @@ impl<'a> Gen<'a> {
             els: Vec::new(),
         });
 
+        let mut out_body = std::mem::take(&mut body);
         let mut inner_body: Vec<SStmt> = Vec::new();
         inner_body.push(self.set_temp_pub(
             &tn,
@@ -2426,17 +2439,17 @@ impl<'a> Gen<'a> {
             then: big_stmts,
             els: normal_stmts,
         });
-        body.push(SStmt::If {
+        let draw_body = vec![SStmt::If {
             cond: s_lt(SExpr::Num(0.0), tout.clone()),
             then: inner_body,
             els: Vec::new(),
-        });
-
-        vec![SStmt::If {
+        }];
+        out_body.push(SStmt::If {
             cond: s_not(s_eq(tinn.clone(), tout.clone())),
-            then: body,
+            then: draw_body,
             els: Vec::new(),
-        }]
+        });
+        out_body
     }
 
     fn gen_line(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {

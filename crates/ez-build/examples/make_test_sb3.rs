@@ -1378,8 +1378,8 @@ impl Interp {
 
     fn record(&mut self, x: f64, y: f64, dir: f64, size: f64, costume: String, eff: [f64; 7]) {
         self.stamps.push(Stamp {
-            x: x.clamp(-240.0, 240.0),
-            y: y.clamp(-180.0, 180.0),
+            x,
+            y,
             size: size.max(0.0),
             direction: normalize_dir(dir),
             costume,

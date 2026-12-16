@@ -386,7 +386,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
 
     let mut variables = Map::new();
     for (id, name) in &program.scalars {
-        variables.insert(id.clone(), json!([name, ""]));
+        variables.insert(id.clone(), json!([name, 0]));
     }
     let mut lists = Map::new();
     for (id, name) in &program.lists {
@@ -943,6 +943,59 @@ mod tests {
             1,
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn dynamic_shape_keeps_all_shape_levels() {
+        let shape = block(
+            1,
+            Stmt::Builtin {
+                builtin: Builtin::Shape,
+                args: vec![
+                    Some(Expr::Read {
+                        place: Place {
+                            var: "a".to_owned(),
+                            index: None,
+                        },
+                    }),
+                    num(0.0),
+                    num(0.0),
+                    num(0.0),
+                    num(100.0),
+                    num(90.0),
+                    num(0.0),
+                    num(100.0),
+                    num(100.0),
+                    num(0.0),
+                    flag(false),
+                ],
+                outputs: Vec::new(),
+            },
+        );
+        let mut file = sample_file(vec![shape]);
+        file.project.init = vec![block(
+            2,
+            Stmt::Assign {
+                to: Place {
+                    var: "a".to_owned(),
+                    index: None,
+                },
+                how: Assign::Set,
+                value: Expr::Text {
+                    value: "Rect".to_owned(),
+                },
+            },
+        )];
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let names = costume_names(&unzip_project(&output.sb3));
+        for kind in ["Rect", "Hex", "StarA", "StarB", "Arrow"] {
+            assert!(
+                names
+                    .iter()
+                    .any(|name| name == &format!("Shapes//{kind}13")),
+                "{kind} の最細段がない: {names:?}"
+            );
+        }
     }
 
     #[test]

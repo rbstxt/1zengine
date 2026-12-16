@@ -116,7 +116,14 @@ function recordStamp(util, records) {
     pixelate: eff.pixelate || 0,
     mosaic: eff.mosaic || 0,
   };
+  const vars = {};
+  try {
+    for (const [id, v] of Object.entries(t.variables || {})) {
+      vars[`${v && v.name}@${id}`] = v && v.value;
+    }
+  } catch (e) {}
   Object.defineProperty(rec, '_target', { value: t, enumerable: false });
+  Object.defineProperty(rec, '_vars', { value: vars, enumerable: false });
   records.push(rec);
 }
 
@@ -125,7 +132,12 @@ function close(a, b) {
 }
 
 function debugTarget(rec) {
-  const t = rec && rec._target;
+  if (!rec) return;
+  if (rec._vars) {
+    console.error('変数:', JSON.stringify(rec._vars));
+    return;
+  }
+  const t = rec._target;
   if (!t || !t.variables) return;
   const vars = {};
   for (const [id, v] of Object.entries(t.variables)) {
@@ -195,10 +207,14 @@ async function main() {
   try { vm.stopAll(); } catch (e) {}
   try { vm.quit(); } catch (e) {}
 
+  if (process.env.VM_COMPARE_OUT) {
+    fs.writeFileSync(process.env.VM_COMPARE_OUT, JSON.stringify(records));
+  }
   if (records.length !== expected.length) {
     console.error(`スタンプの数が合いません: VM=${records.length} 期待=${expected.length}`);
     console.error('VM の先頭:', JSON.stringify(records.slice(0, 5)));
     console.error('期待の先頭:', JSON.stringify(expected.slice(0, 5)));
+    debugTarget(records[0]);
     process.exit(1);
   }
   const fields = ['x', 'y', 'size', 'direction', 'color', 'brightness', 'ghost', 'fisheye', 'whirl', 'pixelate', 'mosaic'];

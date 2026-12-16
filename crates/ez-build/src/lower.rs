@@ -592,7 +592,7 @@ fn mathop_name(op: MathOp) -> &'static str {
         MathOp::Atan => "atan",
         MathOp::Ln => "ln",
         MathOp::Log => "log",
-        MathOp::Exp => "exp",
-        MathOp::Exp10 => "exp10",
+        MathOp::Exp => "e ^",
+        MathOp::Exp10 => "10 ^",
     }
 }
