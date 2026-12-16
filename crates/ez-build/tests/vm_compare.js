@@ -2,6 +2,7 @@
 // 実行方法: node vm_compare.js <file.sb3> <expected.json>
 
 if (!global.window) global.window = global;
+if (!global.navigator) global.navigator = { userAgent: 'Node.js' };
 if (!global.requestAnimationFrame) {
   global.requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 16);
 }
@@ -123,7 +124,13 @@ function close(a, b) {
 async function main() {
   const sb3Path = process.argv[2];
   const expectedPath = process.argv[3];
-  const expected = JSON.parse(fs.readFileSync(expectedPath, 'utf8'));
+  const expectedFile = JSON.parse(fs.readFileSync(expectedPath, 'utf8'));
+  const expected = Array.isArray(expectedFile) ? expectedFile : expectedFile.stamps;
+  const fps = !Array.isArray(expectedFile) && expectedFile.fps > 0 ? expectedFile.fps : 30;
+  if (!Array.isArray(expected)) {
+    console.error('期待するスタンプの一覧がありません');
+    process.exit(2);
+  }
   const data = fs.readFileSync(sb3Path);
 
   const vm = new VM();
@@ -145,16 +152,28 @@ async function main() {
     try { recordStamp(util, records); } catch (e) {}
     try { return original.call(this, args, util); } catch (e) { return 0; }
   });
-  if (vm.runtime && vm.runtime.framerate !== undefined) vm.runtime.framerate = 30;
-  vm.start();
+  // FrameLoop を使わず、1回の _step でちょうど1フレーム進める。
+  // wait ブロックの時計は runtime.currentMSecs を見るため、ここで進める。
+  const stepMs = 1000 / fps;
+  let tick = 0;
+  vm.runtime.updateCurrentMSecs = function () {
+    tick += 1;
+    // 小数の丸めで wait が1フレーム余計に待たないよう、わずかに余分に進める。
+    this.currentMSecs = tick * (stepMs + 1e-6);
+  };
+  vm.runtime.currentStepTime = stepMs;
   vm.greenFlag();
 
-  const deadline = Date.now() + 30000;
-  while (Date.now() < deadline) {
-    if (records.length >= expected.length) break;
-    await new Promise((r) => setTimeout(r, 100));
+  const maxSteps = Math.max(1000, expected.length + 100);
+  let steps = 0;
+  while (steps < maxSteps && vm.runtime.threads.length > 0) {
+    vm.runtime._step();
+    steps += 1;
   }
-  await new Promise((r) => setTimeout(r, 500));
+  if (vm.runtime.threads.length > 0) {
+    console.error(`VM が終了しません: ${vm.runtime.threads.length} スレッド`);
+    process.exit(1);
+  }
 
   try { vm.stopAll(); } catch (e) {}
   try { vm.quit(); } catch (e) {}

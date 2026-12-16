@@ -2491,7 +2491,11 @@ fn main() {
             .unwrap_or_else(|errors| panic!("{name} のビルドに失敗: {errors:?}"));
         std::fs::write(format!("{out_dir}/{name}.sb3"), &output.sb3).unwrap();
         let stamps = interpret(project.clone());
-        let json = serde_json::to_string(&stamps).unwrap();
+        let json = serde_json::to_string(&serde_json::json!({
+            "fps": project.stage.fps,
+            "stamps": stamps,
+        }))
+        .unwrap();
         std::fs::write(format!("{out_dir}/{name}.expected.json"), json).unwrap();
         eprintln!("{name}: {} stamps", stamps.len());
     }
