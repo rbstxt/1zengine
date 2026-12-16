@@ -65,7 +65,7 @@ fn measure(name: &str, project: &Project) {
         entries.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
         let top = entries
             .iter()
-            .take(8)
+            .take(24)
             .map(|(name, count)| format!("{name}:{}", **count as f64 / times as f64))
             .collect::<Vec<_>>()
             .join(",");
