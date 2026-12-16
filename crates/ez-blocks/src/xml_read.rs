@@ -485,16 +485,27 @@ fn parse_time_field(block: &WorkspaceBlock, param: &ez_core::Param) -> (Option<f
     } else {
         BTreeSet::new()
     };
-    let pair = if unchanged
-        && let (Some(start), Some(length)) = (
-            attr(block, &format!("ez_time_start_{}", param.name))
-                .and_then(|value| value.parse::<f64>().ok()),
-            attr(block, &format!("ez_time_length_{}", param.name))
-                .and_then(|value| value.parse::<f64>().ok()),
-        ) {
-        (start, length)
+    let original = if let (Some(start), Some(length)) = (
+        attr(block, &format!("ez_time_start_{}", param.name))
+            .and_then(|value| value.parse::<f64>().ok()),
+        attr(block, &format!("ez_time_length_{}", param.name))
+            .and_then(|value| value.parse::<f64>().ok()),
+    ) {
+        Some((start, length))
     } else {
-        parse_time_range(&text).unwrap_or((0.0, 1.0))
+        None
+    };
+    let (pair, missing) = if unchanged && let Some(pair) = original {
+        (pair, missing)
+    } else if let Some(pair) = parse_time_range(&text) {
+        (pair, BTreeSet::new())
+    } else if let Some(pair) = original {
+        (
+            pair,
+            missing_offsets(attr(block, &format!("ez_time_none_{}", param.name))),
+        )
+    } else {
+        ((0.0, 1.0), BTreeSet::new())
     };
     (
         (!missing.contains(&0)).then_some(pair.0),
@@ -513,20 +524,27 @@ fn parse_color_field(
     } else {
         BTreeSet::new()
     };
-    let hsva = if unchanged
-        && let (Some(h), Some(s), Some(v), Some(a)) = (
-            attr(block, &format!("ez_h_{}", param.name))
-                .and_then(|value| value.parse::<f64>().ok()),
-            attr(block, &format!("ez_s_{}", param.name))
-                .and_then(|value| value.parse::<f64>().ok()),
-            attr(block, &format!("ez_v_{}", param.name))
-                .and_then(|value| value.parse::<f64>().ok()),
-            attr(block, &format!("ez_a_{}", param.name))
-                .and_then(|value| value.parse::<f64>().ok()),
-        ) {
-        (h, s, v, a)
+    let original = if let (Some(h), Some(s), Some(v), Some(a)) = (
+        attr(block, &format!("ez_h_{}", param.name)).and_then(|value| value.parse::<f64>().ok()),
+        attr(block, &format!("ez_s_{}", param.name)).and_then(|value| value.parse::<f64>().ok()),
+        attr(block, &format!("ez_v_{}", param.name)).and_then(|value| value.parse::<f64>().ok()),
+        attr(block, &format!("ez_a_{}", param.name)).and_then(|value| value.parse::<f64>().ok()),
+    ) {
+        Some((h, s, v, a))
     } else {
-        hex_to_hsva(&text).unwrap_or((0.0, 100.0, 100.0, 0.0))
+        None
+    };
+    let (hsva, missing) = if unchanged && let Some(hsva) = original {
+        (hsva, missing)
+    } else if let Some(hsva) = hex_to_hsva(&text) {
+        (hsva, missing)
+    } else if let Some(hsva) = original {
+        (
+            hsva,
+            missing_offsets(attr(block, &format!("ez_color_none_{}", param.name))),
+        )
+    } else {
+        ((0.0, 100.0, 100.0, 0.0), BTreeSet::new())
     };
     (
         (!missing.contains(&0)).then_some(hsva.0),

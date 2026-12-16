@@ -4,6 +4,7 @@
 
 mod convert;
 mod definitions;
+mod expand;
 mod ops;
 mod schema;
 mod xml_read;
@@ -26,7 +27,7 @@ pub use ops::{
 pub use schema::{format_time_range, hsva_to_hex, parse_time_range};
 
 use convert::root_positions;
-use schema::{block_ref, parse_block_ref};
+use schema::{block_ref, parse_block_ref, parse_builtin_opcode};
 
 const TARGET_ID: &str = "ez-project";
 
@@ -159,10 +160,15 @@ impl BlocksEditor {
                 _ => {}
             }
         }
-        for AddonAction { id, .. } in self.editor.take_addon_actions() {
+        for AddonAction { id, block_id, .. } in self.editor.take_addon_actions() {
             match id.as_str() {
                 "ez_manage_variables" => self.open_manage(ManageKind::Variables),
                 "ez_manage_functions" => self.open_manage(ManageKind::Functions),
+                "ez_expand_inputs" => {
+                    if let Some(block_id) = block_id {
+                        self.expand_inputs(&block_id);
+                    }
+                }
                 _ => {}
             }
         }
@@ -211,6 +217,31 @@ impl BlocksEditor {
             events.push(BlocksEvent::Edited);
         }
         events
+    }
+
+    fn expand_inputs(&mut self, internal: &str) {
+        let Some(block) = self.project_block_id(internal) else {
+            return;
+        };
+        let changed = {
+            let project = self.project.clone();
+            let mut expanded = false;
+            self.editor
+                .update_workspace(&mut self.runtime, |workspace| {
+                    expanded = expand::expand_builtin_inputs(workspace, &project, internal, block);
+                });
+            expanded
+        };
+        if changed {
+            let (project, id_map) = project_from_workspace(
+                self.editor.workspace(),
+                &self.project,
+                &self.workspace_to_block,
+            );
+            self.project = project;
+            self.workspace_to_block = id_map;
+            self.pending_events.push(BlocksEvent::Edited);
+        }
     }
 
     fn project_block_id(&self, internal: &str) -> Option<BlockId> {
@@ -361,7 +392,16 @@ impl Runtime for CaptureRuntime {
 struct EzHooks;
 
 impl Hooks for EzHooks {
-    fn context_menu(&self, _block: Option<BlockView<'_>>, items: &mut Vec<MenuItem>) {
+    fn context_menu(&self, block: Option<BlockView<'_>>, items: &mut Vec<MenuItem>) {
+        if block.is_some_and(|block| {
+            parse_builtin_opcode(block.opcode).is_some_and(|(_, bits)| bits != 0)
+        }) {
+            items.push(MenuItem {
+                id: "ez_expand_inputs".to_owned(),
+                label: "式の入力にする".to_owned(),
+                enabled: true,
+            });
+        }
         items.push(MenuItem {
             id: "ez_manage_variables".to_owned(),
             label: "変数の管理".to_owned(),

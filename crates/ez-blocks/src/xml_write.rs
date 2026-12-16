@@ -285,7 +285,7 @@ impl Writer<'_> {
             self.write_field(&format!("OUT{index}"), &output.to.var);
             self.write_field(&format!("OUTHOW{index}"), assign_key(output.how));
             if let Some(place_index) = &output.to.index {
-                self.write_required_input(id, &format!("OUTINDEX{index}"), place_index);
+                self.write_active_input(id, &format!("OUTINDEX{index}"), place_index);
             }
         }
     }
@@ -299,6 +299,14 @@ impl Writer<'_> {
         self.out.push('>');
         self.write_chain(body);
         self.out.push_str("</statement>");
+    }
+
+    fn write_active_input(&mut self, parent: &str, name: &str, expr: &Expr) {
+        self.out.push_str("<value");
+        push_attr(&mut self.out, "name", name);
+        self.out.push('>');
+        self.write_expr(expr, &input_child(parent, name, "a"), false, &[]);
+        self.out.push_str("</value>");
     }
 
     fn write_required_input(&mut self, parent: &str, name: &str, expr: &Expr) {

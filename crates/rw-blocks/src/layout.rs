@@ -1952,6 +1952,7 @@ impl Measure {
                             || arg
                                 .name
                                 .strip_prefix("M_")
+                                .or_else(|| arg.name.strip_prefix("F_"))
                                 .or_else(|| arg.name.strip_prefix("T_"))
                                 .or_else(|| arg.name.strip_prefix("C_"))
                                 .is_some_and(|name| {

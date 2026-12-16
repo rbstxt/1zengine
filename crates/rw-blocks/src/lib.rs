@@ -636,6 +636,17 @@ impl Editor {
             .map(|edit| (edit.block.as_str(), edit.field.arg.name.as_str()))
     }
 
+    /// ワークスペースを 1 回の undo 単位として書き換える。
+    pub fn update_workspace(
+        &mut self,
+        rt: &mut dyn Runtime,
+        update: impl FnOnce(&mut blocks_model::Workspace),
+    ) {
+        let before = self.workspace.clone();
+        update(&mut self.workspace);
+        self.finish(before, rt);
+    }
+
     pub fn set_hooks(&mut self, hooks: Option<Arc<dyn Hooks>>) {
         self.hooks = hooks;
     }

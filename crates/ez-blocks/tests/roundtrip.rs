@@ -322,6 +322,11 @@ fn sample_project() -> Project {
             ),
         }),
         block(Stmt::Call {
+            function: "library fn".to_owned(),
+            args: Vec::new(),
+            outputs: Vec::new(),
+        }),
+        block(Stmt::Call {
             function: "system fn".to_owned(),
             args: Vec::new(),
             outputs: Vec::new(),
@@ -515,6 +520,8 @@ fn system_calls_are_hidden_and_preserved() {
     let project = sample_project();
     let document = document_for_project(&project, &BTreeMap::new());
     assert!(!document.workspace_xml.contains("system fn"));
+    assert!(document.workspace_xml.contains("library fn"));
+    assert!(!document.workspace_xml.contains("hidden"));
     let workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
     let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
     assert_eq!(roundtrip, project);
@@ -571,6 +578,14 @@ fn editing_the_time_field_updates_start_and_length() {
     let length = Builtin::Easing.param_index("length").unwrap();
     assert_eq!(args[start], Some(num(5.0)));
     assert_eq!(args[length], Some(num(4.0)));
+
+    let xml = document
+        .workspace_xml
+        .replace(&format!(">{original}</field>"), ">読めない範囲</field>");
+    assert_ne!(xml, document.workspace_xml);
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (unchanged, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    assert_eq!(unchanged, project);
 }
 
 #[test]
