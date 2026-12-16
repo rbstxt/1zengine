@@ -83,6 +83,7 @@ impl<'a> Emit<'a> {
             sem,
             code: Compiled {
                 ops: Vec::new(),
+                blocks: Vec::new(),
                 consts: Vec::new(),
                 strs: Vec::new(),
                 eases: Vec::new(),
@@ -220,6 +221,14 @@ impl<'a> Emit<'a> {
         self.code.ops.push(op);
     }
 
+    fn mark_block(&mut self, id: u32) {
+        let at = self.code.ops.len() as u32;
+        if self.code.blocks.last().copied() == Some((at, id)) {
+            return;
+        }
+        self.code.blocks.push((at, id));
+    }
+
     fn imm_n(&mut self, value: f64) -> u16 {
         let dst = self.alloc_n();
         let c = self.code.consts.len() as u32;
@@ -253,7 +262,7 @@ impl<'a> Emit<'a> {
         for block in blocks {
             let n = self.n_top;
             let v = self.v_top;
-            self.op(Op::SetBlock(block.id.0));
+            self.mark_block(block.id.0);
             self.emit_stmt(block.id, &block.stmt);
             self.n_top = n;
             self.v_top = v;
@@ -290,7 +299,7 @@ impl<'a> Emit<'a> {
             Stmt::Repeat { times, body } => self.emit_repeat(times, body),
             Stmt::RepeatUntil { cond, body } => {
                 let loop_ip = self.code.ops.len() as u32;
-                self.op(Op::SetBlock(id.0));
+                self.mark_block(id.0);
                 let cond = self.emit_cond(cond);
                 let end_at = self.jump_if(cond);
                 self.emit_blocks(body);

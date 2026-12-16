@@ -16,7 +16,6 @@ pub(crate) const CLK_LYRIC: u8 = 3;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Op {
     Stop,
-    SetBlock(u32),
     NImm {
         dst: u16,
         c: u32,
@@ -411,6 +410,8 @@ pub(crate) struct ShockInst {
 #[derive(Clone, Debug)]
 pub(crate) struct Compiled {
     pub ops: Vec<Op>,
+    /// 命令位置から元のブロックへの対応。実行時の命令にはしない。
+    pub blocks: Vec<(u32, u32)>,
     pub consts: Vec<f64>,
     pub strs: Vec<std::sync::Arc<str>>,
     pub eases: Vec<EaseInst>,

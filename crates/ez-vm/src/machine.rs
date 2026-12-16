@@ -60,7 +60,6 @@ pub struct Machine {
     ret: Vec<u32>,
     effects: Effects,
     clock: ClockNow,
-    block: Option<BlockId>,
     steps: u32,
     step_kind: &'static str,
     bezier_cache: Option<(String, Arc<[Cubic]>)>,
@@ -97,7 +96,6 @@ impl Machine {
         machine.restore();
         machine.program = program;
         machine.effects = Effects::default();
-        machine.block = None;
         machine.bezier_cache = None;
         machine.diags = machine.init_diags.clone();
         machine.miss_names = machine.init_miss_names.clone();
@@ -119,7 +117,6 @@ impl Machine {
         self.clock = self.program.clock.at(seconds);
         self.steps = FRAME_STEP_LIMIT;
         self.step_kind = "フレーム";
-        self.block = None;
         self.run(self.program.code.frame_ip, out)
     }
 
@@ -210,7 +207,6 @@ impl Machine {
                 section: 0.0,
                 lyric: 0.0,
             },
-            block: None,
             steps: FRAME_STEP_LIMIT,
             step_kind: "初期化",
             bezier_cache: None,
@@ -278,12 +274,15 @@ impl Machine {
     fn run(&mut self, start: u32, out: &mut Vec<DrawCommand>) -> Result<(), RuntimeError> {
         let mut pc = start;
         loop {
-            self.tick()?;
+            let ip = pc;
+            if !self.tick() {
+                return Err(self.step_error(ip));
+            }
             let Some(op) = self.program.code.ops.get(pc as usize).copied() else {
-                return Err(self.internal());
+                return Err(self.internal(ip));
             };
             pc += 1;
-            self.exec(op, &mut pc, out)?;
+            self.exec(op, &mut pc, out, ip)?;
             if matches!(op, Op::Stop) {
                 break;
             }
@@ -296,10 +295,10 @@ impl Machine {
         op: Op,
         pc: &mut u32,
         out: &mut Vec<DrawCommand>,
+        ip: u32,
     ) -> Result<(), RuntimeError> {
         match op {
             Op::Stop => {}
-            Op::SetBlock(id) => self.block = Some(BlockId(id)),
             Op::NImm { dst, c } => {
                 let value = self.const_n(c);
                 self.nw(dst, value);
@@ -515,7 +514,7 @@ impl Machine {
             Op::Clock { dst, kind } => self.nw(dst, self.clock_kind(kind)),
             Op::Call { func } => {
                 let Some(entry) = self.program.code.func_entry.get(func as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 if let Some(slot) = self.ret.get_mut(func as usize) {
                     *slot = *pc;
@@ -527,31 +526,31 @@ impl Machine {
             }
             Op::Ease(index) => {
                 let Some(inst) = self.program.code.eases.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_ease(inst);
             }
             Op::Batch(index) => {
                 let Some(inst) = self.program.code.batches.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
-                self.exec_batch(inst)?;
+                self.exec_batch(inst, ip)?;
             }
             Op::Bezier(index) => {
                 let Some(inst) = self.program.code.beziers.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_bezier(inst);
             }
             Op::Rotate(index) => {
                 let Some(inst) = self.program.code.rotates.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_rotate(inst);
             }
             Op::Distance(index) => {
                 let Some(inst) = self.program.code.distances.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_one(
                     inst,
@@ -565,7 +564,7 @@ impl Machine {
             }
             Op::Direction(index) => {
                 let Some(inst) = self.program.code.directions.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_one(
                     inst,
@@ -579,7 +578,7 @@ impl Machine {
             }
             Op::ClampB(index) => {
                 let Some(inst) = self.program.code.clamps.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_one(
                     inst,
@@ -588,13 +587,13 @@ impl Machine {
             }
             Op::Draw(index) => {
                 let Some(inst) = self.program.code.draws.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_draw(inst, out);
             }
             Op::Shock(index) => {
                 let Some(inst) = self.program.code.shocks.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_shock(inst, out);
             }
@@ -627,7 +626,7 @@ impl Machine {
         }
     }
 
-    fn exec_batch(&mut self, inst: crate::op::BatchInst) -> Result<(), RuntimeError> {
+    fn exec_batch(&mut self, inst: crate::op::BatchInst, ip: u32) -> Result<(), RuntimeError> {
         let count = un_num(UN_ROUND, self.nr(inst.count));
         let len = match inst.store {
             BatchStore::Num { len, .. } | BatchStore::Val { len, .. } => len as usize,
@@ -643,7 +642,9 @@ impl Machine {
         };
         let mut n = 0.0;
         while n < count {
-            self.tick()?;
+            if !self.tick() {
+                return Err(self.step_error(ip));
+            }
             let offset = element_offset(
                 order,
                 n,
@@ -1592,22 +1593,32 @@ impl Machine {
         self.dirty_lists.push(id);
     }
 
-    fn tick(&mut self) -> Result<(), RuntimeError> {
+    fn tick(&mut self) -> bool {
         if self.steps == 0 {
-            return Err(RuntimeError {
-                block: self.block,
-                message: format!("{}の実行回数の上限を超えました", self.step_kind),
-            });
+            return false;
         }
         self.steps -= 1;
-        Ok(())
+        true
     }
 
-    fn internal(&self) -> RuntimeError {
+    fn step_error(&self, ip: u32) -> RuntimeError {
         RuntimeError {
-            block: self.block,
+            block: self.block_at(ip),
+            message: format!("{}の実行回数の上限を超えました", self.step_kind),
+        }
+    }
+
+    fn internal(&self, ip: u32) -> RuntimeError {
+        RuntimeError {
+            block: self.block_at(ip),
             message: "内部エラーです".into(),
         }
+    }
+
+    fn block_at(&self, ip: u32) -> Option<BlockId> {
+        let blocks = &self.program.code.blocks;
+        let at = blocks.partition_point(|(at, _)| *at <= ip);
+        at.checked_sub(1).map(|index| BlockId(blocks[index].1))
     }
 
     /// レジスタ番号は変換時に `nreg.len()` 未満へ収めてある。境界検査を外してフレームの内側を短くする。
