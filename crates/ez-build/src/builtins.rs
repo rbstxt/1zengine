@@ -111,6 +111,7 @@ impl<'a> Gen<'a> {
             Builtin::Line => self.gen_line(&args, ctx, track),
             Builtin::Arc => self.gen_arc_builtin(&args, ctx, track),
             Builtin::Shape => self.gen_shape(&args, ctx, track),
+            Builtin::Shockwave => self.gen_shockwave(&args, ctx, track),
             Builtin::Rotate => {
                 let x = self.lower_ez(&args[0], ctx);
                 let y = self.lower_ez(&args[1], ctx);
@@ -1515,9 +1516,380 @@ impl<'a> Gen<'a> {
         }]
     }
 
-    fn gen_shape(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-        self.needs.shape = true;
+    #[allow(clippy::too_many_arguments)]
+    fn shockwave_draw(
+        &mut self,
+        kind: &str,
+        x: SExpr,
+        y: SExpr,
+        dir: SExpr,
+        inn: SExpr,
+        out_s: SExpr,
+        hp: &HsvaParams,
+        no_cam: &FlagSpec,
+        inner_angle: &SExpr,
+        ctx: &Ctx,
+        track: &mut Track,
+    ) -> Vec<SStmt> {
+        match kind {
+            "Circle" | "Half" | "Quarter" | "Eighth" => {
+                let spread = match kind {
+                    "Half" => 180.0,
+                    "Quarter" => 90.0,
+                    "Eighth" => 45.0,
+                    _ => 360.0,
+                };
+                let start_angle = s_sub(dir, SExpr::Num(90.0));
+                self.gen_arc(
+                    ctx,
+                    track,
+                    x,
+                    y,
+                    start_angle.clone(),
+                    s_add(start_angle, SExpr::Num(spread)),
+                    inn,
+                    out_s,
+                    hp,
+                    no_cam,
+                )
+            }
+            "RB" => self.gen_shape_core(
+                SExpr::Text("Rect".to_owned()),
+                Some("Rect".to_owned()),
+                x,
+                y,
+                inn,
+                out_s,
+                dir,
+                hp,
+                no_cam,
+                Some(inner_angle.clone()),
+                ctx,
+                track,
+            ),
+            "Rect" | "Hex" | "StarA" | "StarB" => self.gen_shape_core(
+                SExpr::Text(kind.to_owned()),
+                Some(kind.to_owned()),
+                x,
+                y,
+                inn,
+                out_s,
+                dir,
+                hp,
+                no_cam,
+                None,
+                ctx,
+                track,
+            ),
+            _ => {
+                self.warn(format!("Shockwave の形が分かりません: {kind}"));
+                Vec::new()
+            }
+        }
+    }
+
+    fn gen_shockwave(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        // 格子は sb3 では描けないため、0 でないときは警告して無視する。
+        match crate::generate::const_eval(&args[7]) {
+            Some(crate::ir::ConstVal::Num(n)) if n == 0.0 => {}
+            _ => {
+                self.warn("Shockwave の格子には対応していません");
+            }
+        }
         let shape_const = crate::generate::const_eval(&args[0]).map(|v| v.to_scratch_string());
+        const KINDS: [&str; 9] = [
+            "Circle", "Half", "Quarter", "Eighth", "Rect", "Hex", "StarA", "StarB", "RB",
+        ];
+        if let Some(name) = shape_const.as_deref()
+            && !KINDS.contains(&name)
+        {
+            self.warn(format!("Shockwave の形が分かりません: {name}"));
+            return Vec::new();
+        }
+        let start_s = self.lower_ez(&args[1], ctx);
+        let length_s = self.lower_ez(&args[2], ctx);
+        let x_s = self.lower_ez(&args[3], ctx);
+        let y_s = self.lower_ez(&args[4], ctx);
+        let dir_s = self.lower_ez(&args[5], ctx);
+        let size_s = self.lower_ez(&args[6], ctx);
+        let hp = HsvaParams {
+            h: self.lower_ez(&args[8], ctx),
+            s: self.lower_ez(&args[9], ctx),
+            v: self.lower_ez(&args[10], ctx),
+            a: self.lower_ez(&args[11], ctx),
+        };
+        let no_shadow = self.flag_spec_pub(&args[12], ctx);
+        let sw_s = self.lower_ez(&args[13], ctx);
+        let hp_stroke = HsvaParams {
+            h: self.lower_ez(&args[14], ctx),
+            s: self.lower_ez(&args[15], ctx),
+            v: self.lower_ez(&args[16], ctx),
+            a: self.lower_ez(&args[17], ctx),
+        };
+        let no_cam = self.flag_spec_pub(&args[18], ctx);
+        let sw_const = crate::generate::const_eval(&args[13]).map(|v| v.to_number());
+
+        let t_temp = self.temp("sw_t", "~sw_t", true);
+        let sqrt_temp = self.temp("sw_sqrt", "~sw_sqrt", true);
+        let outer_temp = self.temp("sw_outer", "~sw_outer", true);
+        let inner_temp = self.temp("sw_inner", "~sw_inner", true);
+        let inner_rb_temp = self.temp("sw_inner_rb", "~sw_inner_rb", true);
+        let angle_temp = self.temp("sw_angle", "~sw_angle", true);
+        let beat = self.clock_temp_pub(Clock::Beat);
+
+        let build_kind = |g: &mut Gen<'a>, kind: &str, track: &mut Track| -> Vec<SStmt> {
+            let inner_var = if kind == "RB" {
+                inner_rb_temp.clone()
+            } else {
+                inner_temp.clone()
+            };
+            let hp_shadow = HsvaParams {
+                h: SExpr::Num(0.0),
+                s: SExpr::Num(0.0),
+                v: SExpr::Num(0.0),
+                a: SExpr::Num(90.0),
+            };
+            let mut stmts: Vec<SStmt> = Vec::new();
+            let draw_shadow = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
+                g.shockwave_draw(
+                    kind,
+                    s_add(x_s.clone(), SExpr::Num(5.0)),
+                    s_sub(y_s.clone(), SExpr::Num(5.0)),
+                    dir_s.clone(),
+                    inner_var.clone(),
+                    outer_temp.clone(),
+                    &hp_shadow,
+                    &no_cam,
+                    &angle_temp,
+                    ctx,
+                    track,
+                )
+            };
+            match no_shadow.konst {
+                Some(true) => {}
+                Some(false) => stmts.extend(draw_shadow(g, track)),
+                None => {
+                    let entry = track.clone();
+                    let then_track = entry.clone();
+                    let mut else_track = entry.clone();
+                    let shadow_stmts = draw_shadow(g, &mut else_track);
+                    *track = Track::merge(&then_track, &else_track);
+                    stmts.push(SStmt::If {
+                        cond: no_shadow.expr.clone(),
+                        then: Vec::new(),
+                        els: shadow_stmts,
+                    });
+                }
+            }
+            match sw_const {
+                Some(v) if v <= 0.0 => {}
+                Some(_) => {
+                    stmts.extend(g.shockwave_draw(
+                        kind,
+                        x_s.clone(),
+                        y_s.clone(),
+                        dir_s.clone(),
+                        inner_var.clone(),
+                        outer_temp.clone(),
+                        &hp_stroke,
+                        &no_cam,
+                        &angle_temp,
+                        ctx,
+                        track,
+                    ));
+                }
+                None => {
+                    let entry = track.clone();
+                    let mut then_track = entry.clone();
+                    let stroke_stmts = g.shockwave_draw(
+                        kind,
+                        x_s.clone(),
+                        y_s.clone(),
+                        dir_s.clone(),
+                        inner_var.clone(),
+                        outer_temp.clone(),
+                        &hp_stroke,
+                        &no_cam,
+                        &angle_temp,
+                        ctx,
+                        &mut then_track,
+                    );
+                    *track = Track::merge(&entry, &then_track);
+                    stmts.push(SStmt::If {
+                        cond: s_gt(sw_s.clone(), SExpr::Num(0.0)),
+                        then: stroke_stmts,
+                        els: Vec::new(),
+                    });
+                }
+            }
+            let body_inner = s_add(inner_var.clone(), sw_s.clone());
+            let body_outer = s_sub(outer_temp.clone(), sw_s.clone());
+            let body_stmts = g.shockwave_draw(
+                kind,
+                x_s.clone(),
+                y_s.clone(),
+                dir_s.clone(),
+                body_inner.clone(),
+                body_outer.clone(),
+                &hp,
+                &no_cam,
+                &angle_temp,
+                ctx,
+                track,
+            );
+            stmts.push(SStmt::If {
+                cond: s_lt(body_inner, body_outer),
+                then: body_stmts,
+                els: Vec::new(),
+            });
+            stmts
+        };
+
+        let prelude: Vec<SStmt> = vec![
+            self.set_temp_pub(
+                &t_temp,
+                s_div(s_sub(beat.clone(), start_s.clone()), length_s.clone()),
+            ),
+            self.set_temp_pub(&sqrt_temp, s_math(MathOp::Sqrt, t_temp.clone())),
+            self.set_temp_pub(
+                &outer_temp,
+                s_mul(
+                    size_s.clone(),
+                    s_sub(
+                        SExpr::Num(1.0),
+                        s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(5.0)),
+                    ),
+                ),
+            ),
+            self.set_temp_pub(
+                &inner_temp,
+                s_mul(
+                    s_mul(
+                        size_s.clone(),
+                        s_sub(
+                            SExpr::Num(1.0),
+                            s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(3.6)),
+                        ),
+                    ),
+                    s_sub(
+                        SExpr::Num(1.0),
+                        s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(5.0)),
+                    ),
+                ),
+            ),
+            self.set_temp_pub(
+                &inner_rb_temp,
+                s_mul(
+                    outer_temp.clone(),
+                    s_sub(
+                        SExpr::Num(1.0),
+                        s_pow(s_sub(SExpr::Num(1.0), sqrt_temp.clone()), SExpr::Num(2.0)),
+                    ),
+                ),
+            ),
+            self.set_temp_pub(
+                &angle_temp,
+                s_mul(SExpr::Num(-30.0), s_sub(SExpr::Num(1.0), sqrt_temp.clone())),
+            ),
+        ];
+
+        let cond = s_and(
+            s_gt(beat.clone(), start_s.clone()),
+            s_lt(beat, s_add(start_s.clone(), length_s.clone())),
+        );
+        let inner_stmts = match shape_const.as_deref() {
+            Some(kind) => {
+                let mut stmts = prelude;
+                stmts.extend(build_kind(self, kind, track));
+                stmts
+            }
+            None => {
+                let shape_s = self.lower_ez(&args[0], ctx);
+                let entry = track.clone();
+                let mut branches: Vec<(String, Vec<SStmt>)> = Vec::new();
+                let mut end_tracks: Vec<Track> = Vec::new();
+                for kind in KINDS {
+                    let mut t = entry.clone();
+                    let mut branch = prelude.clone();
+                    branch.extend(build_kind(self, kind, &mut t));
+                    branches.push((kind.to_owned(), branch));
+                    end_tracks.push(t);
+                }
+                let mut merged = end_tracks[0].clone();
+                for t in end_tracks.iter().skip(1) {
+                    merged = Track::merge(&merged, t);
+                }
+                *track = merged;
+                let mut current = branches.last().map(|(_, b)| b.clone()).unwrap_or_default();
+                for (kind_name, branch) in branches.iter().rev().skip(1) {
+                    current = vec![SStmt::If {
+                        cond: s_eq(shape_s.clone(), SExpr::Text(kind_name.clone())),
+                        then: branch.clone(),
+                        els: current,
+                    }];
+                }
+                vec![SStmt::If {
+                    cond: s_eq(shape_s, SExpr::Text(branches[0].0.clone())),
+                    then: branches[0].1.clone(),
+                    els: current,
+                }]
+            }
+        };
+        vec![SStmt::If {
+            cond,
+            then: inner_stmts,
+            els: Vec::new(),
+        }]
+    }
+
+    fn gen_shape(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        let shape_const = crate::generate::const_eval(&args[0]).map(|v| v.to_scratch_string());
+        let hp = HsvaParams {
+            h: self.lower_ez(&args[6], ctx),
+            s: self.lower_ez(&args[7], ctx),
+            v: self.lower_ez(&args[8], ctx),
+            a: self.lower_ez(&args[9], ctx),
+        };
+        let no_cam = self.flag_spec_pub(&args[10], ctx);
+        let type_s = self.lower_ez(&args[0], ctx);
+        let x = self.lower_ez(&args[1], ctx);
+        let y = self.lower_ez(&args[2], ctx);
+        let inn_s = self.lower_ez(&args[3], ctx);
+        let out_s_v = self.lower_ez(&args[4], ctx);
+        let dir_s = self.lower_ez(&args[5], ctx);
+        self.gen_shape_core(
+            type_s,
+            shape_const,
+            x,
+            y,
+            inn_s,
+            out_s_v,
+            dir_s,
+            &hp,
+            &no_cam,
+            None,
+            ctx,
+            track,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gen_shape_core(
+        &mut self,
+        type_s: SExpr,
+        shape_const: Option<String>,
+        x: SExpr,
+        y: SExpr,
+        inn_s: SExpr,
+        out_s_v: SExpr,
+        dir_s: SExpr,
+        hp: &HsvaParams,
+        no_cam: &FlagSpec,
+        inner_angle: Option<SExpr>,
+        ctx: &Ctx,
+        track: &mut Track,
+    ) -> Vec<SStmt> {
+        self.needs.shape = true;
         if let Some(name) = shape_const.as_deref() {
             if ["Rect", "Hex", "StarA", "StarB", "Arrow"].contains(&name) {
                 if !self.needs.shape_kinds.contains(&name.to_owned()) {
@@ -1527,26 +1899,13 @@ impl<'a> Gen<'a> {
                 self.warn(format!("Shape の形が分かりません: {name}"));
             }
         }
-        let hp = HsvaParams {
-            h: self.lower_ez(&args[6], ctx),
-            s: self.lower_ez(&args[7], ctx),
-            v: self.lower_ez(&args[8], ctx),
-            a: self.lower_ez(&args[9], ctx),
-        };
-        let no_cam = self.flag_spec_pub(&args[10], ctx);
         let no_hue = FlagSpec::konst(false);
-        let type_s = self.lower_ez(&args[0], ctx);
-        let x = self.lower_ez(&args[1], ctx);
-        let y = self.lower_ez(&args[2], ctx);
-        let dir_s = self.lower_ez(&args[5], ctx);
 
         let tinn = self.temp("shp_inn", "~shp_inn", true);
         let tout = self.temp("shp_out", "~shp_out", true);
         let tn = self.temp("shp_n", "~shp_n", true);
         let ttmp = self.temp("shp_tmp", "~shp_tmp", true);
 
-        let inn_s = self.lower_ez(&args[3], ctx);
-        let out_s_v = self.lower_ez(&args[4], ctx);
         let mut body: Vec<SStmt> = vec![
             self.set_temp_pub(&tinn, inn_s),
             self.set_temp_pub(&tout, out_s_v),
@@ -1606,6 +1965,10 @@ impl<'a> Gen<'a> {
             ),
             SExpr::Num(0.3333),
         );
+        let inner_dir = match &inner_angle {
+            Some(a) => s_add(dir_s.clone(), a.clone()),
+            None => dir_s.clone(),
+        };
         let entry = track.clone();
         let mut big_track = entry.clone();
         let big_stmts = self.hsva_stamp(
@@ -1632,7 +1995,7 @@ impl<'a> Gen<'a> {
         let mut second = self.hsva_stamp(
             ctx,
             &mut normal_track,
-            (x, y, dir_s, inner_size),
+            (x, y, inner_dir, inner_size),
             costume_for(&type_s, tn.clone()),
             &hp,
             &no_cam,

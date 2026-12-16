@@ -576,6 +576,7 @@ impl<'a> Gen<'a> {
                             | Builtin::Line
                             | Builtin::Arc
                             | Builtin::Shape
+                            | Builtin::Shockwave
                     ) {
                         *needs_camera = true;
                     }

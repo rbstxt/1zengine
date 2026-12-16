@@ -830,6 +830,65 @@ fn funcs_case() -> Project {
     project
 }
 
+fn shock_case() -> Project {
+    let mut project = base_project("shock", vec![]);
+    let shock = |id: u32,
+                 shape: &str,
+                 x: f64,
+                 y: f64,
+                 dir: f64,
+                 size: f64,
+                 h: f64,
+                 s: f64,
+                 v: f64,
+                 a: f64,
+                 no_shadow: bool,
+                 sw: f64|
+     -> Block {
+        builtin(
+            id,
+            Builtin::Shockwave,
+            vec![
+                Some(txt(shape)),
+                Some(num(0.0)),
+                Some(num(1.0)),
+                Some(num(x)),
+                Some(num(y)),
+                Some(num(dir)),
+                Some(num(size)),
+                Some(num(0.0)),
+                Some(num(h)),
+                Some(num(s)),
+                Some(num(v)),
+                Some(num(a)),
+                Some(boolean(no_shadow)),
+                Some(num(sw)),
+                Some(num(0.0)),
+                Some(num(100.0)),
+                Some(num(100.0)),
+                Some(num(0.0)),
+                Some(boolean(false)),
+            ],
+            Vec::new(),
+        )
+    };
+    project.frame = vec![
+        shock(
+            1, "Circle", 0.0, 0.0, 90.0, 100.0, 10.0, 90.0, 70.0, 0.0, false, 0.0,
+        ),
+        shock(
+            2, "Rect", -50.0, 20.0, 30.0, 80.0, 200.0, 80.0, 80.0, 10.0, true, 5.0,
+        ),
+        shock(
+            3, "RB", 60.0, -30.0, 0.0, 90.0, 0.0, 0.0, 100.0, 0.0, false, 0.0,
+        ),
+        shock(
+            4, "Quarter", 30.0, 40.0, 45.0, 70.0, 300.0, 60.0, 90.0, 20.0, true, 0.0,
+        ),
+    ];
+    project
+}
+
 fn assets() -> BTreeMap<String, Arc<[u8]>> {
     let mut map = BTreeMap::new();
     map.insert(
@@ -1563,6 +1622,7 @@ impl Interp {
         out: f64,
         hp: (f64, f64, f64, f64),
         no_cam: bool,
+        inner_angle: f64,
     ) {
         if inn == out {
             return;
@@ -1687,8 +1747,62 @@ impl Interp {
             let inner_size =
                 (inn / (0.999f64.ln() * (n * std::f64::consts::LN_2).exp()).exp()) * 0.3333;
             self.hsva_stamp(
-                x, y, dir, inner_size, costume, hp.0, hp.1, hp.2, hp.3, no_cam, false, None,
+                x,
+                y,
+                dir + inner_angle,
+                inner_size,
+                costume,
+                hp.0,
+                hp.1,
+                hp.2,
+                hp.3,
+                no_cam,
+                false,
+                None,
             );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec_shockwave_draw(
+        &mut self,
+        kind: &str,
+        x: f64,
+        y: f64,
+        dir: f64,
+        inn: f64,
+        out: f64,
+        hp: (f64, f64, f64, f64),
+        no_cam: bool,
+        inner_angle: f64,
+    ) {
+        match kind {
+            "Circle" | "Half" | "Quarter" | "Eighth" => {
+                let spread = match kind {
+                    "Half" => 180.0,
+                    "Quarter" => 90.0,
+                    "Eighth" => 45.0,
+                    _ => 360.0,
+                };
+                self.exec_arc(x, y, dir - 90.0, dir - 90.0 + spread, inn, out, hp, no_cam);
+            }
+            "RB" => {
+                self.exec_shape(
+                    "Rect".to_owned(),
+                    x,
+                    y,
+                    inn,
+                    out,
+                    dir,
+                    hp,
+                    no_cam,
+                    inner_angle,
+                );
+            }
+            "Rect" | "Hex" | "StarA" | "StarB" => {
+                self.exec_shape(kind.to_owned(), x, y, inn, out, dir, hp, no_cam, 0.0);
+            }
+            _ => {}
         }
     }
 
@@ -2023,7 +2137,81 @@ impl Interp {
             }
             Builtin::Shape => {
                 let hp = (num(6), num(7), num(8), num(9));
-                self.exec_shape(txt(0), num(1), num(2), num(3), num(4), num(5), hp, boo(10));
+                self.exec_shape(
+                    txt(0),
+                    num(1),
+                    num(2),
+                    num(3),
+                    num(4),
+                    num(5),
+                    hp,
+                    boo(10),
+                    0.0,
+                );
+            }
+            Builtin::Shockwave => {
+                let kind = txt(0);
+                let start = num(1);
+                let length = num(2);
+                let x = num(3);
+                let y = num(4);
+                let dir = num(5);
+                let size = num(6);
+                let hp = (num(8), num(9), num(10), num(11));
+                let no_shadow = boo(12);
+                let sw = num(13);
+                let hp_stroke = (num(14), num(15), num(16), num(17));
+                let no_cam = boo(18);
+                if start < self.beat && self.beat < start + length {
+                    let progress = (self.beat - start) / length;
+                    let out5 = 1.0 - (1.0 - progress).powf(5.0);
+                    let outer = size * out5;
+                    let inner = if kind == "RB" {
+                        outer * (1.0 - (1.0 - progress.sqrt()).powi(2))
+                    } else {
+                        size * (1.0 - (1.0 - progress).powf(3.6)) * out5
+                    };
+                    let inner_angle = -30.0 * (1.0 - progress.sqrt());
+                    if !no_shadow {
+                        self.exec_shockwave_draw(
+                            &kind,
+                            x + 5.0,
+                            y - 5.0,
+                            dir,
+                            inner,
+                            outer,
+                            (0.0, 0.0, 0.0, 90.0),
+                            no_cam,
+                            inner_angle,
+                        );
+                    }
+                    if sw > 0.0 {
+                        self.exec_shockwave_draw(
+                            &kind,
+                            x,
+                            y,
+                            dir,
+                            inner,
+                            outer,
+                            hp_stroke,
+                            no_cam,
+                            inner_angle,
+                        );
+                    }
+                    if inner + sw < outer - sw {
+                        self.exec_shockwave_draw(
+                            &kind,
+                            x,
+                            y,
+                            dir,
+                            inner + sw,
+                            outer - sw,
+                            hp,
+                            no_cam,
+                            inner_angle,
+                        );
+                    }
+                }
             }
             Builtin::Rotate => {
                 let (x, y, angle, scale) = (num(0), num(1), num(2), num(3));
@@ -2286,7 +2474,13 @@ fn main() {
         .nth(1)
         .unwrap_or_else(|| "/tmp/sb3test".to_owned());
     std::fs::create_dir_all(&out_dir).unwrap();
-    let cases: Vec<Project> = vec![queue_case(), shapes_case(), math_case(), funcs_case()];
+    let cases: Vec<Project> = vec![
+        queue_case(),
+        shapes_case(),
+        math_case(),
+        funcs_case(),
+        shock_case(),
+    ];
     for project in &cases {
         let name = project.name.clone();
         let file = EzFile {
