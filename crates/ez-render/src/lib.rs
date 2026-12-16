@@ -62,6 +62,7 @@ struct FrameUniform {
 struct Costume {
     source: CostumeSource,
     radius: f32,
+    bounds: [f32; 4],
     /// 最初に描くときに読み込む。
     image: Option<raster::Image>,
 }
@@ -84,6 +85,10 @@ pub struct Renderer {
     fonts: Arc<fontdb::Database>,
     preload: Vec<u32>,
     drawn: Vec<DrawCommand>,
+    previous: Vec<DrawCommand>,
+    viewport: [u32; 2],
+    export: bool,
+    budget: usize,
     stats: RenderStats,
 }
 
@@ -270,6 +275,10 @@ impl Renderer {
             fonts: Arc::default(),
             preload: Vec::new(),
             drawn: Vec::new(),
+            previous: Vec::new(),
+            viewport: [0; 2],
+            export: false,
+            budget: 0,
             stats: RenderStats::default(),
         }
     }
@@ -278,6 +287,7 @@ impl Renderer {
         self.costumes = costumes
             .into_iter()
             .map(|source| Costume {
+                bounds: [0., 0., source.size[0], source.size[1]],
                 radius: geom::costume_radius(source.center, source.size),
                 source,
                 image: None,
@@ -299,7 +309,7 @@ impl Renderer {
     /// このあと使う素材。`prepare` のたびに、まだ載っていないものを 1 枚ずつ載せる。
     pub fn preload(&mut self, indices: &[u32]) {
         self.preload.clear();
-        self.preload.extend_from_slice(indices);
+        self.preload.extend(indices.iter().rev().copied());
     }
 
     pub fn stats(&self) -> RenderStats {
@@ -319,33 +329,55 @@ impl Renderer {
         let pixel = geom::pixel_stage(viewport);
         let texture = self.atlas.texture().clone();
         self.atlas.begin_frame();
+        std::mem::swap(&mut self.previous, &mut self.drawn);
         self.drawn.clear();
+        self.budget = if self.export { usize::MAX } else { 2 };
+        let mut accepted = 0;
         for cmd in commands {
             if !textured(cmd) {
                 if !geom::discard(cmd, 0.0, pixel) {
                     self.drawn.push(*cmd);
+                    accepted += 1;
                 }
                 continue;
             }
-            let Some(costume) = self.costumes.get(cmd.costume as usize) else {
+            let Some(costume) = self.costumes.get_mut(cmd.costume as usize) else {
                 continue;
             };
+            if cmd.is_transparent() || cmd.a[2] == 0. {
+                continue;
+            }
+            if costume.source.format == CostumeFormat::Svg && costume.image.is_none() {
+                costume.open(&self.fonts);
+            }
             if geom::discard(cmd, costume.radius, pixel) {
                 continue;
             }
-            let Some(slot) = self.slot(device, queue, cmd.costume, cmd.a[2], pixel) else {
-                continue;
-            };
-            self.drawn.push(DrawCommand {
-                costume: slot,
-                ..*cmd
-            });
+            let level = geom::mip_bucket(cmd.a[2], pixel);
+            let mut fallback = level;
+            if costume.source.format == CostumeFormat::Svg && !warped(cmd) {
+                let [_, _, w, h] = costume.bounds;
+                let side = w.max(h);
+                if side * 2f32.powi(level.into()) > 1024. {
+                    if self.tiles(device, queue, cmd, level) {
+                        accepted += 1;
+                        continue;
+                    }
+                    fallback = ((512. / side).log2().floor() as i16).clamp(-6, level);
+                }
+            }
+            if let Some(slot) = self.slot(device, queue, cmd.costume, fallback) {
+                accepted += 1;
+                self.drawn.push(DrawCommand {
+                    costume: slot,
+                    ..*cmd
+                });
+            }
         }
-        for index in 0..self.preload.len() {
-            let costume = self.preload[index];
-            let before = self.atlas.texels();
-            self.slot(device, queue, costume, 100.0, pixel);
-            if self.atlas.texels() != before {
+        while let Some(index) = self.preload.pop() {
+            let before = self.atlas.items().len();
+            self.slot(device, queue, index, geom::mip_bucket(100., pixel));
+            if self.atlas.items().len() != before {
                 break;
             }
         }
@@ -375,19 +407,22 @@ impl Renderer {
             viewport: [viewport[0] as f32, viewport[1] as f32],
             pixel,
         };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
+        }
 
         let bytes: &[u8] = bytemuck::cast_slice(&self.drawn);
         if bytes.len() as u64 > self.instances.size() {
             self.instances = instance_buffer(device, self.drawn.len().next_power_of_two());
         }
-        if !bytes.is_empty() {
+        if !bytes.is_empty() && self.previous != self.drawn {
             queue.write_buffer(&self.instances, 0, bytes);
         }
         let (atlas_texels, atlas_capacity) = self.atlas.texels();
         self.stats = RenderStats {
             received: commands.len() as u32,
-            discarded: (commands.len() - self.drawn.len()) as u32,
+            discarded: (commands.len() - accepted) as u32,
             draw_calls: u32::from(!self.drawn.is_empty()),
             atlas_texels,
             atlas_capacity,
@@ -412,15 +447,12 @@ impl Renderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         index: u32,
-        size: f32,
-        pixel: [f32; 2],
+        bucket: i16,
     ) -> Option<u32> {
         let costume = self.costumes.get_mut(index as usize)?;
-        let image = costume
-            .image
-            .get_or_insert_with(|| raster::open(&costume.source, &self.fonts));
-        let [w, h] = costume.source.size;
-        let bucket = geom::mip_bucket(size, pixel);
+        costume.open(&self.fonts);
+        let image = costume.image.as_mut()?;
+        let [x, y, w, h] = costume.bounds;
         let level = match image {
             raster::Image::Svg(_) => bucket,
             // 元の画素数を超えて拡大しても細かくならないので、0 で止める。
@@ -441,13 +473,20 @@ impl Renderer {
         let fit = (self.atlas.side() as f32 / pw.max(ph)).min(1.0);
         let pw = (pw * fit).round().max(1.0) as u32;
         let ph = (ph * fit).round().max(1.0) as u32;
-        let Some(decoded) = raster::rasterize(&costume.source, image, pw, ph) else {
+        let Some(decoded) = raster::rasterize(&costume.source, image, pw, ph, costume.bounds)
+        else {
             *image = raster::Image::Broken;
             return None;
         };
         let [cx, cy] = costume.source.center;
-        self.atlas
-            .insert(device, queue, index, level, [cx, cy, w, h], &decoded)
+        self.atlas.insert(
+            device,
+            queue,
+            index,
+            (level, None),
+            [cx - x, cy - y, w, h],
+            &decoded,
+        )
     }
 
     /// テスト用。透過のターゲットへ描いて、乗算済み RGBA8 を読む。
@@ -478,7 +517,9 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("ez-render/readback"),
         });
+        self.export = true;
         self.prepare(device, queue, &mut encoder, [width, height], commands);
+        self.export = false;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ez-render/readback-pass"),
@@ -619,6 +660,95 @@ fn bind_group(
 
 fn textured(cmd: &DrawCommand) -> bool {
     cmd.kind == DrawKind::Costume as u32 || cmd.kind == DrawKind::Tint as u32
+}
+
+impl Costume {
+    fn open(&mut self, fonts: &Arc<fontdb::Database>) {
+        if self.image.is_some() {
+            return;
+        }
+        let image = raster::open(&self.source, fonts);
+        self.bounds = image.bounds(self.source.size);
+        let [x, y, w, h] = self.bounds;
+        let [cx, cy] = self.source.center;
+        self.radius = geom::costume_radius([cx - x, cy - y], [w, h]);
+        self.image = Some(image);
+    }
+}
+
+fn warped(cmd: &DrawCommand) -> bool {
+    cmd.kind == DrawKind::Costume as u32 && (cmd.b[1..] != [0.; 3] || cmd.c[0] != 0.)
+}
+
+impl Renderer {
+    fn tiles(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        cmd: &DrawCommand,
+        level: i16,
+    ) -> bool {
+        const STEP: u32 = 336;
+        let costume = &self.costumes[cmd.costume as usize];
+        let [x, y, w, h] = costume.bounds;
+        let [cx, cy] = costume.source.center;
+        let [px, py, size, dir] = cmd.a;
+        let (sn, cs) = (dir - 90.).to_radians().sin_cos();
+        let inv = 100. / size;
+        let mx = cx - (cs * px - sn * py) * inv;
+        let my = cy + (sn * px + cs * py) * inv;
+        let dx = (240. * cs.abs() + 180. * sn.abs()) * inv.abs();
+        let dy = (240. * sn.abs() + 180. * cs.abs()) * inv.abs();
+        let unit = 2f32.powi(-i32::from(level));
+        let span = STEP as f32 * unit;
+        let left = ((mx - dx).max(x) / span).floor() as i32;
+        let top = ((my - dy).max(y) / span).floor() as i32;
+        let right = ((mx + dx).min(x + w) / span).ceil() as i32;
+        let bottom = ((my + dy).min(y + h) / span).ceil() as i32;
+        if right <= left || bottom <= top {
+            return true;
+        }
+        if right.abs_diff(left).saturating_mul(bottom.abs_diff(top)) > 1024 {
+            return false;
+        }
+        let start = self.drawn.len();
+        for j in top..bottom {
+            for i in left..right {
+                let xy = [i, j];
+                let slot = self.atlas.tile(cmd.costume, level, xy).or_else(|| {
+                    self.budget = self.budget.checked_sub(1)?;
+                    // 補間する両側の画素を隣と共有する。
+                    let x = i as f32 * span - unit;
+                    let y = j as f32 * span - unit;
+                    let extent = span + 2. * unit;
+                    let decoded = raster::rasterize(
+                        &costume.source,
+                        costume.image.as_ref()?,
+                        STEP + 2,
+                        STEP + 2,
+                        [x, y, extent, extent],
+                    )?;
+                    self.atlas.insert(
+                        device,
+                        queue,
+                        cmd.costume,
+                        (level, Some(xy)),
+                        [cx - x, cy - y, extent, extent],
+                        &decoded,
+                    )
+                });
+                let Some(slot) = slot else {
+                    self.drawn.truncate(start);
+                    return false;
+                };
+                self.drawn.push(DrawCommand {
+                    costume: slot,
+                    ..*cmd
+                });
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]

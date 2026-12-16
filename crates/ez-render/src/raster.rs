@@ -52,14 +52,22 @@ pub fn rasterize(
     image: &Image,
     width: u32,
     height: u32,
+    rect: [f32; 4],
 ) -> Option<Decoded> {
     let premul = match image {
         Image::Svg(tree) => {
             let size = tree.size();
             let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
-            let scale = tiny_skia::Transform::from_scale(
-                width as f32 / size.width(),
-                height as f32 / size.height(),
+            let [x, y, w, h] = rect;
+            let sx = width as f32 / w;
+            let sy = height as f32 / h;
+            let scale = tiny_skia::Transform::from_row(
+                sx * source.size[0] / size.width(),
+                0.,
+                0.,
+                sy * source.size[1] / size.height(),
+                -x * sx,
+                -y * sy,
             );
             resvg::render(tree, scale, &mut pixmap.as_mut());
             pixmap.take()
@@ -67,7 +75,7 @@ pub fn rasterize(
         Image::Bitmap(w, h) => {
             let mut pixels = image::load_from_memory(&source.bytes).ok()?.into_rgba8();
             // 乗算してから縮める。先に縮めると、透明な画素の色が縁ににじむ。
-            for px in pixels.chunks_exact_mut(4) {
+            for px in pixels.as_chunks_mut::<4>().0 {
                 let a = u32::from(px[3]);
                 for channel in &mut px[..3] {
                     *channel = ((u32::from(*channel) * a + 127) / 255) as u8;
@@ -90,4 +98,45 @@ pub fn rasterize(
         height,
         premul,
     })
+}
+
+impl Image {
+    pub fn bounds(&self, [w, h]: [f32; 2]) -> [f32; 4] {
+        let Self::Svg(tree) = self else {
+            return [0., 0., w, h];
+        };
+        let b = tree.root().abs_stroke_bounding_box();
+        let sx = w / tree.size().width();
+        let sy = h / tree.size().height();
+        let x = (b.left() * sx).clamp(-65536., 0.);
+        let y = (b.top() * sy).clamp(-65536., 0.);
+        let right = (b.right() * sx - w).clamp(0., 65536.) + w;
+        let bottom = (b.bottom() * sy - h).clamp(0., 65536.) + h;
+        [x, y, right - x, bottom - y]
+    }
+}
+
+impl Decoded {
+    pub fn crop(&self) -> [f32; 4] {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+        for (y, row) in self.premul.chunks_exact(w * 4).enumerate() {
+            let opaque = |p: &[u8; 4]| p[3] != 0;
+            if let Some(x) = row.as_chunks::<4>().0.iter().position(opaque) {
+                left = left.min(x);
+                right = right.max(row.as_chunks::<4>().0.iter().rposition(opaque).unwrap() + 1);
+                top = top.min(y);
+                bottom = y + 1;
+            }
+        }
+        if bottom == 0 {
+            return [0.; 4];
+        }
+        [
+            left.saturating_sub(1) as f32 / w as f32,
+            top.saturating_sub(1) as f32 / h as f32,
+            (right + 1).min(w) as f32 / w as f32,
+            (bottom + 1).min(h) as f32 / h as f32,
+        ]
+    }
 }

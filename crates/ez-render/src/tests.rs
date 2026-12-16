@@ -1,19 +1,13 @@
 use std::future::Future;
 use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll, Waker};
 
 use ez_core::{DrawCommand, DrawKind};
 
 use crate::{CostumeFormat, CostumeSource, Renderer};
 
 fn block_on<F: Future>(future: F) -> F::Output {
-    struct ThreadWaker;
-    impl Wake for ThreadWaker {
-        fn wake(self: Arc<Self>) {}
-        fn wake_by_ref(self: &Arc<Self>) {}
-    }
-    let waker = Waker::from(Arc::new(ThreadWaker));
-    let mut cx = Context::from_waker(&waker);
+    let mut cx = Context::from_waker(Waker::noop());
     let mut future = std::pin::pin!(future);
     loop {
         if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
@@ -487,4 +481,56 @@ fn draws_order_shapes_lines_arcs_and_costumes() {
         .render_to_rgba(&device, &queue, view, &[])
         .expect("empty");
     assert_eq!(renderer.stats().atlas_texels, texels);
+}
+
+#[test]
+fn svg_edges_and_eviction() {
+    fn check<T: Send + Sync>() {}
+    check::<Renderer>();
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100"><path d="M0 20V80" stroke="red" stroke-width="12"/><rect x="50" y="20" width="20" height="60" fill="blue"/></svg>"#;
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: Arc::from(&svg[..]),
+        format: CostumeFormat::Svg,
+        center: [50., 50.],
+        size: [100., 100.],
+    }]);
+    let cmd = |size| DrawCommand::costume(0, 0., 0., size, 90.);
+    let view = [480, 360];
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &[cmd(100.)])
+        .unwrap();
+    assert_eq!(at(&frame, -54., 0.), [255, 0, 0, 255]);
+    assert_eq!(at(&frame, -58., 0.)[3], 0);
+    let frame = renderer
+        .render_to_rgba(&device, &queue, view, &[cmd(25600.)])
+        .unwrap();
+    assert!(at(&frame, -1.5, 0.)[3] < 10);
+    assert!(at(&frame, 1.5, 0.)[2] > 245);
+    renderer.set_costumes(
+        [20, 100, 220]
+            .map(|r| CostumeSource {
+                bytes: png(16, 16, |_, _| [r, 0, 0, 255]),
+                format: CostumeFormat::Png,
+                center: [8., 8.],
+                size: [16., 16.],
+            })
+            .into(),
+    );
+    renderer.atlas.limit_for_test();
+    for (index, r) in [(0, 20), (1, 100), (2, 220), (0, 20)] {
+        let frame = renderer
+            .render_to_rgba(
+                &device,
+                &queue,
+                view,
+                &[DrawCommand {
+                    costume: index,
+                    ..cmd(100.)
+                }],
+            )
+            .unwrap();
+        assert_eq!(at(&frame, 0., 0.), [r, 0, 0, 255]);
+    }
 }

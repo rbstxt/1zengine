@@ -191,7 +191,7 @@ pub fn mip_bucket(draw_scale_percent: f32, pixel: [f32; 2]) -> i16 {
     let unit = pixel[0].min(pixel[1]);
     let screen = (draw_scale_percent.abs() / 100.0) / unit.max(1e-6);
     let s = screen.max(1.0 / 64.0);
-    s.log2().ceil().clamp(-6.0, 4.0) as i16
+    s.log2().ceil().clamp(-6.0, 20.0) as i16
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ struct Frame {
 struct AtlasItem {
     place: vec4<u32>,
     origin: vec4<f32>,
+    crop: vec4<f32>,
     center_size: vec4<f32>,
 }
 
@@ -180,7 +181,23 @@ fn vs_main(input_data: VsIn) -> VsOut {
     var stage = vec2<f32>(0.0);
     if (kind == KIND_COSTUME || kind == KIND_TINT) {
         let item = items[input_data.info.y];
-        stage = costume_corner(input_data.corner, input_data.a, item);
+        let warp = kind == KIND_COSTUME && (any(input_data.b.yzw != vec3<f32>(0.0)) || input_data.c.x != 0.0);
+        if (!warp) {
+            result_data.uv = mix(item.crop.xy, item.crop.zw, input_data.corner);
+            if (kind == KIND_TINT || (input_data.b.x == 0.0 && input_data.c.y == 0.0)) {
+                result_data.info = vec4<u32>(6u, item.place.x, 0u, 0u);
+                let wh = vec2<f32>(item.place.yz);
+                result_data.b = vec4<f32>((item.origin.xy + 0.5) / item.origin.zw,
+                    (item.origin.xy + wh - 0.5) / item.origin.zw);
+                result_data.c = select(vec4<f32>(1.0 - clamp(input_data.c.z * 0.01, 0.0, 1.0)),
+                    premul(input_data.c.rgb, input_data.c.a), kind == KIND_TINT);
+                if (kind == KIND_TINT) { result_data.info.z = 1u; }
+            }
+        }
+        stage = costume_corner(result_data.uv, input_data.a, item);
+        if (result_data.info.x == 6u) {
+            result_data.uv = (item.origin.xy + result_data.uv * vec2<f32>(item.place.yz)) / item.origin.zw;
+        }
     } else if (kind == KIND_LINE) {
         let width = max(abs(input_data.b.x), margin);
         stage = line_corner(input_data.corner, input_data.a, width * 0.5 + margin, margin);
@@ -284,6 +301,7 @@ fn sd_arc(p: vec2<f32>, inner: f32, outer: f32, start: f32, end: f32) -> f32 {
 }
 
 fn sd_polygon(p: vec2<f32>, kind: u32) -> f32 {
+    if (kind == 0u) { return sd_box(p.x + 1.0, p.y, 2.0, 1.0); }
     let n = i32(shape_count(kind));
     if (n < 3) {
         return 1e9;
@@ -475,6 +493,11 @@ fn apply_color(color_in: vec4<f32>, raw_color: f32, raw_brightness: f32) -> vec4
 @fragment
 fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
     let kind = input_data.info.x;
+    if (kind == 6u) {
+        let uv = clamp(input_data.uv, input_data.b.xy, input_data.b.zw);
+        let tex = textureSampleLevel(atlas_tex, atlas_samp, uv, i32(input_data.info.y), 0.0);
+        return select(tex, vec4<f32>(tex.a), input_data.info.z == 1u) * input_data.c;
+    }
     let pixel = px();
     if (kind == KIND_COSTUME || kind == KIND_TINT) {
         let item = items[input_data.info.y];

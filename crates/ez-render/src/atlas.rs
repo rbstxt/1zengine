@@ -4,9 +4,10 @@
 //! なるまで残す。足りなくなったら、最後に使ったのが一番古い層をまるごと空ける。
 
 use crate::raster::Decoded;
+use std::collections::HashMap;
 
-/// 1 枚のコスチュームが取りうる段の数。`-LEVEL_OFFSET ..= 4` を入れる。
-const LEVELS: usize = 11;
+/// 1 枚のコスチュームが取りうる段の数。`-LEVEL_OFFSET ..= 20` を入れる。
+const LEVELS: usize = 27;
 const LEVEL_OFFSET: i16 = 6;
 const NONE: u32 = u32::MAX;
 const SIDE: u32 = 2048;
@@ -23,11 +24,12 @@ pub struct AtlasItem {
     pub place: [u32; 4],
     /// xy = 層の中の原点、zw = 層の一辺。
     pub origin: [f32; 4],
+    pub crop: [f32; 4],
     /// xy = 回転の中心、zw = 等倍の大きさ。どちらもステージ座標。
     pub center_size: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<AtlasItem>() == 48);
+const _: () = assert!(std::mem::size_of::<AtlasItem>() == 64);
 
 struct Shelf {
     y: u32,
@@ -46,6 +48,7 @@ struct Layer {
 
 #[derive(Clone, Copy)]
 struct Owner {
+    tile: Option<[i32; 2]>,
     costume: u32,
     level: usize,
     layer: u32,
@@ -62,7 +65,7 @@ pub struct Atlas {
     table: Vec<[u32; LEVELS]>,
     frame: u64,
     items_dirty: bool,
-    pad: Vec<u8>,
+    tiles: HashMap<(u32, usize, [i32; 2]), u32>,
 }
 
 fn level_index(level: i16) -> usize {
@@ -86,10 +89,15 @@ impl Atlas {
             table: Vec::new(),
             frame: 1,
             items_dirty: true,
-            pad: Vec::new(),
+            tiles: HashMap::new(),
         }
     }
 
+    #[cfg(test)]
+    pub fn limit_for_test(&mut self) {
+        self.max_layers = 2;
+        self.side = 16;
+    }
     pub fn side(&self) -> u32 {
         self.side
     }
@@ -115,6 +123,7 @@ impl Atlas {
         self.items.clear();
         self.owners.clear();
         self.free.clear();
+        self.tiles.clear();
         self.table.clear();
         self.table.resize(costumes, [NONE; LEVELS]);
         self.items_dirty = true;
@@ -134,6 +143,12 @@ impl Atlas {
         Some(slot)
     }
 
+    pub fn tile(&mut self, costume: u32, level: i16, xy: [i32; 2]) -> Option<u32> {
+        let slot = *self.tiles.get(&(costume, level_index(level), xy))?;
+        self.layers[self.owners[slot as usize].layer as usize].last_used = self.frame;
+        Some(slot)
+    }
+
     /// 絵を載せて場所の番号を返す。このフレームで使っている絵は消さない。
     /// テクスチャを作り直したときは、`texture` が新しいものに変わる。
     pub fn insert(
@@ -141,10 +156,11 @@ impl Atlas {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         costume: u32,
-        level: i16,
+        key: (i16, Option<[i32; 2]>),
         center_size: [f32; 4],
         image: &Decoded,
     ) -> Option<u32> {
+        let (level, tile) = key;
         let (w, h) = (image.width, image.height);
         if w == 0
             || h == 0
@@ -171,14 +187,26 @@ impl Atlas {
         };
         self.upload(queue, layer, x, y, image);
 
-        let side = self.side as f32;
+        let side = self.texture.width() as f32;
         let item = AtlasItem {
             place: [layer, w, h, 0],
             origin: [x as f32, y as f32, side, side],
+            crop: {
+                let mut crop = image.crop();
+                if tile.is_some() && crop[2] > 0. {
+                    let pad = 1. / w as f32;
+                    crop[0] = crop[0].max(pad);
+                    crop[1] = crop[1].max(pad);
+                    crop[2] = crop[2].min(1. - pad);
+                    crop[3] = crop[3].min(1. - pad);
+                }
+                crop
+            },
             center_size,
         };
         let level = level_index(level);
         let owner = Owner {
+            tile,
             costume,
             level,
             layer,
@@ -192,7 +220,11 @@ impl Atlas {
             self.owners.push(owner);
             self.items.len() as u32 - 1
         };
-        self.table[costume as usize][level] = slot;
+        if let Some(xy) = tile {
+            self.tiles.insert((costume, level, xy), slot);
+        } else {
+            self.table[costume as usize][level] = slot;
+        }
         let entry = &mut self.layers[layer as usize];
         entry.slots.push(slot);
         entry.last_used = self.frame;
@@ -243,7 +275,11 @@ impl Atlas {
         let old = std::mem::take(layer);
         for slot in old.slots {
             let owner = self.owners[slot as usize];
-            self.table[owner.costume as usize][owner.level] = NONE;
+            if let Some(xy) = owner.tile {
+                self.tiles.remove(&(owner.costume, owner.level, xy));
+            } else {
+                self.table[owner.costume as usize][owner.level] = NONE;
+            }
             self.free.push(slot);
         }
         true
@@ -272,17 +308,6 @@ impl Atlas {
     }
 
     fn upload(&mut self, queue: &wgpu::Queue, layer: u32, x: u32, y: u32, image: &Decoded) {
-        let tight = (image.width * 4) as usize;
-        let stride = tight.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
-        self.pad.clear();
-        self.pad.resize(stride * image.height as usize, 0);
-        for (to, from) in self
-            .pad
-            .chunks_exact_mut(stride)
-            .zip(image.premul.chunks_exact(tight))
-        {
-            to[..tight].copy_from_slice(from);
-        }
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
@@ -290,10 +315,10 @@ impl Atlas {
                 origin: wgpu::Origin3d { x, y, z: layer },
                 aspect: wgpu::TextureAspect::All,
             },
-            &self.pad,
+            &image.premul,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(stride as u32),
+                bytes_per_row: Some(image.width * 4),
                 rows_per_image: Some(image.height),
             },
             wgpu::Extent3d {
