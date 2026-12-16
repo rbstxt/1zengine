@@ -241,7 +241,7 @@ pub fn expand_viewbox(bytes: &[u8]) -> Option<(Vec<u8>, [f64; 2])> {
 
 #[cfg(test)]
 mod tests {
-    use super::attrs_in_tag;
+    use super::{attrs_in_tag, expand_viewbox};
 
     #[test]
     fn attrs_are_found() {
@@ -250,5 +250,16 @@ mod tests {
         assert!(attrs.iter().any(|a| a.name == "width"));
         assert!(attrs.iter().any(|a| a.name == "height"));
         assert!(attrs.iter().any(|a| a.name == "viewBox"));
+    }
+
+    #[test]
+    fn viewbox_expands_without_changing_scale() {
+        let svg = br##"<svg width="100" height="100" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="100" height="100" fill="none" stroke="#f00" stroke-width="20"/></svg>"##;
+        let (fixed, shift) = expand_viewbox(svg).unwrap();
+        let text = String::from_utf8(fixed).unwrap();
+        assert_eq!(shift, [10.0, 10.0]);
+        assert!(text.contains("width=\"120\""), "{text}");
+        assert!(text.contains("height=\"120\""), "{text}");
+        assert!(text.contains("viewBox=\"-10 -10 120 120\""), "{text}");
     }
 }

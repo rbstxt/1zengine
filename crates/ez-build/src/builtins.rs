@@ -1305,40 +1305,62 @@ impl<'a> Gen<'a> {
     }
 
     fn record_arc_need(&mut self, start: &SExpr, end: &SExpr, inn: &SExpr, out_s: &SExpr) {
-        let (Some(a), Some(b), Some(mut inner), Some(mut outer)) = (
-            Self::const_num(start),
-            Self::const_num(end),
-            Self::const_num(inn),
-            Self::const_num(out_s),
-        ) else {
-            self.needs.arc_a_all = true;
-            self.needs.arc_b_all = true;
-            return;
-        };
-        if inner > outer {
-            std::mem::swap(&mut inner, &mut outer);
+        let inner_const = Self::const_num(inn);
+        let outer_const = Self::const_num(out_s);
+        if let (Some(mut inner), Some(mut outer)) = (inner_const, outer_const) {
+            if inner > outer {
+                std::mem::swap(&mut inner, &mut outer);
+            }
+            if inner == outer || outer <= 0.0 {
+                return;
+            }
         }
-        if inner == outer || outer <= 0.0 || a == b {
-            return;
-        }
-        let (mut start_v, mut end_v) = if a > b { (b, a) } else { (a, b) };
-        if (start_v - end_v).abs() > 360.0 {
-            start_v = 0.0;
-            end_v = 360.0;
-        }
-        let diff = end_v - start_v;
-        if diff <= 0.0 {
-            return;
-        }
-        let n = (360.0 / diff).log10() * LOG2_10;
-        if !n.is_finite() || n < 0.0 {
-            return;
-        }
-        let level = n.ceil() as u32;
-        if inner > 0.0 {
-            self.needs.arc_b_levels.insert(level);
+        let level = if let (Some(a), Some(b)) = (Self::const_num(start), Self::const_num(end)) {
+            if a == b {
+                return;
+            }
+            let (mut start_v, mut end_v) = if a > b { (b, a) } else { (a, b) };
+            if (start_v - end_v).abs() > 360.0 {
+                start_v = 0.0;
+                end_v = 360.0;
+            }
+            let diff = end_v - start_v;
+            if diff <= 0.0 {
+                return;
+            }
+            let n = (360.0 / diff).log10() * LOG2_10;
+            if n.is_finite() && n >= 0.0 {
+                Some(n.ceil() as u32)
+            } else {
+                None
+            }
         } else {
-            self.needs.arc_a_levels.insert(level);
+            None
+        };
+        let ring = match (inner_const, outer_const) {
+            (Some(inner), Some(_)) if inner <= 0.0 => Some(false),
+            (Some(inner), Some(outer)) if inner > 0.0 && outer > 0.0 => Some(true),
+            _ => None,
+        };
+        let mut record = |is_ring: bool| {
+            if let Some(level) = level {
+                if is_ring {
+                    self.needs.arc_b_levels.insert(level);
+                } else {
+                    self.needs.arc_a_levels.insert(level);
+                }
+            } else if is_ring {
+                self.needs.arc_b_all = true;
+            } else {
+                self.needs.arc_a_all = true;
+            }
+        };
+        match ring {
+            Some(value) => record(value),
+            None => {
+                record(false);
+                record(true);
+            }
         }
     }
 
@@ -1888,6 +1910,11 @@ impl<'a> Gen<'a> {
             ),
             self.set_temp_pub(&frame_temp, idx_expr),
             SStmt::If {
+                cond: s_gt(frame_temp.clone(), SExpr::Num(f64::from(frames - 1))),
+                then: vec![self.set_temp_pub(&frame_temp, SExpr::Num(f64::from(frames - 1)))],
+                els: Vec::new(),
+            },
+            SStmt::If {
                 cond: first_frame,
                 then: vec![self.set_temp_pub(&size_store, size_s)],
                 els: Vec::new(),
@@ -1904,6 +1931,57 @@ impl<'a> Gen<'a> {
             then: inner_stmts,
             els: Vec::new(),
         }]
+    }
+
+    /// 連番に必要な定数を集める。縁を引くときは太さと最後の大きさの比も必要。
+    fn shockwave_sequence_plan(
+        &self,
+        args: &[Expr],
+    ) -> Result<(String, f64, u32, f64, f64), String> {
+        let shape_const = crate::generate::const_eval(&args[0]).map(|v| v.to_scratch_string());
+        let Some(kind) = shape_const else {
+            return Err("形".to_owned());
+        };
+        let Some(grid) = crate::generate::const_eval(&args[7]).map(|v| v.to_number()) else {
+            return Err("格子の幅".to_owned());
+        };
+        let Some(start) = crate::generate::const_eval(&args[1]).map(|v| v.to_number()) else {
+            return Err("開始時刻".to_owned());
+        };
+        let Some(length) = crate::generate::const_eval(&args[2]).map(|v| v.to_number()) else {
+            return Err("長さ".to_owned());
+        };
+        if length <= 0.0 {
+            return Ok((kind, grid, 1, 0.0, self.project().stage.fps));
+        }
+        let mut fps = self.project().stage.fps;
+        for section in &self.project().timeline.sections {
+            if section.start <= start && start < section.end && section.fps.is_some_and(|v| v > 0.0)
+            {
+                fps = section.fps.unwrap_or(fps);
+            }
+        }
+        let bpm = self.project().timeline.bpm;
+        let frame_value = length * 60.0 / bpm * fps;
+        if !frame_value.is_finite() || frame_value <= 0.0 || fps <= 0.0 || bpm <= 0.0 {
+            return Err("長さ".to_owned());
+        }
+        let frames = frame_value.ceil().max(1.0) as u32;
+        let size_const = crate::generate::const_eval(&args[6]).map(|v| v.to_number());
+        let stroke_const = crate::generate::const_eval(&args[13]).map(|v| v.to_number());
+        let stroke = stroke_const.unwrap_or(f64::NAN);
+        let ratio = if stroke.is_finite() && stroke <= 0.0 {
+            0.0
+        } else if let (Some(size), Some(sw)) = (size_const, stroke_const) {
+            if size != 0.0 && sw > 0.0 {
+                sw / size
+            } else {
+                0.0
+            }
+        } else {
+            return Err("縁の太さと大きさ".to_owned());
+        };
+        Ok((kind, grid, frames, ratio, fps))
     }
 
     fn gen_shockwave(
@@ -1926,69 +2004,14 @@ impl<'a> Gen<'a> {
         }
 
         // 連番にできるときは1コマ1回のスタンプにする。格子付きは連番以外では描けない。
-        let start_const = crate::generate::const_eval(&args[1]).map(|v| v.to_number());
-        let length_const = crate::generate::const_eval(&args[2]).map(|v| v.to_number());
-        let size_const = crate::generate::const_eval(&args[6]).map(|v| v.to_number());
-        let stroke_const = crate::generate::const_eval(&args[13]).map(|v| v.to_number());
-        let mut sequence_error: Option<String> = None;
-        let sequence = (|| {
-            let Some(kind) = shape_const.as_deref() else {
-                sequence_error = Some("形".to_owned());
-                return None;
-            };
-            let Some(grid) = grid_const else {
-                sequence_error = Some("格子の幅".to_owned());
-                return None;
-            };
-            let Some(start) = start_const else {
-                sequence_error = Some("開始時刻".to_owned());
-                return None;
-            };
-            let Some(length) = length_const else {
-                sequence_error = Some("長さ".to_owned());
-                return None;
-            };
-            if length <= 0.0 {
-                return Some((kind, grid, 1, 0.0, self.project().stage.fps));
-            }
-            let mut fps = self.project().stage.fps;
-            for section in &self.project().timeline.sections {
-                if section.start <= start
-                    && start < section.end
-                    && section.fps.is_some_and(|v| v > 0.0)
-                {
-                    fps = section.fps.unwrap_or(fps);
-                }
-            }
-            let bpm = self.project().timeline.bpm;
-            let frame_value = length * 60.0 / bpm * fps;
-            if !frame_value.is_finite() || frame_value <= 0.0 || fps <= 0.0 || bpm <= 0.0 {
-                sequence_error = Some("長さ".to_owned());
-                return None;
-            }
-            let frames = frame_value.ceil().max(1.0) as u32;
-            let stroke = stroke_const.unwrap_or(f64::NAN);
-            let ratio = if stroke.is_finite() && stroke <= 0.0 {
-                0.0
-            } else if let (Some(size), Some(sw)) = (size_const, stroke_const) {
-                if size != 0.0 && sw > 0.0 {
-                    sw / size
-                } else {
-                    0.0
-                }
-            } else {
-                sequence_error = Some("縁の太さと大きさ".to_owned());
-                return None;
-            };
-            Some((kind, grid, frames, ratio, fps))
-        })();
-        if let Some((kind, grid, frames, ratio, fps)) = sequence {
+        let sequence_result = self.shockwave_sequence_plan(args);
+        if let Ok((kind, grid, frames, ratio, fps)) = sequence_result.as_ref() {
             return self.gen_shockwave_sequence(
-                args, ctx, track, block_id, kind, grid, frames, ratio, fps,
+                args, ctx, track, block_id, kind, *grid, *frames, *ratio, *fps,
             );
         }
         if grid_const != Some(0.0) {
-            let what = sequence_error.unwrap_or_else(|| "値".to_owned());
+            let what = sequence_result.unwrap_err();
             self.error(format!(
                 "格子付き Shockwave の{what}をビルド時に決められません: ブロック {block_id}"
             ));

@@ -635,6 +635,61 @@ mod tests {
         text
     }
 
+    fn costume_names(project_json: &str) -> Vec<String> {
+        let json: Value = serde_json::from_str(project_json).unwrap();
+        json["targets"][1]["costumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn num(value: f64) -> Option<Expr> {
+        Some(Expr::Num { value })
+    }
+
+    fn text(value: &str) -> Option<Expr> {
+        Some(Expr::Text {
+            value: value.to_owned(),
+        })
+    }
+
+    fn flag(value: bool) -> Option<Expr> {
+        Some(Expr::Bool { value })
+    }
+
+    fn shockwave_block(id: u32, shape: &str, x: f64, size: f64, grid: f64, stroke: f64) -> Block {
+        block(
+            id,
+            Stmt::Builtin {
+                builtin: Builtin::Shockwave,
+                args: vec![
+                    text(shape),
+                    num(0.0),
+                    num(1.0),
+                    num(x),
+                    num(0.0),
+                    num(90.0),
+                    num(size),
+                    num(grid),
+                    num(0.0),
+                    num(100.0),
+                    num(100.0),
+                    num(0.0),
+                    flag(true),
+                    num(stroke),
+                    num(0.0),
+                    num(100.0),
+                    num(100.0),
+                    num(0.0),
+                    flag(false),
+                ],
+                outputs: Vec::new(),
+            },
+        )
+    }
+
     #[test]
     fn queue_and_easing_power_two() {
         let frame = vec![
@@ -737,5 +792,144 @@ mod tests {
         )];
         let result = build(&sample_file(frame), &BuildOptions::default());
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn shockwave_sequence_is_shared_and_does_not_use_shape_costumes() {
+        let frame = vec![
+            shockwave_block(1, "Circle", 0.0, 100.0, 5.0, 0.0),
+            shockwave_block(2, "Circle", 40.0, 80.0, 5.0, 0.0),
+        ];
+        let output = build(&sample_file(frame), &BuildOptions::default()).unwrap();
+        let json = unzip_project(&output.sb3);
+        let names = costume_names(&json);
+        let shock: Vec<&String> = names
+            .iter()
+            .filter(|name| name.starts_with("Shock//Circle_g5_f15_s0_o"))
+            .collect();
+        assert_eq!(shock.len(), 15, "連番が共有されていない: {names:?}");
+        assert!(
+            !names.iter().any(|name| name.starts_with("Shapes//")),
+            "連番にしない絵が残っている: {names:?}"
+        );
+        let md5s: std::collections::HashSet<String> = {
+            let project: Value = serde_json::from_str(&json).unwrap();
+            project["targets"][1]["costumes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| {
+                    c["name"]
+                        .as_str()
+                        .is_some_and(|name| name.starts_with("Shock//"))
+                })
+                .map(|c| c["md5ext"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert!(
+            md5s.len() < shock.len(),
+            "見分けがつかないコマが共有されていない"
+        );
+    }
+
+    #[test]
+    fn shockwave_stroke_makes_body_sequence() {
+        let frame = vec![shockwave_block(1, "Rect", 0.0, 100.0, 5.0, 5.0)];
+        let output = build(&sample_file(frame), &BuildOptions::default()).unwrap();
+        let names = costume_names(&unzip_project(&output.sb3));
+        let outer = names
+            .iter()
+            .filter(|name| name.starts_with("Shock//Rect_g5_f15_s0.05_o"))
+            .count();
+        let body = names
+            .iter()
+            .filter(|name| name.starts_with("Shock//Rect_g5_f15_s0.05_b"))
+            .count();
+        assert_eq!((outer, body), (15, 15), "{names:?}");
+    }
+
+    #[test]
+    fn only_used_shape_levels_are_written() {
+        let make = |builtin, args| {
+            block(
+                1,
+                Stmt::Builtin {
+                    builtin,
+                    args,
+                    outputs: Vec::new(),
+                },
+            )
+        };
+        let mut line = make(
+            Builtin::Line,
+            vec![
+                num(0.0),
+                num(0.0),
+                num(100.0),
+                num(0.0),
+                num(10.0),
+                num(0.0),
+                num(100.0),
+                num(100.0),
+                num(0.0),
+                flag(false),
+                flag(false),
+                flag(false),
+            ],
+        );
+        let mut arc = make(
+            Builtin::Arc,
+            vec![
+                num(0.0),
+                num(0.0),
+                num(0.0),
+                num(90.0),
+                num(0.0),
+                num(100.0),
+                num(0.0),
+                num(100.0),
+                num(100.0),
+                num(0.0),
+                flag(false),
+            ],
+        );
+        let mut shape = make(
+            Builtin::Shape,
+            vec![
+                text("Rect"),
+                num(0.0),
+                num(0.0),
+                num(50.0),
+                num(100.0),
+                num(90.0),
+                num(0.0),
+                num(100.0),
+                num(100.0),
+                num(0.0),
+                flag(false),
+            ],
+        );
+        line.id = BlockId(1);
+        arc.id = BlockId(2);
+        shape.id = BlockId(3);
+        let output = build(
+            &sample_file(vec![line, arc, shape]),
+            &BuildOptions::default(),
+        )
+        .unwrap();
+        let names = costume_names(&unzip_project(&output.sb3));
+        assert!(names.iter().any(|name| name == "Shapes//Line1"));
+        assert!(!names.iter().any(|name| name == "Shapes//Line0"));
+        assert!(names.iter().any(|name| name == "Shapes//ArcA2"));
+        assert!(!names.iter().any(|name| name.starts_with("Shapes//ArcB")));
+        assert!(names.iter().any(|name| name == "Shapes//Rect9"));
+        assert_eq!(
+            names
+                .iter()
+                .filter(|name| name.starts_with("Shapes//Rect"))
+                .count(),
+            1,
+            "{names:?}"
+        );
     }
 }

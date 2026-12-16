@@ -1964,7 +1964,9 @@ impl Interp {
         } else {
             size * (1.0 - (1.0 - progress).powf(3.6)) * out5
         };
-        let frame = (progress * f64::from(frames)).floor() as u32;
+        let frame = (progress * f64::from(frames))
+            .floor()
+            .min(f64::from(frames - 1)) as u32;
         let base = Self::shock_prefix(kind, grid, frames, ratio);
         let outer_costume = format!("{base}_o{frame}");
         let body_costume = if ratio == 0.0 {
@@ -2302,7 +2304,6 @@ impl Interp {
                 let y = num(4);
                 let dir = num(5);
                 let size = num(6);
-                let grid = num(7);
                 let hp = (num(8), num(9), num(10), num(11));
                 let no_shadow = boo(12);
                 let sw = num(13);
