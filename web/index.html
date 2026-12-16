@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1zengine</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#e9f1fc}
+canvas{display:block;width:100vw;height:100vh;touch-action:none;user-select:none;-webkit-user-select:none}
+#error{position:fixed;inset:0;margin:0;display:grid;place-items:center;padding:2rem;box-sizing:border-box;background:#e9f1fc;color:#4a5565;font:14px/1.6 "Helvetica Neue",Arial,sans-serif;white-space:pre-wrap}
+#error[hidden]{display:none}
+</style>
+</head>
+<body>
+<canvas id="ez-canvas"></canvas>
+<p id="error" role="alert" hidden></p>
+<script type="module">
+const show = (message) => {
+  const error = document.getElementById('error');
+  error.textContent = message;
+  error.hidden = false;
+};
+if (!navigator.gpu) {
+  show('このブラウザーではWebGPUを使えません。WebGPUに対応したブラウザーで、安全な接続（HTTPSまたはlocalhost）から開いてください。');
+} else {
+  try {
+    const wasm = await import('./pkg/ez_app.js');
+    await wasm.default();
+    await wasm.start('ez-canvas');
+  } catch (error) {
+    console.error(error);
+    show('1zengineを起動できませんでした。WebGPUが使える環境か確かめてください。');
+  }
+}
+</script>
+</body>
+</html>

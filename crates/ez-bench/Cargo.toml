@@ -1,0 +1,28 @@
+[package]
+name = "ez-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "VMとレンダラーの速さを、TurboWarpと同じ条件で測るWebページ"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+vm = []
+
+[dependencies]
+bytemuck = "1"
+ez-core.workspace = true
+ez-render = { path = "../ez-render" }
+ez-file = { path = "../ez-file" }
+# ez-vm が main に入ったら optional 依存を足し、vm = ["dep:ez-vm"] にする
+wgpu.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = ["HtmlCanvasElement", "Performance", "Window", "console"] }

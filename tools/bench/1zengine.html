@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>1zengineの計測</title>
+<style>body{margin:0;font:14px system-ui}canvas{width:960px;height:720px;display:block}pre{white-space:pre-wrap}</style>
+<canvas id="stage" width="1920" height="1440"></canvas>
+<pre id="out">準備中</pre>
+<script type="module">
+// ?project=x.1z&frames=x.bin&rounds=3 。見た目の確認は ?shot=番号
+import init, {replay, shot} from './ez_bench.js';
+const q = new URLSearchParams(location.search), out = document.getElementById('out');
+const load = async name => {
+  if (!name) throw new Error('project と frames をクエリで指定してください');
+  const answer = await fetch(name);
+  if (!answer.ok) throw new Error(`${name}: HTTP ${answer.status}`);
+  return new Uint8Array(await answer.arrayBuffer());
+};
+try {
+  await init();
+  const [project, frames] = await Promise.all([load(q.get('project')), load(q.get('frames'))]);
+  const canvas = document.getElementById('stage');
+  const text = q.has('shot')
+    ? await shot(project, frames, canvas, +q.get('shot'))
+    : await replay(project, frames, canvas, +(q.get('rounds') || 3));
+  window.benchResult = JSON.parse(text);
+  out.textContent = JSON.stringify(window.benchResult, null, 1);
+} catch (e) {
+  window.benchResult = {error: String(e.stack || e)};
+  console.error(window.benchResult.error);
+  out.textContent = window.benchResult.error;
+}
+</script>
