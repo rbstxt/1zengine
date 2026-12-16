@@ -215,6 +215,7 @@ async function main() {
         console.error(`#${i} ${f} が合いません: VM=${a[f]} 期待=${b[f]}`);
         console.error('VM:', JSON.stringify(a));
         console.error('期待:', JSON.stringify(b));
+        debugTarget(a);
         process.exit(1);
       }
     }

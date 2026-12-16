@@ -143,6 +143,37 @@ fn root_start_tag(text: &str, root: usvg::roxmltree::Node<'_, '_>) -> Option<(us
     None
 }
 
+/// preserveAspectRatio のうち、位置に効く部分だけを読む。
+fn aspect_align(value: Option<&str>) -> (f64, f64, bool, bool) {
+    let Some(value) = value else {
+        return (0.5, 0.5, false, false);
+    };
+    let mut parts = value.split_whitespace();
+    let mut align = parts.next().unwrap_or("xMidYMid");
+    if align == "defer" {
+        align = parts.next().unwrap_or("xMidYMid");
+    }
+    if align == "none" {
+        return (0.0, 0.0, true, false);
+    }
+    let slice = value.split_whitespace().last() == Some("slice");
+    let x = if align.starts_with("xMin") {
+        0.0
+    } else if align.starts_with("xMax") {
+        1.0
+    } else {
+        0.5
+    };
+    let y = if align.contains("YMin") {
+        0.0
+    } else if align.contains("YMax") {
+        1.0
+    } else {
+        0.5
+    };
+    (x, y, false, slice)
+}
+
 /// SVG の線幅を含む範囲を調べ、足りない分だけ viewBox を広げる。
 /// 返り値は新しいSVGと、回転中心へ足すずれ（左上方向は負ではなく正）。
 pub fn expand_viewbox(bytes: &[u8]) -> Option<(Vec<u8>, [f64; 2])> {
@@ -211,12 +242,25 @@ pub fn expand_viewbox(bytes: &[u8]) -> Option<(Vec<u8>, [f64; 2])> {
     }
     let new_width = width + pad_left + pad_right;
     let new_height = height + pad_top + pad_bottom;
-    let new_viewbox = [
-        viewbox[0] - pad_left / sx,
-        viewbox[1] - pad_top / sy,
-        viewbox[2] + (pad_left + pad_right) / sx,
-        viewbox[3] + (pad_top + pad_bottom) / sy,
-    ];
+    let (align_x, align_y, no_aspect, slice) = aspect_align(root.attribute("preserveAspectRatio"));
+    let new_viewbox = if no_aspect {
+        [
+            viewbox[0] - pad_left / sx,
+            viewbox[1] - pad_top / sy,
+            viewbox[2] + (pad_left + pad_right) / sx,
+            viewbox[3] + (pad_top + pad_bottom) / sy,
+        ]
+    } else {
+        let scale = if slice { sx.max(sy) } else { sx.min(sy) };
+        let offset_x = (width - viewbox[2] * scale) * align_x;
+        let offset_y = (height - viewbox[3] * scale) * align_y;
+        [
+            viewbox[0] + (pad_left - offset_x) / scale,
+            viewbox[1] + (pad_top - offset_y) / scale,
+            new_width / scale,
+            new_height / scale,
+        ]
+    };
     let (start, end) = root_start_tag(text, root)?;
     let mut tag = text[start..end].to_owned();
     set_attr(&mut tag, "width", &svg_num(new_width));
@@ -261,5 +305,16 @@ mod tests {
         assert!(text.contains("width=\"120\""), "{text}");
         assert!(text.contains("height=\"120\""), "{text}");
         assert!(text.contains("viewBox=\"-10 -10 120 120\""), "{text}");
+    }
+
+    #[test]
+    fn aspect_ratio_margin_does_not_change_scale() {
+        let svg = br##"<svg width="200" height="100" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="100" height="100" fill="none" stroke="#f00" stroke-width="20"/></svg>"##;
+        let (fixed, shift) = expand_viewbox(svg).unwrap();
+        let text = String::from_utf8(fixed).unwrap();
+        assert_eq!(shift, [0.0, 10.0]);
+        assert!(text.contains("width=\"200\""), "{text}");
+        assert!(text.contains("height=\"120\""), "{text}");
+        assert!(text.contains("viewBox=\"-50 -10 200 120\""), "{text}");
     }
 }

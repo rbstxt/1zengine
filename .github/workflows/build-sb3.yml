@@ -33,6 +33,13 @@ jobs:
         run: cargo test -p ez-build -p ez-core
       - name: テスト用の sb3 を作る
         run: cargo run -p ez-build --example make_test_sb3 -- /tmp/sb3test
+      - name: テスト用の sb3 を残す
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sb3test
+          path: /tmp/sb3test
+          retention-days: 1
       - uses: actions/setup-node@v4
         with:
           node-version: 20
