@@ -240,7 +240,7 @@ impl Panel for CurvePanel {
                 return;
             };
             let playback = ctx.transport.beat(&ctx.document.project().timeline);
-            let height = ui.available_height().max(120.0);
+            let height = ui.available_height();
             let events = CurveEditor::new(args, &EzCurveMath, ctx.theme)
                 .playback_beat(playback)
                 .height(height)
@@ -354,10 +354,12 @@ impl Panel for TimelinePanel {
             .map(|range| Track {
                 id: range.id,
                 label: range.label.clone(),
+                group: range.group.clone(),
                 color: track_color(ctx.theme, range.builtin),
                 start: range.start,
                 end: range.end,
                 has_range: range.has_range,
+                expression_range: range.expression_range,
                 editable: range.editable,
                 selected: Some(range.id) == selected,
             })

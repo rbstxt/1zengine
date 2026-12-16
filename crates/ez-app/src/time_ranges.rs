@@ -1,6 +1,6 @@
 //! 標準ブロックの時間範囲を集め、タイムラインと曲線の操作を `Project` に写す。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ez_core::{
     BinaryOp, Block, BlockId, Builtin, Expr, FunctionRole, MathOp, ParamKind, Project, Stmt,
@@ -24,9 +24,13 @@ pub struct TimeRange {
     pub id: TrackId,
     pub builtin: Builtin,
     pub label: String,
+    /// この行を含む関数。折りたたみの単位になる。
+    pub group: Option<String>,
     pub start: f64,
     pub end: f64,
     pub has_range: bool,
+    /// 開始か長さが実行時の式で決まり、画面に数値で出せない。
+    pub expression_range: bool,
     pub editable: bool,
 }
 
@@ -41,25 +45,40 @@ pub fn range_param(builtin: Builtin) -> Option<usize> {
 /// プロジェクト全体から、標準ブロックの時間範囲を集める。
 pub fn collect_time_ranges(project: &Project) -> Vec<TimeRange> {
     let bindings = function_bindings(project);
+    let usages = UsageMap::new(project);
     let empty = Env::new();
     let mut rows = Vec::new();
-    collect_rows(&project.init, &empty, true, &mut rows);
-    collect_rows(&project.frame, &empty, true, &mut rows);
+    collect_rows(&project.init, &empty, true, None, &usages, &mut rows);
+    collect_rows(&project.frame, &empty, true, None, &usages, &mut rows);
     for function in &project.functions {
         let env = bindings.get(&function.name).unwrap_or(&empty);
         collect_rows(
             &function.body,
             env,
             function.role == FunctionRole::User,
+            Some(function.name.as_str()),
+            &usages,
             &mut rows,
         );
     }
+    number_duplicate_labels(&mut rows);
     rows
 }
 
-fn collect_rows(blocks: &[Block], env: &Env, editable_context: bool, rows: &mut Vec<TimeRange>) {
+fn collect_rows(
+    blocks: &[Block],
+    env: &Env,
+    editable_context: bool,
+    function: Option<&str>,
+    usages: &UsageMap,
+    rows: &mut Vec<TimeRange>,
+) {
     for block in blocks {
-        if let Stmt::Builtin { builtin, args, .. } = &block.stmt
+        if let Stmt::Builtin {
+            builtin,
+            args,
+            outputs,
+        } = &block.stmt
             && let Some(param) = range_param(*builtin)
         {
             let start = arg_number(args, param, env);
@@ -73,18 +92,28 @@ fn collect_rows(blocks: &[Block], env: &Env, editable_context: bool, rows: &mut 
             } else {
                 start_value
             };
+            let expression_range = !has_range
+                && [param, param + 1].into_iter().any(|index| {
+                    arg(args, index).is_some_and(|expr| eval_numeric(expr, env).is_none())
+                });
             let editable =
                 editable_context && editable_arg(args, param) && editable_arg(args, param + 1);
+            let mut label = range_label(usages, *builtin, args, outputs);
+            if let Some(function) = function {
+                label = format!("{function} / {label}");
+            }
             rows.push(TimeRange {
                 id: TrackId {
                     block: block.id,
                     param,
                 },
                 builtin: *builtin,
-                label: format!("{} {}", builtin.label(), block.id.0),
+                label,
+                group: function.map(str::to_owned),
                 start: start_value,
                 end: end_value,
                 has_range,
+                expression_range,
                 editable,
             });
         }
@@ -92,14 +121,290 @@ fn collect_rows(blocks: &[Block], env: &Env, editable_context: bool, rows: &mut 
             Stmt::If {
                 then, otherwise, ..
             } => {
-                collect_rows(then, env, editable_context, rows);
-                collect_rows(otherwise, env, editable_context, rows);
+                collect_rows(then, env, editable_context, function, usages, rows);
+                collect_rows(otherwise, env, editable_context, function, usages, rows);
             }
             Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
-                collect_rows(body, env, editable_context, rows);
+                collect_rows(body, env, editable_context, function, usages, rows);
             }
             _ => {}
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Usage {
+    Builtin {
+        builtin: Builtin,
+        param: usize,
+        outputs: Vec<String>,
+    },
+    Assign {
+        to: String,
+    },
+}
+
+/// 変数がどの命令に読まれるか。名前のない一時変数だけをたどる軽いデータフロー。
+struct UsageMap {
+    entries: HashMap<String, Vec<Usage>>,
+}
+
+impl UsageMap {
+    fn new(project: &Project) -> Self {
+        let mut entries = HashMap::new();
+        scan_usages(&project.init, project, &mut entries);
+        scan_usages(&project.frame, project, &mut entries);
+        for function in &project.functions {
+            scan_usages(&function.body, project, &mut entries);
+        }
+        Self { entries }
+    }
+}
+
+fn scan_usages(blocks: &[Block], project: &Project, entries: &mut HashMap<String, Vec<Usage>>) {
+    for block in blocks {
+        match &block.stmt {
+            Stmt::Builtin {
+                builtin,
+                args,
+                outputs,
+            } => {
+                let output_vars: Vec<String> =
+                    outputs.iter().map(|output| output.to.var.clone()).collect();
+                for (param, expr) in args.iter().enumerate() {
+                    let Some(expr) = expr else {
+                        continue;
+                    };
+                    for var in expr_reads(expr) {
+                        entries.entry(var).or_default().push(Usage::Builtin {
+                            builtin: *builtin,
+                            param,
+                            outputs: output_vars.clone(),
+                        });
+                    }
+                }
+            }
+            Stmt::Assign { to, value, .. } => {
+                for var in expr_reads(value) {
+                    entries
+                        .entry(var)
+                        .or_default()
+                        .push(Usage::Assign { to: to.var.clone() });
+                }
+            }
+            Stmt::Push { list, value } => {
+                for var in expr_reads(value) {
+                    entries
+                        .entry(var)
+                        .or_default()
+                        .push(Usage::Assign { to: list.clone() });
+                }
+            }
+            Stmt::Call { function, args, .. } => {
+                let params = project
+                    .functions
+                    .iter()
+                    .find(|item| item.name == *function)
+                    .map(|function| function.params.as_slice())
+                    .unwrap_or(&[]);
+                for (index, expr) in args.iter().enumerate() {
+                    let Some(param) = params.get(index) else {
+                        continue;
+                    };
+                    for var in expr_reads(expr) {
+                        entries.entry(var).or_default().push(Usage::Assign {
+                            to: (*param).clone(),
+                        });
+                    }
+                }
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                scan_usages(then, project, entries);
+                scan_usages(otherwise, project, entries);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                scan_usages(body, project, entries);
+            }
+            Stmt::Return | Stmt::Comment { .. } | Stmt::Clear { .. } => {}
+        }
+    }
+}
+
+fn expr_reads(expr: &Expr) -> Vec<String> {
+    let mut reads = Vec::new();
+    collect_expr_reads(expr, &mut reads);
+    reads
+}
+
+fn collect_expr_reads(expr: &Expr, reads: &mut Vec<String>) {
+    match expr {
+        Expr::Read { place } => {
+            reads.push(place.var.clone());
+            if let Some(index) = &place.index {
+                collect_expr_reads(index, reads);
+            }
+        }
+        Expr::Binary { a, b, .. } => {
+            collect_expr_reads(a, reads);
+            collect_expr_reads(b, reads);
+        }
+        Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
+            collect_expr_reads(a, reads);
+        }
+        Expr::Num { .. }
+        | Expr::Text { .. }
+        | Expr::Bool { .. }
+        | Expr::Arg { .. }
+        | Expr::Clock { .. }
+        | Expr::ListLength { .. } => {}
+    }
+}
+
+fn generated_temp(name: &str) -> bool {
+    name == "tmp"
+        || name.strip_prefix("tmp.").is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn meaningful_var(name: &str) -> bool {
+    !name.is_empty() && !generated_temp(name)
+}
+
+fn final_use(builtin: Builtin) -> bool {
+    matches!(
+        builtin,
+        Builtin::Queue
+            | Builtin::HsvaQueue
+            | Builtin::Effect
+            | Builtin::Cbg
+            | Builtin::Line
+            | Builtin::Arc
+            | Builtin::Shape
+            | Builtin::Shockwave
+    )
+}
+
+fn builtin_use_label(builtin: Builtin, param: usize) -> Option<String> {
+    let param = builtin.params().get(param)?;
+    Some(format!("{} {}", builtin.label(), param.label))
+}
+
+fn usage_label(usages: &UsageMap, var: &str) -> Option<String> {
+    let mut visited = HashSet::new();
+    usage_label_inner(usages, var, &mut visited)
+}
+
+fn usage_label_inner(
+    usages: &UsageMap,
+    var: &str,
+    visited: &mut HashSet<String>,
+) -> Option<String> {
+    if !visited.insert(var.to_owned()) {
+        return None;
+    }
+    let entries = usages.entries.get(var)?;
+
+    // 描画や色の命令に直接入る場所を、計算の途中より優先する。
+    for entry in entries {
+        if let Usage::Builtin { builtin, param, .. } = entry
+            && final_use(*builtin)
+            && let Some(label) = builtin_use_label(*builtin, *param)
+        {
+            return Some(label);
+        }
+    }
+
+    // 一時変数は代入先や計算結果の出力先へ進み、意味のある名前を拾う。
+    for entry in entries {
+        match entry {
+            Usage::Assign { to } => {
+                if meaningful_var(to) {
+                    return Some(to.clone());
+                }
+                if let Some(label) = usage_label_inner(usages, to, visited) {
+                    return Some(label);
+                }
+            }
+            Usage::Builtin { outputs, .. } => {
+                for output in outputs {
+                    if meaningful_var(output) {
+                        return Some(output.clone());
+                    }
+                    if let Some(label) = usage_label_inner(usages, output, visited) {
+                        return Some(label);
+                    }
+                }
+            }
+        }
+    }
+
+    // 先へたどれなければ、直接使われている命令と引数を使う。
+    for entry in entries {
+        if let Usage::Builtin { builtin, param, .. } = entry
+            && let Some(label) = builtin_use_label(*builtin, *param)
+        {
+            return Some(label);
+        }
+    }
+    None
+}
+
+fn easing_kind_label(builtin: Builtin, args: &[Option<Expr>]) -> String {
+    let Some(index) = builtin.param_index("kind") else {
+        return builtin.label().to_owned();
+    };
+    if let Some(Expr::Text { value }) = arg(args, index) {
+        return value.clone();
+    }
+    let Some(param) = builtin.params().get(index) else {
+        return builtin.label().to_owned();
+    };
+    match param.default {
+        ez_core::builtin::DefaultValue::Text(value) => value.to_owned(),
+        _ => builtin.label().to_owned(),
+    }
+}
+
+fn range_label(
+    usages: &UsageMap,
+    builtin: Builtin,
+    args: &[Option<Expr>],
+    outputs: &[ez_core::Output],
+) -> String {
+    if matches!(builtin, Builtin::Easing | Builtin::BatchEasing) {
+        if let Some(var) = outputs.first().map(|output| output.to.var.as_str()) {
+            if meaningful_var(var) {
+                return var.to_owned();
+            }
+            if let Some(label) = usage_label(usages, var) {
+                return label;
+            }
+        }
+        return easing_kind_label(builtin, args);
+    }
+    builtin.label().to_owned()
+}
+
+fn number_duplicate_labels(rows: &mut [TimeRange]) {
+    let mut totals = HashMap::<String, usize>::new();
+    for row in rows.iter() {
+        *totals.entry(row.label.clone()).or_default() += 1;
+    }
+    let mut seen = HashMap::<String, usize>::new();
+    for row in rows {
+        let base = row.label.clone();
+        if totals.get(&base).copied().unwrap_or(0) <= 1 {
+            continue;
+        }
+        let index = {
+            let index = seen.entry(base.clone()).or_insert(0);
+            *index += 1;
+            *index
+        };
+        row.label = format!("{base} {index}");
     }
 }
 
@@ -597,7 +902,7 @@ pub fn set_curve_kind(document: &mut Document, id: TrackId, kind: EasingKind) {
 
 #[cfg(test)]
 mod tests {
-    use ez_core::{Function, Output};
+    use ez_core::{Assign, Function, Output, Place};
 
     use super::*;
     use crate::{archive::Assets, document::empty_project};
@@ -607,14 +912,42 @@ mod tests {
     }
 
     fn builtin_block(id: u32, builtin: Builtin, args: Vec<Option<Expr>>) -> Block {
+        builtin_block_with_outputs(id, builtin, args, Vec::new())
+    }
+
+    fn builtin_block_with_outputs(
+        id: u32,
+        builtin: Builtin,
+        args: Vec<Option<Expr>>,
+        outputs: Vec<Output>,
+    ) -> Block {
         Block {
             id: BlockId(id),
             stmt: Stmt::Builtin {
                 builtin,
                 args,
-                outputs: Vec::new(),
+                outputs,
             },
         }
+    }
+
+    fn output_var(name: &str) -> Output {
+        Output {
+            to: Place {
+                var: name.into(),
+                index: None,
+            },
+            how: Assign::Set,
+        }
+    }
+
+    fn read_var(name: &str) -> Option<Expr> {
+        Some(Expr::Read {
+            place: Place {
+                var: name.into(),
+                index: None,
+            },
+        })
     }
 
     fn close(actual: f64, expected: f64) {
@@ -685,6 +1018,8 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].has_range);
         assert!(!rows[0].editable);
+        assert_eq!(rows[0].group.as_deref(), Some("move"));
+        assert_eq!(rows[0].label, "move / InOut");
         close(rows[0].start, 4.0);
         close(rows[0].end, 6.0);
     }
@@ -718,6 +1053,69 @@ mod tests {
         let rows = collect_time_ranges(&project);
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].has_range);
+        assert!(rows[0].expression_range);
+    }
+
+    #[test]
+    fn meaningful_output_variables_name_easing_rows() {
+        let mut project = empty_project();
+        project.frame.push(builtin_block_with_outputs(
+            50,
+            Builtin::Easing,
+            easing_args_for_index(0.0, 1.0),
+            vec![output_var("camera.x")],
+        ));
+
+        let rows = collect_time_ranges(&project);
+        assert_eq!(rows[0].label, "camera.x");
+    }
+
+    #[test]
+    fn temporary_output_rows_are_named_from_where_they_are_used() {
+        let mut project = empty_project();
+        project.frame.push(builtin_block_with_outputs(
+            51,
+            Builtin::Easing,
+            easing_args_for_index(0.0, 1.0),
+            vec![output_var("tmp.601")],
+        ));
+        let mut queue_args = vec![None, None, None, read_var("tmp.601")];
+        queue_args.resize(Builtin::Queue.params().len(), None);
+        project
+            .frame
+            .push(builtin_block(52, Builtin::Queue, queue_args));
+
+        let rows = collect_time_ranges(&project);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Queue 大きさ");
+    }
+
+    #[test]
+    fn easing_kind_is_the_fallback_and_duplicates_are_numbered() {
+        let mut project = empty_project();
+        for id in [53, 54] {
+            project.frame.push(builtin_block(
+                id,
+                Builtin::Easing,
+                easing_args_for_index(0.0, 1.0),
+            ));
+        }
+
+        let rows = collect_time_ranges(&project);
+        assert_eq!(rows[0].label, "InOut 1");
+        assert_eq!(rows[1].label, "InOut 2");
+    }
+
+    #[test]
+    fn runtime_expressions_are_marked_as_expression_ranges() {
+        let mut project = empty_project();
+        let mut args = easing_args_for_index(0.0, 1.0);
+        args[1] = read_var("start");
+        project.frame.push(builtin_block(55, Builtin::Easing, args));
+
+        let rows = collect_time_ranges(&project);
+        assert!(!rows[0].has_range);
+        assert!(rows[0].expression_range);
     }
 
     #[test]

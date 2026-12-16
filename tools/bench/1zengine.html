@@ -5,23 +5,44 @@
 <canvas id="stage" width="1920" height="1440"></canvas>
 <pre id="out">準備中</pre>
 <script type="module">
-// ?project=x.1z&frames=x.bin&rounds=3 。見た目の確認は ?shot=番号
-import init, {replay, shot, variant} from './ez_bench.js';
+// 記録の再生: ?project=x.1z&frames=x.bin&rounds=3
+// VM: ?project=x.1z&mode=vm&start=0&seconds=20&fps=60&rounds=4
+// 画面: &width=960&height=720 。VMの静止画は &shot=秒、記録の静止画は &shot=番号
+import init, {replay, run, shot, variant, vmShot} from './ez_bench.js';
 const q = new URLSearchParams(location.search), out = document.getElementById('out');
 const load = async name => {
-  if (!name) throw new Error('project と frames をクエリで指定してください');
   const answer = await fetch(name);
   if (!answer.ok) throw new Error(`${name}: HTTP ${answer.status}`);
   return new Uint8Array(await answer.arrayBuffer());
 };
+const dimension = (name, initial) => {
+  const value = +(q.get(name) || initial);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : initial;
+};
 try {
   await init();
   variant(q.get("variant") || "full");
-  const [project, frames] = await Promise.all([load(q.get('project')), load(q.get('frames'))]);
   const canvas = document.getElementById('stage');
-  const text = q.has('shot')
-    ? await shot(project, frames, canvas, +q.get('shot'))
-    : await replay(project, frames, canvas, +(q.get('rounds') || 3));
+  canvas.width = dimension('width', 1920);
+  canvas.height = dimension('height', 1440);
+  const projectName = q.get('project');
+  if (!projectName) throw new Error('project をクエリで指定してください');
+  const project = await load(projectName);
+  let text;
+  if (q.get('mode') === 'vm') {
+    const start = +(q.get('start') || 0), seconds = +(q.get('seconds') || 20);
+    const fps = +(q.get('fps') || 60), rounds = +(q.get('rounds') || 4);
+    text = q.has('shot')
+      ? await vmShot(project, canvas, +q.get('shot'))
+      : await run(project, canvas, start, seconds, fps, rounds);
+  } else {
+    const framesName = q.get('frames');
+    if (!framesName) throw new Error('frames をクエリで指定してください');
+    const frames = await load(framesName);
+    text = q.has('shot')
+      ? await shot(project, frames, canvas, +q.get('shot'))
+      : await replay(project, frames, canvas, +(q.get('rounds') || 3));
+  }
   window.benchResult = JSON.parse(text);
   out.textContent = JSON.stringify(window.benchResult, null, 1);
 } catch (e) {
