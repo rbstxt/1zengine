@@ -555,12 +555,31 @@ impl Sampler<'_> {
     }
 
     fn builtin(&mut self, builtin: Builtin) -> String {
+        let outputs = output_samples(self.project, builtin.outputs());
         self.stmt(Stmt::Builtin {
             builtin,
             args: vec![None; builtin.params().len()],
-            outputs: Vec::new(),
+            outputs,
         })
     }
+}
+
+fn output_samples(project: &Project, names: &[&str]) -> Vec<Output> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| Output {
+            to: Place {
+                var: project
+                    .vars
+                    .get(index)
+                    .map(|var| var.name.clone())
+                    .unwrap_or_else(|| (*name).to_owned()),
+                index: None,
+            },
+            how: Assign::Set,
+        })
+        .collect()
 }
 
 pub(crate) fn toolbox_xml(project: &Project) -> String {
@@ -766,10 +785,12 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
         if function.role == FunctionRole::System {
             continue;
         }
+        let output_names: Vec<&str> = function.outputs.iter().map(String::as_str).collect();
+        let outputs = output_samples(project, &output_names);
         functions.push(sampler.stmt(Stmt::Call {
             function: function.name.clone(),
             args: vec![Expr::Num { value: 0.0 }; function.params.len()],
-            outputs: Vec::new(),
+            outputs,
         }));
     }
 

@@ -80,14 +80,10 @@ fn builtin_args(builtin: Builtin, values: &[(&str, Expr)]) -> Vec<Option<Expr>> 
 }
 
 fn sample_project() -> Project {
-    let mut next = 1;
-    let mut id = move || {
-        let id = BlockId(next);
-        next += 1;
-        id
-    };
-    let mut block = move |stmt| {
-        let id = id();
+    let next = std::cell::Cell::new(1);
+    let block = move |stmt| {
+        let id = BlockId(next.get());
+        next.set(id.0 + 1);
         Block { id, stmt }
     };
 
@@ -471,6 +467,54 @@ fn time_range_is_one_field_and_expression_start_stays_an_input() {
     assert!(block.inputs.contains_key("P_start"));
     let (roundtrip, _) = project_from_workspace(&workspace, &changed, &BTreeMap::new());
     assert_eq!(roundtrip, changed);
+}
+
+#[test]
+fn editing_the_time_field_updates_start_and_length() {
+    let project = sample_project();
+    let document = document_for_project(&project, &BTreeMap::new());
+    let original = format_time_range(4.0, 4.0);
+    let xml = document
+        .workspace_xml
+        .replace(&format!(">{original}</field>"), ">5 – 9</field>");
+    assert_ne!(xml, document.workspace_xml);
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (changed, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let Stmt::Builtin { builtin, args, .. } = &changed.frame[0].stmt else {
+        panic!("Easing がある");
+    };
+    assert_eq!(*builtin, Builtin::Easing);
+    let start = Builtin::Easing.param_index("start").unwrap();
+    let length = Builtin::Easing.param_index("length").unwrap();
+    assert_eq!(args[start], Some(num(5.0)));
+    assert_eq!(args[length], Some(num(4.0)));
+}
+
+#[test]
+fn renaming_a_function_hat_updates_calls() {
+    let project = sample_project();
+    let document = document_for_project(&project, &BTreeMap::new());
+    let xml = document.workspace_xml.replace(
+        r#"<field name="NAME">user fn</field>"#,
+        r#"<field name="NAME">renamed fn</field>"#,
+    );
+    assert_ne!(xml, document.workspace_xml);
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (changed, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    assert!(
+        changed.functions.iter().any(|function| {
+            function.role == FunctionRole::User && function.name == "renamed fn"
+        })
+    );
+    let calls_renamed = changed.init.iter().any(|block| {
+        let Stmt::If { then, .. } = &block.stmt else {
+            return false;
+        };
+        then.iter().any(
+            |block| matches!(&block.stmt, Stmt::Call { function, .. } if function == "renamed fn"),
+        )
+    });
+    assert!(calls_renamed);
 }
 
 #[test]
