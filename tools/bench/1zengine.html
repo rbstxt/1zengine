@@ -6,7 +6,7 @@
 <pre id="out">準備中</pre>
 <script type="module">
 // ?project=x.1z&frames=x.bin&rounds=3 。見た目の確認は ?shot=番号
-import init, {replay, shot} from './ez_bench.js';
+import init, {replay, shot, variant} from './ez_bench.js';
 const q = new URLSearchParams(location.search), out = document.getElementById('out');
 const load = async name => {
   if (!name) throw new Error('project と frames をクエリで指定してください');
@@ -16,6 +16,7 @@ const load = async name => {
 };
 try {
   await init();
+  variant(q.get("variant") || "full");
   const [project, frames] = await Promise.all([load(q.get('project')), load(q.get('frames'))]);
   const canvas = document.getElementById('stage');
   const text = q.has('shot')

@@ -1,0 +1,1634 @@
+//! 検査済みのプロジェクトを命令列にする。
+//!
+//! 再帰できないので、関数ごとにレジスタの範囲を固定し、呼び出し元を上書きしない。
+
+use std::sync::Arc;
+
+use ez_core::builtin::DefaultValue;
+use ez_core::{
+    Assign, BinaryOp, Block, BlockId, Builtin, Clock, Expr, MathOp, Place, Project, Stmt,
+};
+
+use crate::analyze::{Sem, Slot, Ty, global_list_slot, slot_named, ty_of};
+use crate::easing::{self, DYN};
+use crate::error::Diagnostic;
+use crate::geom::{parse_points, shape_kind};
+use crate::op::{
+    BatchInst, BatchStore, BezierInst, Compiled, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE,
+    DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst, EaseInst, HOW_ADD, HOW_JOIN, HOW_MUL, HOW_SET, OneInst,
+    Op, PairInst, ShockInst,
+};
+use crate::program::{CameraSlots, ClockData, Program, costume_index};
+use crate::value::Cell;
+use crate::value::{
+    BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT, UN_ABS, UN_ACOS, UN_ASIN,
+    UN_ATAN, UN_CEIL, UN_COS, UN_EXP, UN_EXP10, UN_FLOOR, UN_LN, UN_LOG, UN_ROUND, UN_SIN, UN_SQRT,
+    UN_TAN, bin_num, cmp_flag, compare_nums, num, to_number, un_num,
+};
+
+struct Emit<'a> {
+    project: &'a Project,
+    sem: &'a Sem,
+    code: Compiled,
+    diags: Vec<Diagnostic>,
+    func: Option<usize>,
+    n_base: u16,
+    n_top: u16,
+    n_max: u16,
+    n_total: u64,
+    v_base: u16,
+    v_top: u16,
+    v_max: u16,
+    v_total: u64,
+    reg_overflow: bool,
+}
+
+pub(crate) fn emit(project: &Project, sem: Sem) -> Result<Program, Vec<Diagnostic>> {
+    let mut emit = Emit::new(project, &sem);
+    emit.lower();
+    if !emit.diags.is_empty() {
+        return Err(emit.diags);
+    }
+    let camera = camera_of(&sem);
+    let mut program = Program::from_parts(&sem, emit.code, camera);
+    program.costumes = costume_index(&project.costumes);
+    program.clock = ClockData::from_timeline(&project.timeline);
+    Ok(program)
+}
+
+fn camera_of(sem: &Sem) -> CameraSlots {
+    let num = |name: &str| match slot_named(sem, None, name) {
+        Some(Slot::Num(slot)) => slot,
+        _ => 0,
+    };
+    CameraSlots {
+        x: num("camera.x"),
+        y: num("camera.y"),
+        zoom: num("camera.zoom"),
+        direction: num("camera.direction"),
+        sx: num("shake.x"),
+        sy: num("shake.y"),
+        szoom: num("shake.zoom"),
+        sdir: num("shake.direction"),
+        hue: num("hue"),
+    }
+}
+
+impl<'a> Emit<'a> {
+    fn new(project: &'a Project, sem: &'a Sem) -> Self {
+        Self {
+            project,
+            sem,
+            code: Compiled {
+                ops: Vec::new(),
+                consts: Vec::new(),
+                strs: Vec::new(),
+                eases: Vec::new(),
+                batches: Vec::new(),
+                beziers: Vec::new(),
+                curves: Vec::new(),
+                rotates: Vec::new(),
+                distances: Vec::new(),
+                directions: Vec::new(),
+                clamps: Vec::new(),
+                draws: Vec::new(),
+                shocks: Vec::new(),
+                func_entry: vec![0; sem.funcs.len()],
+                init_ip: 0,
+                frame_ip: 0,
+                nregs: 0,
+                vregs: 0,
+            },
+            diags: Vec::new(),
+            func: None,
+            n_base: 0,
+            n_top: 0,
+            n_max: 0,
+            n_total: 0,
+            v_base: 0,
+            v_top: 0,
+            v_max: 0,
+            v_total: 0,
+            reg_overflow: false,
+        }
+    }
+
+    fn lower(&mut self) {
+        if self.project.functions.len() > usize::from(u16::MAX) + 1 {
+            self.diags.push(Diagnostic::new(None, "関数が多すぎます"));
+        }
+        for index in 0..self.project.functions.len() {
+            self.emit_func(index);
+        }
+        self.code.init_ip = self.code.ops.len() as u32;
+        self.begin_frame();
+        self.emit_blocks(&self.project.init);
+        self.op(Op::Stop);
+        self.end_frame();
+        self.code.frame_ip = self.code.ops.len() as u32;
+        self.begin_frame();
+        self.emit_blocks(&self.project.frame);
+        self.op(Op::Stop);
+        self.end_frame();
+        if self.reg_overflow
+            || self.n_total > u64::from(u16::MAX)
+            || self.v_total > u64::from(u16::MAX)
+        {
+            self.diags.push(Diagnostic::new(None, "式が大きすぎます"));
+        }
+        self.code.nregs = u16::try_from(self.n_total).unwrap_or(u16::MAX);
+        self.code.vregs = u16::try_from(self.v_total).unwrap_or(u16::MAX);
+    }
+
+    fn emit_func(&mut self, index: usize) {
+        self.code.func_entry[index] = self.code.ops.len() as u32;
+        self.begin_frame();
+        self.func = Some(index);
+        for local in &self.sem.func_locals[index] {
+            if matches!(local.kind, crate::analyze::LocalKind::Param) {
+                continue;
+            }
+            match local.slot {
+                Slot::Num(slot) => self.op(Op::ZeroNum { slot }),
+                Slot::Val(slot) => self.op(Op::ZeroVal {
+                    slot,
+                    text: u8::from(
+                        self.sem
+                            .val_text
+                            .get(slot as usize)
+                            .copied()
+                            .unwrap_or(false),
+                    ),
+                }),
+                _ => {}
+            }
+        }
+        self.emit_blocks(&self.project.functions[index].body);
+        self.op(Op::Return { func: index as u16 });
+        self.func = None;
+        self.end_frame();
+    }
+
+    fn begin_frame(&mut self) {
+        self.n_base = self.n_total.min(u64::from(u16::MAX)) as u16;
+        self.v_base = self.v_total.min(u64::from(u16::MAX)) as u16;
+        self.n_top = 0;
+        self.v_top = 0;
+        self.n_max = 0;
+        self.v_max = 0;
+    }
+
+    fn end_frame(&mut self) {
+        self.n_total += u64::from(self.n_max);
+        self.v_total += u64::from(self.v_max);
+    }
+
+    fn alloc_n(&mut self) -> u16 {
+        if self.n_top == u16::MAX {
+            self.reg_overflow = true;
+            return u16::MAX;
+        }
+        let rel = self.n_top;
+        self.n_top += 1;
+        self.n_max = self.n_max.max(self.n_top);
+        self.n_base.saturating_add(rel)
+    }
+
+    fn alloc_v(&mut self) -> u16 {
+        if self.v_top == u16::MAX {
+            self.reg_overflow = true;
+            return u16::MAX;
+        }
+        let rel = self.v_top;
+        self.v_top += 1;
+        self.v_max = self.v_max.max(self.v_top);
+        self.v_base.saturating_add(rel)
+    }
+
+    fn table_index(&mut self, len: usize, label: &str) -> u16 {
+        if len > usize::from(u16::MAX) {
+            self.diags
+                .push(Diagnostic::new(None, format!("{label}が多すぎます")));
+            return u16::MAX;
+        }
+        len as u16
+    }
+
+    fn op(&mut self, op: Op) {
+        self.code.ops.push(op);
+    }
+
+    fn imm_n(&mut self, value: f64) -> u16 {
+        let dst = self.alloc_n();
+        let c = self.code.consts.len() as u32;
+        self.code.consts.push(value);
+        self.op(Op::NImm { dst, c });
+        dst
+    }
+
+    fn imm_text(&mut self, value: &str) -> u16 {
+        let dst = self.alloc_v();
+        let s = self.intern(value);
+        self.op(Op::VImm { dst, s });
+        dst
+    }
+
+    fn intern(&mut self, value: &str) -> u32 {
+        if let Some(index) = self
+            .code
+            .strs
+            .iter()
+            .position(|item| item.as_ref() == value)
+        {
+            return index as u32;
+        }
+        let index = self.code.strs.len() as u32;
+        self.code.strs.push(Arc::from(value));
+        index
+    }
+
+    fn emit_blocks(&mut self, blocks: &[Block]) {
+        for block in blocks {
+            let n = self.n_top;
+            let v = self.v_top;
+            self.op(Op::SetBlock(block.id.0));
+            self.emit_stmt(block.id, &block.stmt);
+            self.n_top = n;
+            self.v_top = v;
+        }
+    }
+
+    fn emit_stmt(&mut self, id: BlockId, stmt: &Stmt) {
+        match stmt {
+            Stmt::Assign { to, how, value } => self.emit_assign(to, *how, value),
+            Stmt::Push { list, value } => {
+                if let Some(slot) = global_list_slot(self.sem, list) {
+                    let src = self.emit_val(value);
+                    self.op(Op::LPush { list: slot, src });
+                }
+            }
+            Stmt::Clear { list } => {
+                if let Some(slot) = global_list_slot(self.sem, list) {
+                    self.op(Op::LClear { list: slot });
+                }
+            }
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                let cond = self.emit_cond(cond);
+                let else_at = self.jump_if_not(cond);
+                self.emit_blocks(then);
+                let end_at = self.jump();
+                self.patch(else_at);
+                self.emit_blocks(otherwise);
+                self.patch(end_at);
+            }
+            Stmt::Repeat { times, body } => self.emit_repeat(times, body),
+            Stmt::RepeatUntil { cond, body } => {
+                let loop_ip = self.code.ops.len() as u32;
+                self.op(Op::SetBlock(id.0));
+                let cond = self.emit_cond(cond);
+                let end_at = self.jump_if(cond);
+                self.emit_blocks(body);
+                self.op(Op::Jump(loop_ip));
+                self.patch(end_at);
+            }
+            Stmt::Call {
+                function,
+                args,
+                outputs,
+            } => self.emit_call(function, args, outputs),
+            Stmt::Builtin {
+                builtin,
+                args,
+                outputs,
+            } => self.emit_builtin(id, *builtin, args, outputs),
+            Stmt::Return => {
+                if let Some(func) = self.func {
+                    self.op(Op::Return { func: func as u16 });
+                } else {
+                    self.op(Op::Stop);
+                }
+            }
+            Stmt::Comment { .. } => {}
+        }
+    }
+
+    fn emit_repeat(&mut self, times: &Expr, body: &[Block]) {
+        let times = self.emit_num(times);
+        let rounded = self.alloc_n();
+        self.op(Op::NUn {
+            kind: UN_ROUND,
+            dst: rounded,
+            a: times,
+        });
+        let counter = self.alloc_n();
+        let c = self.code.consts.len() as u32;
+        self.code.consts.push(0.0);
+        self.op(Op::NImm { dst: counter, c });
+        let one = self.imm_n(1.0);
+        let skip = self.jump();
+        let body_ip = self.code.ops.len() as u32;
+        self.op(Op::NBin {
+            kind: BIN_ADD,
+            dst: counter,
+            a: counter,
+            b: one,
+        });
+        self.emit_blocks(body);
+        let check = self.code.ops.len() as u32;
+        self.patch_to(skip, check);
+        let cond = self.alloc_n();
+        self.op(Op::NCmp {
+            kind: CMP_LT,
+            dst: cond,
+            a: counter,
+            b: rounded,
+        });
+        self.op(Op::JumpIf {
+            r: cond,
+            ip: body_ip,
+        });
+    }
+
+    fn jump(&mut self) -> usize {
+        let at = self.code.ops.len();
+        self.op(Op::Jump(0));
+        at
+    }
+
+    fn jump_if(&mut self, r: u16) -> usize {
+        let at = self.code.ops.len();
+        self.op(Op::JumpIf { r, ip: 0 });
+        at
+    }
+
+    fn jump_if_not(&mut self, r: u16) -> usize {
+        let at = self.code.ops.len();
+        self.op(Op::JumpIfNot { r, ip: 0 });
+        at
+    }
+
+    fn patch(&mut self, at: usize) {
+        self.patch_to(at, self.code.ops.len() as u32);
+    }
+
+    fn patch_to(&mut self, at: usize, ip: u32) {
+        match &mut self.code.ops[at] {
+            Op::Jump(slot) | Op::JumpIf { ip: slot, .. } | Op::JumpIfNot { ip: slot, .. } => {
+                *slot = ip;
+            }
+            _ => {}
+        }
+    }
+
+    fn ty(&self, expr: &Expr) -> Ty {
+        ty_of(self.sem, self.func, expr)
+    }
+
+    fn numish(&self, expr: &Expr) -> bool {
+        matches!(self.ty(expr), Ty::Num | Ty::Bool)
+    }
+
+    fn emit_num(&mut self, expr: &Expr) -> u16 {
+        if let Some(value) = self.const_num(expr) {
+            return self.imm_n(value);
+        }
+        match expr {
+            Expr::Num { value } => self.imm_n(num(*value)),
+            Expr::Bool { value } => self.imm_n(if *value { 1.0 } else { 0.0 }),
+            Expr::Text { value } => self.imm_n(to_number(&Cell::text(value))),
+            Expr::Read { place } => self.read_num(place),
+            Expr::Arg { name } => self.arg_num(name),
+            Expr::Clock { clock } => {
+                let dst = self.alloc_n();
+                self.op(Op::Clock {
+                    dst,
+                    kind: clock_kind(*clock),
+                });
+                dst
+            }
+            Expr::Binary { kind, a, b } => self.emit_bin_num(*kind, a, b),
+            Expr::Not { .. } => self.emit_cond(expr),
+            Expr::Math { kind, a } => {
+                let a = self.emit_num(a);
+                let dst = self.alloc_n();
+                self.op(Op::NUn {
+                    kind: math_kind(*kind),
+                    dst,
+                    a,
+                });
+                dst
+            }
+            Expr::Length { a } => {
+                let src = self.emit_val(a);
+                let dst = self.alloc_n();
+                self.op(Op::VLen { dst, src });
+                dst
+            }
+            Expr::ListLength { list } => {
+                let dst = self.alloc_n();
+                let list = global_list_slot(self.sem, list).unwrap_or(0);
+                self.op(Op::LLen { dst, list });
+                dst
+            }
+        }
+    }
+
+    fn emit_bin_num(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
+        match kind {
+            BinaryOp::Add => self.bin(BIN_ADD, a, b),
+            BinaryOp::Sub => self.bin(BIN_SUB, a, b),
+            BinaryOp::Mul => self.bin(BIN_MUL, a, b),
+            BinaryOp::Div => self.bin(BIN_DIV, a, b),
+            BinaryOp::Mod => self.bin(BIN_MOD, a, b),
+            BinaryOp::Lt => self.emit_cmp(CMP_LT, a, b),
+            BinaryOp::Gt => self.emit_cmp(CMP_GT, a, b),
+            BinaryOp::Eq => self.emit_cmp(CMP_EQ, a, b),
+            BinaryOp::And | BinaryOp::Or => self.emit_cond_bin(kind, a, b),
+            BinaryOp::Join | BinaryOp::LetterOf => {
+                let src = self.emit_val_bin(kind, a, b);
+                let dst = self.alloc_n();
+                self.op(Op::VToNum { dst, src });
+                dst
+            }
+            BinaryOp::Contains => {
+                let hay = self.emit_val(a);
+                let needle = self.emit_val(b);
+                let dst = self.alloc_n();
+                self.op(Op::VContains { dst, hay, needle });
+                dst
+            }
+        }
+    }
+
+    fn emit_cond_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
+        let left = self.emit_cond(a);
+        let skip = if kind == BinaryOp::And {
+            self.jump_if_not(left)
+        } else {
+            self.jump_if(left)
+        };
+        let right = self.emit_cond(b);
+        self.op(Op::NCopy {
+            dst: left,
+            src: right,
+        });
+        self.patch(skip);
+        left
+    }
+
+    fn emit_val_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
+        match kind {
+            BinaryOp::Join => {
+                let a = self.emit_val(a);
+                let b = self.emit_val(b);
+                let dst = self.alloc_v();
+                self.op(Op::VJoin { dst, a, b });
+                dst
+            }
+            BinaryOp::LetterOf => {
+                let i = self.emit_num(a);
+                let s = self.emit_val(b);
+                let dst = self.alloc_v();
+                self.op(Op::VLetter { dst, s, i });
+                dst
+            }
+            _ => self.imm_text(""),
+        }
+    }
+
+    fn bin(&mut self, kind: u8, a: &Expr, b: &Expr) -> u16 {
+        let a = self.emit_num(a);
+        let b = self.emit_num(b);
+        let dst = self.alloc_n();
+        self.op(Op::NBin { kind, dst, a, b });
+        dst
+    }
+
+    fn emit_cmp(&mut self, kind: u8, a: &Expr, b: &Expr) -> u16 {
+        let dst = self.alloc_n();
+        if self.numish(a) && self.numish(b) {
+            let a = self.emit_num(a);
+            let b = self.emit_num(b);
+            self.op(Op::NCmp { kind, dst, a, b });
+        } else {
+            let a = self.emit_val(a);
+            let b = self.emit_val(b);
+            self.op(Op::VCmp { kind, dst, a, b });
+        }
+        dst
+    }
+
+    fn emit_cond(&mut self, expr: &Expr) -> u16 {
+        if let Some(value) = self.const_cond(expr) {
+            return self.imm_n(if value { 1.0 } else { 0.0 });
+        }
+        match expr {
+            Expr::Not { a } => {
+                let a = self.emit_cond(a);
+                let zero = self.imm_n(0.0);
+                let dst = self.alloc_n();
+                self.op(Op::NCmp {
+                    kind: CMP_EQ,
+                    dst,
+                    a,
+                    b: zero,
+                });
+                dst
+            }
+            Expr::Binary {
+                kind: kind @ (BinaryOp::And | BinaryOp::Or),
+                a,
+                b,
+            } => self.emit_cond_bin(*kind, a, b),
+            Expr::Binary {
+                kind: BinaryOp::Lt,
+                a,
+                b,
+            } => self.emit_cmp(CMP_LT, a, b),
+            Expr::Binary {
+                kind: BinaryOp::Gt,
+                a,
+                b,
+            } => self.emit_cmp(CMP_GT, a, b),
+            Expr::Binary {
+                kind: BinaryOp::Eq,
+                a,
+                b,
+            } => self.emit_cmp(CMP_EQ, a, b),
+            Expr::Binary {
+                kind: BinaryOp::Contains,
+                a,
+                b,
+            } => self.emit_bin_num(BinaryOp::Contains, a, b),
+            Expr::Bool { value } => self.imm_n(if *value { 1.0 } else { 0.0 }),
+            Expr::Num { value } => self.imm_n(if crate::value::truth_num(num(*value)) {
+                1.0
+            } else {
+                0.0
+            }),
+            other if self.ty(other) == Ty::Num => {
+                let src = self.emit_num(other);
+                let dst = self.alloc_n();
+                self.op(Op::NTruth { dst, src });
+                dst
+            }
+            other => {
+                let src = self.emit_val(other);
+                let dst = self.alloc_n();
+                self.op(Op::VTruth { dst, src });
+                dst
+            }
+        }
+    }
+
+    fn emit_val(&mut self, expr: &Expr) -> u16 {
+        if let Some(value) = self.const_text(expr) {
+            return self.imm_text(&value);
+        }
+        match expr {
+            Expr::Text { value } => self.imm_text(value),
+            Expr::Bool { value } => {
+                let dst = self.alloc_v();
+                self.op(Op::VBool {
+                    dst,
+                    v: u8::from(*value),
+                });
+                dst
+            }
+            Expr::Read { place } => self.read_val(place),
+            Expr::Arg { name } => self.arg_val(name),
+            Expr::Binary {
+                kind: kind @ (BinaryOp::Join | BinaryOp::LetterOf),
+                a,
+                b,
+            } => self.emit_val_bin(*kind, a, b),
+            other if self.ty(other) == Ty::Bool => {
+                let src = self.emit_cond(other);
+                let dst = self.alloc_v();
+                self.op(Op::VFromFlag { dst, src });
+                dst
+            }
+            other => {
+                let src = self.emit_num(other);
+                let dst = self.alloc_v();
+                self.op(Op::VFromNum { dst, src });
+                dst
+            }
+        }
+    }
+
+    fn const_num(&self, expr: &Expr) -> Option<f64> {
+        match expr {
+            Expr::Num { value } => Some(num(*value)),
+            Expr::Bool { value } => Some(if *value { 1.0 } else { 0.0 }),
+            Expr::Binary { kind, a, b } => {
+                let a = self.const_num(a)?;
+                let b = self.const_num(b)?;
+                Some(match kind {
+                    BinaryOp::Add => bin_num(BIN_ADD, a, b),
+                    BinaryOp::Sub => bin_num(BIN_SUB, a, b),
+                    BinaryOp::Mul => bin_num(BIN_MUL, a, b),
+                    BinaryOp::Div => bin_num(BIN_DIV, a, b),
+                    BinaryOp::Mod => bin_num(BIN_MOD, a, b),
+                    BinaryOp::Lt => cmp_flag(CMP_LT, compare_nums(a, b)),
+                    BinaryOp::Gt => cmp_flag(CMP_GT, compare_nums(a, b)),
+                    BinaryOp::Eq => cmp_flag(CMP_EQ, compare_nums(a, b)),
+                    BinaryOp::And => {
+                        f64::from(crate::value::truth_num(a) && crate::value::truth_num(b))
+                    }
+                    BinaryOp::Or => {
+                        f64::from(crate::value::truth_num(a) || crate::value::truth_num(b))
+                    }
+                    _ => return None,
+                })
+            }
+            Expr::Not { a } => {
+                let a = self.const_num(a)?;
+                Some(if crate::value::truth_num(a) { 0.0 } else { 1.0 })
+            }
+            Expr::Math { kind, a } => Some(un_num(math_kind(*kind), self.const_num(a)?)),
+            _ => None,
+        }
+    }
+
+    fn const_cond(&self, expr: &Expr) -> Option<bool> {
+        if matches!(
+            expr,
+            Expr::Text { .. }
+                | Expr::Binary {
+                    kind: BinaryOp::Join | BinaryOp::LetterOf | BinaryOp::Contains,
+                    ..
+                }
+        ) {
+            return None;
+        }
+        self.const_num(expr).map(crate::value::truth_num)
+    }
+
+    fn const_text(&self, expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Text { value } => Some(value.clone()),
+            Expr::Binary {
+                kind: BinaryOp::Join,
+                a,
+                b,
+            } => Some(format!("{}{}", self.const_text(a)?, self.const_text(b)?)),
+            _ => None,
+        }
+    }
+
+    fn read_num(&mut self, place: &Place) -> u16 {
+        let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
+            return self.imm_n(0.0);
+        };
+        let dst = self.alloc_n();
+        match slot {
+            Slot::Num(slot) => self.op(Op::NLoad { dst, slot }),
+            Slot::Nums { base, len } => {
+                let idx = self.index_reg(place);
+                self.op(Op::NLoadAt {
+                    dst,
+                    base,
+                    len,
+                    idx,
+                });
+            }
+            Slot::Val(slot) => {
+                let src = self.alloc_v();
+                self.op(Op::VLoad { dst: src, slot });
+                self.op(Op::VToNum { dst, src });
+            }
+            Slot::Vals { base, len } => {
+                let idx = self.index_reg(place);
+                let src = self.alloc_v();
+                self.op(Op::VLoadAt {
+                    dst: src,
+                    base,
+                    len,
+                    idx,
+                });
+                self.op(Op::VToNum { dst, src });
+            }
+            Slot::List(list) => {
+                let idx = self.index_reg(place);
+                let src = self.alloc_v();
+                self.op(Op::LLoad {
+                    dst: src,
+                    list,
+                    idx,
+                });
+                self.op(Op::VToNum { dst, src });
+            }
+            Slot::Empty => {
+                let c = self.zero_const();
+                self.op(Op::NImm { dst, c });
+            }
+        }
+        dst
+    }
+
+    fn read_val(&mut self, place: &Place) -> u16 {
+        let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
+            return self.imm_text("");
+        };
+        let dst = self.alloc_v();
+        match slot {
+            Slot::Num(slot) => {
+                let src = self.alloc_n();
+                self.op(Op::NLoad { dst: src, slot });
+                self.op(Op::VFromNum { dst, src });
+            }
+            Slot::Nums { base, len } => {
+                let idx = self.index_reg(place);
+                self.op(Op::VLoadNumAt {
+                    dst,
+                    base,
+                    len,
+                    idx,
+                });
+            }
+            Slot::Val(slot) => self.op(Op::VLoad { dst, slot }),
+            Slot::Vals { base, len } => {
+                let idx = self.index_reg(place);
+                self.op(Op::VLoadAt {
+                    dst,
+                    base,
+                    len,
+                    idx,
+                });
+            }
+            Slot::List(list) => {
+                let idx = self.index_reg(place);
+                self.op(Op::LLoad { dst, list, idx });
+            }
+            Slot::Empty => {
+                let s = self.intern("");
+                self.op(Op::VImm { dst, s });
+            }
+        }
+        dst
+    }
+
+    fn index_reg(&mut self, place: &Place) -> u16 {
+        match &place.index {
+            Some(index) => self.emit_num(index),
+            None => self.imm_n(1.0),
+        }
+    }
+
+    fn arg_num(&mut self, name: &str) -> u16 {
+        let Some(func) = self.func else {
+            return self.imm_n(0.0);
+        };
+        let Some(slot) = crate::analyze::param_slot(self.sem, func, name) else {
+            return self.imm_n(0.0);
+        };
+        let dst = self.alloc_n();
+        match slot {
+            Slot::Num(slot) => self.op(Op::NLoad { dst, slot }),
+            Slot::Val(slot) => {
+                let src = self.alloc_v();
+                self.op(Op::VLoad { dst: src, slot });
+                self.op(Op::VToNum { dst, src });
+            }
+            _ => {
+                let c = self.zero_const();
+                self.op(Op::NImm { dst, c });
+            }
+        }
+        dst
+    }
+
+    fn arg_val(&mut self, name: &str) -> u16 {
+        let Some(func) = self.func else {
+            return self.imm_text("");
+        };
+        let Some(slot) = crate::analyze::param_slot(self.sem, func, name) else {
+            return self.imm_text("");
+        };
+        let dst = self.alloc_v();
+        match slot {
+            Slot::Num(slot) => {
+                let src = self.alloc_n();
+                self.op(Op::NLoad { dst: src, slot });
+                self.op(Op::VFromNum { dst, src });
+            }
+            Slot::Val(slot) => self.op(Op::VLoad { dst, slot }),
+            _ => {
+                let s = self.intern("");
+                self.op(Op::VImm { dst, s });
+            }
+        }
+        dst
+    }
+
+    fn zero_const(&mut self) -> u32 {
+        let c = self.code.consts.len() as u32;
+        self.code.consts.push(0.0);
+        c
+    }
+
+    fn emit_assign(&mut self, place: &Place, how: Assign, expr: &Expr) {
+        let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
+            return;
+        };
+        match how {
+            Assign::Add | Assign::Mul => {
+                let src = self.emit_num(expr);
+                let index = place.index.as_ref().map(|_| ());
+                let idx = if index.is_some() {
+                    self.index_reg(place)
+                } else {
+                    0
+                };
+                self.apply_num(slot, idx, index.is_some(), src, how);
+            }
+            Assign::Join => {
+                let src = self.emit_val(expr);
+                let indexed = place.index.is_some();
+                let idx = if indexed { self.index_reg(place) } else { 0 };
+                self.apply_join(slot, idx, indexed, src);
+            }
+            Assign::Set => {
+                if is_num_slot(slot) && self.numish(expr) {
+                    let src = self.emit_num(expr);
+                    let indexed = place.index.is_some();
+                    let idx = if indexed { self.index_reg(place) } else { 0 };
+                    self.apply_num(slot, idx, indexed, src, how);
+                } else {
+                    let src = self.emit_val(expr);
+                    let indexed = place.index.is_some();
+                    let idx = if indexed { self.index_reg(place) } else { 0 };
+                    self.apply_val(slot, idx, indexed, src);
+                }
+            }
+        }
+    }
+
+    fn apply_num(&mut self, slot: Slot, idx: u16, indexed: bool, src: u16, how: Assign) {
+        if is_num_slot(slot) {
+            self.num_store(slot, idx, indexed, src, how);
+            return;
+        }
+        match how {
+            Assign::Set => {
+                let dst = self.alloc_v();
+                self.op(Op::VFromNum { dst, src });
+                self.val_store(slot, idx, indexed, dst, Assign::Set);
+            }
+            Assign::Add => self.val_num_how(slot, idx, indexed, src, HOW_ADD),
+            Assign::Mul => self.val_num_how(slot, idx, indexed, src, HOW_MUL),
+            Assign::Join => {
+                let dst = self.alloc_v();
+                self.op(Op::VFromNum { dst, src });
+                self.apply_join(slot, idx, indexed, dst);
+            }
+        }
+    }
+
+    fn num_store(&mut self, slot: Slot, idx: u16, indexed: bool, src: u16, how: Assign) {
+        match (slot, indexed, how) {
+            (Slot::Num(slot), _, Assign::Set) => self.op(Op::NStore { slot, src }),
+            (Slot::Num(slot), _, Assign::Add) => self.op(Op::NAddTo { slot, src }),
+            (Slot::Num(slot), _, Assign::Mul) => self.op(Op::NMulTo { slot, src }),
+            (Slot::Nums { base, len }, true, Assign::Set) => self.op(Op::NStoreAt {
+                base,
+                len,
+                idx,
+                src,
+            }),
+            (Slot::Nums { base, len }, true, Assign::Add) => self.op(Op::NAddAt {
+                base,
+                len,
+                idx,
+                src,
+            }),
+            (Slot::Nums { base, len }, true, Assign::Mul) => self.op(Op::NMulAt {
+                base,
+                len,
+                idx,
+                src,
+            }),
+            _ => {}
+        }
+    }
+
+    fn apply_val(&mut self, slot: Slot, idx: u16, indexed: bool, src: u16) {
+        if is_num_slot(slot) {
+            let dst = self.alloc_n();
+            self.op(Op::VToNum { dst, src });
+            self.num_store(slot, idx, indexed, dst, Assign::Set);
+        } else {
+            self.val_store(slot, idx, indexed, src, Assign::Set);
+        }
+    }
+
+    fn apply_join(&mut self, slot: Slot, idx: u16, indexed: bool, src: u16) {
+        if is_num_slot(slot) {
+            let dst = self.alloc_n();
+            self.op(Op::VToNum { dst, src });
+            self.num_store(slot, idx, indexed, dst, Assign::Set);
+            return;
+        }
+        self.val_store(slot, idx, indexed, src, Assign::Join);
+    }
+
+    fn val_store(&mut self, slot: Slot, idx: u16, indexed: bool, src: u16, how: Assign) {
+        match (slot, indexed, how) {
+            (Slot::Val(slot), _, Assign::Set) => self.op(Op::VStore { slot, src }),
+            (Slot::Val(slot), _, Assign::Join) => self.op(Op::VJoinTo { slot, src }),
+            (Slot::Vals { base, len }, true, Assign::Set) => self.op(Op::VStoreAt {
+                base,
+                len,
+                idx,
+                src,
+            }),
+            (Slot::Vals { base, len }, true, Assign::Join) => self.op(Op::VJoinAt {
+                base,
+                len,
+                idx,
+                src,
+            }),
+            (Slot::List(list), true, Assign::Set) => self.op(Op::LStore { list, idx, src }),
+            (Slot::List(list), true, Assign::Join) => self.op(Op::LJoin { list, idx, src }),
+            _ => {}
+        }
+    }
+
+    fn val_num_how(&mut self, slot: Slot, idx: u16, indexed: bool, src: u16, how: u8) {
+        match (slot, indexed, how) {
+            (Slot::Val(slot), _, HOW_ADD) => self.op(Op::VAddTo { slot, src }),
+            (Slot::Val(slot), _, HOW_MUL) => self.op(Op::VMulTo { slot, src }),
+            (Slot::Vals { base, len }, true, HOW_ADD) => self.op(Op::VAddAt {
+                base,
+                len,
+                idx,
+                src,
+            }),
+            (Slot::Vals { base, len }, true, HOW_MUL) => self.op(Op::VMulAt {
+                base,
+                len,
+                idx,
+                src,
+            }),
+            (Slot::List(list), true, HOW_ADD) => self.op(Op::LAdd { list, idx, src }),
+            (Slot::List(list), true, HOW_MUL) => self.op(Op::LMul { list, idx, src }),
+            _ => {}
+        }
+    }
+
+    fn emit_call(&mut self, name: &str, args: &[Expr], outputs: &[ez_core::Output]) {
+        let Some(callee) = self.sem.func_names.get(name).copied() else {
+            return;
+        };
+        let params = self.project.functions[callee].params.clone();
+        let output_names = self.project.functions[callee].outputs.clone();
+        for (param, arg) in params.iter().zip(args) {
+            let Some(slot) = crate::analyze::param_slot(self.sem, callee, param) else {
+                continue;
+            };
+            self.store_slot(slot, arg);
+        }
+        let mut moves = Vec::new();
+        for (output, name) in outputs.iter().zip(&output_names) {
+            let Some(src) = slot_named(self.sem, Some(callee), name) else {
+                continue;
+            };
+            moves.push((src, self.dest_of(&output.to), output.how));
+        }
+        self.op(Op::Call {
+            func: callee as u16,
+        });
+        for (src, dest, how) in moves {
+            self.transfer(src, dest, how);
+        }
+    }
+
+    fn store_slot(&mut self, slot: Slot, expr: &Expr) {
+        if is_num_slot(slot) && self.numish(expr) {
+            let src = self.emit_num(expr);
+            self.apply_num(slot, 0, false, src, Assign::Set);
+        } else {
+            let src = self.emit_val(expr);
+            self.apply_val(slot, 0, false, src);
+        }
+    }
+
+    fn dest_of(&mut self, place: &Place) -> Dest {
+        let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
+            return Dest::Num(0);
+        };
+        let idx = if place.index.is_some() {
+            self.index_reg(place)
+        } else {
+            0
+        };
+        match slot {
+            Slot::Num(slot) => Dest::Num(slot),
+            Slot::Nums { base, len } => Dest::NumAt { base, len, idx },
+            Slot::Val(slot) => Dest::Val(slot),
+            Slot::Vals { base, len } => Dest::ValAt { base, len, idx },
+            Slot::List(id) => Dest::List { id, idx },
+            Slot::Empty => Dest::Num(0),
+        }
+    }
+
+    fn transfer(&mut self, src: Slot, dest: Dest, how: Assign) {
+        match src {
+            Slot::Num(slot) => {
+                let reg = self.alloc_n();
+                self.op(Op::NLoad { dst: reg, slot });
+                self.apply_dest_num(dest, reg, how);
+            }
+            Slot::Val(slot) => {
+                let reg = self.alloc_v();
+                self.op(Op::VLoad { dst: reg, slot });
+                match how {
+                    Assign::Add | Assign::Mul => {
+                        let n = self.alloc_n();
+                        self.op(Op::VToNum { dst: n, src: reg });
+                        self.apply_dest_num(dest, n, how);
+                    }
+                    Assign::Set => self.apply_dest_val(dest, reg, Assign::Set),
+                    Assign::Join => self.apply_dest_val(dest, reg, Assign::Join),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_dest_num(&mut self, dest: Dest, src: u16, how: Assign) {
+        match dest {
+            Dest::Num(slot) => self.num_store(Slot::Num(slot), 0, false, src, how),
+            Dest::NumAt { base, len, idx } => {
+                self.num_store(Slot::Nums { base, len }, idx, true, src, how)
+            }
+            Dest::Val(slot) => self.apply_num(Slot::Val(slot), 0, false, src, how),
+            Dest::ValAt { base, len, idx } => {
+                self.apply_num(Slot::Vals { base, len }, idx, true, src, how)
+            }
+            Dest::List { id, idx } => self.apply_num(Slot::List(id), idx, true, src, how),
+        }
+    }
+
+    fn apply_dest_val(&mut self, dest: Dest, src: u16, how: Assign) {
+        let (slot, idx, indexed) = match dest {
+            Dest::Num(slot) => (Slot::Num(slot), 0, false),
+            Dest::NumAt { base, len, idx } => (Slot::Nums { base, len }, idx, true),
+            Dest::Val(slot) => (Slot::Val(slot), 0, false),
+            Dest::ValAt { base, len, idx } => (Slot::Vals { base, len }, idx, true),
+            Dest::List { id, idx } => (Slot::List(id), idx, true),
+        };
+        if how == Assign::Join {
+            self.apply_join(slot, idx, indexed, src);
+        } else {
+            self.apply_val(slot, idx, indexed, src);
+        }
+    }
+
+    fn emit_builtin(
+        &mut self,
+        id: BlockId,
+        builtin: Builtin,
+        args: &[Option<Expr>],
+        outputs: &[ez_core::Output],
+    ) {
+        match builtin {
+            Builtin::Easing => self.emit_ease(args, outputs),
+            Builtin::BatchEasing => self.emit_batch(args, outputs),
+            Builtin::Queue | Builtin::HsvaQueue | Builtin::Line | Builtin::Arc | Builtin::Shape => {
+                self.emit_draw(id, builtin, args)
+            }
+            Builtin::Shockwave => self.emit_shock(id, args),
+            Builtin::Effect | Builtin::Cbg => self.emit_effect(builtin, args),
+            Builtin::Rotate => self.emit_rotate(args, outputs),
+            Builtin::Distance => self.emit_distance(args, outputs),
+            Builtin::Direction => self.emit_direction(args, outputs),
+            Builtin::Clamp => self.emit_clamp(args, outputs),
+            Builtin::Bezier => self.emit_bezier(args, outputs),
+        }
+    }
+
+    fn emit_ease(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
+        let Some(output) = outputs.first() else {
+            return;
+        };
+        let (kind, kind_reg) = self.kind_arg(Builtin::Easing, args, "kind", "InOut");
+        let inst = EaseInst {
+            kind,
+            kind_reg,
+            start: self.num_arg(Builtin::Easing, args, "start"),
+            length: self.num_arg(Builtin::Easing, args, "length"),
+            from: self.num_arg(Builtin::Easing, args, "from"),
+            to: self.num_arg(Builtin::Easing, args, "to"),
+            offset: self.num_arg(Builtin::Easing, args, "offset"),
+            power: self.num_arg(Builtin::Easing, args, "power"),
+            speed: self.num_arg(Builtin::Easing, args, "speed"),
+            dest: self.dest_of(&output.to),
+            how: how_u8(output.how),
+        };
+        let index = self.table_index(self.code.eases.len(), "Easing");
+        self.code.eases.push(inst);
+        self.op(Op::Ease(index));
+    }
+
+    fn emit_batch(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
+        let Some(output) = outputs.first() else {
+            return;
+        };
+        let Some(slot) = slot_named(self.sem, self.func, &output.to.var) else {
+            return;
+        };
+        let store = match slot {
+            Slot::Nums { base, len } => BatchStore::Num { base, len },
+            Slot::Vals { base, len } => BatchStore::Val { base, len },
+            Slot::List(id) => BatchStore::List { id },
+            _ => return,
+        };
+        let (kind, kind_reg) = self.kind_arg(Builtin::BatchEasing, args, "kind", "InOut");
+        let (order, order_reg) = self.order_arg(args);
+        let start_index = if output.to.index.is_some() {
+            self.index_reg(&output.to)
+        } else {
+            self.imm_n(1.0)
+        };
+        let inst = BatchInst {
+            count: self.num_arg(Builtin::BatchEasing, args, "count"),
+            start_index,
+            kind,
+            kind_reg,
+            order,
+            order_reg,
+            start: self.num_arg(Builtin::BatchEasing, args, "start"),
+            length: self.num_arg(Builtin::BatchEasing, args, "length"),
+            from: self.num_arg(Builtin::BatchEasing, args, "from"),
+            to: self.num_arg(Builtin::BatchEasing, args, "to"),
+            offset: self.num_arg(Builtin::BatchEasing, args, "offset"),
+            step: self.num_arg(Builtin::BatchEasing, args, "offset_step"),
+            power: self.num_arg(Builtin::BatchEasing, args, "power"),
+            speed: self.num_arg(Builtin::BatchEasing, args, "speed"),
+            offset_power: self.num_arg(Builtin::BatchEasing, args, "offset_power"),
+            how: how_u8(output.how),
+            store,
+        };
+        let index = self.table_index(self.code.batches.len(), "Batch Easing");
+        self.code.batches.push(inst);
+        self.op(Op::Batch(index));
+    }
+
+    fn emit_draw(&mut self, id: BlockId, builtin: Builtin, args: &[Option<Expr>]) {
+        let mut r = [0_u16; 12];
+        let mut shape = 0_u8;
+        let mut shape_reg = 0_u16;
+        let mut costume = CostumeSrc::Index(0);
+        match builtin {
+            Builtin::Queue => {
+                r[0] = self.num_arg(builtin, args, "x");
+                r[1] = self.num_arg(builtin, args, "y");
+                r[2] = self.num_arg(builtin, args, "direction");
+                r[3] = self.num_arg(builtin, args, "size");
+                r[4] = self.flag_arg(builtin, args, "no_camera");
+                r[5] = self.flag_arg(builtin, args, "no_color");
+                costume = self.costume_arg(builtin, args);
+            }
+            Builtin::HsvaQueue => {
+                r[0] = self.num_arg(builtin, args, "x");
+                r[1] = self.num_arg(builtin, args, "y");
+                r[2] = self.num_arg(builtin, args, "direction");
+                r[3] = self.num_arg(builtin, args, "size");
+                r[4] = self.flag_arg(builtin, args, "no_camera");
+                r[5] = self.flag_arg(builtin, args, "no_hue");
+                r[6] = self.num_arg(builtin, args, "h");
+                r[7] = self.num_arg(builtin, args, "s");
+                r[8] = self.num_arg(builtin, args, "v");
+                r[9] = self.num_arg(builtin, args, "a");
+                costume = self.costume_arg(builtin, args);
+            }
+            Builtin::Line => {
+                for (i, name) in ["x1", "y1", "x2", "y2", "width", "h", "s", "v", "a"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    r[i] = self.num_arg(builtin, args, name);
+                }
+                r[9] = self.flag_arg(builtin, args, "weighted");
+                r[10] = self.flag_arg(builtin, args, "shadow");
+                r[11] = self.flag_arg(builtin, args, "no_camera");
+            }
+            Builtin::Arc => {
+                for (i, name) in [
+                    "x",
+                    "y",
+                    "start_angle",
+                    "end_angle",
+                    "inner",
+                    "outer",
+                    "h",
+                    "s",
+                    "v",
+                    "a",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    r[i] = self.num_arg(builtin, args, name);
+                }
+                r[10] = self.flag_arg(builtin, args, "no_camera");
+            }
+            Builtin::Shape => {
+                for (i, name) in ["x", "y", "inner", "outer", "direction", "h", "s", "v", "a"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    r[i] = self.num_arg(builtin, args, name);
+                }
+                r[9] = self.flag_arg(builtin, args, "no_camera");
+                (shape, shape_reg) = self.shape_arg(args);
+            }
+            _ => return,
+        }
+        let op = match builtin {
+            Builtin::Queue => DRAW_QUEUE,
+            Builtin::HsvaQueue => DRAW_HSVA,
+            Builtin::Line => DRAW_LINE,
+            Builtin::Arc => DRAW_ARC,
+            _ => DRAW_SHAPE,
+        };
+        let index = self.table_index(self.code.draws.len(), "描画ブロック");
+        self.code.draws.push(DrawInst {
+            block: id.0,
+            op,
+            r,
+            shape,
+            shape_reg,
+            costume,
+        });
+        self.op(Op::Draw(index));
+    }
+
+    fn emit_shock(&mut self, id: BlockId, args: &[Option<Expr>]) {
+        let (shape, shape_reg) = match self.text_arg(Builtin::Shockwave, args, "shape", "Circle") {
+            TextArg::Const(value) => (easing::shock_code(&value).unwrap_or(0), 0),
+            TextArg::Dyn(reg) => (DYN, reg),
+        };
+        let start = self.num_arg(Builtin::Shockwave, args, "start");
+        let length = self.num_arg(Builtin::Shockwave, args, "length");
+        let x = self.num_arg(Builtin::Shockwave, args, "x");
+        let y = self.num_arg(Builtin::Shockwave, args, "y");
+        let direction = self.num_arg(Builtin::Shockwave, args, "direction");
+        let size = self.num_arg(Builtin::Shockwave, args, "size");
+        let grid = self.num_arg(Builtin::Shockwave, args, "grid");
+        let h = self.num_arg(Builtin::Shockwave, args, "h");
+        let s = self.num_arg(Builtin::Shockwave, args, "s");
+        let v = self.num_arg(Builtin::Shockwave, args, "v");
+        let a = self.num_arg(Builtin::Shockwave, args, "a");
+        let no_shadow = self.flag_arg(Builtin::Shockwave, args, "no_shadow");
+        let stroke_width = self.num_arg(Builtin::Shockwave, args, "stroke_width");
+        let stroke_h = self.num_arg(Builtin::Shockwave, args, "stroke_h");
+        let stroke_s = self.num_arg(Builtin::Shockwave, args, "stroke_s");
+        let stroke_v = self.num_arg(Builtin::Shockwave, args, "stroke_v");
+        let stroke_a = self.num_arg(Builtin::Shockwave, args, "stroke_a");
+        let no_camera = self.flag_arg(Builtin::Shockwave, args, "no_camera");
+        let index = self.table_index(self.code.shocks.len(), "Shockwave");
+        self.code.shocks.push(ShockInst {
+            block: id.0,
+            shape,
+            shape_reg,
+            start,
+            length,
+            x,
+            y,
+            direction,
+            size,
+            grid,
+            h,
+            s,
+            v,
+            a,
+            no_shadow,
+            stroke_width,
+            stroke_h,
+            stroke_s,
+            stroke_v,
+            stroke_a,
+            no_camera,
+        });
+        self.op(Op::Shock(index));
+    }
+
+    fn emit_effect(&mut self, builtin: Builtin, args: &[Option<Expr>]) {
+        let mut r = [0_u16; 7];
+        let names: &[&str] = if builtin == Builtin::Cbg {
+            &["color", "brightness", "ghost"]
+        } else {
+            &[
+                "color",
+                "brightness",
+                "ghost",
+                "fisheye",
+                "whirl",
+                "pixelate",
+                "mosaic",
+            ]
+        };
+        for (i, name) in names.iter().enumerate() {
+            r[i] = self.num_arg(builtin, args, name);
+        }
+        let mode = u8::from(builtin == Builtin::Cbg);
+        self.op(Op::Effect { mode, r });
+    }
+
+    fn emit_rotate(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
+        let (x, y, x_how, y_how) = self.pair_outs(outputs);
+        let a = self.num_arg(Builtin::Rotate, args, "x");
+        let b = self.num_arg(Builtin::Rotate, args, "y");
+        let c = self.num_arg(Builtin::Rotate, args, "angle");
+        let d = self.num_arg(Builtin::Rotate, args, "scale");
+        let index = self.table_index(self.code.rotates.len(), "Rotate2D");
+        self.code.rotates.push(PairInst {
+            a,
+            b,
+            c,
+            d,
+            x,
+            y,
+            x_how,
+            y_how,
+        });
+        self.op(Op::Rotate(index));
+    }
+
+    fn emit_distance(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
+        let Some(output) = outputs.first() else {
+            return;
+        };
+        let a = self.num_arg(Builtin::Distance, args, "x1");
+        let b = self.num_arg(Builtin::Distance, args, "y1");
+        let c = self.num_arg(Builtin::Distance, args, "x2");
+        let d = self.num_arg(Builtin::Distance, args, "y2");
+        let dest = self.dest_of(&output.to);
+        let index = self.table_index(self.code.distances.len(), "Distance2D");
+        self.code.distances.push(OneInst {
+            a,
+            b,
+            c,
+            d,
+            dest,
+            how: how_u8(output.how),
+        });
+        self.op(Op::Distance(index));
+    }
+
+    fn emit_direction(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
+        let Some(output) = outputs.first() else {
+            return;
+        };
+        let a = self.num_arg(Builtin::Direction, args, "x1");
+        let b = self.num_arg(Builtin::Direction, args, "y1");
+        let c = self.num_arg(Builtin::Direction, args, "x2");
+        let d = self.num_arg(Builtin::Direction, args, "y2");
+        let dest = self.dest_of(&output.to);
+        let index = self.table_index(self.code.directions.len(), "Direction2D");
+        self.code.directions.push(OneInst {
+            a,
+            b,
+            c,
+            d,
+            dest,
+            how: how_u8(output.how),
+        });
+        self.op(Op::Direction(index));
+    }
+
+    fn emit_clamp(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
+        let Some(output) = outputs.first() else {
+            return;
+        };
+        let a = self.num_arg(Builtin::Clamp, args, "value");
+        let b = self.num_arg(Builtin::Clamp, args, "min");
+        let c = self.num_arg(Builtin::Clamp, args, "max");
+        let dest = self.dest_of(&output.to);
+        let index = self.table_index(self.code.clamps.len(), "Clamp");
+        self.code.clamps.push(OneInst {
+            a,
+            b,
+            c,
+            d: 0,
+            dest,
+            how: how_u8(output.how),
+        });
+        self.op(Op::ClampB(index));
+    }
+
+    fn emit_bezier(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
+        let (x, y, x_how, y_how) = self.pair_outs(outputs);
+        let (points_const, points) = self.points_arg(args);
+        let t = self.num_arg(Builtin::Bezier, args, "t");
+        let index = self.table_index(self.code.beziers.len(), "Bezier");
+        self.code.beziers.push(BezierInst {
+            points_const,
+            points,
+            t,
+            x,
+            y,
+            x_how,
+            y_how,
+        });
+        self.op(Op::Bezier(index));
+    }
+
+    fn pair_outs(&mut self, outputs: &[ez_core::Output]) -> (Dest, Dest, u8, u8) {
+        let x = outputs
+            .first()
+            .map(|output| (self.dest_of(&output.to), how_u8(output.how)));
+        let y = outputs
+            .get(1)
+            .map(|output| (self.dest_of(&output.to), how_u8(output.how)));
+        (
+            x.map(|item| item.0).unwrap_or(Dest::Num(0)),
+            y.map(|item| item.0).unwrap_or(Dest::Num(0)),
+            x.map(|item| item.1).unwrap_or(HOW_SET),
+            y.map(|item| item.1).unwrap_or(HOW_SET),
+        )
+    }
+
+    fn num_arg(&mut self, builtin: Builtin, args: &[Option<Expr>], name: &str) -> u16 {
+        let Some(index) = builtin.param_index(name) else {
+            return self.imm_n(0.0);
+        };
+        if let Some(Some(expr)) = args.get(index) {
+            return self.emit_num(expr);
+        }
+        let value = match builtin.params()[index].default {
+            DefaultValue::Num(value) => value,
+            DefaultValue::Flag(value) => f64::from(value),
+            DefaultValue::Text(value) => to_number(&Cell::text(value)),
+        };
+        self.imm_n(value)
+    }
+
+    fn flag_arg(&mut self, builtin: Builtin, args: &[Option<Expr>], name: &str) -> u16 {
+        let Some(index) = builtin.param_index(name) else {
+            return self.imm_n(0.0);
+        };
+        if let Some(Some(expr)) = args.get(index) {
+            return self.emit_cond(expr);
+        }
+        let value = match builtin.params()[index].default {
+            DefaultValue::Flag(value) => value,
+            _ => false,
+        };
+        self.imm_n(if value { 1.0 } else { 0.0 })
+    }
+
+    fn kind_arg(
+        &mut self,
+        builtin: Builtin,
+        args: &[Option<Expr>],
+        name: &str,
+        default: &str,
+    ) -> (u8, u16) {
+        match self.text_arg(builtin, args, name, default) {
+            TextArg::Const(value) => (easing::kind_code(&value).unwrap_or(0), 0),
+            TextArg::Dyn(reg) => (DYN, reg),
+        }
+    }
+
+    fn order_arg(&mut self, args: &[Option<Expr>]) -> (u8, u16) {
+        match self.text_arg(Builtin::BatchEasing, args, "order", "forward") {
+            TextArg::Const(value) => (easing::order_code(&value).unwrap_or(0), 0),
+            TextArg::Dyn(reg) => (DYN, reg),
+        }
+    }
+
+    fn shape_arg(&mut self, args: &[Option<Expr>]) -> (u8, u16) {
+        match self.text_arg(Builtin::Shape, args, "shape", "Rect") {
+            TextArg::Const(value) => (shape_kind(&value).unwrap_or(0) as u8, 0),
+            TextArg::Dyn(reg) => (DYN, reg),
+        }
+    }
+
+    fn costume_arg(&mut self, builtin: Builtin, args: &[Option<Expr>]) -> CostumeSrc {
+        let Some(index) = builtin.param_index("costume") else {
+            return CostumeSrc::Missing(self.intern(""));
+        };
+        let Some(Some(expr)) = args.get(index) else {
+            return CostumeSrc::Missing(self.intern(""));
+        };
+        if let Expr::Text { value } = expr {
+            return self.costume_const(value);
+        }
+        if let Expr::Binary {
+            kind: BinaryOp::Join,
+            a,
+            b,
+        } = expr
+            && let (Expr::Text { value }, Ty::Num) = (a.as_ref(), self.ty(b))
+        {
+            let num = self.emit_num(b);
+            return CostumeSrc::Prefix {
+                prefix: self.intern(value),
+                num,
+            };
+        }
+        CostumeSrc::Dynamic(self.emit_val(expr))
+    }
+
+    fn costume_const(&mut self, name: &str) -> CostumeSrc {
+        if let Some(index) = self
+            .project
+            .costumes
+            .iter()
+            .position(|costume| costume.name == name)
+        {
+            CostumeSrc::Index(index as u32)
+        } else {
+            CostumeSrc::Missing(self.intern(name))
+        }
+    }
+
+    fn points_arg(&mut self, args: &[Option<Expr>]) -> (u32, u16) {
+        let expr = args.first().and_then(|item| item.as_ref());
+        match expr {
+            Some(Expr::Text { value }) => {
+                let id = self.code.curves.len() as u32;
+                self.code.curves.push(Arc::from(parse_points(value)));
+                (id, 0)
+            }
+            Some(expr) => (u32::MAX, self.emit_val(expr)),
+            None => {
+                let id = self.code.curves.len() as u32;
+                self.code.curves.push(Arc::from(Vec::new()));
+                (id, 0)
+            }
+        }
+    }
+
+    fn text_arg(
+        &mut self,
+        builtin: Builtin,
+        args: &[Option<Expr>],
+        name: &str,
+        default: &str,
+    ) -> TextArg {
+        let Some(index) = builtin.param_index(name) else {
+            return TextArg::Const(default.to_string());
+        };
+        match args.get(index) {
+            Some(Some(Expr::Text { value })) => TextArg::Const(value.clone()),
+            Some(Some(expr)) => TextArg::Dyn(self.emit_val(expr)),
+            _ => TextArg::Const(default.to_string()),
+        }
+    }
+}
+
+enum TextArg {
+    Const(String),
+    Dyn(u16),
+}
+
+fn how_u8(how: Assign) -> u8 {
+    match how {
+        Assign::Set => HOW_SET,
+        Assign::Add => HOW_ADD,
+        Assign::Mul => HOW_MUL,
+        Assign::Join => HOW_JOIN,
+    }
+}
+
+fn clock_kind(clock: Clock) -> u8 {
+    match clock {
+        Clock::Beat => crate::op::CLK_BEAT,
+        Clock::Seconds => crate::op::CLK_SECONDS,
+        Clock::Section => crate::op::CLK_SECTION,
+        Clock::Lyric => crate::op::CLK_LYRIC,
+    }
+}
+
+fn math_kind(op: MathOp) -> u8 {
+    match op {
+        MathOp::Abs => UN_ABS,
+        MathOp::Floor => UN_FLOOR,
+        MathOp::Ceiling => UN_CEIL,
+        MathOp::Round => UN_ROUND,
+        MathOp::Sqrt => UN_SQRT,
+        MathOp::Sin => UN_SIN,
+        MathOp::Cos => UN_COS,
+        MathOp::Tan => UN_TAN,
+        MathOp::Asin => UN_ASIN,
+        MathOp::Acos => UN_ACOS,
+        MathOp::Atan => UN_ATAN,
+        MathOp::Ln => UN_LN,
+        MathOp::Log => UN_LOG,
+        MathOp::Exp => UN_EXP,
+        MathOp::Exp10 => UN_EXP10,
+    }
+}
+
+fn is_num_slot(slot: Slot) -> bool {
+    matches!(slot, Slot::Num(_) | Slot::Nums { .. })
+}

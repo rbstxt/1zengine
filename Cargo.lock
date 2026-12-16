@@ -957,6 +957,8 @@ dependencies = [
  "egui-wgpu",
  "ez-core",
  "ez-file",
+ "ez-render",
+ "ez-timeline",
  "js-sys",
  "rfd",
  "rw-theme",
@@ -1040,6 +1042,15 @@ dependencies = [
  "ez-core",
  "ez-curve",
  "rw-theme",
+]
+
+[[package]]
+name = "ez-vm"
+version = "0.1.0"
+dependencies = [
+ "ez-core",
+ "ez-curve",
+ "serde_json",
 ]
 
 [[package]]

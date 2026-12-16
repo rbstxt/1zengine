@@ -1,6 +1,6 @@
 //! VM とレンダラーの速さを測る Web ページの中身。
 //!
-//! `replay` は記録済みの描画命令を流す。1 周目は素材の読み込みのため捨て、2 周目以降の
+//! `replay` は記録済みの描画命令を流す。1 周目はウォームアップとして捨て、2 周目以降の
 //! CPU 時間と GPU が描き終えるまでの時間を返す。
 
 #![cfg(target_arch = "wasm32")]
@@ -21,7 +21,16 @@ use ez_vm::{Machine, Program};
 type Error = Box<dyn std::error::Error>;
 
 thread_local! {
+    static FILL: Cell<ez_render::FillMode> = Cell::new(ez_render::FillMode::Full);
     static GPU_ERRORS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+}
+
+#[wasm_bindgen]
+pub fn variant(name: &str) {
+    FILL.set(match name {
+        "original" => ez_render::FillMode::Original,
+        _ => ez_render::FillMode::Full,
+    });
 }
 
 struct Gpu {
@@ -34,6 +43,7 @@ struct Gpu {
 
 struct TimestampSet {
     query_set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
     buffer: wgpu::Buffer,
     frames: u32,
     period: f32,
@@ -118,8 +128,7 @@ fn current_target(
 
 fn encode_frame(
     gpu: &Gpu,
-    renderer: &mut Renderer,
-    commands: &[DrawCommand],
+    renderer: &Renderer,
     view: &wgpu::TextureView,
     timestamp: Option<(&wgpu::QuerySet, u32)>,
 ) -> wgpu::CommandBuffer {
@@ -128,7 +137,7 @@ fn encode_frame(
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("ez-bench/frame"),
         });
-    renderer.prepare(&gpu.device, &gpu.queue, &mut encoder, gpu.size, commands);
+
     let timestamp_writes = timestamp.map(|(query_set, frame)| wgpu::RenderPassTimestampWrites {
         query_set,
         beginning_of_pass_write_index: Some(frame * 2),
@@ -165,7 +174,8 @@ fn draw_frame(
 ) -> Result<(f64, f64), Error> {
     let (target, view) = current_target(&gpu.surface)?;
     let started = now();
-    let buffer = encode_frame(gpu, renderer, commands, &view, timestamp);
+    renderer.prepare_frame(&gpu.device, &gpu.queue, commands)?;
+    let buffer = encode_frame(gpu, renderer, &view, timestamp);
     gpu.queue.submit([buffer]);
     let submitted = now();
     gpu.queue.present(target);
@@ -190,6 +200,12 @@ fn make_timestamps(gpu: &Gpu, frames: usize) -> Timestamps {
             ty: wgpu::QueryType::Timestamp,
             count: queries as u32,
         }),
+        resolve: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ez-bench/timestamp-resolve"),
+            size: (frames * 16) as u64,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        }),
         buffer: gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ez-bench/timestamp-buffer"),
             size: (frames * 16) as u64,
@@ -207,7 +223,8 @@ async fn read_timestamps(set: &TimestampSet, gpu: &Gpu) -> Result<Vec<f64>, Erro
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("ez-bench/resolve-timestamps"),
         });
-    encoder.resolve_query_set(&set.query_set, 0..set.frames * 2, &set.buffer, 0);
+    encoder.resolve_query_set(&set.query_set, 0..set.frames * 2, &set.resolve, 0);
+    encoder.copy_buffer_to_buffer(&set.resolve, 0, &set.buffer, 0, set.buffer.size());
     gpu.queue.submit([encoder.finish()]);
     let bytes = read_buffer(&set.buffer).await?;
     let mut values = Vec::with_capacity(set.frames as usize);
@@ -220,10 +237,31 @@ async fn read_timestamps(set: &TimestampSet, gpu: &Gpu) -> Result<Vec<f64>, Erro
     Ok(values)
 }
 
+async fn prepare_frames(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    frames: &[&[DrawCommand]],
+) -> Result<(f64, f64, u64), Error> {
+    let start = now();
+    renderer.set_fill_mode(FILL.get());
+    renderer.plan(&gpu.device, gpu.size, frames)?;
+    let planned = now();
+    loop {
+        let deadline = now() + 8.;
+        let ready = renderer.prepare_pending(&gpu.device, &gpu.queue, || now() < deadline)?;
+        gpu.queue.submit([]);
+        finish(&gpu.queue).await?;
+        if ready {
+            break;
+        }
+    }
+    Ok((planned - start, now() - planned, renderer.images_created()))
+}
+
 async fn measure_batched(
     gpu: &Gpu,
     renderer: &mut Renderer,
-    frames: &[Vec<DrawCommand>],
+    frames: &[&[DrawCommand]],
 ) -> Result<f64, Error> {
     let started = now();
     for commands in frames {
@@ -267,6 +305,7 @@ async fn measure_replay(
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
     renderer.set_costumes(costumes);
     let loaded = now();
+    let (plan_ms, prepare_ms, created) = prepare_frames(&gpu, &mut renderer, &frames).await?;
 
     let timestamps = make_timestamps(&gpu, frames.len());
     let measured = frames.len() * (rounds as usize - 1);
@@ -274,6 +313,8 @@ async fn measure_replay(
     let mut gpu_ms = Vec::with_capacity(measured);
     let mut pass_gpu_ms = Vec::with_capacity(measured);
     let mut most = 0;
+    let mut calls = 0u64;
+    let mut fill = [0.; 5];
     for round in 0..rounds {
         let measuring = round != 0;
         for (index, commands) in frames.iter().enumerate() {
@@ -282,6 +323,12 @@ async fn measure_replay(
                 _ => None,
             };
             let (frame_started, cpu) = draw_frame(&gpu, &mut renderer, commands, timestamp)?;
+            if !measuring {
+                calls += u64::from(renderer.stats().draw_calls);
+                for (sum, area) in fill.iter_mut().zip(renderer.frame_fill()) {
+                    *sum += area;
+                }
+            }
             most = most.max(commands.len());
             if measuring {
                 cpu_ms.push(cpu);
@@ -306,10 +353,18 @@ async fn measure_replay(
     };
     Ok(serde_json::json!({
         "mode": "replay",
+        "fillGeneralImageFishSolidBright":fill.map(|n|n/frames.len() as f64),
+        "meanDrawCalls": calls as f64 / frames.len() as f64,
         "frames": frames.len(),
         "rounds": rounds,
         "measuredRounds": rounds - 1,
         "resolution": gpu.size,
+        "planMs":plan_ms,
+        "prepareMs":prepare_ms,
+        "preparedImages":created,
+        "atlasBytes":renderer.stats().atlas_capacity*4,
+        "atlasUsedBytes":renderer.stats().atlas_texels*4,
+        "newImages":renderer.images_created()-created,
         "loadMs": loaded - started,
         "mostCommands": most,
         "stats": format!("{:?}", renderer.stats()),
@@ -353,19 +408,27 @@ async fn measure_shot(
     let gpu = setup_gpu(canvas).await?;
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
     renderer.set_costumes(costumes);
+    let (plan_ms, prepare_ms, created) =
+        prepare_frames(&gpu, &mut renderer, std::slice::from_ref(commands)).await?;
     draw_frame(&gpu, &mut renderer, commands, None)?;
     finish(&gpu.queue).await?;
     Ok(serde_json::json!({
         "shot": index,
         "commands": commands.len(),
         "resolution": gpu.size,
+        "planMs":plan_ms,
+        "prepareMs":prepare_ms,
+        "preparedImages":created,
+        "atlasBytes":renderer.stats().atlas_capacity*4,
+        "atlasUsedBytes":renderer.stats().atlas_texels*4,
+        "newImages":renderer.images_created()-created,
         "gpuErrors": gpu_errors(),
     })
     .to_string())
 }
 
 /// 記録形式: u32 のフレーム数、フレームごとの u32 の命令数、全命令。
-fn read_frames(bytes: &[u8]) -> Result<Vec<Vec<DrawCommand>>, Error> {
+fn read_frames(bytes: &[u8]) -> Result<Vec<&[DrawCommand]>, Error> {
     let frame_count = read_u32(bytes, 0)? as usize;
     if frame_count > bytes.len().saturating_sub(4) / 4 {
         return Err("記録ファイルが短すぎます".into());
@@ -382,12 +445,13 @@ fn read_frames(bytes: &[u8]) -> Result<Vec<Vec<DrawCommand>>, Error> {
     if expected != bytes.len() as u64 {
         return Err("記録ファイルの長さが合いません".into());
     }
-    let commands: Vec<DrawCommand> = bytemuck::pod_collect_to_vec(&bytes[data_start..]);
+    let commands: &[DrawCommand] =
+        bytemuck::try_cast_slice(&bytes[data_start..]).map_err(|_| "命令の位置が合いません")?;
     let mut frames = Vec::with_capacity(frame_count);
     let mut at = 0;
     for count in counts {
         let end = at + count;
-        frames.push(commands[at..end].to_vec());
+        frames.push(&commands[at..end]);
         at = end;
     }
     Ok(frames)

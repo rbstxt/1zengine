@@ -33,6 +33,8 @@ rw-addons = { path = "crates/rw-addons" }
 ez-core = { path = "crates/ez-core" }
 ez-file = { path = "crates/ez-file" }
 ez-blocks = { path = "crates/ez-blocks" }
+ez-render = { path = "crates/ez-render" }
+ez-timeline = { path = "crates/ez-timeline" }
 
 [profile.dev]
 opt-level = 1

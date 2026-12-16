@@ -140,3 +140,42 @@ impl Decoded {
         ]
     }
 }
+
+/// 外周までになだらかに透明になる単独の放射グラデーション。
+pub fn soft_gradient(image: &Image) -> bool {
+    let Image::Svg(tree) = image else {
+        return false;
+    };
+    let mut group = tree.root();
+    let path = loop {
+        if !group.filters().is_empty() || group.clip_path().is_some() || group.mask().is_some() {
+            return false;
+        }
+        match group.children() {
+            [usvg::Node::Group(inner)] => group = inner,
+            [usvg::Node::Path(path)] => break path,
+            _ => return false,
+        }
+    };
+    let Some(usvg::Paint::RadialGradient(g)) = path.fill().map(|fill| fill.paint()) else {
+        return false;
+    };
+    let [a, b] = g.stops() else { return false };
+    if path.stroke().is_some()
+        || !g.transform().is_identity()
+        || g.cx() != g.fx()
+        || g.cy() != g.fy()
+        || b.opacity().get() != 0.
+        || b.offset().get() - a.offset().get() < 0.25
+        || path.data().verbs().len() > 8
+    {
+        return false;
+    }
+    let r = g.r().get();
+    let bounds = path.bounding_box();
+    let near = |v: f32| (v - r).abs() < r * 0.001;
+    near(g.cx() - bounds.left())
+        && near(bounds.right() - g.cx())
+        && near(g.cy() - bounds.top())
+        && near(bounds.bottom() - g.cy())
+}

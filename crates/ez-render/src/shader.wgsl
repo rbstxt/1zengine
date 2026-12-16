@@ -251,7 +251,7 @@ fn dist_segment(p: vec2<f32>, a: vec4<f32>) -> f32 {
     return length(p - (p1 + d * t));
 }
 
-// 半径 r の線形な円を間隔 1 で線に沿って重ねた積分。中心が 1、外側が 0。
+// 半径 r の線形な円を間隔 r で線に沿って重ねた積分。中心が 1、外側が 0。
 fn soft_profile(dist: f32, radius: f32) -> f32 {
     if (dist >= radius) {
         return 0.0;
@@ -509,11 +509,13 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
         let item = items[input_data.info.y];
         var uv = input_data.uv;
         if (kind == KIND_COSTUME && (is_set(input_data.b.y) || is_set(input_data.b.z) || is_set(input_data.b.w) || is_set(input_data.c.x))) {
-            let skin = vec2<f32>(f32(item.place.y), f32(item.place.z));
+            let skin = bitcast<vec2<f32>>(input_data.info.zw);
             uv = distort_uv(uv, input_data.b, input_data.c, skin);
         }
         var color: vec4<f32>;
-        if (item.place.w != 0u) {
+        if ((item.place.w & 0x80000000u) != 0u) {
+            color = sample_atlas(item.crop.xy + uv * item.crop.zw, item);
+        } else if (item.place.w != 0u) {
             let p = item.crop.xy + clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * item.crop.zw;
             let cell = clamp(floor(p), vec2<f32>(0.0), item.origin.xy - vec2<f32>(1.0));
             let index = input_data.info.y + 1u + u32(cell.y) * item.place.w + u32(cell.x);
@@ -543,7 +545,7 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
     if (kind == KIND_SOFT) {
         let radius = select(abs(input_data.b.x) * 0.5, abs(input_data.b.y), abs(input_data.b.y) > 0.0);
         let draw_r = max(radius, pixel);
-        let cover = soft_profile(dist_segment(input_data.stage, input_data.a), draw_r) * min(radius / pixel, 1.0);
+        let cover = 0.06 * soft_profile(dist_segment(input_data.stage, input_data.a), draw_r) * min(radius / pixel, 1.0);
         return premul(input_data.c.rgb, input_data.c.a * cover);
     }
     if (kind == KIND_ARC) {
@@ -570,4 +572,118 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
         return premul(input_data.c.rgb, input_data.c.a * cover);
     }
     return vec4<f32>(0.0);
+}
+
+struct ImageOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) limits: vec4<f32>,
+    @location(2) @interpolate(flat) layer: u32,
+    @location(3) @interpolate(flat) alpha: f32,
+}
+
+fn clip_corner(uv: vec2<f32>, a: vec4<f32>, item: AtlasItem) -> vec4<f32> {
+    let stage = costume_corner(uv, a, item);
+    return vec4<f32>(stage.x / STAGE_HALF_W, stage.y / STAGE_HALF_H, 0.0, 1.0);
+}
+
+@vertex
+fn vs_image(v: VsIn) -> ImageOut {
+    let item = items[v.info.y];
+    let uv = mix(v.b.xy, v.b.zw, v.corner);
+    let wh = vec2<f32>(item.place.yz);
+    var o: ImageOut;
+    o.clip = clip_corner(uv, v.a, item);
+    o.uv = (item.origin.xy + uv * wh) / item.origin.zw;
+    o.limits = vec4<f32>((item.origin.xy + 0.5) / item.origin.zw,
+        (item.origin.xy + wh - 0.5) / item.origin.zw);
+    o.layer = item.place.x;
+    o.alpha = 1.0 - clamp(v.c.z * 0.01, 0.0, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_image(v: ImageOut) -> @location(0) vec4<f32> {
+    let uv = clamp(v.uv, v.limits.xy, v.limits.zw);
+    return textureSampleLevel(atlas_tex, atlas_samp, uv, i32(v.layer), 0.0) * v.alpha;
+}
+
+struct SolidOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+}
+
+@vertex
+fn vs_solid(v: VsIn) -> SolidOut {
+    let uv = mix(v.b.xy, v.b.zw, v.corner);
+    return SolidOut(clip_corner(uv, v.a, items[v.info.y]), v.c);
+}
+
+@fragment
+fn fs_solid(v: SolidOut) -> @location(0) vec4<f32> {
+    return v.color;
+}
+
+struct FishOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) crop: vec4<f32>,
+    @location(2) @interpolate(flat) origin: vec4<f32>,
+    @location(3) @interpolate(flat) place: vec3<u32>,
+    @location(4) @interpolate(flat) effect: vec3<f32>,
+    @location(5) @interpolate(flat) core: vec4<f32>,
+}
+
+@vertex
+fn vs_fish(v: VsIn) -> FishOut {
+    let item = items[v.info.y];
+    var o: FishOut;
+    o.uv = v.corner;
+    if (v.c.w > 0.0) {
+        let edge = select(v.b.zw, v.c.xy, v.corner.x > 0.0);
+        let point = select(normalize(edge) * v.c.w, edge, v.corner.y > 0.0);
+        o.uv = point * 0.5 + 0.5;
+    }
+    o.clip = clip_corner(o.uv, v.a, item);
+    o.crop = select(vec4<f32>(0.0, 0.0, 1.0, 1.0), item.crop, (item.place.w & 0x80000000u) != 0u);
+    o.origin = item.origin;
+    o.place = item.place.xyz;
+    o.effect = vec3<f32>(v.b.y, 1.0 - clamp(v.c.z, 0.0, 100.0) / 100.0, v.b.x);
+    o.core = unpack4x8unorm(v.info.z) * o.effect.y;
+    return o;
+}
+
+@fragment
+fn fs_fish(v: FishOut) -> @location(0) vec4<f32> {
+    let d = (v.uv - 0.5) * 2.0;
+    if (dot(d, d) < v.effect.z) { return v.core; }
+    let uv = distort_uv(v.uv, vec4<f32>(0.0, v.effect.x, 0.0, 0.0), vec4<f32>(0.0), vec2<f32>(0.0));
+    var item: AtlasItem;
+    item.place = vec4<u32>(v.place, 0u);
+    item.origin = v.origin;
+    return sample_atlas(v.crop.xy + uv * v.crop.zw, item) * v.effect.y;
+}
+
+struct BrightOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) origin: vec4<f32>,
+    @location(2) @interpolate(flat) place: vec3<u32>,
+    @location(3) @interpolate(flat) effect: vec2<f32>,
+}
+
+@vertex
+fn vs_bright(v: VsIn) -> BrightOut {
+    let item = items[v.info.y];
+    let uv = mix(item.crop.xy, item.crop.zw, v.corner);
+    let effect = vec2<f32>(v.c.y, 1.0 - clamp(v.c.z, 0.0, 100.0) / 100.0);
+    return BrightOut(clip_corner(uv, v.a, item), uv, item.origin, item.place.xyz, effect);
+}
+
+@fragment
+fn fs_bright(v: BrightOut) -> @location(0) vec4<f32> {
+    var item: AtlasItem;
+    item.place = vec4<u32>(v.place, 0u);
+    item.origin = v.origin;
+    return apply_color(sample_atlas(v.uv, item), 0.0, v.effect.x) * v.effect.y;
 }

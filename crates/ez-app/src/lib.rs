@@ -6,7 +6,9 @@ pub mod document;
 pub mod files;
 pub mod layout;
 pub mod panels;
+pub mod stage;
 pub mod text;
+pub mod time_ranges;
 pub mod transport;
 
 #[cfg(target_arch = "wasm32")]
