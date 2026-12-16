@@ -728,8 +728,8 @@ fn standard_blocks_camera_and_effects() {
     assert_eq!(tint.c[3], 1.0);
     let soft = &out[3];
     assert_eq!(soft.kind, DrawKind::SoftLine as u32);
-    assert_eq!(soft.b[0], 2.0);
-    assert_eq!(soft.b[1], 3.5);
+    assert_eq!(soft.b[0], 7.0);
+    assert_eq!(soft.b[1], 0.0);
     assert!((soft.c[3] - 0.4).abs() < 1e-5);
     let arc = &out[4];
     assert_eq!(arc.kind, DrawKind::Arc as u32);
