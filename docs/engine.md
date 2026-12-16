@@ -105,6 +105,8 @@ inner  = outer * (1 - (1 - sqrt(T))^2)  // RB
 | `Rect`、`Hex`、`StarA`、`StarB` | 同じ名前の `Shape` |
 | `RB` | 内側だけが回る `Shape` の `Rect` |
 
+`(x, y)`、回転、格子の縞は、どの形でも元の円の中心を基準にします。`Half`、`Quarter`、`Eighth` でも、扇形だけの中心にはしません。sb3用に作る連番の回転の中心も同じです。
+
 1. `no_shadow` でなければ、`(x + 5, y - 5)` に黒、透明度 90 の影を、縁なしで先に描きます。
 2. `stroke_width` が 0 より大きければ、`inner` から `outer` までを縁の色で描きます。
 3. `inner + stroke_width` から `outer - stroke_width` までを本体の色で描きます。内側が外側以上なら描きません。
