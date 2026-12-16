@@ -17,6 +17,7 @@ pub(super) enum Shader {
     Image,
     Fish,
     Solid,
+    Bright,
 }
 
 pub(super) struct Batch {
@@ -28,9 +29,43 @@ pub(super) struct Coverage {
     solid: Option<[u8; 4]>,
     opaque: bool,
     strips: Vec<[f32; 4]>,
+    core: Option<(f32, [u8; 4])>,
 }
 
 impl Coverage {
+    // 魚眼で引き伸ばされる中心の単色部分。半径は切り抜く前の UV で測る。
+    pub fn find_core(&mut self, image: &Decoded, [x, y, sx, sy]: [f32; 4]) {
+        let w = image.width as usize;
+        let h = image.height as usize;
+        let cx = (x + 0.5 * sx) * w as f32;
+        let cy = (y + 0.5 * sy) * h as f32;
+        if !(0.0..w as f32).contains(&cx) || !(0.0..h as f32).contains(&cy) {
+            return;
+        }
+        let pixels = image.premul.as_chunks::<4>().0;
+        let color = pixels[cy as usize * w + cx as usize];
+        let dx = 2. / (sx * w as f32);
+        let dy = 2. / (sy * h as f32);
+        let mut radius2 = 1.0_f32;
+        // 異なる色の画素の中心から、補間の範囲と丸めの余裕を引く。
+        for (j, row) in pixels.chunks_exact(w).enumerate() {
+            let v = ((j as f32 + 0.5 - cy).abs() - 1.5).max(0.) * dy;
+            if v * v >= radius2 {
+                continue;
+            }
+            for (i, pixel) in row.iter().enumerate() {
+                if *pixel != color {
+                    let u = ((i as f32 + 0.5 - cx).abs() - 1.5).max(0.) * dx;
+                    radius2 = radius2.min(u * u + v * v);
+                    if radius2 <= 0.0001 {
+                        return;
+                    }
+                }
+            }
+        }
+        self.core = Some((radius2.sqrt(), color));
+    }
+
     pub fn new(image: &Decoded, crop: [f32; 4]) -> Self {
         let pixels = image.premul.as_chunks::<4>().0;
         let first = pixels[0];
@@ -69,6 +104,7 @@ impl Coverage {
             solid,
             opaque,
             strips,
+            core: None,
         }
     }
 }
@@ -134,6 +170,20 @@ pub(super) fn compile(
             && c.c[..2] == [0.; 2]
         {
             shader = Shader::Fish;
+            if mode == FillMode::Full
+                && (0.0..=10000.).contains(&c.b[1])
+                && let Some((radius, color)) = atlas.coverage(c.costume).core
+            {
+                let power = (c.b[1] + 100.) / 100.;
+                c.b[0] = (radius.powf(1. / power) - 0.001).max(0.).powi(2);
+                c.block = u32::from_le_bytes(color);
+            }
+        } else if mode == FillMode::Full
+            && c.kind == DrawKind::Costume as u32
+            && c.b == [0.; 4]
+            && c.c[0] == 0.
+        {
+            shader = Shader::Bright;
         }
         let index = output.len() as u32;
         if strips.is_empty() {

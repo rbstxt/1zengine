@@ -640,3 +640,49 @@ fn fill_preserves_order_and_strip_edges() {
         .unwrap();
     assert!(diff <= 1, "最大差 {diff}");
 }
+
+#[test]
+fn planned_fish_and_brightness_match_original() {
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: png(128, 128, |x, y| {
+            if x.abs_diff(64) + y.abs_diff(64) < 44 {
+                [33, 150, 211, 204]
+            } else {
+                [150, 50, 120, 80]
+            }
+        }),
+        format: CostumeFormat::Png,
+        center: [64.; 2],
+        size: [128.; 2],
+    }]);
+    let mut fish = DrawCommand::costume(0, -90., 0., 350., 91.);
+    fish.b[1] = 300.;
+    fish.c[2] = 25.;
+    let mut bright = DrawCommand::costume(0, 45., 0., 180., 90.);
+    bright.c[1] = 45.;
+    let commands = [fish, bright];
+    let mut draw = |mode| {
+        renderer.set_fill_mode(mode);
+        renderer
+            .plan(&device, [480, 360], [commands.as_slice()])
+            .unwrap();
+        renderer.prepare_pending(&device, &queue, || true).unwrap();
+        renderer.select_frame(0).unwrap();
+        let encoder = device.create_command_encoder(&Default::default());
+        renderer
+            .read_frame(&device, &queue, encoder, 480, 360)
+            .unwrap()
+    };
+    let before = draw(crate::FillMode::Original);
+    let after = draw(crate::FillMode::Full);
+    let diff = before
+        .pixels
+        .iter()
+        .zip(after.pixels)
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    assert!(diff <= 1, "最大差 {diff}");
+}

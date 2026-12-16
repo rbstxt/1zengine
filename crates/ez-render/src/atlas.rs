@@ -112,6 +112,10 @@ impl Atlas {
         !self.dirty.is_empty()
     }
 
+    pub fn find_core(&mut self, slot: u32, image: &Decoded) {
+        self.coverage[slot as usize].find_core(image, self.items[slot as usize].crop);
+    }
+
     pub fn coverage(&self, slot: u32) -> &super::fill::Coverage {
         &self.coverage[slot as usize]
     }

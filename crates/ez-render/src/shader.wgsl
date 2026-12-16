@@ -632,7 +632,8 @@ struct FishOut {
     @location(1) @interpolate(flat) crop: vec4<f32>,
     @location(2) @interpolate(flat) origin: vec4<f32>,
     @location(3) @interpolate(flat) place: vec3<u32>,
-    @location(4) @interpolate(flat) effect: vec2<f32>,
+    @location(4) @interpolate(flat) effect: vec3<f32>,
+    @location(5) @interpolate(flat) core: vec4<f32>,
 }
 
 @vertex
@@ -644,15 +645,42 @@ fn vs_fish(v: VsIn) -> FishOut {
     o.crop = select(vec4<f32>(0.0, 0.0, 1.0, 1.0), item.crop, (item.place.w & 0x80000000u) != 0u);
     o.origin = item.origin;
     o.place = item.place.xyz;
-    o.effect = vec2<f32>(v.b.y, 1.0 - clamp(v.c.z, 0.0, 100.0) / 100.0);
+    o.effect = vec3<f32>(v.b.y, 1.0 - clamp(v.c.z, 0.0, 100.0) / 100.0, v.b.x);
+    o.core = unpack4x8unorm(v.info.z) * o.effect.y;
     return o;
 }
 
 @fragment
 fn fs_fish(v: FishOut) -> @location(0) vec4<f32> {
+    let d = (v.uv - 0.5) * 2.0;
+    if (dot(d, d) < v.effect.z) { return v.core; }
     let uv = distort_uv(v.uv, vec4<f32>(0.0, v.effect.x, 0.0, 0.0), vec4<f32>(0.0), vec2<f32>(0.0));
     var item: AtlasItem;
     item.place = vec4<u32>(v.place, 0u);
     item.origin = v.origin;
     return sample_atlas(v.crop.xy + uv * v.crop.zw, item) * v.effect.y;
+}
+
+struct BrightOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) origin: vec4<f32>,
+    @location(2) @interpolate(flat) place: vec3<u32>,
+    @location(3) @interpolate(flat) effect: vec2<f32>,
+}
+
+@vertex
+fn vs_bright(v: VsIn) -> BrightOut {
+    let item = items[v.info.y];
+    let uv = mix(item.crop.xy, item.crop.zw, v.corner);
+    let effect = vec2<f32>(v.c.y, 1.0 - clamp(v.c.z, 0.0, 100.0) / 100.0);
+    return BrightOut(clip_corner(uv, v.a, item), uv, item.origin, item.place.xyz, effect);
+}
+
+@fragment
+fn fs_bright(v: BrightOut) -> @location(0) vec4<f32> {
+    var item: AtlasItem;
+    item.place = vec4<u32>(v.place, 0u);
+    item.origin = v.origin;
+    return apply_color(sample_atlas(v.uv, item), 0.0, v.effect.x) * v.effect.y;
 }

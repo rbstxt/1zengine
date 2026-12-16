@@ -350,7 +350,7 @@ async fn measure_replay(
     };
     Ok(serde_json::json!({
         "mode": "replay",
-        "fillGeneralImageFishSolid":renderer.mean_fill(),
+        "fillGeneralImageFishSolidBright":renderer.mean_fill(),
         "meanDrawCalls": calls as f64 / frames.len() as f64,
         "frames": frames.len(),
         "rounds": rounds,

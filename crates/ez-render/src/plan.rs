@@ -40,7 +40,7 @@ pub(super) struct Plan {
     next: usize,
     ready: bool,
     #[cfg(feature = "measure-fill")]
-    fill: [f64; 4],
+    fill: [f64; 5],
 }
 
 fn visible(cmd: &DrawCommand, center: [f32; 2], bounds: [f32; 4]) -> Option<[f32; 4]> {
@@ -76,7 +76,7 @@ impl Renderer {
             next: 0,
             ready: false,
             #[cfg(feature = "measure-fill")]
-            fill: [0.; 4],
+            fill: [0.; 5],
         };
         let mut ids = HashMap::new();
         for commands in frames {
@@ -289,6 +289,9 @@ impl Renderer {
                 item.center_size = [cx - l, cy - t, bw, bh];
                 item.crop = [(l - x) / w, (t - y) / h, bw / w, bh / h];
                 item.place[3] = 0x8000_0000 | (sw << 16) | sh;
+                if self.mode == super::FillMode::Full {
+                    self.atlas.find_core(slot, &image);
+                }
             }
             self.created += 1;
             p.next += 1;
@@ -375,8 +378,8 @@ impl Renderer {
 
     /// 計画中の画像の塗り面積。画面を画像座標の外接矩形で近似する。
     #[cfg(feature = "measure-fill")]
-    pub fn mean_fill(&self) -> [f64; 4] {
-        self.plan.as_ref().map_or([0.; 4], |p| {
+    pub fn mean_fill(&self) -> [f64; 5] {
+        self.plan.as_ref().map_or([0.; 5], |p| {
             p.fill.map(|n| n / p.frames.len().max(1) as f64)
         })
     }

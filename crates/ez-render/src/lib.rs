@@ -75,7 +75,7 @@ const SHADER: &str = include_str!("shader.wgsl");
 
 /// ステージの命令を wgpu で描く。`device` と `queue` は呼び出しのたびに受け取る。
 pub struct Renderer {
-    pipelines: [wgpu::RenderPipeline; 4],
+    pipelines: [wgpu::RenderPipeline; 5],
     batches: Vec<fill::Batch>,
     mode: FillMode,
     compiled: Vec<DrawCommand>,
@@ -282,6 +282,7 @@ impl Renderer {
                 pipeline("vs_image", "fs_image"),
                 pipeline("vs_fish", "fs_fish"),
                 pipeline("vs_solid", "fs_solid"),
+                pipeline("vs_bright", "fs_bright"),
             ],
             batches: Vec::new(),
             mode: FillMode::default(),
