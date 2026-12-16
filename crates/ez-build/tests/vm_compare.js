@@ -24,11 +24,21 @@ const fs = require('fs');
 const path = require('path');
 
 let VM;
-try {
-  VM = require('@turbowarp/scratch-vm').default;
-} catch (e) {
-  const alt = path.join(process.env.NODE_PATH || '', 'node_modules', '@turbowarp', 'scratch-vm');
-  VM = require(alt).default || require(alt);
+for (const spec of ['@turbowarp/scratch-vm', 'scratch-vm']) {
+  try {
+    const m = require(spec);
+    VM = m.default || m;
+    break;
+  } catch (e) {}
+}
+if (!VM && process.env.NODE_PATH) {
+  for (const rel of ['@turbowarp/scratch-vm', 'scratch-vm']) {
+    try {
+      const m = require(path.join(process.env.NODE_PATH, rel));
+      VM = m.default || m;
+      break;
+    } catch (e) {}
+  }
 }
 if (typeof VM !== 'function' && VM && typeof VM.VirtualMachine === 'function') VM = VM.VirtualMachine;
 

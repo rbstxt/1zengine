@@ -37,7 +37,7 @@ jobs:
         with:
           node-version: 20
       - name: TurboWarp の VM を入れる
-        run: npm install --prefix /tmp/vmtest @turbowarp/scratch-vm
+        run: npm install --prefix /tmp/vmtest github:TurboWarp/scratch-vm
       - name: スタンプを比べる
         run: |
           for f in /tmp/sb3test/*.sb3; do

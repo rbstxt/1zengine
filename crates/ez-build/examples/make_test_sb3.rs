@@ -1128,17 +1128,17 @@ impl Interp {
     }
 
     fn get_place(&mut self, env: Option<&Env>, place: &Place) -> Value {
-        if let Some(env) = env {
-            if place.index.is_none() {
-                if let Some(v) = env.params.get(&place.var) {
-                    return v.clone();
-                }
-                if let Some(v) = env.locals.get(&place.var) {
-                    return v.clone();
-                }
-                if let Some(v) = env.outputs.get(&place.var) {
-                    return v.clone();
-                }
+        if let Some(env) = env
+            && place.index.is_none()
+        {
+            if let Some(v) = env.params.get(&place.var) {
+                return v.clone();
+            }
+            if let Some(v) = env.locals.get(&place.var) {
+                return v.clone();
+            }
+            if let Some(v) = env.outputs.get(&place.var) {
+                return v.clone();
             }
         }
         match self.var_kind(&place.var) {
@@ -1147,10 +1147,11 @@ impl Interp {
                     Some(idx) => self.eval(idx, env).to_number() as i64,
                     None => 1,
                 };
-                if let Some(vec) = self.arrays.get(&place.var) {
-                    if index >= 1 && (index as usize) <= vec.len() {
-                        return vec[(index - 1) as usize].clone();
-                    }
+                if let Some(vec) = self.arrays.get(&place.var)
+                    && index >= 1
+                    && (index as usize) <= vec.len()
+                {
+                    return vec[(index - 1) as usize].clone();
                 }
                 Value::Text(String::new())
             }
@@ -1174,20 +1175,20 @@ impl Interp {
                 value.to_scratch_string()
             )),
         };
-        if let Some(env) = env {
-            if place.index.is_none() {
-                if env.params.contains_key(&place.var) {
-                    env.params.insert(place.var.clone(), combined);
-                    return;
-                }
-                if env.locals.contains_key(&place.var) {
-                    env.locals.insert(place.var.clone(), combined);
-                    return;
-                }
-                if env.outputs.contains_key(&place.var) {
-                    env.outputs.insert(place.var.clone(), combined);
-                    return;
-                }
+        if let Some(env) = env
+            && place.index.is_none()
+        {
+            if env.params.contains_key(&place.var) {
+                env.params.insert(place.var.clone(), combined);
+                return;
+            }
+            if env.locals.contains_key(&place.var) {
+                env.locals.insert(place.var.clone(), combined);
+                return;
+            }
+            if env.outputs.contains_key(&place.var) {
+                env.outputs.insert(place.var.clone(), combined);
+                return;
             }
         }
         match self.var_kind(&place.var) {
@@ -1206,7 +1207,7 @@ impl Interp {
 
     fn set_place_value(
         &mut self,
-        mut env: Option<&mut Env>,
+        env: Option<&mut Env>,
         place: &Place,
         index: Option<f64>,
         how: Assign,
@@ -1519,7 +1520,7 @@ impl Interp {
             v172 = 0.39215686274509803 * v163;
         }
         let mut v171: f64;
-        if alpha == 0.0 || !(alpha < 1.0) {
+        if alpha == 0.0 || alpha.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less) {
             v171 = 0.0;
         } else if alpha > 0.0 {
             v171 = 100.0 - 100.0 * ((alpha * v172) / (100.0 - alpha * (100.0 - v172)));
@@ -1528,7 +1529,7 @@ impl Interp {
             v171 = 100.0;
             v172 = 100.0;
         }
-        if !(v172 > 0.0) {
+        if v172.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             v171 = 100.0;
         }
         let _ = &mut v169;
@@ -1697,15 +1698,10 @@ impl Interp {
 
     fn easing_t(&self, start: f64, length: f64, offset: f64) -> f64 {
         let raw = ((self.beat - offset) - start) / length;
-        if raw < 0.0 {
-            0.0
-        } else if raw > 1.0 {
-            1.0
-        } else {
-            raw
-        }
+        raw.clamp(0.0, 1.0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn easing_value(
         &self,
         kind: &str,
@@ -1747,13 +1743,7 @@ impl Interp {
             "InOut" => {
                 let mid = (from + to) / 2.0;
                 let front = self.easing_value("In", start, length / 2.0, from, mid, offset, power);
-                self.set_place_value(
-                    env.as_mut().map(|e| &mut **e),
-                    place,
-                    index,
-                    how,
-                    front_value(front),
-                );
+                self.set_place_value(env.as_deref_mut(), place, index, how, front_value(front));
                 let back = self.easing_value(
                     "Out",
                     start + length / 2.0,
@@ -1799,13 +1789,10 @@ impl Interp {
         let boo = |i: usize| args[i].to_bool();
         let write_out = |interp: &mut Interp, env: Option<&mut Env>, idx: usize, value: Value| {
             if let Some(output) = outputs.get(idx) {
-                let index = match &output.to.index {
-                    Some(idx_expr) => Some({
-                        let env_ref = env.as_deref();
-                        interp.eval(idx_expr, env_ref).to_number()
-                    }),
-                    None => None,
-                };
+                let index = output.to.index.as_ref().map(|idx_expr| {
+                    let env_ref = env.as_deref();
+                    interp.eval(idx_expr, env_ref).to_number()
+                });
                 interp.set_place_value(env, &output.to, index, output.how, value);
             }
         };
@@ -1914,7 +1901,7 @@ impl Interp {
                             _ => num(6) + nf * num(7),
                         };
                         self.assign_with_easing(
-                            env.as_mut().map(|e| &mut **e),
+                            env.as_deref_mut(),
                             &place,
                             Some(first_idx + nf),
                             how,
@@ -2043,7 +2030,7 @@ impl Interp {
                 let a = angle * std::f64::consts::PI / 180.0;
                 let rx = scale * (x * a.cos() + y * a.sin());
                 let ry = scale * (y * a.cos() - x * a.sin());
-                write_out(self, env.as_mut().map(|e| &mut **e), 0, Value::Num(rx));
+                write_out(self, env.as_deref_mut(), 0, Value::Num(rx));
                 write_out(self, env, 1, Value::Num(ry));
             }
             Builtin::Distance => {
@@ -2067,7 +2054,7 @@ impl Interp {
                 let points = txt(0);
                 let t = num(1);
                 let (x, y) = bezier_eval(&points, t);
-                write_out(self, env.as_mut().map(|e| &mut **e), 0, Value::Num(x));
+                write_out(self, env.as_deref_mut(), 0, Value::Num(x));
                 write_out(self, env, 1, Value::Num(y));
             }
         }
@@ -2079,7 +2066,7 @@ impl Interp {
             if self.steps > 2_000_000 {
                 panic!("解釈の回数が多すぎます");
             }
-            match self.exec_stmt(block, env.as_mut().map(|e| &mut **e)) {
+            match self.exec_stmt(block, env.as_deref_mut()) {
                 Flow::Return => return Flow::Return,
                 Flow::Normal => {}
             }
@@ -2091,10 +2078,10 @@ impl Interp {
         match &block.stmt {
             Stmt::Assign { to, how, value } => {
                 let v = self.eval(value, env.as_deref());
-                let index = match &to.index {
-                    Some(idx) => Some(self.eval(idx, env.as_deref()).to_number()),
-                    None => None,
-                };
+                let index = to
+                    .index
+                    .as_ref()
+                    .map(|idx| self.eval(idx, env.as_deref()).to_number());
                 self.set_place_value(env, to, index, *how, v);
                 Flow::Normal
             }
@@ -2123,10 +2110,7 @@ impl Interp {
                 let n = self.eval(times, env.as_deref()).to_number();
                 let count = if n > 0.0 { n.floor() as i64 } else { 0 };
                 for _ in 0..count {
-                    if matches!(
-                        self.exec_stmts(body, env.as_mut().map(|e| &mut **e)),
-                        Flow::Return
-                    ) {
+                    if matches!(self.exec_stmts(body, env.as_deref_mut()), Flow::Return) {
                         return Flow::Return;
                     }
                 }
@@ -2138,10 +2122,7 @@ impl Interp {
                     if c {
                         break;
                     }
-                    if matches!(
-                        self.exec_stmts(body, env.as_mut().map(|e| &mut **e)),
-                        Flow::Return
-                    ) {
+                    if matches!(self.exec_stmts(body, env.as_deref_mut()), Flow::Return) {
                         return Flow::Return;
                     }
                     self.steps += 1;
@@ -2206,13 +2187,7 @@ impl Interp {
                         };
                         let place = output.to.clone();
                         let how = output.how;
-                        self.set_place_value(
-                            env.as_mut().map(|e| &mut **e),
-                            &place,
-                            index,
-                            how,
-                            value,
-                        );
+                        self.set_place_value(env.as_deref_mut(), &place, index, how, value);
                     }
                 }
                 Flow::Normal
