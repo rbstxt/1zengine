@@ -52,7 +52,6 @@ pub struct Machine {
     val_stamp: Vec<u8>,
     dirty_vals: Vec<u32>,
     lists: Vec<Vec<Cell>>,
-    list_base: Vec<Vec<Cell>>,
     list_undo: Vec<Option<ListUndo>>,
     dirty_lists: Vec<u32>,
     nreg: Vec<f64>,
@@ -166,7 +165,6 @@ impl Machine {
             val_stamp: vec![0; vals.len()],
             dirty_vals: Vec::new(),
             vals,
-            list_base: lists.clone(),
             list_undo: (0..lists.len()).map(|_| None).collect(),
             dirty_lists: Vec::new(),
             lists,
@@ -194,7 +192,6 @@ impl Machine {
     fn snapshot(&mut self) {
         self.num_base.clone_from(&self.nums);
         self.val_base.clone_from(&self.vals);
-        self.list_base.clone_from(&self.lists);
         self.dirty_nums.clear();
         self.dirty_vals.clear();
         self.dirty_lists.clear();
@@ -218,21 +215,19 @@ impl Machine {
         self.dirty_vals.clear();
         for &slot in &self.dirty_lists {
             let index = slot as usize;
-            match self.list_undo[index].take() {
-                Some(ListUndo::Sparse {
-                    original_len,
-                    saved,
-                }) => {
-                    let list = &mut self.lists[index];
-                    list.truncate(original_len);
-                    for (at, cell) in saved {
-                        if let Some(dest) = list.get_mut(at) {
-                            *dest = cell;
-                        }
+            if let Some(ListUndo {
+                original_len,
+                saved,
+            }) = self.list_undo[index].take()
+            {
+                let list = &mut self.lists[index];
+                list.truncate(original_len);
+                list.resize(original_len, Cell::num(0.0));
+                for (at, cell) in saved {
+                    if let Some(dest) = list.get_mut(at) {
+                        *dest = cell;
                     }
                 }
-                Some(ListUndo::Whole) => self.lists[index].clone_from(&self.list_base[index]),
-                None => {}
             }
         }
         self.dirty_lists.clear();
@@ -1473,10 +1468,22 @@ impl Machine {
 
     fn list_clear(&mut self, id: u32) {
         self.touch_list(id);
-        if let Some(slot) = self.list_undo.get_mut(id as usize) {
-            *slot = Some(ListUndo::Whole);
+        let index = id as usize;
+        if let Some(ListUndo {
+            original_len,
+            saved,
+        }) = self.list_undo.get_mut(index).and_then(Option::as_mut)
+            && let Some(list) = self.lists.get(index)
+        {
+            for at in 0..*original_len {
+                if !saved.contains_key(&at)
+                    && let Some(cell) = list.get(at)
+                {
+                    saved.insert(at, cell.clone());
+                }
+            }
         }
-        if let Some(list) = self.lists.get_mut(id as usize) {
+        if let Some(list) = self.lists.get_mut(index) {
             list.clear();
         }
     }
@@ -1484,7 +1491,7 @@ impl Machine {
     fn backup_list_cell(&mut self, id: u32, at: usize) {
         self.touch_list(id);
         let index = id as usize;
-        let Some(ListUndo::Sparse {
+        let Some(ListUndo {
             original_len,
             saved,
         }) = self.list_undo.get_mut(index).and_then(Option::as_mut)
@@ -1507,7 +1514,7 @@ impl Machine {
         let Some(original_len) = self.lists.get(index).map(Vec::len) else {
             return;
         };
-        self.list_undo[index] = Some(ListUndo::Sparse {
+        self.list_undo[index] = Some(ListUndo {
             original_len,
             saved: HashMap::new(),
         });
@@ -1633,12 +1640,9 @@ fn with_cell_str<R>(cell: &Cell, f: impl FnOnce(&str) -> R) -> R {
     }
 }
 
-enum ListUndo {
-    Sparse {
-        original_len: usize,
-        saved: HashMap<usize, Cell>,
-    },
-    Whole,
+struct ListUndo {
+    original_len: usize,
+    saved: HashMap<usize, Cell>,
 }
 
 #[derive(Clone, Copy)]

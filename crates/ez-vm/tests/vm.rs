@@ -216,6 +216,29 @@ fn has(diags: &[Diagnostic], text: &str) -> bool {
 }
 
 #[test]
+fn cleared_lists_are_restored_before_each_frame() {
+    let init = vec![block(
+        1,
+        Stmt::Push {
+            list: "xs".into(),
+            value: num(1.0),
+        },
+    )];
+    let frame = vec![
+        block(2, set("n", Expr::ListLength { list: "xs".into() })),
+        block(3, Stmt::Clear { list: "xs".into() }),
+    ];
+    let vars = vec![var("xs", VarKind::List), var("n", VarKind::Scalar)];
+    let project = project(vars, init, frame);
+    let mut machine = Machine::new(Arc::new(Program::compile(&project).unwrap())).unwrap();
+    let mut out = Vec::new();
+    for seconds in [0.0, 1.0, 2.0] {
+        machine.frame(seconds, &mut out).unwrap();
+        assert_eq!(num_of(&machine, "n"), 1.0);
+    }
+}
+
+#[test]
 fn casts_compare_and_math() {
     let frame = vec![
         block(1, set("added", bin(BinaryOp::Add, text(""), num(1.0)))),
