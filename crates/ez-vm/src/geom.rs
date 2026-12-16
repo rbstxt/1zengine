@@ -6,6 +6,10 @@ pub(crate) fn rotate(x: f64, y: f64, angle: f64, scale: f64) -> (f64, f64) {
     let (x, y, angle, scale) = (num(x), num(y), num(angle), num(scale));
     let c = scratch_cos(angle);
     let s = scratch_sin(angle);
+    rotate_trig(x, y, c, s, scale)
+}
+
+pub(crate) fn rotate_trig(x: f64, y: f64, c: f64, s: f64, scale: f64) -> (f64, f64) {
     (scale * (x * c + y * s), scale * (y * c - x * s))
 }
 

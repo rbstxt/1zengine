@@ -10,7 +10,7 @@ use crate::easing::{self, DYN, EaseIn, element_offset, eval, unit_out};
 use crate::error::{Diagnostic, RuntimeError};
 use crate::geom::{
     Cubic, bezier_at, clamp_value, direction, distance, f32_finite, hsv_to_rgb, parse_points,
-    rotate, shape_kind,
+    rotate, rotate_trig, shape_kind,
 };
 use crate::op::{
     BatchStore, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst,
@@ -64,6 +64,7 @@ pub struct Machine {
     steps: u32,
     step_kind: &'static str,
     bezier_cache: Option<(String, Arc<[Cubic]>)>,
+    cam_cache: Option<Cam>,
     diags: Vec<Diagnostic>,
     init_diags: Vec<Diagnostic>,
     miss_names: HashSet<String>,
@@ -213,6 +214,7 @@ impl Machine {
             steps: FRAME_STEP_LIMIT,
             step_kind: "初期化",
             bezier_cache: None,
+            cam_cache: None,
             diags: Vec::new(),
             init_diags: Vec::new(),
             miss_names: HashSet::new(),
@@ -1232,31 +1234,57 @@ impl Machine {
         Some([rgb[0], rgb[1], rgb[2], alpha])
     }
 
-    fn map_xy(&self, x: f64, y: f64, no_camera: bool) -> (f64, f64, f64) {
+    fn map_xy(&mut self, x: f64, y: f64, no_camera: bool) -> (f64, f64, f64) {
         let (x, y) = (num(x), num(y));
         if no_camera {
             return (x, y, 1.0);
         }
         let cam = self.cam();
-        let (x, y) = rotate(x, y, cam.direction, cam.zoom);
+        let (x, y) = rotate_trig(x, y, cam.cos, cam.sin, cam.zoom);
         let x = x + cam.x;
         let y = y + cam.y;
-        let (x, y) = rotate(x, y, cam.sdir, cam.szoom);
+        let (x, y) = rotate_trig(x, y, cam.scos, cam.ssin, cam.szoom);
         (x + cam.sx, y + cam.sy, cam.zoom * cam.szoom)
     }
 
-    fn cam(&self) -> Cam {
+    fn cam(&mut self) -> Cam {
         let c = &self.program.camera;
-        Cam {
-            x: num(self.get_num(c.x)),
-            y: num(self.get_num(c.y)),
-            zoom: num(self.get_num(c.zoom)),
-            direction: num(self.get_num(c.direction)),
-            sx: num(self.get_num(c.sx)),
-            sy: num(self.get_num(c.sy)),
-            szoom: num(self.get_num(c.szoom)),
-            sdir: num(self.get_num(c.sdir)),
+        let x = num(self.get_num(c.x));
+        let y = num(self.get_num(c.y));
+        let zoom = num(self.get_num(c.zoom));
+        let direction = num(self.get_num(c.direction));
+        let sx = num(self.get_num(c.sx));
+        let sy = num(self.get_num(c.sy));
+        let szoom = num(self.get_num(c.szoom));
+        let sdir = num(self.get_num(c.sdir));
+        if let Some(cam) = self.cam_cache
+            && cam.x == x
+            && cam.y == y
+            && cam.zoom == zoom
+            && cam.direction == direction
+            && cam.sx == sx
+            && cam.sy == sy
+            && cam.szoom == szoom
+            && cam.sdir == sdir
+        {
+            return cam;
         }
+        let cam = Cam {
+            x,
+            y,
+            zoom,
+            direction,
+            sx,
+            sy,
+            szoom,
+            sdir,
+            cos: crate::value::scratch_cos(direction),
+            sin: crate::value::scratch_sin(direction),
+            scos: crate::value::scratch_cos(sdir),
+            ssin: crate::value::scratch_sin(sdir),
+        };
+        self.cam_cache = Some(cam);
+        cam
     }
 
     fn hue(&self) -> f64 {
@@ -1713,6 +1741,7 @@ struct ShockRing {
     color: [f64; 4],
 }
 
+#[derive(Clone, Copy)]
 struct Cam {
     x: f64,
     y: f64,
@@ -1722,6 +1751,10 @@ struct Cam {
     sy: f64,
     szoom: f64,
     sdir: f64,
+    cos: f64,
+    sin: f64,
+    scos: f64,
+    ssin: f64,
 }
 
 fn pack4(value: [f64; 4]) -> Option<[f32; 4]> {
