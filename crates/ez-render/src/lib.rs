@@ -76,6 +76,7 @@ const SHADER: &str = include_str!("shader.wgsl");
 /// ステージの命令を wgpu で描く。`device` と `queue` は呼び出しのたびに受け取る。
 pub struct Renderer {
     pipelines: [wgpu::RenderPipeline; 5],
+    direct: wgpu::RenderPipeline,
     batches: Vec<fill::Batch>,
     mode: FillMode,
     compiled: Vec<DrawCommand>,
@@ -277,6 +278,7 @@ impl Renderer {
         let atlas = Atlas::new(device);
         let bind = bind_group(device, &layout, &uniform, atlas.texture(), &sampler, &items);
         Self {
+            direct: pipeline("vs_image", "fs_direct"),
             pipelines: [
                 pipeline("vs_main", "fs_main"),
                 pipeline("vs_image", "fs_image"),
@@ -548,7 +550,12 @@ impl Renderer {
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_bind_group(0, &self.bind, &[]);
         for batch in &self.batches[self.range.start as usize..self.range.end as usize] {
-            pass.set_pipeline(&self.pipelines[batch.shader as usize]);
+            let pipeline = if self.atlas.bordered && batch.shader == fill::Shader::Image {
+                &self.direct
+            } else {
+                &self.pipelines[batch.shader as usize]
+            };
+            pass.set_pipeline(pipeline);
             pass.draw_indexed(0..6, 0, batch.instances.clone());
         }
     }
