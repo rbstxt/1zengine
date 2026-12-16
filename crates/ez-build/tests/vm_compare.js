@@ -102,7 +102,7 @@ function recordStamp(util, records) {
     if (costumes && costumes[idx]) costume = costumes[idx].name || '';
   } catch (e) {}
   const eff = t.effects || {};
-  records.push({
+  const rec = {
     x: t.x,
     y: t.y,
     size: t.size,
@@ -115,11 +115,23 @@ function recordStamp(util, records) {
     whirl: eff.whirl || 0,
     pixelate: eff.pixelate || 0,
     mosaic: eff.mosaic || 0,
-  });
+  };
+  Object.defineProperty(rec, '_target', { value: t, enumerable: false });
+  records.push(rec);
 }
 
 function close(a, b) {
   return Math.abs(a - b) <= 1e-6 + 1e-6 * Math.abs(b);
+}
+
+function debugTarget(rec) {
+  const t = rec && rec._target;
+  if (!t || !t.variables) return;
+  const vars = {};
+  for (const [id, v] of Object.entries(t.variables)) {
+    vars[`${v && v.name}@${id}`] = v && v.value;
+  }
+  console.error('変数:', JSON.stringify(vars));
 }
 
 async function main() {
@@ -195,6 +207,7 @@ async function main() {
       console.error(`#${i} コスチュームが合いません: VM=${a.costume} 期待=${b.costume}`);
       console.error('VM:', JSON.stringify(a));
       console.error('期待:', JSON.stringify(b));
+      debugTarget(a);
       process.exit(1);
     }
     for (const f of fields) {

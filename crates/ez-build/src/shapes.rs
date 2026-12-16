@@ -429,7 +429,7 @@ fn shockwave_frame_costume(
         let half = grid_px / 2.0;
         (
             format!(
-                "<defs><pattern id=\"g\" width=\"{}\" height=\"{}\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"{}\" height=\"{}\" fill=\"#ff0000\"/></pattern></defs>",
+                "<defs><pattern id=\"g\" width=\"{}\" height=\"{}\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45 170 170)\"><rect width=\"{}\" height=\"{}\" fill=\"#ff0000\"/></pattern></defs>",
                 svg_num(grid_px),
                 svg_num(grid_px),
                 svg_num(half),
@@ -485,7 +485,7 @@ fn shockwave_costumes(need: &ShockwaveNeed) -> Vec<GeneratedCostume> {
             angle,
         ));
         if need.stroke_ratio != 0.0 {
-            let stroke = 150.0 * need.stroke_ratio;
+            let stroke = 300.0 * need.stroke_ratio;
             out.push(shockwave_frame_costume(
                 &need.body_prefix(),
                 frame,
