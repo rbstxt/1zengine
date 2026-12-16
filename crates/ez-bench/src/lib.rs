@@ -29,7 +29,6 @@ thread_local! {
 pub fn variant(name: &str) {
     FILL.set(match name {
         "original" => ez_render::FillMode::Original,
-        "shaders" => ez_render::FillMode::Shaders,
         _ => ez_render::FillMode::Full,
     });
 }

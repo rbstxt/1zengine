@@ -640,8 +640,8 @@ struct FishOut {
 fn vs_fish(v: VsIn) -> FishOut {
     let item = items[v.info.y];
     var o: FishOut;
-    o.clip = clip_corner(v.corner, v.a, item);
-    o.uv = v.corner;
+    o.uv = mix(v.b.zw, v.c.xy, v.corner);
+    o.clip = clip_corner(o.uv, v.a, item);
     o.crop = select(vec4<f32>(0.0, 0.0, 1.0, 1.0), item.crop, (item.place.w & 0x80000000u) != 0u);
     o.origin = item.origin;
     o.place = item.place.xyz;

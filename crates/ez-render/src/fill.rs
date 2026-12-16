@@ -6,7 +6,6 @@ use std::ops::Range;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum FillMode {
     Original,
-    Shaders,
     #[default]
     Full,
 }
@@ -29,6 +28,7 @@ pub(super) struct Coverage {
     solid: Option<[u8; 4]>,
     opaque: bool,
     strips: Vec<[f32; 4]>,
+    outer: f32,
     core: Option<(f32, [u8; 4])>,
 }
 
@@ -64,6 +64,24 @@ impl Coverage {
             }
         }
         self.core = Some((radius2.sqrt(), color));
+        // 端の画素は切り抜く前の絵の端まで引き伸ばされる。
+        let far = |i: usize, n: usize, center: f32, step: f32| {
+            if i == 0 || i + 1 == n {
+                1.
+            } else {
+                ((i as f32 + 0.5 - center).abs() + 1.5) * step
+            }
+        };
+        let mut outer2 = 0.0_f32;
+        for (j, row) in pixels.chunks_exact(w).enumerate() {
+            if let Some(l) = row.iter().position(|p| p[3] != 0) {
+                let r = row.iter().rposition(|p| p[3] != 0).unwrap();
+                let u = far(l, w, cx, dx).max(far(r, w, cx, dx));
+                let v = far(j, h, cy, dy);
+                outer2 = outer2.max(u * u + v * v);
+            }
+        }
+        self.outer = outer2.sqrt();
     }
 
     pub fn new(image: &Decoded, crop: [f32; 4]) -> Self {
@@ -104,6 +122,7 @@ impl Coverage {
             solid,
             opaque,
             strips,
+            outer: 2.,
             core: None,
         }
     }
@@ -127,6 +146,68 @@ fn covers(atlas: &Atlas, c: &DrawCommand) -> bool {
         && axis(y + (cy - t * h) * s, y + (cy - b * h) * s, 180.)
 }
 
+fn fish(c: &DrawCommand) -> bool {
+    c.kind == DrawKind::Costume as u32
+        && c.costume < 0x8000_0000
+        && c.b[0] == 0.
+        && c.b[1] != 0.
+        && c.b[2..] == [0.; 2]
+        && c.c[..2] == [0.; 2]
+}
+
+fn core_radius(radius: f32, effect: f32) -> f32 {
+    (radius.powf(100. / (effect + 100.)) - 0.001).max(0.)
+}
+
+// 同心で向きが同じなら、手前の単色の楕円に内接する範囲を省ける。
+fn hidden_radius(atlas: &Atlas, c: &DrawCommand, front: &[DrawCommand]) -> f32 {
+    let [cx, cy, w, h] = atlas.items()[c.costume as usize].center_size;
+    let centered = |x: f32, y: f32, w: f32, h: f32| {
+        (x / w - 0.5).abs() < 0.00001 && (y / h - 0.5).abs() < 0.00001
+    };
+    if !centered(cx, cy, w, h) {
+        return 0.;
+    }
+    let mut hole = 0.0_f32;
+    for f in front.iter().take(16) {
+        if !fish(f)
+            || f.a[..2] != c.a[..2]
+            || f.a[3] != c.a[3]
+            || f.c[2] > 0.
+            || !(0.0..=10000.).contains(&f.b[1])
+        {
+            continue;
+        }
+        let Some((radius, [_, _, _, 255])) = atlas.coverage(f.costume).core else {
+            continue;
+        };
+        let [x, y, fw, fh] = atlas.items()[f.costume as usize].center_size;
+        if centered(x, y, fw, fh) {
+            let scale = (f.a[2] / c.a[2]).abs() * (fw / w).min(fh / h);
+            hole = hole.max(core_radius(radius, f.b[1]) * scale);
+        }
+    }
+    (hole.min(1.) - 0.002).max(0.)
+}
+
+fn fish_bands(inner: f32, outer: f32, bands: &mut Vec<[f32; 4]>) {
+    bands.clear();
+    for i in 0..12 {
+        let top = i as f32 / 12.;
+        let bottom = (i + 1) as f32 / 12.;
+        let near = (2. * top - 1.).max(1. - 2. * bottom).max(0.);
+        let far = (1. - 2. * top).max(2. * bottom - 1.);
+        let end = (outer * outer - near * near).sqrt().min(1.) * 0.5;
+        if far >= inner {
+            bands.push([0.5 - end, top, 0.5 + end, bottom]);
+        } else {
+            let start = (inner * inner - far * far).sqrt() * 0.5;
+            bands.push([0.5 - end, top, 0.5 - start, bottom]);
+            bands.push([0.5 + start, top, 0.5 + end, bottom]);
+        }
+    }
+}
+
 pub(super) fn compile(
     mode: FillMode,
     atlas: &Atlas,
@@ -141,7 +222,8 @@ pub(super) fn compile(
         0
     };
     let start = batches.len();
-    for mut c in input[skip..].iter().copied() {
+    let mut bands = Vec::new();
+    for (i, mut c) in input[skip..].iter().copied().enumerate() {
         let mut shader = Shader::General;
         let mut strips = &[][..];
         if mode != FillMode::Original && simple(&c) {
@@ -161,22 +243,22 @@ pub(super) fn compile(
                     *extra -= strips.len() - 1;
                 }
             }
-        } else if mode != FillMode::Original
-            && c.kind == DrawKind::Costume as u32
-            && c.costume < 0x8000_0000
-            && c.b[0] == 0.
-            && c.b[1] != 0.
-            && c.b[2..] == [0.; 2]
-            && c.c[..2] == [0.; 2]
-        {
+        } else if mode == FillMode::Full && fish(&c) {
             shader = Shader::Fish;
-            if mode == FillMode::Full
-                && (0.0..=10000.).contains(&c.b[1])
-                && let Some((radius, color)) = atlas.coverage(c.costume).core
+            let coverage = atlas.coverage(c.costume);
+            let mut hole = 0.;
+            if (0.0..=10000.).contains(&c.b[1])
+                && let Some((radius, color)) = coverage.core
             {
-                let power = (c.b[1] + 100.) / 100.;
-                c.b[0] = (radius.powf(1. / power) - 0.001).max(0.).powi(2);
+                c.b[0] = core_radius(radius, c.b[1]).powi(2);
                 c.block = u32::from_le_bytes(color);
+                hole = hidden_radius(atlas, &c, &input[skip + i + 1..]);
+            }
+            c.c[..2].copy_from_slice(&[1., 1.]);
+            if hole > 0.25 && *extra >= 23 {
+                fish_bands(hole, coverage.outer.max(1.), &mut bands);
+                strips = &bands;
+                *extra -= strips.len() - 1;
             }
         } else if mode == FillMode::Full
             && c.kind == DrawKind::Costume as u32
@@ -190,7 +272,13 @@ pub(super) fn compile(
             output.push(c);
         } else {
             for &b in strips {
-                output.push(DrawCommand { b, ..c });
+                if shader == Shader::Fish {
+                    c.b[2..].copy_from_slice(&b[..2]);
+                    c.c[..2].copy_from_slice(&b[2..]);
+                    output.push(c);
+                } else {
+                    output.push(DrawCommand { b, ..c });
+                }
             }
         }
         if batches.len() == start || batches.last().unwrap().shader != shader {
