@@ -358,6 +358,17 @@ pub fn parse_time_range(text: &str) -> Option<(f64, f64)> {
             return Some((start, end - start));
         }
     }
+    for (index, _) in text.match_indices('-') {
+        if index == 0 || matches!(text.as_bytes().get(index - 1), Some(b'e' | b'E')) {
+            continue;
+        }
+        if let (Some(start), Some(end)) = (
+            text[..index].trim().parse::<f64>().ok(),
+            text[index + 1..].trim().parse::<f64>().ok(),
+        ) {
+            return Some((start, end - start));
+        }
+    }
     None
 }
 

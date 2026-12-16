@@ -171,7 +171,7 @@ fn sample_project() -> Project {
                 index: None,
             },
             how: Assign::Set,
-            value: every_expr[0].clone(),
+            value: every_expr[1].clone(),
         }),
         block(Stmt::Assign {
             to: Place {
@@ -556,6 +556,9 @@ fn time_range_is_one_field_and_expression_start_stays_an_input() {
         parse_time_range(&block.fields["T_start"].text),
         Some((4.0, 4.0))
     );
+    assert_eq!(parse_time_range("1.5-3"), Some((1.5, 1.5)));
+    assert_eq!(parse_time_range("-2--1"), Some((-2.0, 1.0)));
+    assert_eq!(parse_time_range("1e-3-2"), Some((1e-3, 2.0 - 1e-3)));
 
     let mut changed = project.clone();
     let Stmt::Builtin { args, .. } = &mut changed.frame[0].stmt else {
