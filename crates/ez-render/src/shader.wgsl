@@ -575,3 +575,84 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(0.0);
 }
+
+struct ImageOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) limits: vec4<f32>,
+    @location(2) @interpolate(flat) layer: u32,
+    @location(3) @interpolate(flat) alpha: f32,
+}
+
+fn clip_corner(uv: vec2<f32>, a: vec4<f32>, item: AtlasItem) -> vec4<f32> {
+    let stage = costume_corner(uv, a, item);
+    return vec4<f32>(stage.x / STAGE_HALF_W, stage.y / STAGE_HALF_H, 0.0, 1.0);
+}
+
+@vertex
+fn vs_image(v: VsIn) -> ImageOut {
+    let item = items[v.info.y];
+    let uv = mix(v.b.xy, v.b.zw, v.corner);
+    let wh = vec2<f32>(item.place.yz);
+    var o: ImageOut;
+    o.clip = clip_corner(uv, v.a, item);
+    o.uv = (item.origin.xy + uv * wh) / item.origin.zw;
+    o.limits = vec4<f32>((item.origin.xy + 0.5) / item.origin.zw,
+        (item.origin.xy + wh - 0.5) / item.origin.zw);
+    o.layer = item.place.x;
+    o.alpha = 1.0 - clamp(v.c.z * 0.01, 0.0, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_image(v: ImageOut) -> @location(0) vec4<f32> {
+    let uv = clamp(v.uv, v.limits.xy, v.limits.zw);
+    return textureSampleLevel(atlas_tex, atlas_samp, uv, i32(v.layer), 0.0) * v.alpha;
+}
+
+struct SolidOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+}
+
+@vertex
+fn vs_solid(v: VsIn) -> SolidOut {
+    let uv = mix(v.b.xy, v.b.zw, v.corner);
+    return SolidOut(clip_corner(uv, v.a, items[v.info.y]), v.c);
+}
+
+@fragment
+fn fs_solid(v: SolidOut) -> @location(0) vec4<f32> {
+    return v.color;
+}
+
+struct FishOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) crop: vec4<f32>,
+    @location(2) @interpolate(flat) origin: vec4<f32>,
+    @location(3) @interpolate(flat) place: vec3<u32>,
+    @location(4) @interpolate(flat) effect: vec2<f32>,
+}
+
+@vertex
+fn vs_fish(v: VsIn) -> FishOut {
+    let item = items[v.info.y];
+    var o: FishOut;
+    o.clip = clip_corner(v.corner, v.a, item);
+    o.uv = v.corner;
+    o.crop = select(vec4<f32>(0.0, 0.0, 1.0, 1.0), item.crop, (item.place.w & 0x80000000u) != 0u);
+    o.origin = item.origin;
+    o.place = item.place.xyz;
+    o.effect = vec2<f32>(v.b.y, 1.0 - clamp(v.c.z, 0.0, 100.0) / 100.0);
+    return o;
+}
+
+@fragment
+fn fs_fish(v: FishOut) -> @location(0) vec4<f32> {
+    let uv = distort_uv(v.uv, vec4<f32>(0.0, v.effect.x, 0.0, 0.0), vec4<f32>(0.0), vec2<f32>(0.0));
+    var item: AtlasItem;
+    item.place = vec4<u32>(v.place, 0u);
+    item.origin = v.origin;
+    return sample_atlas(v.crop.xy + uv * v.crop.zw, item) * v.effect.y;
+}

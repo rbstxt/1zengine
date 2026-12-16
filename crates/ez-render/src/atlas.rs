@@ -61,6 +61,7 @@ pub struct Atlas {
     layers: Vec<Layer>,
     items: Vec<AtlasItem>,
     owners: Vec<Owner>,
+    coverage: Vec<super::fill::Coverage>,
     free: Vec<u32>,
     table: Vec<[u32; LEVELS]>,
     frame: u64,
@@ -85,6 +86,7 @@ impl Atlas {
             layers: (0..count).map(|_| Layer::default()).collect(),
             items: Vec::new(),
             owners: Vec::new(),
+            coverage: Vec::new(),
             free: Vec::new(),
             table: Vec::new(),
             frame: 1,
@@ -110,6 +112,10 @@ impl Atlas {
         !self.dirty.is_empty()
     }
 
+    pub fn coverage(&self, slot: u32) -> &super::fill::Coverage {
+        &self.coverage[slot as usize]
+    }
+
     pub fn items(&self) -> &[AtlasItem] {
         &self.items
     }
@@ -125,6 +131,7 @@ impl Atlas {
         }
         self.items.clear();
         self.owners.clear();
+        self.coverage.clear();
         self.free.clear();
         self.tiles.clear();
         self.table.clear();
@@ -214,12 +221,15 @@ impl Atlas {
             level,
             layer,
         };
+        let coverage = super::fill::Coverage::new(image, item.crop);
         let slot = if let Some(slot) = self.free.pop() {
+            self.coverage[slot as usize] = coverage;
             self.items[slot as usize] = item;
             self.owners[slot as usize] = owner;
             slot
         } else {
             self.items.push(item);
+            self.coverage.push(coverage);
             self.owners.push(owner);
             self.items.len() as u32 - 1
         };

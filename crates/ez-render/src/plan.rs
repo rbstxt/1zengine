@@ -29,6 +29,7 @@ impl Picture {
 struct Frame {
     range: Range<u32>,
     received: u32,
+    discarded: u32,
 }
 
 pub(super) struct Plan {
@@ -38,6 +39,8 @@ pub(super) struct Plan {
     pictures: Vec<Picture>,
     next: usize,
     ready: bool,
+    #[cfg(feature = "measure-fill")]
+    fill: [f64; 4],
 }
 
 fn visible(cmd: &DrawCommand, center: [f32; 2], bounds: [f32; 4]) -> Option<[f32; 4]> {
@@ -72,6 +75,8 @@ impl Renderer {
             pictures: Vec::new(),
             next: 0,
             ready: false,
+            #[cfg(feature = "measure-fill")]
+            fill: [0.; 4],
         };
         let mut ids = HashMap::new();
         for commands in frames {
@@ -161,6 +166,7 @@ impl Renderer {
             }
             plan.frames.push(Frame {
                 range: start..plan.commands.len() as u32,
+                discarded: commands.len() as u32 - (plan.commands.len() as u32 - start),
                 received: commands.len() as u32,
             });
         }
@@ -287,6 +293,52 @@ impl Renderer {
             self.created += 1;
             p.next += 1;
         }
+        self.batches.clear();
+        let mut output = Vec::with_capacity(p.commands.len());
+        let mut extra = (device.limits().max_buffer_size as usize / 64)
+            .saturating_sub(p.commands.len())
+            .min(p.commands.len());
+        for frame in &mut p.frames {
+            let start = self.batches.len() as u32;
+            let input = &p.commands[frame.range.start as usize..frame.range.end as usize];
+            frame.discarded += super::fill::compile(
+                self.mode,
+                &self.atlas,
+                input,
+                &mut output,
+                &mut self.batches,
+                &mut extra,
+            ) as u32;
+            frame.range = start..self.batches.len() as u32;
+        }
+        #[cfg(feature = "measure-fill")]
+        for batch in &self.batches {
+            for cmd in &output[batch.instances.start as usize..batch.instances.end as usize] {
+                if !textured(cmd) {
+                    continue;
+                }
+                let item = self.atlas.items()[cmd.costume as usize];
+                let [cx, cy, w, h] = item.center_size;
+                let [l, t, r, b] = if warped(cmd) {
+                    [0., 0., 1., 1.]
+                } else if matches!(
+                    batch.shader,
+                    super::fill::Shader::Image | super::fill::Shader::Solid
+                ) {
+                    cmd.b
+                } else {
+                    item.crop
+                };
+                if let Some([x, y, u, v]) =
+                    visible(cmd, [cx, cy], [l * w, t * h, (r - l) * w, (b - t) * h])
+                {
+                    let scale = cmd.a[2] / 100.;
+                    p.fill[batch.shader as usize] +=
+                        f64::from(((u - x) * (v - y) * scale * scale / (480. * 360.)).min(1.));
+                }
+            }
+        }
+        p.commands = output;
         if !p.commands.is_empty() {
             self.instances = instance_buffer_for_plan(device, &p.commands);
         }
@@ -314,9 +366,17 @@ impl Renderer {
         let f = p.frames.get(index).ok_or("フレームがありません")?;
         self.range = f.range.clone();
         self.stats.received = f.received;
-        self.stats.discarded = f.received - self.range.len() as u32;
-        self.stats.draw_calls = u32::from(!self.range.is_empty());
+        self.stats.discarded = f.discarded;
+        self.stats.draw_calls = self.range.len() as u32;
         Ok(())
+    }
+
+    /// 計画中の画像の塗り面積。画面を画像座標の外接矩形で近似する。
+    #[cfg(feature = "measure-fill")]
+    pub fn mean_fill(&self) -> [f64; 4] {
+        self.plan.as_ref().map_or([0.; 4], |p| {
+            p.fill.map(|n| n / p.frames.len().max(1) as f64)
+        })
     }
 
     pub fn images_created(&self) -> u64 {
