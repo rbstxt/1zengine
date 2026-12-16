@@ -72,10 +72,7 @@ impl Curve {
         if self.kind == CurveKind::Elastic {
             let t = self.time(beat);
             let k = scratch_pow(1.0 - t, self.power);
-            let mut phase = (beat - self.offset - self.start) * 360.0 * self.speed;
-            if !(phase > 0.0) {
-                phase = 0.0;
-            }
+            let phase = ((beat - self.offset - self.start) * 360.0 * self.speed).max(0.0);
             return phase.to_radians().cos() * (self.from - self.to) * k + self.to;
         }
 
@@ -311,13 +308,7 @@ fn raw_time(beat: f64, offset: f64, start: f64, length: f64) -> f64 {
 
 #[inline]
 fn clamp_scratch(value: f64) -> f64 {
-    if value < 0.0 {
-        0.0
-    } else if value > 1.0 {
-        1.0
-    } else {
-        value
-    }
+    value.clamp(0.0, 1.0)
 }
 
 #[inline]
