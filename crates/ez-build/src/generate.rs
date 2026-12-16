@@ -1549,7 +1549,7 @@ impl<'a> Gen<'a> {
         out
     }
 
-    fn clock_compute(&mut self, source: SExpr) -> Vec<SStmt> {
+    fn clock_compute(&mut self, source: Option<SExpr>) -> Vec<SStmt> {
         let project = self.project().clone();
         let timeline = &project.timeline;
         let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
@@ -1559,7 +1559,10 @@ impl<'a> Gen<'a> {
         let sec_var = self.clock_temp_pub(Clock::Seconds);
         let beat_var = self.clock_temp_pub(Clock::Beat);
         let lyric_var = self.clock_temp_pub(Clock::Lyric);
-        let mut out = vec![self.set_temp(&sec_raw, source)];
+        let mut out: Vec<SStmt> = source
+            .map(|source| self.set_temp(&sec_raw, source))
+            .into_iter()
+            .collect();
         out.push(self.set_temp(
             &beat_raw,
             s_div(
@@ -1650,15 +1653,14 @@ impl<'a> Gen<'a> {
         let mut out = vec![SStmt::ClearGfx];
         out.extend(self.camera_resets());
         out.extend(self.list_prefills());
-        out.extend(self.clock_compute(SExpr::Num(0.0)));
+        out.extend(self.clock_compute(Some(SExpr::Num(0.0))));
         out
     }
 
     fn frame_prologue(&mut self) -> Vec<SStmt> {
-        let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
         let mut out = vec![SStmt::ClearGfx];
         out.extend(self.camera_resets());
-        out.extend(self.clock_compute(sec_raw));
+        out.extend(self.clock_compute(None));
         out
     }
 
