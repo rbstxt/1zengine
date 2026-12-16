@@ -581,9 +581,9 @@ impl ManageDialog {
     }
 }
 
-fn user_function_signatures(
-    project: &Project,
-) -> Vec<(String, Vec<String>, Vec<String>, Vec<String>)> {
+type FunctionSignature = (String, Vec<String>, Vec<String>, Vec<String>);
+
+fn user_function_signatures(project: &Project) -> Vec<FunctionSignature> {
     project
         .functions
         .iter()
