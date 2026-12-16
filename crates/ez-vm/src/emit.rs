@@ -83,6 +83,13 @@ impl<'a> Emit<'a> {
     fn new(project: &'a Project, sem: &'a Sem) -> Self {
         let (const_regs, const_values) = collect_consts(project);
         let const_count = const_values.len().min(usize::from(u16::MAX)) as u16;
+        let scalar_slots = collect_scalar_slots(sem);
+        let available = usize::from(u16::MAX).saturating_sub(const_count as usize);
+        let scalar_count = scalar_slots.len().min(available);
+        let mut num_to_reg = vec![u16::MAX; sem.num_init.len()];
+        for (index, slot) in scalar_slots.iter().take(scalar_count).enumerate() {
+            num_to_reg[*slot as usize] = const_count + index as u16;
+        }
         Self {
             project,
             sem,
@@ -91,6 +98,7 @@ impl<'a> Emit<'a> {
                 blocks: Vec::new(),
                 consts: const_values.clone(),
                 const_count,
+                num_to_reg,
                 strs: Vec::new(),
                 eases: Vec::new(),
                 batches: Vec::new(),
@@ -113,7 +121,7 @@ impl<'a> Emit<'a> {
             n_base: 0,
             n_top: 0,
             n_max: 0,
-            n_total: u64::from(const_count),
+            n_total: u64::from(const_count) + scalar_count as u64,
             v_base: 0,
             v_top: 0,
             v_max: 0,
@@ -261,6 +269,11 @@ impl<'a> Emit<'a> {
 
     fn is_const_reg(&self, reg: u16) -> bool {
         reg < self.code.const_count
+    }
+
+    fn scalar_reg(&self, slot: u32) -> Option<u16> {
+        let reg = self.code.num_to_reg.get(slot as usize).copied()?;
+        (reg != u16::MAX).then_some(reg)
     }
 
     fn imm_text(&mut self, value: &str) -> u16 {
@@ -591,14 +604,14 @@ impl<'a> Emit<'a> {
         match expr {
             Expr::Read { place } if place.index.is_none() => {
                 match slot_named(self.sem, self.func, &place.var)? {
-                    Slot::Num(slot) => Some(slot),
+                    Slot::Num(slot) if self.scalar_reg(slot).is_none() => Some(slot),
                     _ => None,
                 }
             }
             Expr::Arg { name } => {
                 let func = self.func?;
                 match crate::analyze::param_slot(self.sem, func, name)? {
-                    Slot::Num(slot) => Some(slot),
+                    Slot::Num(slot) if self.scalar_reg(slot).is_none() => Some(slot),
                     _ => None,
                 }
             }
@@ -785,6 +798,11 @@ impl<'a> Emit<'a> {
         let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
             return self.imm_n(0.0);
         };
+        if let Slot::Num(slot) = slot {
+            if let Some(reg) = self.scalar_reg(slot) {
+                return reg;
+            }
+        }
         let dst = self.alloc_n();
         match slot {
             Slot::Num(slot) => self.op(Op::NLoad { dst, slot }),
@@ -887,6 +905,11 @@ impl<'a> Emit<'a> {
         let Some(slot) = crate::analyze::param_slot(self.sem, func, name) else {
             return self.imm_n(0.0);
         };
+        if let Slot::Num(slot) = slot {
+            if let Some(reg) = self.scalar_reg(slot) {
+                return reg;
+            }
+        }
         let dst = self.alloc_n();
         match slot {
             Slot::Num(slot) => self.op(Op::NLoad { dst, slot }),
@@ -1823,6 +1846,23 @@ impl ConstCollect {
             }
         }
     }
+}
+
+fn collect_scalar_slots(sem: &Sem) -> Vec<u32> {
+    let mut slots = Vec::new();
+    for global in &sem.globals {
+        if let Slot::Num(slot) = global.slot {
+            slots.push(slot);
+        }
+    }
+    for locals in &sem.func_locals {
+        for local in locals {
+            if let Slot::Num(slot) = local.slot {
+                slots.push(slot);
+            }
+        }
+    }
+    slots
 }
 
 fn collect_consts(project: &Project) -> (HashMap<u64, u16>, Vec<f64>) {

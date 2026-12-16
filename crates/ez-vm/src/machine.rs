@@ -109,6 +109,7 @@ impl Machine {
         for (reg, value) in consts.into_iter().enumerate() {
             machine.nw(reg as u16, value);
         }
+        machine.sync_num_regs();
         machine.effects = Effects::default();
         machine.bezier_cache = None;
         machine.diags = machine.init_diags.clone();
@@ -208,7 +209,7 @@ impl Machine {
         let lists = vec![Vec::new(); program.list_count as usize];
         let nregs = program.code.nregs as usize;
         let vregs = program.code.vregs as usize;
-        Self {
+        let mut machine = Self {
             ret: vec![0; program.code.func_entry.len()],
             num_base: nums.clone(),
             num_stamp: vec![0; nums.len()],
@@ -246,7 +247,9 @@ impl Machine {
             op_counts: std::collections::BTreeMap::new(),
             empty: Arc::from(""),
             program,
-        }
+        };
+        machine.sync_num_regs();
+        machine
     }
 
     fn snapshot(&mut self) {
@@ -267,7 +270,9 @@ impl Machine {
     fn restore(&mut self) {
         for &slot in &self.dirty_nums {
             let index = slot as usize;
-            self.nums[index] = self.num_base[index];
+            let value = self.num_base[index];
+            self.nums[index] = value;
+            self.write_num_reg(slot, value);
             self.num_stamp[index] = 0;
         }
         self.dirty_nums.clear();
@@ -1737,6 +1742,29 @@ impl Machine {
         }
         // SAFETY: スロット番号は変換時に範囲内。書いた要素だけ次のフレームで戻す。
         unsafe { *self.nums.get_unchecked_mut(index) = value }
+        self.write_num_reg(slot, value);
+    }
+
+    fn write_num_reg(&mut self, slot: u32, value: f64) {
+        let Some(&reg) = self.program.code.num_to_reg.get(slot as usize) else {
+            return;
+        };
+        if reg != u16::MAX {
+            self.nw(reg, value);
+        }
+    }
+
+    fn sync_num_regs(&mut self) {
+        let num_to_reg = &self.program.code.num_to_reg;
+        let nums = &self.nums;
+        let nreg = &mut self.nreg;
+        for (slot, &reg) in num_to_reg.iter().enumerate() {
+            if reg != u16::MAX {
+                if let Some(dest) = nreg.get_mut(reg as usize) {
+                    *dest = nums[slot];
+                }
+            }
+        }
     }
 
     fn get_val(&self, slot: u32) -> Cell {
