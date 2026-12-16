@@ -240,6 +240,8 @@ async function main() {
     }
   }
   console.log(`${path.basename(sb3Path)}: ${records.length} スタンプが一致しました`);
+  // VM の内部時計が残っていても、比較が終わった時点で終わる。
+  process.exit(0);
 }
 
 main().catch((e) => {
