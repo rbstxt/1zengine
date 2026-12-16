@@ -4345,7 +4345,8 @@ impl Editor {
                                 .to_rgba_unmultiplied()
                                 .map(|v| (v * 255.0).round() as u8);
                             rgb = Color32::from_rgb(r, g, b);
-                            edit.value = format!("#{r:02x}{g:02x}{b:02x}");
+                            let alpha = if edit.value.len() == 9 { &edit.value[7..9] } else { "" };
+                            edit.value = format!("#{r:02x}{g:02x}{b:02x}{alpha}");
                             edit.hsv = Some(hsv);
                         }
                         if let Some(color) = settings.as_deref().and_then(|settings| {
@@ -4354,8 +4355,9 @@ impl Editor {
                             )
                         }) && color != rgb
                         {
+                            let alpha = if edit.value.len() == 9 { &edit.value[7..9] } else { "" };
                             edit.value = format!(
-                                "#{:02x}{:02x}{:02x}",
+                                "#{:02x}{:02x}{:02x}{alpha}",
                                 color.r(),
                                 color.g(),
                                 color.b()

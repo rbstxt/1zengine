@@ -404,9 +404,9 @@ fn format_number(number: f64, locale: &str) -> String {
         // `#,##0` groups every three digits; `#,##,##0` groups the last three and
         // then every two. `minimumGroupingDigits = 2` skips the first group.
         let group_boundary = if grouping.indian {
-            remaining < digits.len() && remaining >= 3 && (remaining - 3).is_multiple_of(2)
+            remaining < digits.len() && remaining >= 3 && (remaining - 3) % 2 == 0
         } else {
-            remaining.is_multiple_of(3) && digits.len() >= 3 + grouping.minimum_digits
+            remaining % 3 == 0 && digits.len() >= 3 + grouping.minimum_digits
         };
         if i > 0 && group_boundary {
             out.push(grouping.separator);

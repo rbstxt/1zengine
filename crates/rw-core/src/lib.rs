@@ -1078,7 +1078,7 @@ impl AppState {
                     // `containers/error-boundary.jsx:51-69`: the screen renders `formatErrorMessage`,
                     // not the bare error, so the monospace paragraph keeps its `Component stack:`
                     // continuation and the body stays the reference height.
-                    capture_crash(format_crash_message(message));
+                    capture_crash(format_crash_message(&message));
                 } else if matches!(
                     op,
                     "saveProject" | "tw.saveToHandle" | "tw.saveAsNew" | "tw.smartSave"
