@@ -650,11 +650,15 @@ impl Editor {
         self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
     }
 
+    /// 移動ドラッグで脚本が外れる前のワークスペース。
+    pub fn drag_before_workspace(&self) -> Option<&Workspace> {
+        self.drag.as_ref().and_then(|drag| drag.before.as_ref())
+    }
+
     /// 履歴と変更通知を作らずに表示値だけを直す。外側の文書が正本の埋め込み向け。
     pub fn patch_workspace(&mut self, update: impl FnOnce(&mut blocks_model::Workspace)) {
         update(&mut self.workspace);
         self.layout_dirty = true;
-        self.flyout_dirty = true;
     }
 
     /// ワークスペースを 1 回の undo 単位として書き換える。

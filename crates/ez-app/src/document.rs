@@ -39,27 +39,6 @@ impl<T> Edit for Swap<T> {
     }
 }
 
-/// ブロックの木ごと変わる変更を、現在の `Project` と入れ替える差分。
-pub struct ProjectSwap {
-    value: Project,
-}
-
-impl ProjectSwap {
-    pub fn new(value: Project) -> Self {
-        Self { value }
-    }
-}
-
-impl Edit for ProjectSwap {
-    fn apply(&mut self, project: &mut Project) {
-        std::mem::swap(project, &mut self.value);
-    }
-
-    fn revert(&mut self, project: &mut Project) {
-        std::mem::swap(project, &mut self.value);
-    }
-}
-
 /// 1回の元に戻す/やり直すでまとめて動く変更の列。
 type Entry = Vec<Box<dyn Edit>>;
 

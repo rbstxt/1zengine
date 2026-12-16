@@ -1,21 +1,50 @@
 //! ブロック欄。ez-blocks を文書の履歴とタイムラインへつなぐ。
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use egui::{Rect, Ui, UiBuilder, vec2};
 use ez_blocks::{BlocksEditor, BlocksEvent};
 use ez_core::{BlockId, Builtin, Project, Stmt};
 use ez_timeline::TrackId;
 
 use crate::{
-    document::{Document, ProjectSwap, empty_project},
+    document::{Document, Edit, empty_project},
     panels::{Panel, PanelContext},
     time_ranges::range_param,
 };
+
+type BlockPositions = BTreeMap<String, (f32, f32)>;
+type PendingPositions = Rc<RefCell<Option<BlockPositions>>>;
+
+/// ブロック編集の差分。ブロックの配置は作品データに入らないので、
+/// 作品と別に戻し先へ渡す。
+struct BlockProjectEdit {
+    value: Project,
+    before_positions: BlockPositions,
+    after_positions: BlockPositions,
+    pending_positions: PendingPositions,
+}
+
+impl Edit for BlockProjectEdit {
+    fn apply(&mut self, project: &mut Project) {
+        std::mem::swap(project, &mut self.value);
+        *self.pending_positions.borrow_mut() = Some(self.after_positions.clone());
+    }
+
+    fn revert(&mut self, project: &mut Project) {
+        std::mem::swap(project, &mut self.value);
+        *self.pending_positions.borrow_mut() = Some(self.before_positions.clone());
+    }
+}
 
 pub struct BlocksPanel {
     editor: BlocksEditor,
     generation: Option<u64>,
     synced_revision: u64,
     selection_from_editor: Option<BlockId>,
+    pending_positions: PendingPositions,
 }
 
 impl BlocksPanel {
@@ -25,6 +54,7 @@ impl BlocksPanel {
             generation: None,
             synced_revision: 0,
             selection_from_editor: None,
+            pending_positions: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -35,6 +65,7 @@ impl BlocksPanel {
             self.generation = Some(generation);
             self.synced_revision = revision;
             self.selection_from_editor = None;
+            self.pending_positions.replace(None);
             return;
         }
         if self.synced_revision != revision {
@@ -47,10 +78,17 @@ impl BlocksPanel {
         }
     }
 
-    fn accept_editor_project(&mut self, document: &mut Document) {
+    fn accept_editor_project(&mut self, document: &mut Document, before_positions: BlockPositions) {
         let project = self.editor.project().clone();
         if &project != document.project() {
-            document.edit(ProjectSwap::new(project));
+            document.edit(BlockProjectEdit {
+                value: project,
+                before_positions,
+                after_positions: self.editor.root_positions(),
+                pending_positions: self.pending_positions.clone(),
+            });
+            // いま適用したばかりの位置は、すでに画面へ出ている。
+            self.pending_positions.replace(None);
         }
         self.synced_revision = document.revision();
     }
@@ -59,6 +97,10 @@ impl BlocksPanel {
 impl Panel for BlocksPanel {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut PanelContext) {
         self.sync_document(ctx.document, ctx.document_generation);
+        if let Some(positions) = self.pending_positions.borrow_mut().take() {
+            self.editor.restore_root_positions(positions);
+        }
+        let positions_before_frame = self.editor.root_positions();
 
         let rect = ui.max_rect();
         ui.painter().rect_filled(rect, 0.0, ctx.theme.ui_white);
@@ -104,7 +146,7 @@ impl Panel for BlocksPanel {
                     |ui| self.editor.show_with_theme(ui, ctx.theme),
                 )
                 .inner;
-            self.handle_events(events, ctx);
+            self.handle_events(events, ctx, positions_before_frame);
         }
 
         if *ctx.selected_block != self.selection_from_editor {
@@ -117,7 +159,12 @@ impl Panel for BlocksPanel {
 }
 
 impl BlocksPanel {
-    fn handle_events(&mut self, events: Vec<BlocksEvent>, ctx: &mut PanelContext) {
+    fn handle_events(
+        &mut self,
+        events: Vec<BlocksEvent>,
+        ctx: &mut PanelContext,
+        positions_before_frame: BlockPositions,
+    ) {
         let mut edited = false;
         for event in events {
             match event {
@@ -143,7 +190,7 @@ impl BlocksPanel {
             }
         }
         if edited {
-            self.accept_editor_project(ctx.document);
+            self.accept_editor_project(ctx.document, positions_before_frame);
         }
     }
 }

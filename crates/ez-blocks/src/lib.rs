@@ -80,6 +80,7 @@ pub struct BlocksEditor {
     loaded: bool,
     reload_needed: bool,
     reset_viewport: bool,
+    positions_override: Option<BTreeMap<String, (f32, f32)>>,
     workspace_to_block: BTreeMap<String, BlockId>,
     selected: Option<BlockId>,
     last_field: Option<(String, String)>,
@@ -105,6 +106,7 @@ impl BlocksEditor {
             loaded: false,
             reload_needed: false,
             reset_viewport: false,
+            positions_override: None,
             selected: None,
             last_field: None,
             reveal_pending: None,
@@ -125,6 +127,7 @@ impl BlocksEditor {
         self.project = project;
         self.reload_needed = true;
         self.reset_viewport = true;
+        self.positions_override = None;
     }
 
     /// タイムラインなどから来た変更に合わせる。見える位置は保つ。
@@ -133,12 +136,27 @@ impl BlocksEditor {
         self.reload_needed = true;
     }
 
+    /// 開いている場所にあるルートブロックの位置。undo の画面状態に使う。
+    pub fn root_positions(&self) -> BTreeMap<String, (f32, f32)> {
+        if self.loaded {
+            let workspace = self
+                .editor
+                .drag_before_workspace()
+                .unwrap_or_else(|| self.editor.workspace());
+            root_positions(workspace)
+        } else {
+            BTreeMap::new()
+        }
+    }
+
+    /// 次の再読み込みで使うルートブロックの位置を戻す。
+    pub fn restore_root_positions(&mut self, positions: BTreeMap<String, (f32, f32)>) {
+        self.positions_override = Some(positions);
+    }
+
     /// ドラッグ中の数値だけを、ワークスペースを作り直さずに表示へ写す。
     pub fn sync_display_project(&mut self, project: &Project) {
-        if &self.project == project {
-            return;
-        }
-        self.project = project.clone();
+        self.project.clone_from(project);
         let section = self.section;
         self.editor.patch_workspace(|workspace| {
             patch_workspace_display(workspace, project, section);
@@ -362,11 +380,13 @@ impl BlocksEditor {
     }
 
     fn reload(&mut self) {
-        let positions = if self.loaded {
-            root_positions(self.editor.workspace())
-        } else {
-            BTreeMap::new()
-        };
+        let positions = self.positions_override.take().unwrap_or_else(|| {
+            if self.loaded && !self.reset_viewport {
+                root_positions(self.editor.workspace())
+            } else {
+                BTreeMap::new()
+            }
+        });
         let viewport = (self.loaded && !self.reset_viewport).then(|| self.editor.pan_zoom());
         self.reset_viewport = false;
         self.editor.on_event(&Event::ProjectLoaded);

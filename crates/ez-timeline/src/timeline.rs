@@ -1716,15 +1716,15 @@ mod tests {
 
         let end_x = DEFAULT_LABEL_WIDTH + 3.0 * DEFAULT_PIXELS_PER_BEAT as f32;
         let pos = row_pos(end_x);
-        assert!(
+        assert_eq!(
             run_frame(
                 &ctx,
                 &theme,
                 &mut state,
                 &timeline_input,
                 vec![button(pos, true)]
-            )
-            .is_empty()
+            ),
+            vec![TimelineEvent::TrackSelected { id: tracks[0].id }]
         );
         assert!(state.drag.is_some());
 
