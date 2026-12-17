@@ -32,7 +32,7 @@ struct FlowState {
     collect: Option<Vec<ReadEvent>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ty {
     Unknown,
     Num,
@@ -41,7 +41,7 @@ pub(crate) enum Ty {
     Any,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Slot {
     Empty,
     Num(u32),
@@ -51,13 +51,14 @@ pub(crate) enum Slot {
     List(u32),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum GKind {
     Scalar,
     Array(u32),
     List,
 }
 
+#[derive(Debug)]
 pub(crate) struct Global {
     pub name: String,
     pub kind: GKind,
@@ -68,13 +69,14 @@ pub(crate) struct Global {
     pub camera: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum LocalKind {
     Param,
     Output,
     Local,
 }
 
+#[derive(Debug)]
 pub(crate) struct Local {
     pub name: String,
     pub kind: LocalKind,

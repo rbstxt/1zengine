@@ -4,7 +4,7 @@ mod encode;
 mod locals;
 
 use super::{DrawCommand, Machine, Program, RuntimeError};
-use crate::value::{BIN_MOD, bin_num, cmp_flag, compare_nums, un_num};
+use crate::value::{BIN_ADD, BIN_MOD, bin_num, cmp_flag, compare_nums, truth, truth_num, un_num};
 use js_sys::{Function, Object, Reflect, WebAssembly};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -47,6 +47,8 @@ impl WasmFrame {
             ("binary", binary as *const () as u32),
             ("unary", unary as *const () as u32),
             ("compare", compare as *const () as u32),
+            ("branch", eval_branch as *const () as u32),
+            ("prepare", prepare_call as *const () as u32),
         ] {
             let function = table.get(index).ok()?;
             Reflect::set(&env, &name.into(), &function).ok()?;
@@ -176,7 +178,57 @@ extern "C" fn exec(machine: &mut Machine, out: &mut Vec<DrawCommand>, pc: u32) -
     let Some(&op) = machine.program.code.ops.get(pc as usize) else {
         return 1;
     };
-    u32::from(machine.exec(op, &mut 0, out).is_err())
+    let steps = machine.steps;
+    match machine.exec(op, &mut 0, out, pc, steps) {
+        Ok(steps) => {
+            machine.steps = steps;
+            0
+        }
+        Err(_) => 1,
+    }
+}
+
+// 分岐命令の条件だけを本体側で確かめる。NRepeat はカウンタを進める必要がある。
+extern "C" fn eval_branch(machine: &mut Machine, pc: u32) -> u32 {
+    let Some(&op) = machine.program.code.ops.get(pc as usize) else {
+        return 0;
+    };
+    let taken = match op {
+        crate::op::Op::NRepeat { counter, limit, .. } => {
+            let next = bin_num(BIN_ADD, machine.nr(counter), 1.0);
+            machine.nw(counter, next);
+            compare_nums(next, machine.nr(limit)) < 0
+        }
+        crate::op::Op::JumpIf { r, .. } => truth_num(machine.nr(r)),
+        crate::op::Op::JumpIfNot { r, .. } => !truth_num(machine.nr(r)),
+        crate::op::Op::JumpCmpIf { kind, a, b, .. } => {
+            cmp_flag(kind, compare_nums(machine.nr(a), machine.nr(b))) != 0.0
+        }
+        crate::op::Op::JumpCmpIfNot { kind, a, b, .. } => {
+            cmp_flag(kind, compare_nums(machine.nr(a), machine.nr(b))) == 0.0
+        }
+        crate::op::Op::JumpCmpNumAtIf { cmp, .. } => machine.num_at_cmp(cmp),
+        crate::op::Op::JumpCmpNumAtIfNot { cmp, .. } => !machine.num_at_cmp(cmp),
+        crate::op::Op::JumpContainsIf { hay, needle, .. } => machine.contains_regs(hay, needle),
+        crate::op::Op::JumpContainsIfNot { hay, needle, .. } => !machine.contains_regs(hay, needle),
+        crate::op::Op::JumpVIf { r, .. } => truth(machine.vref(r)),
+        crate::op::Op::JumpVIfNot { r, .. } => !truth(machine.vref(r)),
+        _ => false,
+    };
+    u32::from(taken)
+}
+
+// 関数へ入る前の引数代入だけを本体側で行う。関数本体の呼び出しは生成したwasmが行う。
+extern "C" fn prepare_call(machine: &mut Machine, pc: u32) -> u32 {
+    let Some(&crate::op::Op::Call(index)) = machine.program.code.ops.get(pc as usize) else {
+        return 1;
+    };
+    let program = Arc::clone(&machine.program);
+    let Some(inst) = program.code.calls.get(index as usize) else {
+        return 1;
+    };
+    machine.call_moves(inst);
+    0
 }
 
 extern "C" fn binary(kind: u32, a: f64, b: f64) -> f64 {

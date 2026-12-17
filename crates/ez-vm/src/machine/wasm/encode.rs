@@ -9,12 +9,11 @@ const F64: u8 = 0x7c;
 const EMPTY: u8 = 0x40;
 const END: u8 = 0x0b;
 const REGS: u8 = 2;
-const NUMS: u8 = 3;
 const CLOCK: u8 = 4;
 const STEPS: u8 = 5;
 const FIRST: u8 = 6;
 const TEMP: u8 = 7;
-const IMPORTS: u32 = 4;
+const IMPORTS: u32 = 6;
 const STRAIGHT_LINE_MIN: usize = 64;
 
 #[derive(Default)]
@@ -132,8 +131,11 @@ pub(super) fn worth(code: &Compiled) -> bool {
                 return true;
             };
             match op {
-                Op::Call { func } => {
-                    let index = func as usize;
+                Op::Call(call) => {
+                    let Some(inst) = code.calls.get(call as usize) else {
+                        return true;
+                    };
+                    let index = inst.func as usize;
                     if let Some(mark) = seen.get_mut(index)
                         && !*mark
                     {
@@ -180,18 +182,20 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
     bytes.put(b"\0asm\x01\0\0\0");
     let mut types = Bytes::default();
     types.put(&[
-        4, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
-        F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0,
+        5, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
+        F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0, 0x60, 2, I32, I32, 1, I32,
     ]);
     bytes.section(1, &types);
 
     let mut imports = Bytes::default();
-    imports.put(&[5]);
+    imports.put(&[7]);
     for (name, ty) in [
         ("exec", 0),
         ("binary", 1),
         ("unary", 2),
         ("compare", 1),
+        ("branch", 4),
+        ("prepare", 4),
         ("memory", 3),
     ] {
         imports.blob(b"vm");
@@ -250,7 +254,7 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
                     return None;
                 }
                 if target <= pc {
-                    let repeat = matches!(op, Op::JumpIf { .. });
+                    let repeat = matches!(op, Op::JumpIf { .. } | Op::NRepeat { .. });
                     let start = target.checked_sub(u32::from(repeat))?;
                     if start < range.start || body.loops.insert(start, (pc, repeat)).is_some() {
                         return None;
@@ -268,7 +272,18 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
 
 fn branch(op: Op) -> Option<u32> {
     match op {
-        Op::Jump(ip) | Op::JumpIf { ip, .. } | Op::JumpIfNot { ip, .. } => Some(ip),
+        Op::Jump(ip)
+        | Op::JumpIf { ip, .. }
+        | Op::JumpIfNot { ip, .. }
+        | Op::JumpCmpIf { ip, .. }
+        | Op::JumpCmpIfNot { ip, .. }
+        | Op::JumpCmpNumAtIf { ip, .. }
+        | Op::JumpCmpNumAtIfNot { ip, .. }
+        | Op::JumpContainsIf { ip, .. }
+        | Op::JumpContainsIfNot { ip, .. }
+        | Op::JumpVIf { ip, .. }
+        | Op::JumpVIfNot { ip, .. }
+        | Op::NRepeat { ip, .. } => Some(ip),
         _ => None,
     }
 }
@@ -333,7 +348,7 @@ impl Body<'_> {
                         0x41, 1, 0x21, FIRST, 0x03, EMPTY, 0x02, EMPTY, 0x20, FIRST, 0x0d, 0,
                     ]);
                     self.labels.extend([pc + 1, check]);
-                    if check <= pc || check >= last {
+                    if check <= pc || check > last {
                         return None;
                     }
                     self.scope(pc + 1..check, depth + 1)?;
@@ -362,7 +377,7 @@ impl Body<'_> {
                     || branch(op).is_some()
                     || matches!(
                         op,
-                        Op::Stop | Op::Return { .. } | Op::Call { .. } | Op::Batch(_)
+                        Op::Stop | Op::Return { .. } | Op::Call(_) | Op::Batch(_)
                     )
                 {
                     break;
@@ -386,9 +401,13 @@ impl Body<'_> {
         let op = self.op(pc)?;
         let w = &mut self.bytes;
         match op {
-            Op::SetBlock(_) => {}
             Op::Stop | Op::Return { .. } => w.put(&[0x0f]),
-            Op::Call { func } => {
+            Op::Call(call) => {
+                w.put(&[0x20, 0]);
+                w.int(pc);
+                w.put(&[0x10, 5]);
+                w.trap_if();
+                let func = self.code.calls.get(call as usize)?.func;
                 for i in 0..6 {
                     w.put(&[0x20, i]);
                 }
@@ -409,33 +428,25 @@ impl Body<'_> {
                 }
                 w.uint(depth as u32);
             }
-            Op::NStore { slot, .. }
-            | Op::ZeroNum { slot }
-            | Op::NAddTo { slot, .. }
-            | Op::NMulTo { slot, .. } => {
-                self.writes.insert(slot);
-                w.put(&[0x20, NUMS]);
-                match op {
-                    Op::ZeroNum { .. } => w.float(0.),
-                    Op::NStore { src, .. } => w.reg(src),
-                    Op::NAddTo { src, .. } | Op::NMulTo { src, .. } => {
-                        w.load(NUMS, slot);
-                        w.number();
-                        w.reg(src);
-                        w.number();
-                        w.put(&[if matches!(op, Op::NAddTo { .. }) {
-                            0xa0
-                        } else {
-                            0xa2
-                        }]);
-                    }
-                    _ => return None,
-                }
-                w.store(slot);
+            Op::NRepeat { .. }
+            | Op::JumpCmpIf { .. }
+            | Op::JumpCmpIfNot { .. }
+            | Op::JumpCmpNumAtIf { .. }
+            | Op::JumpCmpNumAtIfNot { .. }
+            | Op::JumpContainsIf { .. }
+            | Op::JumpContainsIfNot { .. }
+            | Op::JumpVIf { .. }
+            | Op::JumpVIfNot { .. } => {
+                let ip = branch(op)?;
+                let depth = self.labels.iter().rev().position(|&label| label == ip)?;
+                w.put(&[0x20, 0]);
+                w.int(pc);
+                w.put(&[0x10, 4]);
+                w.put(&[0x0d]);
+                w.uint(depth as u32);
             }
             Op::NImm { dst, .. }
             | Op::NCopy { dst, .. }
-            | Op::NLoad { dst, .. }
             | Op::Clock { dst, .. }
             | Op::NTruth { dst, .. }
             | Op::NBin { dst, .. }
@@ -448,7 +459,6 @@ impl Body<'_> {
                 match op {
                     Op::NImm { c, .. } => w.float(*self.code.consts.get(c as usize)?),
                     Op::NCopy { src, .. } => w.reg(src),
-                    Op::NLoad { slot, .. } => w.load(NUMS, slot),
                     Op::Clock { kind, .. } => w.load(CLOCK, kind.into()),
                     Op::NTruth { src, .. } => {
                         w.truth(src);

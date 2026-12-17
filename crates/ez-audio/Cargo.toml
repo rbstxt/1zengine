@@ -1,0 +1,9 @@
+[package]
+name = "ez-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+symphonia = { version = "0.6", default-features = false, features = ["mp3", "id3v1", "id3v2"] }

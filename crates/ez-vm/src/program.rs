@@ -1,6 +1,9 @@
 //! 変換結果。時計とコスチューム名の引き方もここにある。
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::fmt::Write;
+use std::hash::Hasher;
 
 use ez_core::{Costume, Project, Timeline};
 
@@ -13,6 +16,8 @@ use crate::value::finite_i64;
 /// `Project` を実行できる形にしたもの。
 pub struct Program {
     pub(crate) code: Compiled,
+    pub(crate) init_key: u128,
+    pub(crate) layout_key: u128,
     pub(crate) num_init: Vec<f64>,
     pub(crate) val_text: Vec<bool>,
     pub(crate) list_count: u32,
@@ -75,13 +80,87 @@ pub(crate) struct ClockNow {
     pub lyric: f64,
 }
 
+struct HashWriter<'a> {
+    first: &'a mut DefaultHasher,
+    second: &'a mut DefaultHasher,
+}
+
+impl Write for HashWriter<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.first.write(text.as_bytes());
+        self.second.write(text.as_bytes());
+        Ok(())
+    }
+}
+
+fn hash128(write: impl FnOnce(&mut HashWriter)) -> u128 {
+    let mut first = DefaultHasher::new();
+    let mut second = DefaultHasher::new();
+    second.write_u8(0xa5);
+    {
+        let mut writer = HashWriter {
+            first: &mut first,
+            second: &mut second,
+        };
+        write(&mut writer);
+    }
+    ((first.finish() as u128) << 64) | u128::from(second.finish())
+}
+
+/// `frame` 以外の、init の結果に入りうる入力。
+///
+/// 同じプロセス内でだけ比べる。再利用できるか外れたときは実行し直すので、判定は常に安全側に倒れる。
+pub(crate) fn init_key(project: &Project) -> u128 {
+    hash128(|writer| {
+        write!(
+            writer,
+            "{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}\0{:?}",
+            project.format,
+            project.name,
+            project.stage,
+            project.timeline,
+            project.vars,
+            project.functions,
+            project.init,
+            project.costumes,
+        )
+        .expect("hash write");
+        write!(writer, "\0{:?}", project.sounds).expect("hash write");
+    })
+}
+
+/// init の結果を置く変数スロットの並び。frame だけを変えたときは変わらない。
+pub(crate) fn layout_key(sem: &Sem) -> u128 {
+    hash128(|writer| {
+        write!(
+            writer,
+            "{:?}\0{:?}\0{:?}\0{:?}\0{:?}",
+            sem.globals, sem.func_locals, sem.num_init, sem.val_text, sem.list_count,
+        )
+        .expect("hash write");
+    })
+}
+
 impl Program {
     pub fn compile(project: &Project) -> Result<Self, Vec<Diagnostic>> {
+        Self::compile_inner(project, u16::MAX)
+    }
+
+    #[cfg(feature = "oracle")]
+    #[doc(hidden)]
+    pub fn compile_with_fixed_num_limit(
+        project: &Project,
+        fixed_num_limit: u16,
+    ) -> Result<Self, Vec<Diagnostic>> {
+        Self::compile_inner(project, fixed_num_limit)
+    }
+
+    fn compile_inner(project: &Project, fixed_num_limit: u16) -> Result<Self, Vec<Diagnostic>> {
         let sem = crate::analyze::analyze(project);
         if !sem.diags.is_empty() {
             return Err(sem.diags);
         }
-        emit::emit(project, sem)
+        emit::emit(project, sem, fixed_num_limit)
     }
 }
 
@@ -211,6 +290,8 @@ impl Program {
     pub(crate) fn from_parts(sem: &Sem, code: Compiled, camera: CameraSlots) -> Self {
         Self {
             code,
+            init_key: 0,
+            layout_key: 0,
             num_init: sem.num_init.clone(),
             val_text: sem.val_text.clone(),
             list_count: sem.list_count,

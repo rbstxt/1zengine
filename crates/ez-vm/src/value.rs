@@ -1,5 +1,6 @@
 //! Scratch の型変換と比較。`scratch-vm` の `src/util/cast.js` と `scratch3_operators.js` に合わせる。
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 pub(crate) const BIN_ADD: u8 = 0;
@@ -325,7 +326,27 @@ pub(crate) fn number_string(value: f64) -> String {
 }
 
 pub(crate) fn join_cells(a: &Cell, b: &Cell) -> Cell {
-    Cell::Text(join_str(&to_string(a), &to_string(b)))
+    if let (Cell::Text(a), Cell::Text(b)) = (a, b) {
+        if a.is_empty() {
+            return Cell::Text(Arc::clone(b));
+        }
+        if b.is_empty() {
+            return Cell::Text(Arc::clone(a));
+        }
+        return Cell::Text(join_str(a, b));
+    }
+    let a = cell_string(a);
+    let b = cell_string(b);
+    Cell::Text(join_str(&a, &b))
+}
+
+pub(crate) fn cell_string(cell: &Cell) -> Cow<'_, str> {
+    match cell {
+        Cell::Num(value) => Cow::Owned(number_string(*value)),
+        Cell::Bool(true) => Cow::Borrowed("true"),
+        Cell::Bool(false) => Cow::Borrowed("false"),
+        Cell::Text(value) => Cow::Borrowed(value.as_ref()),
+    }
 }
 
 pub(crate) fn join_str(a: &str, b: &str) -> Arc<str> {
@@ -342,16 +363,20 @@ pub(crate) fn utf16_len(value: &str) -> f64 {
     value.encode_utf16().count() as f64
 }
 
-pub(crate) fn letter_of(index: f64, value: &str) -> Cell {
+pub(crate) fn letter_index(index: f64) -> Option<usize> {
     let index = num(index) - 1.0;
     if index < 0.0 {
-        return Cell::text("");
+        return None;
     }
-    let at = index as usize;
-    match value.encode_utf16().nth(at) {
-        Some(unit) => Cell::Text(String::from_utf16_lossy(&[unit]).into()),
-        None => Cell::text(""),
+    Some(index as usize)
+}
+
+pub(crate) fn letter_unit(index: f64, value: &str) -> Option<u16> {
+    let at = letter_index(index)?;
+    if value.is_ascii() {
+        return value.as_bytes().get(at).copied().map(u16::from);
     }
+    value.encode_utf16().nth(at)
 }
 
 pub(crate) fn contains(hay: &str, needle: &str) -> bool {
