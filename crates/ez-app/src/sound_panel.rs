@@ -1081,6 +1081,7 @@ struct PreviewPlayer {
     clip: Option<Arc<AudioClip>>,
     start: f64,
     end: f64,
+    base: f64,
     looping: bool,
     playing: bool,
     volume: f32,
@@ -1096,6 +1097,7 @@ impl Default for PreviewPlayer {
             clip: None,
             start: 0.0,
             end: 0.0,
+            base: 0.0,
             looping: false,
             playing: false,
             volume: 100.0,
@@ -1105,15 +1107,19 @@ impl Default for PreviewPlayer {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn interleaved_sound(clip: &AudioClip) -> rw_native_audio::DecodedSound {
+fn interleaved_sound(
+    clip: &AudioClip,
+    start_frame: usize,
+    end_frame: usize,
+) -> rw_native_audio::DecodedSound {
     let channels = clip.channel_count();
-    let frames = clip.frame_count();
+    let frames = end_frame.saturating_sub(start_frame);
     let mut samples = Vec::with_capacity(frames * channels);
     for frame in 0..frames {
         for channel in 0..channels {
             samples.push(
                 clip.channel(channel)
-                    .and_then(|samples| samples.get(frame))
+                    .and_then(|samples| samples.get(start_frame + frame))
                     .copied()
                     .unwrap_or(0.0)
                     .clamp(-1.0, 1.0),
@@ -1143,15 +1149,27 @@ impl PreviewPlayer {
             .get_or_insert_with(rw_native_audio::NativeAudioEngine::new);
         engine.set_master_volume(volume.clamp(0.0, 100.0) / 100.0);
         engine.set_muted(muted);
-        let decoded = interleaved_sound(&clip);
+        let rate = f64::from(clip.sample_rate().max(1));
+        let len = clip.frame_count();
+        let start_frame = (start * rate).floor().clamp(0.0, len as f64) as usize;
+        let end_frame =
+            ((end * rate).ceil().clamp(0.0, len as f64) as usize).max((start_frame + 1).min(len));
+        let base = frame_seconds(start_frame, clip.sample_rate());
+        let decoded = interleaved_sound(&clip, start_frame, end_frame);
         engine.register_decoded_sound("sound-editor-preview", decoded);
         let voice = engine
-            .play_sound_span("sound-editor-preview", "sound-editor", start, end - start)
+            .play_sound_span(
+                "sound-editor-preview",
+                "sound-editor",
+                start - base,
+                end - start,
+            )
             .map_err(|error| format!("音を再生できませんでした: {error}"))?;
         self.voice = Some(voice);
         self.clip = Some(clip);
         self.start = start;
         self.end = end;
+        self.base = base;
         self.looping = looping;
         self.playing = true;
         self.volume = volume;
@@ -1174,10 +1192,11 @@ impl PreviewPlayer {
             (Some(engine), Some(voice)) => engine.voice_position_secs(voice),
             _ => None,
         };
-        if let Some(position) = position
-            && position < self.end + 0.05
-        {
-            return Some(position.min(self.end));
+        if let Some(position) = position {
+            let position = position + self.base;
+            if position < self.end + 0.05 {
+                return Some(position.min(self.end));
+            }
         }
         if self.looping {
             let clip = self.clip.clone()?;
@@ -1287,15 +1306,22 @@ impl PreviewPlayer {
                 let _ = JsFuture::from(promise).await;
             });
         }
+        let rate = f64::from(clip.sample_rate().max(1));
+        let len = clip.frame_count();
+        let start_frame = (start * rate).floor().clamp(0.0, len as f64) as usize;
+        let end_frame =
+            ((end * rate).ceil().clamp(0.0, len as f64) as usize).max((start_frame + 1).min(len));
+        let base = frame_seconds(start_frame, clip.sample_rate());
+        let offset = start - base;
         let channels = clip.channel_count() as u32;
-        let frames = clip.frame_count().min(u32::MAX as usize) as u32;
+        let frames = (end_frame - start_frame).min(u32::MAX as usize) as u32;
         let buffer = context
             .create_buffer(channels, frames, clip.sample_rate() as f32)
             .map_err(|error| format!("再生用の音を作れませんでした: {error:?}"))?;
         for channel in 0..clip.channel_count() {
             if let Some(samples) = clip.channel(channel) {
                 buffer
-                    .copy_to_channel(samples, channel as i32)
+                    .copy_to_channel(&samples[start_frame..end_frame], channel as i32)
                     .map_err(|error| format!("再生用の音を写せませんでした: {error:?}"))?;
             }
         }
@@ -1305,8 +1331,8 @@ impl PreviewPlayer {
         source.set_buffer(Some(&buffer));
         source.set_loop(looping);
         if looping {
-            source.set_loop_start(start);
-            source.set_loop_end(end.min(frame_seconds(clip.frame_count(), clip.sample_rate())));
+            source.set_loop_start(offset);
+            source.set_loop_end((offset + end - start).min(f64::from(frames) / rate));
         }
         source
             .connect_with_audio_node(&gain)
@@ -1314,13 +1340,13 @@ impl PreviewPlayer {
         let started_context = context.current_time();
         if looping {
             source
-                .start_with_when_and_grain_offset(started_context, start)
+                .start_with_when_and_grain_offset(started_context, offset)
                 .map_err(|error| format!("音を再生できませんでした: {error:?}"))?;
         } else {
             source
                 .start_with_when_and_grain_offset_and_grain_duration(
                     started_context,
-                    start,
+                    offset,
                     end - start,
                 )
                 .map_err(|error| format!("音を再生できませんでした: {error:?}"))?;
@@ -2781,7 +2807,7 @@ impl SoundPanel {
                         name_rect.shrink2(vec2(5.0, 2.0)),
                         egui::TextEdit::singleline(&mut self.rename_text)
                             .desired_width(name_rect.width() - 10.0)
-                            .frame(false),
+                            .frame(egui::Frame::NONE),
                     );
                     if edit.lost_focus() || ui.input(|input| input.key_pressed(Key::Enter)) {
                         actions.push(SoundAction::Rename(index));
