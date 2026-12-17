@@ -838,8 +838,8 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_simple_jump(&mut self, expr: &Expr, on_true: bool) -> usize {
-        let at = self.code.ops.len();
         if let Some((kind, a, b)) = self.cmp_branch(expr) {
+            let at = self.code.ops.len();
             if on_true {
                 self.op(Op::JumpCmpIf { kind, a, b, ip: 0 });
             } else {
@@ -848,6 +848,7 @@ impl<'a> Emit<'a> {
             return at;
         }
         if let Some(cond) = self.val_branch(expr) {
+            let at = self.code.ops.len();
             if on_true {
                 self.op(Op::JumpVIf { r: cond, ip: 0 });
             } else {
