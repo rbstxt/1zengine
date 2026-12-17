@@ -1084,3 +1084,132 @@ fn prepare_frame_matches_fallback_byte_for_byte() {
         }
     }
 }
+
+#[test]
+fn prepare_frame_preserves_previous_on_error() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![
+        CostumeSource {
+            bytes: png(32, 32, |_, _| [200, 100, 50, 255]),
+            format: CostumeFormat::Png,
+            center: [16.0, 16.0],
+            size: [32.0, 32.0],
+        },
+        CostumeSource {
+            bytes: png(64, 64, |x, y| {
+                if (x as f32 - 32.0).hypot(y as f32 - 32.0) < 28.0 {
+                    [255, 255, 255, 255]
+                } else {
+                    [0, 0, 0, 0]
+                }
+            }),
+            format: CostumeFormat::Png,
+            center: [32.0, 32.0],
+            size: [64.0, 64.0],
+        },
+    ]);
+    let view = [480, 360];
+    let ok_frame = [
+        DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0),
+        DrawCommand::costume(1, 0.0, 0.0, 50.0, 90.0),
+        shape(0, 10.0, 10.0, 0.0, 20.0, [0.2, 0.8, 0.4, 1.0]),
+    ];
+    renderer.plan(&device, view, [ok_frame.as_slice()]).unwrap();
+    assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+    renderer.prepare_frame(&device, &queue, &ok_frame).unwrap();
+
+    let prev_drawn: Vec<u8> = bytemuck::cast_slice(&renderer.drawn).to_vec();
+    let prev_batches: Vec<_> = renderer
+        .batches
+        .iter()
+        .map(|b| (b.shader, b.instances.clone()))
+        .collect();
+    let prev_range = renderer.range.clone();
+    let prev_stats = renderer.stats();
+
+    // 先頭は有効な命令で batches を書き換えさせ、途中で計画にない絵を踏ませる。
+    let bad_frame = [
+        shape(0, 0.0, 0.0, 0.0, 30.0, [1.0, 0.0, 0.0, 1.0]),
+        DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0),
+        DrawCommand::costume(1, 0.0, 0.0, 100.0, 90.0),
+    ];
+    assert!(renderer.prepare_frame(&device, &queue, &bad_frame).is_err());
+
+    assert_eq!(
+        bytemuck::cast_slice::<_, u8>(&renderer.drawn),
+        prev_drawn.as_slice()
+    );
+    let cur_batches: Vec<_> = renderer
+        .batches
+        .iter()
+        .map(|b| (b.shader, b.instances.clone()))
+        .collect();
+    assert_eq!(cur_batches, prev_batches);
+    assert_eq!(renderer.range, prev_range);
+    assert_eq!(renderer.stats(), prev_stats);
+}
+
+#[test]
+fn prepare_frame_max_scale_boundary_matches_plan() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let view = [1920, 1440];
+    let pixel = crate::geom::pixel_stage(view);
+    let scale_div = 100.0 * pixel[0].min(pixel[1]);
+    // Bitmap の max_scale = (bmp / size) 付近の境界（1 ULP 前後）で
+    // plan / prepare_frame / fallback の段選択が一致することを確認する。
+    let bmp = 64u32;
+    let size = 64.0f32;
+    let max_scale = (bmp as f32) / size; // 1.0
+    let max_size = max_scale * scale_div;
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: png(bmp, bmp, |x, y| {
+            if (x + y) % 2 == 0 {
+                [240, 120, 60, 255]
+            } else {
+                [40, 140, 220, 255]
+            }
+        }),
+        format: CostumeFormat::Png,
+        center: [size * 0.5; 2],
+        size: [size; 2],
+    }]);
+
+    // 境界の前後とちょうどその値で plan / prepare_frame / fallback の段選択が一致することを確認。
+    let sizes = [
+        f32::from_bits(max_size.to_bits() - 1),
+        max_size,
+        f32::from_bits(max_size.to_bits() + 1),
+    ];
+    for s in sizes {
+        let cmd = DrawCommand::costume(0, 0.0, 0.0, s, 90.0);
+        let frame = [cmd];
+        renderer.plan(&device, view, [frame.as_slice()]).unwrap();
+        assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+        renderer
+            .prepare_frame(&device, &queue, &frame)
+            .expect("prepare_frame should pick the exact same level as plan");
+        let fast_bytes: Vec<u8> = bytemuck::cast_slice(&renderer.drawn).to_vec();
+        let fast_batches: Vec<_> = renderer
+            .batches
+            .iter()
+            .map(|b| (b.shader, b.instances.clone()))
+            .collect();
+        renderer
+            .prepare_frame_fallback(&device, &queue, &frame)
+            .unwrap();
+        assert_eq!(
+            fast_bytes.as_slice(),
+            bytemuck::cast_slice::<_, u8>(&renderer.drawn)
+        );
+        let ref_batches: Vec<_> = renderer
+            .batches
+            .iter()
+            .map(|b| (b.shader, b.instances.clone()))
+            .collect();
+        assert_eq!(fast_batches, ref_batches);
+    }
+}

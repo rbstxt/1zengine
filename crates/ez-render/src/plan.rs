@@ -39,8 +39,6 @@ fn slot_index(costume: u32, level: i16, warp: bool) -> usize {
 struct CostumeFast {
     radius: f32,
     max_scale: f32,
-    max_size: f32,
-    max_level: i16,
     ready: bool,
     center_inside: bool,
     skin_bits: [u32; 2],
@@ -51,6 +49,7 @@ pub(super) struct Plan {
     slots: Vec<u32>,
     costumes: Vec<CostumeFast>,
     pictures: Vec<Picture>,
+    scratch_batches: Vec<super::fill::Batch>,
     next: usize,
     ready: bool,
     rebind: bool,
@@ -132,6 +131,7 @@ impl Renderer {
             slots: vec![EMPTY_SLOT; self.costumes.len() * SLOTS_PER_COSTUME],
             costumes: Vec::new(),
             pictures: Vec::new(),
+            scratch_batches: Vec::new(),
             next: 0,
             ready: false,
             rebind: false,
@@ -270,19 +270,12 @@ impl Renderer {
         self.drawn.clear();
         self.batches.clear();
         self.pages.clear();
-        let scale_div = 100. * pixel[0].min(pixel[1]);
         plan.costumes = self
             .costumes
             .iter()
             .map(|c| CostumeFast {
                 radius: c.radius,
                 max_scale: c.max_scale,
-                max_size: if c.max_scale.is_finite() {
-                    c.max_scale * scale_div
-                } else {
-                    f32::INFINITY
-                },
-                max_level: geom::mip_bucket_scale(c.max_scale),
                 ready: c.ready,
                 center_inside: c.center_inside,
                 skin_bits: c.source.size.map(f32::to_bits),
@@ -369,7 +362,7 @@ impl Renderer {
     ) -> Result<(), &'static str> {
         let p = self
             .plan
-            .as_ref()
+            .as_mut()
             .filter(|p| p.ready)
             .ok_or("準備が終わっていません")?;
         let pixel = geom::pixel_stage(p.viewport);
@@ -378,6 +371,7 @@ impl Renderer {
         let scale_div = 100. * pixel[0].min(pixel[1]);
         let slots = &p.slots;
         let fast = &p.costumes;
+        let batches = &mut p.scratch_batches;
         let costumes = &self.costumes;
         let atlas = &self.atlas;
         let items = atlas.items();
@@ -386,7 +380,7 @@ impl Renderer {
 
         self.compiled.clear();
         self.compiled.reserve(commands.len());
-        self.batches.clear();
+        batches.clear();
 
         let mut accepted = 0usize;
         let mut skipped = 0usize;
@@ -420,11 +414,7 @@ impl Renderer {
                     && (1e-3..=1e5).contains(&size_abs)
                     && size_abs * cf.radius >= min_reach_mul
                 {
-                    if size_abs >= cf.max_size {
-                        cf.max_level
-                    } else {
-                        geom::mip_bucket_scale((size_abs / scale_div).min(cf.max_scale))
-                    }
+                    geom::mip_bucket_scale((size_abs / scale_div).min(cf.max_scale))
                 } else {
                     let Some(level) = selection_level(&costumes[idx], cmd, pixel, scale_div) else {
                         continue;
@@ -464,7 +454,7 @@ impl Renderer {
                         {
                             skipped = accepted - 1;
                             self.compiled.clear();
-                            self.batches.clear();
+                            batches.clear();
                             cur_shader = None;
                             cur_start = 0;
                             prev_img_start = None;
@@ -505,7 +495,7 @@ impl Renderer {
                 && let Some(img_start) = prev_img_start.take()
             {
                 if cur_start < img_start {
-                    self.batches.push(super::fill::Batch {
+                    batches.push(super::fill::Batch {
                         shader: super::fill::Shader::Image,
                         instances: cur_start..img_start,
                     });
@@ -528,7 +518,7 @@ impl Renderer {
             self.compiled.push(out_cmd);
             if let Some(prev) = cur_shader {
                 if prev != shader {
-                    self.batches.push(super::fill::Batch {
+                    batches.push(super::fill::Batch {
                         shader: prev,
                         instances: cur_start..index,
                     });
@@ -550,19 +540,20 @@ impl Renderer {
         }
         if mode == super::FillMode::Original {
             if !self.compiled.is_empty() {
-                self.batches.push(super::fill::Batch {
+                batches.push(super::fill::Batch {
                     shader: super::fill::Shader::General,
                     instances: 0..self.compiled.len() as u32,
                 });
             }
         } else if let Some(shader) = cur_shader {
-            self.batches.push(super::fill::Batch {
+            batches.push(super::fill::Batch {
                 shader,
                 instances: cur_start..self.compiled.len() as u32,
             });
         }
 
         let discarded = commands.len() - accepted;
+        std::mem::swap(&mut self.batches, batches);
         std::mem::swap(&mut self.drawn, &mut self.compiled);
         self.range = 0..self.batches.len() as u32;
         let bytes: &[u8] = bytemuck::cast_slice(&self.drawn);
