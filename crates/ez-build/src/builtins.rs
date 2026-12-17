@@ -3039,43 +3039,60 @@ impl<'a> Gen<'a> {
             stmts
         };
 
-        let prelude: Vec<SStmt> = vec![
-            self.set_temp_pub(
-                &t_temp,
-                s_div(s_sub(beat.clone(), start_s.clone()), length_s.clone()),
-            ),
-            self.set_temp_pub(&sqrt_temp, s_math(MathOp::Sqrt, t_temp.clone())),
-            self.set_temp_pub(&one_t_temp, s_sub(SExpr::Num(1.0), t_temp.clone())),
-            self.set_temp_pub(&pow5_temp, s_pow(one_t_temp.clone(), SExpr::Num(5.0))),
-            self.set_temp_pub(
-                &outer_temp,
-                s_mul(size_s.clone(), s_sub(SExpr::Num(1.0), pow5_temp.clone())),
-            ),
-            self.set_temp_pub(
-                &inner_temp,
-                s_mul(
+        let prelude_for = |g: &Gen<'a>, kind: Option<&str>| -> Vec<SStmt> {
+            let mut prelude = vec![
+                g.set_temp_pub(
+                    &t_temp,
+                    s_div(s_sub(beat.clone(), start_s.clone()), length_s.clone()),
+                ),
+                g.set_temp_pub(&one_t_temp, s_sub(SExpr::Num(1.0), t_temp.clone())),
+                g.set_temp_pub(&pow5_temp, s_pow(one_t_temp.clone(), SExpr::Num(5.0))),
+                g.set_temp_pub(
+                    &outer_temp,
+                    s_mul(size_s.clone(), s_sub(SExpr::Num(1.0), pow5_temp.clone())),
+                ),
+            ];
+            if kind != Some("RB") {
+                prelude.push(g.set_temp_pub(
+                    &inner_temp,
                     s_mul(
-                        size_s.clone(),
-                        s_sub(SExpr::Num(1.0), s_pow(one_t_temp.clone(), SExpr::Num(3.6))),
+                        s_mul(
+                            size_s.clone(),
+                            s_sub(SExpr::Num(1.0), s_pow(one_t_temp.clone(), SExpr::Num(3.6))),
+                        ),
+                        s_sub(SExpr::Num(1.0), pow5_temp.clone()),
                     ),
-                    s_sub(SExpr::Num(1.0), pow5_temp.clone()),
-                ),
-            ),
-            self.set_temp_pub(
-                &inner_rb_temp,
-                s_mul(
-                    outer_temp.clone(),
-                    s_sub(
-                        SExpr::Num(1.0),
-                        s_pow(s_sub(SExpr::Num(1.0), sqrt_temp.clone()), SExpr::Num(2.0)),
+                ));
+            }
+            if kind != Some("Circle")
+                && kind != Some("Half")
+                && kind != Some("Quarter")
+                && kind != Some("Eighth")
+                && kind != Some("Rect")
+                && kind != Some("Hex")
+                && kind != Some("StarA")
+                && kind != Some("StarB")
+            {
+                prelude.extend([
+                    g.set_temp_pub(&sqrt_temp, s_math(MathOp::Sqrt, t_temp.clone())),
+                    g.set_temp_pub(
+                        &inner_rb_temp,
+                        s_mul(
+                            outer_temp.clone(),
+                            s_sub(
+                                SExpr::Num(1.0),
+                                s_pow(s_sub(SExpr::Num(1.0), sqrt_temp.clone()), SExpr::Num(2.0)),
+                            ),
+                        ),
                     ),
-                ),
-            ),
-            self.set_temp_pub(
-                &angle_temp,
-                s_mul(SExpr::Num(-30.0), s_sub(SExpr::Num(1.0), sqrt_temp.clone())),
-            ),
-        ];
+                    g.set_temp_pub(
+                        &angle_temp,
+                        s_mul(SExpr::Num(-30.0), s_sub(SExpr::Num(1.0), sqrt_temp.clone())),
+                    ),
+                ]);
+            }
+            prelude
+        };
 
         let cond = s_and(
             s_gt(beat.clone(), start_s.clone()),
@@ -3083,7 +3100,7 @@ impl<'a> Gen<'a> {
         );
         let inner_stmts = match shape_const.as_deref() {
             Some(kind) => {
-                let mut stmts = prelude;
+                let mut stmts = prelude_for(self, Some(kind));
                 stmts.extend(build_kind(self, kind, track));
                 stmts
             }
@@ -3094,7 +3111,7 @@ impl<'a> Gen<'a> {
                 let mut end_tracks: Vec<Track> = Vec::new();
                 for kind in KINDS {
                     let mut t = entry.clone();
-                    let mut branch = prelude.clone();
+                    let mut branch = prelude_for(self, None);
                     branch.extend(build_kind(self, kind, &mut t));
                     branches.push((kind.to_owned(), branch));
                     end_tracks.push(t);
