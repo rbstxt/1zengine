@@ -118,11 +118,21 @@ fn zengine_seed_u64() -> u64 {
 #[test]
 fn workloads_match_oracle_bit_exactly() {
     let times = shuffled_times();
+    let mut failures = Vec::new();
     for workload in Workload::ALL {
         let file = workload.build(1.0);
         if let Err(err) = compare_frames(&file.project, &times) {
-            panic!("{}: {err}", workload.name());
+            failures.push(format!("{}: {err}", workload.name()));
         }
+    }
+    if !failures.is_empty() {
+        panic!(
+            "{}",
+            failures.join(
+                "
+"
+            )
+        );
     }
 }
 
