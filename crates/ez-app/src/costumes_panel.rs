@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    hash::{Hash, Hasher},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -212,6 +213,47 @@ impl Edit for CostumeRenameEdit {
     }
 }
 
+/// 複数件の名前を同時に入れ替える。1件ずつ適用すると参照まで連鎖して変わるため分ける。
+struct CostumesRenameEdit {
+    changes: Vec<(usize, String, String)>,
+}
+
+impl Edit for CostumesRenameEdit {
+    fn apply(&mut self, project: &mut Project) {
+        for (index, _, after) in &self.changes {
+            if let Some(costume) = project.costumes.get_mut(*index) {
+                costume.name.clear();
+                costume.name.push_str(after);
+            }
+        }
+        let renames: Vec<(String, String)> = self
+            .changes
+            .iter()
+            .map(|(_, before, after)| (before.clone(), after.clone()))
+            .collect();
+        rename_costume_refs_many(project, &renames);
+    }
+
+    fn revert(&mut self, project: &mut Project) {
+        for (index, before, _) in &self.changes {
+            if let Some(costume) = project.costumes.get_mut(*index) {
+                costume.name.clear();
+                costume.name.push_str(before);
+            }
+        }
+        let renames: Vec<(String, String)> = self
+            .changes
+            .iter()
+            .map(|(_, before, after)| (after.clone(), before.clone()))
+            .collect();
+        rename_costume_refs_many(project, &renames);
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 struct InsertedAsset {
     file: String,
     bytes: Arc<[u8]>,
@@ -369,41 +411,6 @@ impl Edit for CostumesEdit {
     }
 }
 
-/// 既存の差分を1回の履歴へまとめる。参照の改名のように、項目ごとの既存処理を再利用する。
-struct CompositeEdit {
-    edits: Vec<Box<dyn Edit>>,
-}
-
-impl Edit for CompositeEdit {
-    fn apply(&mut self, project: &mut Project) {
-        for edit in &mut self.edits {
-            edit.apply(project);
-        }
-    }
-
-    fn revert(&mut self, project: &mut Project) {
-        for edit in self.edits.iter_mut().rev() {
-            edit.revert(project);
-        }
-    }
-
-    fn apply_assets(&mut self, assets: &mut Assets) {
-        for edit in &mut self.edits {
-            edit.apply_assets(assets);
-        }
-    }
-
-    fn revert_assets(&mut self, assets: &mut Assets) {
-        for edit in self.edits.iter_mut().rev() {
-            edit.revert_assets(assets);
-        }
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
-
 #[derive(Clone)]
 struct LoadedAsset {
     name: String,
@@ -459,6 +466,7 @@ struct BatchRenameState {
     prefix: String,
     find: String,
     replace: String,
+    confirm_dynamic: bool,
 }
 
 struct GroupRenameState {
@@ -515,6 +523,46 @@ pub fn is_costume_file_name(name: &str) -> bool {
         || lower.ends_with(".png")
         || lower.ends_with(".jpg")
         || lower.ends_with(".jpeg")
+}
+
+fn costumes_signature(project: &Project) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    project.costumes.len().hash(&mut hasher);
+    for costume in &project.costumes {
+        costume.name.hash(&mut hasher);
+        costume.file.hash(&mut hasher);
+        costume.group.hash(&mut hasher);
+        for value in costume.center.iter().chain(costume.size.iter()) {
+            value.to_bits().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn batch_rename_dynamic(project: &Project, state: &BatchRenameState) -> bool {
+    let selected: BTreeSet<usize> = state.indices.iter().copied().collect();
+    if selected
+        .iter()
+        .any(|&index| index >= project.costumes.len())
+    {
+        return false;
+    }
+    let names: Vec<String> = project
+        .costumes
+        .iter()
+        .map(|costume| costume.name.clone())
+        .collect();
+    let renamed = match state.mode {
+        BatchRenameMode::Numbered => numbered_batch_names(&names, &selected, &state.prefix),
+        BatchRenameMode::Replace => {
+            replaced_batch_names(&names, &selected, &state.find, &state.replace)
+        }
+    };
+    renamed.into_iter().any(|(index, after)| {
+        let before = &project.costumes[index].name;
+        before != &after
+            && (costume_prefix_used(project, before) || costume_prefix_used(project, &after))
+    })
 }
 
 /// 生成専用の素材を一覧から外す。現在の `.1z` には入らないが、将来の印に備える。
@@ -592,6 +640,58 @@ pub(crate) fn rename_costume_refs(project: &mut Project, old: &str, new: &str) {
         if lyric.costume == old {
             lyric.costume.clear();
             lyric.costume.push_str(new);
+        }
+    }
+}
+
+fn renamed_value<'a>(renames: &'a [(String, String)], value: &str) -> Option<&'a str> {
+    renames
+        .iter()
+        .find(|(before, _)| before.as_str() == value)
+        .map(|(_, after)| after.as_str())
+}
+
+fn rename_many_in_args(builtin: Builtin, args: &mut [Option<Expr>], renames: &[(String, String)]) {
+    for (param, arg) in builtin.params().iter().zip(args.iter_mut()) {
+        if param.kind == ParamKind::Costume
+            && let Some(Expr::Text { value }) = arg
+            && let Some(after) = renamed_value(renames, value)
+        {
+            value.clear();
+            value.push_str(after);
+        }
+    }
+}
+
+fn rename_many_in_blocks(blocks: &mut [Block], renames: &[(String, String)]) {
+    for block in blocks {
+        match &mut block.stmt {
+            Stmt::Builtin { builtin, args, .. } => rename_many_in_args(*builtin, args, renames),
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                rename_many_in_blocks(then, renames);
+                rename_many_in_blocks(otherwise, renames);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                rename_many_in_blocks(body, renames);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 複数件の定数参照を1回で入れ替える。`a -> b` と `b -> c` が混ざっても連鎖しない。
+fn rename_costume_refs_many(project: &mut Project, renames: &[(String, String)]) {
+    rename_many_in_blocks(&mut project.init, renames);
+    rename_many_in_blocks(&mut project.frame, renames);
+    for function in &mut project.functions {
+        rename_many_in_blocks(&mut function.body, renames);
+    }
+    for lyric in &mut project.timeline.lyrics {
+        if let Some(after) = renamed_value(renames, &lyric.costume) {
+            lyric.costume.clear();
+            lyric.costume.push_str(after);
         }
     }
 }
@@ -1507,21 +1607,17 @@ impl CostumesPanel {
                     replaced_batch_names(&names, &selected, &state.find, &state.replace)
                 }
             };
-            let mut edits: Vec<Box<dyn Edit>> = Vec::new();
+            let mut changes = Vec::new();
             for (index, after) in renamed {
                 let before = project.costumes[index].name.clone();
                 if before != after {
-                    edits.push(Box::new(CostumeRenameEdit {
-                        index,
-                        before,
-                        after,
-                    }));
+                    changes.push((index, before, after));
                 }
             }
-            if edits.is_empty() {
+            if changes.is_empty() {
                 return;
             }
-            CompositeEdit { edits }
+            CostumesRenameEdit { changes }
         };
         document.edit(prepared);
         self.paint.reload_active();
@@ -1744,6 +1840,7 @@ impl Panel for CostumesPanel {
                 prefix: "costume".into(),
                 find: String::new(),
                 replace: String::new(),
+                confirm_dynamic: false,
             });
         }
         if let Some(group) = outcome.rename_group {
@@ -1771,8 +1868,8 @@ impl Panel for CostumesPanel {
         }
 
         let options = rw_paint::paint_svg_options();
-        let revision = ctx.document.revision();
-        let cache_key = (revision, self.selected);
+        let costume_revision = costumes_signature(ctx.document.project());
+        let cache_key = (costume_revision, self.selected);
         if self.paint_cache_key != Some(cache_key) {
             let project = ctx.document.project();
             let assets = ctx.document.assets();
@@ -1799,7 +1896,7 @@ impl Panel for CostumesPanel {
                         ctx.theme,
                         can_undo,
                         can_redo,
-                        revision,
+                        costume_revision,
                     );
                 } else {
                     text::paint(
@@ -1901,6 +1998,10 @@ impl Panel for CostumesPanel {
             let mut open = true;
             let mut cancel = false;
             let mut confirm = false;
+            let dynamic = self
+                .batch_rename
+                .as_ref()
+                .is_some_and(|state| batch_rename_dynamic(ctx.document.project(), state));
             if let Some(state) = self.batch_rename.as_mut() {
                 egui::Window::new("Rename Costumes")
                     .collapsible(false)
@@ -1926,11 +2027,24 @@ impl Panel for CostumesPanel {
                             ui.label("Replace");
                             ui.text_edit_singleline(&mut state.replace);
                         });
+                        if dynamic {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(190, 45, 45),
+                                "Some names may overlap dynamically joined names.",
+                            );
+                            ui.checkbox(&mut state.confirm_dynamic, "Rename anyway");
+                        }
                         ui.horizontal(|ui| {
                             if ui.button("Cancel").clicked() {
                                 cancel = true;
                             }
-                            if ui.button("Rename").clicked() {
+                            if ui
+                                .add_enabled(
+                                    !dynamic || state.confirm_dynamic,
+                                    egui::Button::new("Rename"),
+                                )
+                                .clicked()
+                            {
                                 confirm = true;
                             }
                         });
@@ -2353,5 +2467,86 @@ mod tests {
         rename_costume_refs(&mut project, "wave", "ring");
         assert!(!costume_name_used(&project, "wave"));
         assert!(costume_name_used(&project, "ring"));
+    }
+
+    fn constant_costume(block: &Block) -> &str {
+        let Stmt::Builtin { args, .. } = &block.stmt else {
+            panic!("not a builtin block");
+        };
+        let index = Builtin::Queue.param_index("costume").unwrap();
+        let Some(Expr::Text { value }) = &args[index] else {
+            panic!("not a costume constant");
+        };
+        value
+    }
+
+    #[test]
+    fn batch_rename_updates_references_without_chaining() {
+        let mut project = crate::document::empty_project();
+        for name in ["x", "costume1"] {
+            project.costumes.push(Costume {
+                group: None,
+                name: name.into(),
+                file: format!("{name}.svg"),
+                center: [0.0, 0.0],
+                size: [1.0, 1.0],
+            });
+        }
+        let mut first = costume_param_block("x");
+        first.id = BlockId(10);
+        let mut second = costume_param_block("costume1");
+        second.id = BlockId(11);
+        project.frame.push(first);
+        project.frame.push(second);
+
+        let mut edit = CostumesRenameEdit {
+            changes: vec![
+                (0, "x".into(), "costume1".into()),
+                (1, "costume1".into(), "costume2".into()),
+            ],
+        };
+        edit.apply(&mut project);
+        assert_eq!(constant_costume(&project.frame[0]), "costume1");
+        assert_eq!(constant_costume(&project.frame[1]), "costume2");
+
+        edit.revert(&mut project);
+        assert_eq!(constant_costume(&project.frame[0]), "x");
+        assert_eq!(constant_costume(&project.frame[1]), "costume1");
+    }
+
+    #[test]
+    fn batch_delete_is_one_undo_entry_and_restores_assets() {
+        let mut project = crate::document::empty_project();
+        let mut assets = Assets::default();
+        for name in ["a", "b", "c"] {
+            project.costumes.push(Costume {
+                group: None,
+                name: name.into(),
+                file: format!("{name}.png"),
+                center: [0.0, 0.0],
+                size: [1.0, 1.0],
+            });
+            assets.insert(
+                format!("{name}.png"),
+                Arc::from(vec![1u8].into_boxed_slice()),
+            );
+        }
+        let mut document = Document::new(project, assets, None);
+        let mut panel = CostumesPanel::default();
+        panel.delete_many(&mut document, BTreeSet::from([0, 1]));
+
+        assert_eq!(document.project().costumes.len(), 1);
+        assert!(document.assets().get("a.png").is_none());
+        assert!(document.assets().get("b.png").is_none());
+        assert!(document.assets().get("c.png").is_some());
+        assert_eq!(document.undo_entry_len(0), 1);
+
+        assert!(document.undo());
+        assert_eq!(document.project().costumes.len(), 3);
+        assert!(document.assets().get("a.png").is_some());
+        assert!(document.assets().get("b.png").is_some());
+        assert!(document.redo());
+        assert_eq!(document.project().costumes.len(), 1);
+        assert!(document.assets().get("a.png").is_none());
     }
 }

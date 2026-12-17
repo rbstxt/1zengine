@@ -723,6 +723,7 @@ fn tile_rect_for_row(
 }
 
 /// セレクタ列を描く。タイル自体は rw-gui の sprite-selector-item 移植を使う。
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
     state: &mut CostumeListState,

@@ -347,6 +347,20 @@ mod tests {
     }
 
     #[test]
+    fn costume_group_is_optional_and_roundtrips() {
+        let mut project = sample_project();
+        let json = project.to_json().unwrap();
+        assert!(!json.contains("\"group\""));
+        let read = Project::from_json(&json).unwrap();
+        assert_eq!(read.costumes[0].group.as_deref(), None);
+
+        project.costumes[0].group = Some("Group".into());
+        let json = project.to_json().unwrap();
+        let read = Project::from_json(&json).unwrap();
+        assert_eq!(read.costumes[0].group.as_deref(), Some("Group"));
+    }
+
+    #[test]
     fn add_asset_deduplicates() {
         let mut file = sample_file();
         let before = file.assets.len();
