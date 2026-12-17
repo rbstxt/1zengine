@@ -33,6 +33,11 @@ fn read(name: &str) -> Expr {
         },
     }
 }
+fn arg(name: &str) -> Expr {
+    Expr::Arg {
+        name: name.to_owned(),
+    }
+}
 fn read_idx(name: &str, index: Expr) -> Expr {
     Expr::Read {
         place: Place {
@@ -1369,6 +1374,83 @@ fn shapes_parity_case() -> Project {
                 Some(boolean(true)),
             ],
             Vec::new(),
+        ),
+    ];
+    project
+}
+
+fn flag_line_function(name: &str, y: f64, first_id: u32) -> Function {
+    let line = |id: u32, dx1: f64, dx2: f64, dy: f64| {
+        builtin(
+            id,
+            Builtin::Line,
+            vec![
+                Some(bin(BinaryOp::Add, arg("x"), num(dx1))),
+                Some(num(y + dy)),
+                Some(bin(BinaryOp::Add, arg("x"), num(dx2))),
+                Some(num(y + dy + 18.0)),
+                Some(num(7.0)),
+                Some(num(20.0)),
+                Some(num(80.0)),
+                Some(num(90.0)),
+                Some(num(0.0)),
+                Some(arg("weighted")),
+                Some(arg("shadow")),
+                Some(arg("no_cam")),
+            ],
+            Vec::new(),
+        )
+    };
+    Function {
+        name: name.to_owned(),
+        params: vec![
+            "weighted".to_owned(),
+            "shadow".to_owned(),
+            "no_cam".to_owned(),
+            "x".to_owned(),
+        ],
+        outputs: Vec::new(),
+        locals: Vec::new(),
+        body: vec![
+            builtin(
+                first_id,
+                Builtin::Cbg,
+                vec![Some(num(0.0)), Some(num(0.0)), Some(num(0.0))],
+                Vec::new(),
+            ),
+            line(first_id + 1, 0.0, 25.0, 0.0),
+            line(first_id + 2, 35.0, 60.0, 8.0),
+        ],
+        role: Default::default(),
+    }
+}
+
+fn flag_lines_case() -> Project {
+    let mut project = base_project("flaglines", vec![]);
+    project.functions = vec![
+        flag_line_function("line a", 40.0, 100),
+        flag_line_function("line b", -30.0, 200),
+        flag_line_function("line dynamic", -80.0, 300),
+    ];
+    let call = |id: u32, function: &str, weighted: Expr, no_cam: Expr, x: f64| {
+        blk(
+            id,
+            Stmt::Call {
+                function: function.to_owned(),
+                args: vec![weighted, boolean(false), no_cam, num(x)],
+                outputs: Vec::new(),
+            },
+        )
+    };
+    project.frame = vec![
+        call(1, "line a", boolean(false), boolean(false), -180.0),
+        call(2, "line b", boolean(false), boolean(false), -80.0),
+        call(
+            3,
+            "line dynamic",
+            bin(BinaryOp::Gt, Expr::Clock { clock: Clock::Beat }, num(0.5)),
+            bin(BinaryOp::Gt, Expr::Clock { clock: Clock::Beat }, num(0.75)),
+            60.0,
         ),
     ];
     project
@@ -3148,6 +3230,7 @@ fn main() {
         costume_case(),
         cast_clock_case(),
         shapes_parity_case(),
+        flag_lines_case(),
     ];
     for project in &cases {
         let name = project.name.clone();

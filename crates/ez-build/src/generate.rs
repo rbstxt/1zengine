@@ -1470,7 +1470,7 @@ impl<'a> Gen<'a> {
         }
 
         self.make_func_plans(&used_funcs);
-        let param_consts = self.evaluate_param_consts(&project);
+        let param_consts = self.evaluate_param_consts(&project, &used_funcs);
         self.rewrite_param_consts(&mut project, &param_consts);
         self.summarize_functions();
 
@@ -1614,7 +1614,7 @@ impl<'a> Gen<'a> {
 
         self.prepare_restore();
         self.compute_integer_vars();
-        self.count_shared_builtin_uses(&project);
+        self.count_shared_builtin_uses(&project, &used_funcs);
 
         // 定義を作る。
         let mut defs: Vec<DefInfo> = Vec::new();
@@ -3043,12 +3043,15 @@ impl<'a> Gen<'a> {
     fn evaluate_param_consts(
         &self,
         project: &Project,
+        used_funcs: &HashSet<usize>,
     ) -> HashMap<usize, HashMap<String, ConstVal>> {
         let mut calls = Vec::new();
         collect_call_sites(&project.init, None, &mut calls);
         collect_call_sites(&project.frame, None, &mut calls);
         for (index, function) in project.functions.iter().enumerate() {
-            collect_call_sites(&function.body, Some(index), &mut calls);
+            if used_funcs.contains(&index) {
+                collect_call_sites(&function.body, Some(index), &mut calls);
+            }
         }
 
         let mut states: HashMap<(usize, String), ParamConstState> = HashMap::new();
@@ -3184,7 +3187,7 @@ impl<'a> Gen<'a> {
         Some(key)
     }
 
-    fn count_shared_builtin_uses(&mut self, project: &Project) {
+    fn count_shared_builtin_uses(&mut self, project: &Project, used_funcs: &HashSet<usize>) {
         fn scan(g: &Gen<'_>, stmts: &[Block], counts: &mut HashMap<String, usize>) {
             for block in stmts {
                 match &block.stmt {
@@ -3210,8 +3213,10 @@ impl<'a> Gen<'a> {
         let mut counts = HashMap::new();
         scan(self, &project.init, &mut counts);
         scan(self, &project.frame, &mut counts);
-        for function in &project.functions {
-            scan(self, &function.body, &mut counts);
+        for (index, function) in project.functions.iter().enumerate() {
+            if used_funcs.contains(&index) {
+                scan(self, &function.body, &mut counts);
+            }
         }
         self.builtin_use_counts = counts;
     }

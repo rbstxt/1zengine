@@ -12,10 +12,136 @@ const MIN_SEQUENCE_BLOCKS: usize = 80;
 const MIN_NET_SAVE: usize = 30;
 const HASH_BASE: u64 = 0x100000001b3;
 
+fn hash_expr(expr: &SExpr, hasher: &mut DefaultHasher) {
+    std::mem::discriminant(expr).hash(hasher);
+    match expr {
+        SExpr::Num(value) => value.to_bits().hash(hasher),
+        SExpr::Text(value) => value.hash(hasher),
+        SExpr::Bool(value) => value.hash(hasher),
+        SExpr::Var { id, name, numeric } => {
+            id.hash(hasher);
+            name.hash(hasher);
+            numeric.hash(hasher);
+        }
+        SExpr::ListItem { id, name, index } => {
+            id.hash(hasher);
+            name.hash(hasher);
+            hash_expr(index, hasher);
+        }
+        SExpr::ListLen { id, name } => {
+            id.hash(hasher);
+            name.hash(hasher);
+        }
+        SExpr::ListContains { id, name, item } => {
+            id.hash(hasher);
+            name.hash(hasher);
+            hash_expr(item, hasher);
+        }
+        SExpr::Arg { name } => name.hash(hasher),
+        SExpr::Timer => {}
+        SExpr::Binary { op, a, b } => {
+            op.hash(hasher);
+            hash_expr(a, hasher);
+            hash_expr(b, hasher);
+        }
+        SExpr::Not(a) => hash_expr(a, hasher),
+        SExpr::Math { op, a } => {
+            op.hash(hasher);
+            hash_expr(a, hasher);
+        }
+        SExpr::Length(a) => hash_expr(a, hasher),
+    }
+}
+
+fn hash_stmt(stmt: &SStmt, hasher: &mut DefaultHasher) {
+    std::mem::discriminant(stmt).hash(hasher);
+    match stmt {
+        SStmt::SetVar { id, name, value } => {
+            id.hash(hasher);
+            name.hash(hasher);
+            hash_expr(value, hasher);
+        }
+        SStmt::SetEffect { effect, value } => {
+            effect.hash(hasher);
+            hash_expr(value, hasher);
+        }
+        SStmt::Goto { x, y } => {
+            hash_expr(x, hasher);
+            hash_expr(y, hasher);
+        }
+        SStmt::PointDir { dir } => hash_expr(dir, hasher),
+        SStmt::SetSize { size } => hash_expr(size, hasher),
+        SStmt::SwitchCostume { costume } => hash_expr(costume, hasher),
+        SStmt::PlaySound { name } => hash_expr(name, hasher),
+        SStmt::If { cond, then, els } => {
+            hash_expr(cond, hasher);
+            then.len().hash(hasher);
+            for stmt in then {
+                hash_stmt(stmt, hasher);
+            }
+            els.len().hash(hasher);
+            for stmt in els {
+                hash_stmt(stmt, hasher);
+            }
+        }
+        SStmt::Repeat { times, body } => {
+            hash_expr(times, hasher);
+            body.len().hash(hasher);
+            for stmt in body {
+                hash_stmt(stmt, hasher);
+            }
+        }
+        SStmt::RepeatUntil { cond, body } => {
+            hash_expr(cond, hasher);
+            body.len().hash(hasher);
+            for stmt in body {
+                hash_stmt(stmt, hasher);
+            }
+        }
+        SStmt::Call { def, args } => {
+            def.hash(hasher);
+            args.len().hash(hasher);
+            for arg in args {
+                hash_expr(arg, hasher);
+            }
+        }
+        SStmt::AddToList { id, name, item } => {
+            id.hash(hasher);
+            name.hash(hasher);
+            hash_expr(item, hasher);
+        }
+        SStmt::ClearList { id, name } => {
+            id.hash(hasher);
+            name.hash(hasher);
+        }
+        SStmt::DeleteList { id, name, index } => {
+            id.hash(hasher);
+            name.hash(hasher);
+            hash_expr(index, hasher);
+        }
+        SStmt::ReplaceList {
+            id,
+            name,
+            index,
+            item,
+        } => {
+            id.hash(hasher);
+            name.hash(hasher);
+            hash_expr(index, hasher);
+            hash_expr(item, hasher);
+        }
+        SStmt::Stamp
+        | SStmt::PenClear
+        | SStmt::Hide
+        | SStmt::ResetTimer
+        | SStmt::ClearGfx
+        | SStmt::Stop => {}
+    }
+}
+
 fn stmt_token(stmt: &SStmt) -> u64 {
-    let text = format!("{stmt:?}");
     let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
+    hash_stmt(stmt, &mut hasher);
     hasher.finish()
 }
 
@@ -170,9 +296,11 @@ struct Candidate {
 }
 
 fn find_candidate(defs: &[DefInfo], rejected: &HashSet<u64>) -> Option<Candidate> {
-    let mut powers = vec![1u64; MAX_SEQUENCE_LEN + 1];
-    for i in 1..=MAX_SEQUENCE_LEN {
-        powers[i] = powers[i - 1].wrapping_mul(HASH_BASE);
+    let mut powers = Vec::with_capacity(MAX_SEQUENCE_LEN + 1);
+    let mut power = 1u64;
+    for _ in 0..=MAX_SEQUENCE_LEN {
+        powers.push(power);
+        power = power.wrapping_mul(HASH_BASE);
     }
     let lists = token_lists(defs);
     let mut best: Option<Candidate> = None;
