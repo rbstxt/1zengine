@@ -4,7 +4,11 @@ use egui::{
     Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Rect, Sense, Shape, Stroke, Ui,
     UiBuilder, pos2, vec2,
 };
-use rw_theme::{Accent, Mode, TextInput, Theme, text::TextStyle};
+use rw_gui::stage_header::icons::{self, Filter, Icon};
+use rw_theme::{
+    Accent, Mode, TextInput, Theme,
+    text::{TextStyle, Weight},
+};
 
 mod sample;
 
@@ -13,6 +17,7 @@ use crate::{
     audio::AppAudio,
     chrome::{self, BarIcon, EditorMenu, MenuAction, MenuRow},
     costumes_panel::{CostumesPanel, LeftTab, install_paint_fonts, is_costume_file_name},
+    dialog::{self, Answer, Dialog},
     document::{Document, Swap},
     export::Exporter,
     files::{FileEvent, Files, Loaded, Saved, is_project_name},
@@ -35,6 +40,11 @@ const APP_TITLE: &str = concat!(
     env!("CARGO_PKG_VERSION_MINOR"),
     " BETA"
 );
+
+/// gui.css の `.tab`: アイコン 1.375rem、その右 0.125rem、文字 0.75rem の太さ500。
+const TAB_ICON: f32 = 22.0;
+const TAB_ICON_GAP: f32 = 2.0;
+const TAB_FONT: TextStyle = TextStyle::gui(12.0).weight(Weight::Medium);
 
 struct EguiClock {
     now: f64,
@@ -558,7 +568,7 @@ impl EditorApp {
                 stroke,
             ));
         }
-        response.on_hover_text(label)
+        chrome::tooltip(response, label)
     }
 
     fn volume_slider(ui: &mut Ui, volume: &mut f32, width: f32, theme: &Theme) -> bool {
@@ -935,92 +945,32 @@ impl EditorApp {
         }
     }
 
-    fn dialog_button(ui: &mut Ui, rect: Rect, label: &str, primary: bool, theme: &Theme) -> bool {
-        let response = ui.allocate_rect(rect, Sense::click());
-        let fill = if primary {
-            theme.looks_transparent
-        } else if response.hovered() {
-            theme.ui_tertiary
-        } else {
-            theme.input_background
-        };
-        ui.painter().rect(
-            rect,
-            4.0,
-            fill,
-            Stroke::new(
-                if primary { 1.5 } else { 1.0 },
-                if primary {
-                    theme.looks_secondary
-                } else {
-                    theme.ui_black_transparent
-                },
-            ),
-            egui::StrokeKind::Inside,
-        );
-        text::paint(
-            ui.painter(),
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            text::NORMAL,
-            primary,
-            theme.text_primary,
-        );
-        response.clicked()
-    }
-
-    fn open_confirm_ui(&mut self, ui: &mut Ui, full: Rect) {
+    fn open_confirm_ui(&mut self, ctx: &egui::Context) {
         if self.pending_open.is_none() {
             return;
         }
-        ui.allocate_rect(full, Sense::click());
-        ui.painter()
-            .rect_filled(full, 0.0, Color32::from_black_alpha(70));
-
-        let cancel_w = text::width(ui.ctx(), "Cancel", text::NORMAL, false) + 24.0;
-        let open_w = text::width(ui.ctx(), "Discard and open", text::NORMAL, true) + 24.0;
-        let width = (cancel_w + open_w + 26.0)
-            .max(292.0)
-            .min((full.width() - 16.0).max(220.0));
-        let height = 86.0;
-        let dialog = Rect::from_center_size(full.center(), vec2(width, height));
-        ui.painter().rect(
-            dialog,
-            5.0,
-            self.theme.ui_secondary,
-            Stroke::new(1.0, self.theme.ui_black_transparent),
-            egui::StrokeKind::Inside,
+        let answer = dialog::show(
+            ctx,
+            &self.theme,
+            &Dialog {
+                id: "discard-changes",
+                title: "Open Project",
+                confirm: "Discard and open",
+                cancel: true,
+            },
+            |body| {
+                body.text("You have unsaved changes.");
+                true
+            },
         );
-        text::paint(
-            ui.painter(),
-            pos2(dialog.left() + 14.0, dialog.top() + 23.0),
-            Align2::LEFT_CENTER,
-            "You have unsaved changes",
-            text::NORMAL,
-            true,
-            self.theme.text_primary,
-        );
-
-        let open = Rect::from_min_size(
-            pos2(dialog.right() - 10.0 - open_w, dialog.bottom() - 36.0),
-            vec2(open_w, 24.0),
-        );
-        let cancel = Rect::from_min_size(
-            pos2(open.left() - 8.0 - cancel_w, dialog.bottom() - 36.0),
-            vec2(cancel_w, 24.0),
-        );
-        let cancel_clicked = Self::dialog_button(ui, cancel, "Cancel", false, &self.theme);
-        let open_clicked = Self::dialog_button(ui, open, "Discard and open", true, &self.theme);
-        let escape = ui.input(|input| input.key_pressed(Key::Escape));
-        if cancel_clicked || escape {
-            self.pending_open = None;
-        } else if open_clicked {
-            match self.pending_open.take() {
+        match answer {
+            Some(Answer::Cancel) => self.pending_open = None,
+            Some(Answer::Confirm) => match self.pending_open.take() {
                 Some(PendingOpen::File(loaded)) => self.load_project(loaded),
                 Some(PendingOpen::Sample) => self.load_sample(),
                 None => {}
-            }
+            },
+            None => {}
         }
     }
 
@@ -1064,19 +1014,22 @@ impl EditorApp {
 
         let playing = self.transport.is_playing();
         let flag_response =
-            Self::stage_control_button(ui, "stage-green-flag", flag, playing, &theme)
-                .on_hover_text("Play from start");
+            Self::stage_control_button(ui, "stage-green-flag", flag, playing, &theme);
+        let flag_response = chrome::tooltip(flag_response, "Play from start");
         chrome::paint_stage_icon(ui, chrome::StageIcon::GreenFlag, flag.shrink(6.0), None);
-        let stop_response = Self::stage_control_button(ui, "stage-stop-all", stop, playing, &theme)
-            .on_hover_text("Stop");
+        let stop_response = Self::stage_control_button(ui, "stage-stop-all", stop, playing, &theme);
+        let stop_response = chrome::tooltip(stop_response, "Stop");
         let stop_tint = (!playing).then(|| Color32::from_white_alpha(128));
         chrome::paint_stage_icon(ui, chrome::StageIcon::StopAll, stop.shrink(6.0), stop_tint);
-        let pause_response = Self::stage_control_button(ui, "stage-pause", pause, false, &theme)
-            .on_hover_text(if playing {
+        let pause_response = Self::stage_control_button(ui, "stage-pause", pause, false, &theme);
+        let pause_response = chrome::tooltip(
+            pause_response,
+            if playing {
                 "Pause"
             } else {
                 "Play from current position"
-            });
+            },
+        );
         chrome::paint_stage_icon(
             ui,
             if playing {
@@ -1144,21 +1097,14 @@ impl EditorApp {
     fn left_tab_button(
         ui: &mut Ui,
         rect: Rect,
-        icon: chrome::TabIcon,
+        icon: Icon,
         label: &str,
         selected: bool,
         theme: &Theme,
     ) -> bool {
-        let response = ui.allocate_rect(rect, Sense::click());
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        let radius = egui::CornerRadius {
-            nw: 16,
-            ne: 16,
-            sw: 0,
-            se: 0,
-        };
+        let response = ui
+            .allocate_rect(rect, Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
         let fill = if selected {
             theme.ui_white
         } else if response.hovered() {
@@ -1166,39 +1112,41 @@ impl EditorApp {
         } else {
             theme.ui_tertiary
         };
-        ui.painter().rect(
-            rect,
-            radius,
-            fill,
-            Stroke::new(1.0, theme.ui_black_transparent),
-            egui::StrokeKind::Inside,
-        );
+        // 枠を別の線で重ねると、角に下のタブの色が混じる。外形と内側を順に塗る。
+        let corner = |radius| egui::CornerRadius {
+            nw: radius,
+            ne: radius,
+            sw: 0,
+            se: 0,
+        };
+        ui.painter()
+            .rect_filled(rect, corner(16), fill.blend(theme.ui_black_transparent));
+        ui.painter().rect_filled(rect.shrink(1.0), corner(15), fill);
 
-        // gui.css: アイコン 1.375rem、文字 0.75rem、アイコンの右余白 0.125rem。
-        let icon_side = 22.0;
-        let gap = 2.0;
-        let font_size = 0.75 * rw_theme::REM;
-        let text_width = text::width(ui.ctx(), label, font_size, false);
-        let content_width = icon_side + gap + text_width;
-        let mut x = rect.center().x - content_width * 0.5;
-        let icon_rect = Rect::from_center_size(
-            pos2(x + icon_side * 0.5, rect.center().y),
-            vec2(icon_side, icon_side),
+        // 上だけ 0.125rem の余白があるので、中身は1px下がる。
+        let center_y = rect.center().y + 1.0;
+        let text_width = rw_theme::text::measure_width(ui.ctx(), label, TAB_FONT);
+        let left = rect.center().x - (TAB_ICON + TAB_ICON_GAP + text_width) * 0.5;
+        let icon_rect = Rect::from_min_size(
+            pos2(left, center_y - TAB_ICON * 0.5),
+            vec2(TAB_ICON, TAB_ICON),
         );
-        let tint = (!selected).then_some(theme.text_primary_transparent);
-        chrome::paint_tab_icon(ui, icon, icon_rect, tint);
-        x += icon_side + gap;
-        text::paint(
+        let filter = if selected {
+            Filter::Accent
+        } else {
+            Filter::Gray
+        };
+        icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
+        rw_theme::text::paint_aligned(
             ui.painter(),
-            pos2(x, rect.center().y),
+            pos2(icon_rect.right() + TAB_ICON_GAP, center_y),
             Align2::LEFT_CENTER,
             label,
-            font_size,
-            false,
+            TAB_FONT,
             if selected {
                 theme.looks_secondary
             } else {
-                theme.text_primary_transparent
+                theme.text_primary
             },
         );
         response.clicked()
@@ -1211,32 +1159,29 @@ impl EditorApp {
         ui.painter().rect_filled(strip, 0.0, self.theme.ui_primary);
 
         let tabs = [
-            (LeftTab::Code, chrome::TabIcon::Code, "Code"),
-            (LeftTab::Costumes, chrome::TabIcon::Costumes, "Costumes"),
-            (LeftTab::Sounds, chrome::TabIcon::Sounds, "Sounds"),
+            (LeftTab::Code, Icon::Code, "Code"),
+            (LeftTab::Costumes, Icon::Costumes, "Costumes"),
+            (LeftTab::Sounds, Icon::Sounds, "Sounds"),
         ];
+        // gui.css の `.tab`: 余白 1.25rem と枠 1px、重なり 0.5rem、余りは flex-grow で等分。
         let overlap = 0.5 * rw_theme::REM;
-        let padding_x = 1.25 * rw_theme::REM;
-        let font_size = 0.75 * rw_theme::REM;
-        let content_width = tabs
-            .iter()
-            .map(|(_, _, label)| 22.0 + 2.0 + text::width(ui.ctx(), label, font_size, false))
-            .fold(0.0_f32, f32::max);
-        let needed_width = (content_width + 2.0 * padding_x) * tabs.len() as f32
-            - overlap * (tabs.len() - 1) as f32;
-        let list_width = needed_width.max(250.0).min(strip.width());
-        let tab_width = (list_width + overlap * (tabs.len() - 1) as f32) / tabs.len() as f32;
-        let tab_step = tab_width - overlap;
+        let widths = tabs.map(|(_, _, label)| {
+            42.0 + TAB_ICON
+                + TAB_ICON_GAP
+                + rw_theme::text::measure_width(ui.ctx(), label, TAB_FONT)
+        });
+        let needed = widths.iter().sum::<f32>() - overlap * (tabs.len() - 1) as f32;
+        let grow = (250.0_f32.min(strip.width()) - needed).max(0.0) / tabs.len() as f32;
         let mut tab_rects = Vec::with_capacity(tabs.len());
         let mut x = strip.left();
-        for (index, _) in tabs.iter().enumerate() {
-            let selected = self.left_tab == tabs[index].0;
-            let height = strip.height() * if selected { 0.9 } else { 0.8 };
-            tab_rects.push(Rect::from_min_max(
-                pos2(x, strip.bottom() - height),
-                pos2(x + tab_width, strip.bottom()),
+        for (tab, width) in tabs.iter().zip(widths) {
+            let height = strip.height() * if self.left_tab == tab.0 { 0.9 } else { 0.8 };
+            let bottom = strip.bottom() + 1.0;
+            tab_rects.push(Rect::from_min_size(
+                pos2(x, bottom - height),
+                vec2(width + grow, height),
             ));
-            x += tab_step;
+            x += width + grow - overlap;
         }
 
         let mut chosen = self.left_tab;
@@ -1303,81 +1248,36 @@ impl EditorApp {
         out
     }
 
-    fn export_notice_ui(&mut self, ui: &mut Ui, full: Rect) {
+    fn export_notice_ui(&mut self, ctx: &egui::Context) {
+        const MAX_LINES: usize = 7;
         let Some(notice) = self.exporter.notice().cloned() else {
             return;
         };
-        ui.allocate_rect(full, Sense::click());
-        ui.painter()
-            .rect_filled(full, 0.0, Color32::from_black_alpha(70));
-
-        let width = 520.0_f32.min((full.width() - 16.0).max(220.0));
-        let rows = (((full.height() - 128.0) / 18.0).floor() as usize)
-            .clamp(1, 7)
-            .min(notice.lines.len().max(1));
-        let more = notice.lines.len().saturating_sub(rows);
-        let height = 92.0 + rows as f32 * 18.0 + if more > 0 { 18.0 } else { 0.0 };
-        let dialog = Rect::from_center_size(full.center(), vec2(width, height));
-        ui.painter().rect(
-            dialog,
-            5.0,
-            self.theme.ui_secondary,
-            Stroke::new(1.0, self.theme.ui_black_transparent),
-            egui::StrokeKind::Inside,
+        let answer = dialog::show(
+            ctx,
+            &self.theme,
+            &Dialog {
+                id: "export-notice",
+                title: "Export",
+                confirm: "Close",
+                cancel: false,
+            },
+            |body| {
+                if notice.error {
+                    body.error(&notice.title);
+                } else {
+                    body.text(&notice.title);
+                }
+                for line in notice.lines.iter().take(MAX_LINES) {
+                    body.text(line);
+                }
+                if notice.lines.len() > MAX_LINES {
+                    body.text(&format!("{} more", notice.lines.len() - MAX_LINES));
+                }
+                true
+            },
         );
-        let title_color = if notice.error {
-            self.theme.error_primary
-        } else {
-            self.theme.text_primary
-        };
-        text::paint(
-            ui.painter(),
-            pos2(dialog.left() + 14.0, dialog.top() + 23.0),
-            Align2::LEFT_CENTER,
-            &notice.title,
-            text::NORMAL,
-            true,
-            title_color,
-        );
-        let line_width = width - 28.0;
-        for (index, line) in notice.lines.iter().take(rows).enumerate() {
-            let line = Self::fit_text(ui.ctx(), line, line_width, text::SMALL, false);
-            text::paint(
-                ui.painter(),
-                pos2(
-                    dialog.left() + 14.0,
-                    dialog.top() + 48.0 + index as f32 * 18.0,
-                ),
-                Align2::LEFT_CENTER,
-                &line,
-                text::SMALL,
-                false,
-                self.theme.text_primary,
-            );
-        }
-        if more > 0 {
-            text::paint(
-                ui.painter(),
-                pos2(
-                    dialog.left() + 14.0,
-                    dialog.top() + 48.0 + rows as f32 * 18.0,
-                ),
-                Align2::LEFT_CENTER,
-                &format!("{more} more"),
-                text::SMALL,
-                false,
-                self.theme.text_primary_transparent,
-            );
-        }
-
-        let close_w = (text::width(ui.ctx(), "Close", text::NORMAL, true) + 24.0).max(74.0);
-        let close = Rect::from_min_size(
-            pos2(dialog.right() - 14.0 - close_w, dialog.bottom() - 36.0),
-            vec2(close_w, 24.0),
-        );
-        let close_clicked = Self::dialog_button(ui, close, "Close", true, &self.theme);
-        let escape = ui.input(|input| input.key_pressed(Key::Escape));
-        if close_clicked || escape {
+        if answer.is_some() {
             self.exporter.clear_notice();
         }
     }
@@ -1603,8 +1503,8 @@ impl eframe::App for EditorApp {
             self.splitter_ui(ui, &areas);
             self.status_ui(ui, areas.blocks, now);
         });
-        self.open_confirm_ui(ui, full);
-        self.export_notice_ui(ui, full);
+        self.open_confirm_ui(ui.ctx());
+        self.export_notice_ui(ui.ctx());
         #[cfg(target_arch = "wasm32")]
         crate::web_runner::set_unsaved_changes(self.document.is_dirty());
 

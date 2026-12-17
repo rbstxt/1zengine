@@ -19,6 +19,7 @@ use crate::{
         format_extension, item_order, move_items, name_sorted_indices, new_group_name,
         numbered_batch_names, remap_index, remap_selection, replaced_batch_names,
     },
+    dialog::{self, Answer, Dialog},
     document::{Document, Edit},
     panels::{Panel, PanelContext},
     text,
@@ -1973,154 +1974,138 @@ impl Panel for CostumesPanel {
                 self.pending_delete = None;
                 return;
             };
-            let mut open = true;
-            let mut cancel = false;
-            let mut confirm = false;
             let use_text = if pending.dynamic {
                 "may be used by an expression"
             } else {
                 "is used by blocks"
             };
-            egui::Window::new("Delete Costume")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .show(ui.ctx(), |ui| {
-                    ui.label(format!("\"{}\" {use_text}. Delete it?", pending.name));
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                        if ui.button("Delete").clicked() {
-                            confirm = true;
-                        }
-                    });
-                });
-            if confirm {
-                self.delete(ctx.document, index);
-            } else if cancel || !open {
-                self.pending_delete = None;
+            let answer = dialog::show(
+                ui.ctx(),
+                ctx.theme,
+                &Dialog {
+                    id: "delete-costume",
+                    title: "Delete Costume",
+                    confirm: "Delete",
+                    cancel: true,
+                },
+                |body| {
+                    body.text(&format!("\"{}\" {use_text}. Delete it?", pending.name));
+                    true
+                },
+            );
+            match answer {
+                Some(Answer::Confirm) => self.delete(ctx.document, index),
+                Some(Answer::Cancel) => self.pending_delete = None,
+                None => {}
             }
         }
 
         if let Some(indices) = self.pending_batch_delete.clone() {
-            let mut open = true;
-            let mut cancel = false;
-            let mut confirm = false;
-            egui::Window::new("Delete Costumes")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .show(ui.ctx(), |ui| {
-                    ui.label("Some selected costumes are used by blocks or expressions.");
-                    ui.label("Delete them?");
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                        if ui.button("Delete").clicked() {
-                            confirm = true;
-                        }
-                    });
-                });
-            if confirm {
-                self.delete_many(ctx.document, indices.iter().copied().collect());
-            } else if cancel || !open {
-                self.pending_batch_delete = None;
+            let answer = dialog::show(
+                ui.ctx(),
+                ctx.theme,
+                &Dialog {
+                    id: "delete-costumes",
+                    title: "Delete Costumes",
+                    confirm: "Delete",
+                    cancel: true,
+                },
+                |body| {
+                    body.text(
+                        "Some selected costumes are used by blocks or expressions. Delete them?",
+                    );
+                    true
+                },
+            );
+            match answer {
+                Some(Answer::Confirm) => {
+                    self.delete_many(ctx.document, indices.iter().copied().collect());
+                }
+                Some(Answer::Cancel) => self.pending_batch_delete = None,
+                None => {}
             }
         }
 
         if self.batch_rename.is_some() {
-            let mut open = true;
-            let mut cancel = false;
-            let mut confirm = false;
             let dynamic = self
                 .batch_rename
                 .as_ref()
                 .is_some_and(|state| batch_rename_dynamic(ctx.document.project(), state));
-            if let Some(state) = self.batch_rename.as_mut() {
-                egui::Window::new("Rename Costumes")
-                    .collapsible(false)
-                    .resizable(false)
-                    .open(&mut open)
-                    .show(ui.ctx(), |ui| {
-                        ui.label(format!("{} selected", state.indices.len()));
-                        ui.radio_value(&mut state.mode, BatchRenameMode::Numbered, "Numbered");
-                        ui.horizontal(|ui| {
-                            ui.label("Prefix");
-                            ui.text_edit_singleline(&mut state.prefix);
-                        });
-                        ui.radio_value(
-                            &mut state.mode,
-                            BatchRenameMode::Replace,
-                            "Find and replace",
-                        );
-                        ui.horizontal(|ui| {
-                            ui.label("Find");
-                            ui.text_edit_singleline(&mut state.find);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Replace");
-                            ui.text_edit_singleline(&mut state.replace);
-                        });
-                        if dynamic {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(190, 45, 45),
-                                "Some names may overlap dynamically joined names.",
-                            );
-                            ui.checkbox(&mut state.confirm_dynamic, "Rename anyway");
+            let answer = self.batch_rename.as_mut().and_then(|state| {
+                dialog::show(
+                    ui.ctx(),
+                    ctx.theme,
+                    &Dialog {
+                        id: "rename-costumes",
+                        title: "Rename Costumes",
+                        confirm: "Rename",
+                        cancel: true,
+                    },
+                    |body| {
+                        body.text(&format!("{} selected", state.indices.len()));
+                        for (mode, label) in [
+                            (BatchRenameMode::Numbered, "Numbered"),
+                            (BatchRenameMode::Replace, "Find and replace"),
+                        ] {
+                            if body.radio(label, state.mode == mode) {
+                                state.mode = mode;
+                            }
                         }
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
-                                cancel = true;
+                        match state.mode {
+                            BatchRenameMode::Numbered => {
+                                body.input("Prefix", &mut state.prefix, true);
                             }
-                            let input_ready =
-                                state.mode == BatchRenameMode::Numbered || !state.find.is_empty();
-                            if ui
-                                .add_enabled(
-                                    input_ready && (!dynamic || state.confirm_dynamic),
-                                    egui::Button::new("Rename"),
-                                )
-                                .clicked()
-                            {
-                                confirm = true;
+                            BatchRenameMode::Replace => {
+                                body.input("Find", &mut state.find, true);
+                                body.input("Replace", &mut state.replace, false);
                             }
-                        });
-                    });
-            }
-            if confirm && let Some(state) = self.batch_rename.take() {
-                self.apply_batch_rename(ctx.document, state);
-            } else if cancel || !open {
-                self.batch_rename = None;
+                        }
+                        if dynamic {
+                            body.error("Some names may overlap dynamically joined names.");
+                            body.checkbox("Rename anyway", &mut state.confirm_dynamic);
+                        }
+                        let ready =
+                            state.mode == BatchRenameMode::Numbered || !state.find.is_empty();
+                        ready && (!dynamic || state.confirm_dynamic)
+                    },
+                )
+            });
+            match answer {
+                Some(Answer::Confirm) => {
+                    if let Some(state) = self.batch_rename.take() {
+                        self.apply_batch_rename(ctx.document, state);
+                    }
+                }
+                Some(Answer::Cancel) => self.batch_rename = None,
+                None => {}
             }
         }
 
         if self.group_rename.is_some() {
-            let mut open = true;
-            let mut cancel = false;
-            let mut confirm = false;
-            if let Some(state) = self.group_rename.as_mut() {
-                egui::Window::new("Rename Group")
-                    .collapsible(false)
-                    .resizable(false)
-                    .open(&mut open)
-                    .show(ui.ctx(), |ui| {
-                        ui.label("Group name");
-                        ui.text_edit_singleline(&mut state.name);
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
-                                cancel = true;
-                            }
-                            if ui.button("Rename").clicked() {
-                                confirm = true;
-                            }
-                        });
-                    });
-            }
-            if confirm && let Some(state) = self.group_rename.take() {
-                self.rename_group_confirm(ctx.document, state);
-            } else if cancel || !open {
-                self.group_rename = None;
+            let answer = self.group_rename.as_mut().and_then(|state| {
+                dialog::show(
+                    ui.ctx(),
+                    ctx.theme,
+                    &Dialog {
+                        id: "rename-group",
+                        title: "Rename Group",
+                        confirm: "Rename",
+                        cancel: true,
+                    },
+                    |body| {
+                        body.input("Group name", &mut state.name, true);
+                        true
+                    },
+                )
+            });
+            match answer {
+                Some(Answer::Confirm) => {
+                    if let Some(state) = self.group_rename.take() {
+                        self.rename_group_confirm(ctx.document, state);
+                    }
+                }
+                Some(Answer::Cancel) => self.group_rename = None,
+                None => {}
             }
         }
 
@@ -2137,34 +2122,34 @@ impl Panel for CostumesPanel {
                 self.pending_rename = None;
                 self.paint.reload_active();
             } else {
-                let mut open = true;
-                let mut cancel = false;
-                let mut confirm = false;
-                egui::Window::new("Rename Costume")
-                    .collapsible(false)
-                    .resizable(false)
-                    .open(&mut open)
-                    .show(ui.ctx(), |ui| {
-                        ui.label("The new name may overlap a dynamically joined name.");
-                        ui.label(format!(
+                let answer = dialog::show(
+                    ui.ctx(),
+                    ctx.theme,
+                    &Dialog {
+                        id: "rename-costume",
+                        title: "Rename Costume",
+                        confirm: "Rename",
+                        cancel: true,
+                    },
+                    |body| {
+                        body.text("The new name may overlap a dynamically joined name.");
+                        body.text(&format!(
                             "Rename \"{}\" to \"{}\"?",
                             pending.before, pending.after
                         ));
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
-                                cancel = true;
-                            }
-                            if ui.button("Rename").clicked() {
-                                confirm = true;
-                            }
-                        });
-                    });
-                if confirm {
-                    self.pending_rename = None;
-                    self.confirm_rename(ctx.document, pending);
-                } else if cancel || !open {
-                    self.pending_rename = None;
-                    self.paint.reload_active();
+                        true
+                    },
+                );
+                match answer {
+                    Some(Answer::Confirm) => {
+                        self.pending_rename = None;
+                        self.confirm_rename(ctx.document, pending);
+                    }
+                    Some(Answer::Cancel) => {
+                        self.pending_rename = None;
+                        self.paint.reload_active();
+                    }
+                    None => {}
                 }
             }
         }
