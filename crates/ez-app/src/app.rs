@@ -6,6 +6,8 @@ use egui::{
 };
 use rw_theme::{Accent, Mode, TextInput, Theme, text::TextStyle};
 
+mod sample;
+
 use crate::{
     archive::{ArchiveFormat, EzFileFormat},
     audio::AppAudio,
@@ -24,6 +26,13 @@ const LAYOUT_KEY: &str = "ez-app/layout";
 const DARK_KEY: &str = "ez-app/dark";
 const VOLUME_KEY: &str = "ez-app/volume";
 const MUTED_KEY: &str = "ez-app/muted";
+const APP_TITLE: &str = concat!(
+    "1zengine v",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    " BETA"
+);
 
 struct EguiClock {
     now: f64,
@@ -38,6 +47,11 @@ impl Clock for EguiClock {
     fn audio_position(&self) -> Option<f64> {
         self.audio_position
     }
+}
+
+enum PendingOpen {
+    File(Loaded),
+    Sample,
 }
 
 pub struct EditorApp {
@@ -62,7 +76,7 @@ pub struct EditorApp {
     timeline_reveal: Option<ez_timeline::TrackId>,
     document_generation: u64,
     status: Option<String>,
-    pending_open: Option<Loaded>,
+    pending_open: Option<PendingOpen>,
     volume: f32,
     muted: bool,
     timeline_scrubbing: bool,
@@ -117,9 +131,10 @@ impl EditorApp {
         cc.egui_ctx.options_mut(|options| {
             options.input_options.max_click_duration = 2.0;
         });
+        let (sample_project, sample_assets) = sample::project_assets();
 
         Self {
-            document: Document::empty(),
+            document: Document::new(sample_project, sample_assets, None),
             transport: Transport::default(),
             audio,
             files: Files::default(),
@@ -215,6 +230,29 @@ impl EditorApp {
         }
     }
 
+    fn load_sample(&mut self) {
+        self.costumes_panel.leave(&mut self.document);
+        let (project, assets) = sample::project_assets();
+        self.document = Document::new(project, assets, None);
+        self.transport = Transport::default();
+        self.selected_block = None;
+        self.selected_time_arg = None;
+        self.timeline_reveal = None;
+        self.document_generation = self.document_generation.wrapping_add(1);
+        self.status = None;
+    }
+
+    fn request_sample(&mut self) {
+        if self.pending_open.is_some() {
+            return;
+        }
+        if self.document.is_dirty() {
+            self.pending_open = Some(PendingOpen::Sample);
+        } else {
+            self.load_sample();
+        }
+    }
+
     fn handle_file_events(&mut self) {
         for event in self.files.take_events() {
             match event {
@@ -223,8 +261,10 @@ impl EditorApp {
                         self.status = Some("開けるのは `.1z` だけです".into());
                         continue;
                     }
-                    if self.document.is_dirty() {
-                        self.pending_open = Some(loaded);
+                    if self.pending_open.is_some() {
+                        self.status = Some("開く確認を先に決めてください".into());
+                    } else if self.document.is_dirty() {
+                        self.pending_open = Some(PendingOpen::File(loaded));
                     } else {
                         self.load_project(loaded);
                     }
@@ -596,6 +636,7 @@ impl EditorApp {
         let can_redo = self.document.can_redo();
         let export_busy = self.exporter.is_busy();
         let mut open = false;
+        let mut open_sample = false;
         let mut save = false;
         let mut export = false;
         let mut undo = false;
@@ -640,6 +681,9 @@ impl EditorApp {
                 .max_rect(left_rect)
                 .layout(EguiLayout::left_to_right(egui::Align::Center)),
             |ui| {
+                ui.add_space(6.0);
+                Self::menu_label(ui, APP_TITLE, &theme);
+                ui.add_space(4.0);
                 for (menu, icon, label) in [
                     (EditorMenu::Settings, BarIcon::Settings, "設定"),
                     (EditorMenu::File, BarIcon::File, "ファイル"),
@@ -718,6 +762,7 @@ impl EditorApp {
                     )],
                     EditorMenu::File => vec![
                         MenuRow::new("開く", MenuAction::Open, true),
+                        MenuRow::new("サンプルを開く", MenuAction::OpenSample, true),
                         MenuRow::new("保存", MenuAction::Save, true),
                         MenuRow::new(
                             if export_busy {
@@ -739,6 +784,7 @@ impl EditorApp {
                 if let Some(action) = outcome.clicked {
                     match action {
                         MenuAction::Open => open = true,
+                        MenuAction::OpenSample => open_sample = true,
                         MenuAction::Save => save = true,
                         MenuAction::Export => export = true,
                         MenuAction::Undo => undo = can_undo,
@@ -766,6 +812,9 @@ impl EditorApp {
 
         if open {
             self.request_open(ui.ctx());
+        }
+        if open_sample {
+            self.request_sample();
         }
         if save {
             self.save_document(false);
@@ -871,8 +920,12 @@ impl EditorApp {
         let escape = ui.input(|input| input.key_pressed(Key::Escape));
         if cancel_clicked || escape {
             self.pending_open = None;
-        } else if open_clicked && let Some(loaded) = self.pending_open.take() {
-            self.load_project(loaded);
+        } else if open_clicked {
+            match self.pending_open.take() {
+                Some(PendingOpen::File(loaded)) => self.load_project(loaded),
+                Some(PendingOpen::Sample) => self.load_sample(),
+                None => {}
+            }
         }
     }
 
@@ -1398,6 +1451,8 @@ impl eframe::App for EditorApp {
         self.status_ui(ui, areas.blocks);
         self.open_confirm_ui(ui, full);
         self.export_notice_ui(ui, full);
+        #[cfg(target_arch = "wasm32")]
+        crate::web_runner::set_unsaved_changes(self.document.is_dirty());
 
         if self.transport.is_playing() || self.exporter.is_busy() {
             ctx.request_repaint();

@@ -38,6 +38,7 @@ pub enum EditorMenu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
     Open,
+    OpenSample,
     Save,
     Export,
     Undo,
