@@ -382,6 +382,20 @@ impl<'a> Timeline<'a> {
         let available = ui.available_size();
         let width = available.x.max(240.0);
         let height = self.height.unwrap_or(220.0).min(available.y).max(120.0);
+        // ドラッグ部品の割り当てでEscが消費される前に、入力を読み切っておく。
+        let (pointer, pressed, released, down, zoom_delta, wheel, modifiers, escape) =
+            ui.input(|i| {
+                (
+                    i.pointer.interact_pos(),
+                    i.pointer.button_pressed(PointerButton::Primary),
+                    i.pointer.button_released(PointerButton::Primary),
+                    i.pointer.button_down(PointerButton::Primary),
+                    i.zoom_delta(),
+                    i.smooth_scroll_delta(),
+                    i.modifiers,
+                    i.key_pressed(Key::Escape),
+                )
+            });
         let (rect, response) =
             ui.allocate_exact_size(vec2(width, height), egui::Sense::click_and_drag());
         if rect.width() < state.label_width + SCROLLBAR_WIDTH + 40.0 {
@@ -459,19 +473,6 @@ impl<'a> Timeline<'a> {
             state.creation_press = None;
         }
 
-        let (pointer, pressed, released, down, zoom_delta, wheel, modifiers, escape) =
-            ui.input(|i| {
-                (
-                    i.pointer.interact_pos(),
-                    i.pointer.button_pressed(PointerButton::Primary),
-                    i.pointer.button_released(PointerButton::Primary),
-                    i.pointer.button_down(PointerButton::Primary),
-                    i.zoom_delta(),
-                    i.smooth_scroll_delta(),
-                    i.modifiers,
-                    i.key_pressed(Key::Escape),
-                )
-            });
         // 自分が押されたときだけ操作を始める。ほかの部品のドラッグや上に重なった窓・メニューでは始めない。
         let own_press = pressed
             && (ui.ctx().dragged_id() == Some(response.id)

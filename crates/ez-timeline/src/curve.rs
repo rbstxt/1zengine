@@ -358,6 +358,8 @@ impl<'a> CurveEditor<'a> {
 
         let graph_height = (height - CONTROL_HEIGHT - INPUT_HEIGHT - CONTROL_GAP * 2.0)
             .max(GRAPH_MIN_HEIGHT.min(height));
+        // ドラッグ部品の割り当てでEscが消費される前に読み切っておく。
+        let escape = ui.input(|i| i.key_pressed(Key::Escape));
         let (graph_rect, response) =
             ui.allocate_exact_size(vec2(width, graph_height), Sense::click_and_drag());
 
@@ -366,6 +368,7 @@ impl<'a> CurveEditor<'a> {
             state,
             graph_rect,
             &response,
+            escape,
             self.args,
             self.math,
             &mut events,
@@ -560,17 +563,17 @@ fn process_curve_input(
     state: &mut CurveEditorState,
     rect: Rect,
     response: &egui::Response,
+    escape: bool,
     args: EasingArgs,
     math: &dyn CurveMath,
     events: &mut Vec<CurveEvent>,
 ) {
-    let (pointer, pressed, released, down, escape) = ui.input(|i| {
+    let (pointer, pressed, released, down) = ui.input(|i| {
         (
             i.pointer.interact_pos(),
             i.pointer.button_pressed(PointerButton::Primary),
             i.pointer.button_released(PointerButton::Primary),
             i.pointer.button_down(PointerButton::Primary),
-            i.key_pressed(Key::Escape),
         )
     });
 
