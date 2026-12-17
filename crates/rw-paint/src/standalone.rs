@@ -77,7 +77,7 @@ impl PaintRuntime {
             return;
         };
         let index = args
-            .first()
+            .get(0)
             .and_then(serde_json::Value::as_u64)
             .map(|v| v as usize);
         let Some(index) = index else {

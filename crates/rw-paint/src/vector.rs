@@ -3894,6 +3894,56 @@ mod tests {
     }
 
     #[test]
+    fn miter_join_extends_the_exported_visual_bounds() {
+        let make = |join: &str| {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="180"><polyline points="40,20 40,80 50,140" fill="none" stroke="black" stroke-width="20" stroke-linecap="butt" stroke-linejoin="{join}" stroke-miterlimit="10"/></svg>"##
+            )
+        };
+        let size_of = |svg: String| {
+            let vector = Vector::import(&svg, (60.0, 90.0).into(), ARTBOARD).unwrap();
+            let tree = vector.tree().unwrap();
+            let (exported, _) = vector.export(Some(&tree));
+            let document = roxmltree::Document::parse(&exported).unwrap();
+            let root = document.root_element();
+            parse_view_box(root.attribute("viewBox").unwrap()).unwrap()
+        };
+        let miter = size_of(make("miter"));
+        let round = size_of(make("round"));
+        assert!(
+            miter[2] > round[2] + 20.0 || miter[3] > round[3] + 20.0,
+            "miter={miter:?} round={round:?}"
+        );
+    }
+
+    #[test]
+    fn drop_shadow_extends_the_exported_visual_bounds_and_round_trips() {
+        let plain = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect x="30" y="30" width="30" height="30" fill="red"/></svg>"##;
+        let shadow = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><defs><filter id="shadow" x="-100%" y="-100%" width="300%" height="300%"><feDropShadow dx="24" dy="18" stdDeviation="5" flood-color="black" flood-opacity="0.8"/></filter></defs><rect x="30" y="30" width="30" height="30" fill="red" filter="url(#shadow)"/></svg>"##;
+        let export_size = |source: &str| {
+            let vector = Vector::import(source, (60.0, 60.0).into(), ARTBOARD).unwrap();
+            let tree = vector.tree().unwrap();
+            let (exported, center) = vector.export(Some(&tree));
+            let document = roxmltree::Document::parse(&exported).unwrap();
+            let view_box = parse_view_box(document.root_element().attribute("viewBox").unwrap()).unwrap();
+            (vector, tree, exported, center, view_box)
+        };
+        let (_, _, plain_svg, _, plain_box) = export_size(plain);
+        let (_vector, tree, shadow_svg, center, shadow_box) = export_size(shadow);
+        assert!(
+            shadow_box[2] > plain_box[2] + 10.0 && shadow_box[3] > plain_box[3] + 8.0,
+            "shadow={shadow_box:?} plain={plain_box:?} svg={shadow_svg} plain={plain_svg}"
+        );
+        assert!(center.x.is_finite() && center.y.is_finite());
+
+        let reopened = Vector::import(&shadow_svg, center, ARTBOARD).unwrap();
+        let reopened_tree = reopened.tree().unwrap();
+        let before = render(&tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
+        let after = render(&reopened_tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
+        assert_eq!(before.data(), after.data(), "影つきSVGの見た目が変わりました");
+    }
+
+    #[test]
     fn css_length_units_convert_accurately() {
         assert!((parse_css_length("75pt", 480.0).unwrap() - 100.0).abs() < 1e-6);
         assert!((parse_css_length("1in", 480.0).unwrap() - 96.0).abs() < 1e-6);
