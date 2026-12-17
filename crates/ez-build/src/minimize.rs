@@ -14,7 +14,9 @@ use std::hash::{Hash, Hasher};
 use ez_core::{BinaryOp, MathOp};
 
 use crate::generate::{EFF_NAMES, SIZE_COSTUMES, sexpr_block_count, sstmt_block_count};
-use crate::ir::{ConstVal, DefInfo, SExpr, SStmt, const_binary, s_length, s_math, s_not};
+use crate::ir::{
+    ConstVal, DefInfo, SExpr, SStmt, const_binary, const_math, s_length, s_math, s_not,
+};
 
 // スプライトの状態の名前。変数の ID には空白の制御文字が入らない。
 const EFFECT_STATES: [&str; 7] = [
@@ -105,6 +107,7 @@ fn settle(defs: &mut Vec<DefInfo>, names: &mut Names<'_>) {
             forward_once(&mut def.body, end, end, &flow, &writes);
         }
         drop_empty_calls(defs);
+        drop_spare_params(defs);
         inline_single_calls(defs, names);
         if total(defs) == before {
             break;
@@ -807,11 +810,46 @@ fn replace_vars(expr: &mut SExpr, values: &HashMap<String, SExpr>) {
     }
 }
 
-/// ある所で値がわかっている変数と状態。`None` はまだ通っていない所。
-type State = Option<HashMap<String, SExpr>>;
+/// 変数、引数、状態についてわかっていること。真偽値は、文字にすると数と違うので表に入れない。
+#[derive(Clone, Debug, PartialEq)]
+enum Fact {
+    Is(ConstVal),
+    /// 有限の数で、両端を含むこの範囲にある。
+    Within(f64, f64),
+}
 
-/// 2つの道の合流。両方で同じ値のものだけを残す。
-fn meet(into: &mut State, other: &State) -> bool {
+/// ある所でわかっていることの表。`None` はまだ通っていない所。
+type State = Option<HashMap<String, Fact>>;
+
+impl Fact {
+    fn known(value: ConstVal) -> Option<Self> {
+        // NaN は自分自身とも等しくないので、同じ値かどうかを比べられない。
+        (!matches!(value, ConstVal::Num(n) if n.is_nan())).then_some(Self::Is(value))
+    }
+
+    fn within(a: f64, b: f64) -> Option<Self> {
+        let limit = |value: f64| value.clamp(f64::MIN, f64::MAX);
+        (!a.is_nan() && !b.is_nan()).then(|| Self::Within(limit(a), limit(b)))
+    }
+
+    fn range(&self) -> Option<(f64, f64)> {
+        match self {
+            Self::Is(ConstVal::Num(value)) if value.is_finite() => Some((*value, *value)),
+            Self::Is(ConstVal::Bool(value)) => Some((f64::from(*value), f64::from(*value))),
+            Self::Is(_) => None,
+            Self::Within(low, high) => Some((*low, *high)),
+        }
+    }
+}
+
+/// 引数は変数と同じ表に、重ならない名前で入れる。
+fn arg_key(name: &str) -> String {
+    format!("\u{2}{name}")
+}
+
+/// 2つの道の合流。`widen` では、広がった側の端をなくす。繰り返しで少しずつ広がり
+/// 続けるのを防ぐ。
+fn meet(into: &mut State, other: &State, widen: bool) -> bool {
     let Some(other) = other else {
         return false;
     };
@@ -819,33 +857,184 @@ fn meet(into: &mut State, other: &State) -> bool {
         *into = Some(other.clone());
         return true;
     };
-    let before = values.len();
-    values.retain(|id, value| other.get(id) == Some(value));
-    values.len() != before
+    let mut changed = false;
+    values.retain(|id, value| {
+        let Some(new) = other.get(id) else {
+            changed = true;
+            return false;
+        };
+        if new == value {
+            return true;
+        }
+        let (Some((low, high)), Some((new_low, new_high))) = (value.range(), new.range()) else {
+            changed = true;
+            return false;
+        };
+        let joined = if widen {
+            Fact::Within(
+                if new_low < low { f64::MIN } else { low },
+                if new_high > high { f64::MAX } else { high },
+            )
+        } else {
+            Fact::Within(low.min(new_low), high.max(new_high))
+        };
+        if *value != joined {
+            changed = true;
+            *value = joined;
+        }
+        true
+    });
+    changed
 }
 
-fn known_value(expr: &SExpr, values: &HashMap<String, SExpr>) -> Option<ConstVal> {
-    let unknown = any_expr(expr, &mut |part| match part {
-        SExpr::Var { id, .. } => !values.contains_key(id),
-        SExpr::Timer
-        | SExpr::Arg { .. }
-        | SExpr::ListItem { .. }
-        | SExpr::ListLen { .. }
-        | SExpr::ListContains { .. } => true,
-        _ => false,
-    });
-    if unknown {
-        return None;
+/// 式の値についてわかること。数の計算があふれることは考えない。
+fn fact_of(expr: &SExpr, values: &HashMap<String, Fact>) -> Option<Fact> {
+    match expr {
+        SExpr::Var { id, .. } => values.get(id).cloned(),
+        SExpr::Arg { name } => values.get(&arg_key(name)).cloned(),
+        SExpr::Timer | SExpr::ListLen { .. } => Fact::within(0.0, f64::MAX),
+        SExpr::Not(a) => match fact_of(a, values)? {
+            Fact::Is(value) => Some(Fact::Is(ConstVal::Bool(!value.to_bool()))),
+            Fact::Within(..) => None,
+        },
+        SExpr::Binary { op, a, b } => {
+            let (left, right) = (fact_of(a, values)?, fact_of(b, values)?);
+            if let (Fact::Is(x), Fact::Is(y)) = (&left, &right) {
+                return Fact::known(const_binary(*op, x, y));
+            }
+            let ((a0, a1), (b0, b1)) = (left.range()?, right.range()?);
+            let sure = |value| Some(Fact::Is(ConstVal::Bool(value)));
+            let corners = |f: fn(f64, f64) -> f64| {
+                let all = [f(a0, b0), f(a0, b1), f(a1, b0), f(a1, b1)];
+                Fact::within(
+                    all.into_iter().fold(f64::INFINITY, f64::min),
+                    all.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                )
+            };
+            match op {
+                BinaryOp::Add => Fact::within(a0 + b0, a1 + b1),
+                BinaryOp::Sub => Fact::within(a0 - b1, a1 - b0),
+                BinaryOp::Mul if a == b => {
+                    let near = if a0 <= 0.0 && a1 >= 0.0 {
+                        0.0
+                    } else {
+                        a0.abs().min(a1.abs())
+                    };
+                    let far = a0.abs().max(a1.abs());
+                    Fact::within(near * near, far * far)
+                }
+                BinaryOp::Mul => corners(|x, y| x * y),
+                BinaryOp::Div if b0 > 0.0 || b1 < 0.0 => corners(|x, y| x / y),
+                BinaryOp::Mod if b0 > 0.0 => Fact::within(0.0, b1),
+                BinaryOp::Lt if a1 < b0 => sure(true),
+                BinaryOp::Lt if a0 >= b1 => sure(false),
+                BinaryOp::Gt if a0 > b1 => sure(true),
+                BinaryOp::Gt if a1 <= b0 => sure(false),
+                BinaryOp::Eq if a1 < b0 || b1 < a0 => sure(false),
+                _ => None,
+            }
+        }
+        SExpr::Math { op, a } => match fact_of(a, values)? {
+            Fact::Is(value) => Fact::known(const_math(*op, &value)),
+            Fact::Within(low, high) => match op {
+                MathOp::Sin | MathOp::Cos => Fact::within(-1.0, 1.0),
+                MathOp::Abs if low >= 0.0 => Fact::within(low, high),
+                MathOp::Abs if high <= 0.0 => Fact::within(-high, -low),
+                MathOp::Abs => Fact::within(0.0, high.max(-low)),
+                MathOp::Floor => Fact::within(low.floor(), high.floor()),
+                MathOp::Ceiling => Fact::within(low.ceil(), high.ceil()),
+                MathOp::Round => Fact::within((low + 0.5).floor(), (high + 0.5).floor()),
+                MathOp::Atan => Fact::within(-90.0, 90.0),
+                // 指数の計算は、処理系によって最後の桁が違う。
+                MathOp::Exp if high < 700.0 => Fact::within(0.0, high.exp() * 1.000001),
+                MathOp::Sqrt if low >= 0.0 => Fact::within(low.sqrt(), high.sqrt()),
+                _ => None,
+            },
+        },
+        _ => Fact::known(expr.const_val()?),
     }
-    let mut expr = expr.clone();
-    replace_vars(&mut expr, values);
-    simplify(&mut expr, Use::Value, false);
-    expr.const_val()
+}
+
+/// 条件が成り立つ側、成り立たない側で、比べた変数の範囲を狭める。
+fn narrow(values: &mut HashMap<String, Fact>, cond: &SExpr, holds: bool) {
+    match cond {
+        SExpr::Not(a) => narrow(values, a, !holds),
+        SExpr::Binary {
+            op: op @ (BinaryOp::And | BinaryOp::Or),
+            a,
+            b,
+        } if holds == (*op == BinaryOp::And) => {
+            narrow(values, a, holds);
+            narrow(values, b, holds);
+        }
+        SExpr::Binary {
+            op: op @ (BinaryOp::Lt | BinaryOp::Gt),
+            a,
+            b,
+        } => {
+            let range = |expr| fact_of(expr, values).and_then(|fact| fact.range());
+            let (Some(left), Some(right)) = (range(a), range(b)) else {
+                return;
+            };
+            // `a < b` が偽なら b <= a。端を含む範囲なので、等しい場合も同じに扱える。
+            let below = holds == (*op == BinaryOp::Lt);
+            for (expr, (low, high), (other_low, other_high), below) in
+                [(a, left, right, below), (b, right, left, !below)]
+            {
+                let key = match &**expr {
+                    SExpr::Var { id, .. } => id.clone(),
+                    SExpr::Arg { name } => arg_key(name),
+                    _ => continue,
+                };
+                let (low, high) = if below {
+                    (low, high.min(other_high))
+                } else {
+                    (low.max(other_low), high)
+                };
+                if low <= high && !matches!(values.get(&key), Some(Fact::Is(_))) {
+                    values.insert(key, Fact::Within(low, high));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// わかっている値と、範囲から決まる比較を式へ入れる。
+fn apply_facts(expr: &mut SExpr, values: &HashMap<String, Fact>) {
+    for child in children_mut(expr) {
+        apply_facts(child, values);
+    }
+    match expr {
+        SExpr::Var { .. } | SExpr::Arg { .. } => {}
+        // 数だとわかっている値を、数へ直す必要はない。
+        SExpr::Binary {
+            op: BinaryOp::Mul,
+            a,
+            b,
+        } if num(b) == Some(1.0) && matches!(fact_of(a, values), Some(Fact::Within(..))) => {
+            *expr = (**a).clone();
+            return;
+        }
+        SExpr::Binary {
+            op: BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Eq,
+            ..
+        } => {}
+        _ => return,
+    }
+    match fact_of(expr, values) {
+        Some(Fact::Is(ConstVal::Num(value))) => *expr = SExpr::Num(value),
+        Some(Fact::Is(ConstVal::Text(value))) => *expr = SExpr::Text(value),
+        Some(Fact::Is(ConstVal::Bool(value))) => *expr = SExpr::Bool(value),
+        _ => {}
+    }
 }
 
 /// 定数を、定義の呼び出しと繰り返しをまたいで追う。
 struct Known<'a> {
     writes: &'a [HashSet<String>],
+    params: &'a [Vec<String>],
+    recursive: &'a [bool],
     /// 定義の始まりと終わりの状態。始まりは、すべての呼び出しの合流。
     entry: Vec<State>,
     exit: Vec<State>,
@@ -855,21 +1044,21 @@ struct Known<'a> {
 impl Known<'_> {
     fn solve(&mut self, defs: &[DefInfo]) {
         loop {
-            let size = |known: &Self| -> Vec<Option<usize>> {
-                let states = known.entry.iter().chain(&known.exit);
-                states.map(|s| s.as_ref().map(HashMap::len)).collect()
-            };
-            let before = size(self);
+            let before = (self.entry.clone(), self.exit.clone());
             for (i, def) in defs.iter().enumerate() {
                 let mut state = self.entry[i].clone();
                 if state.is_some() {
                     self.stops = None;
                     self.walk(&def.body, &mut state);
-                    meet(&mut state, &self.stops);
-                    self.exit[i] = state;
+                    meet(&mut state, &self.stops, false);
+                    if self.recursive[i] {
+                        meet(&mut self.exit[i], &state, true);
+                    } else {
+                        self.exit[i] = state;
+                    }
                 }
             }
-            if size(self) == before {
+            if before.0 == self.entry && before.1 == self.exit {
                 return;
             }
         }
@@ -887,42 +1076,56 @@ impl Known<'_> {
         };
         match stmt {
             SStmt::SetVar { id, value, .. } => {
-                match known_value(value, values) {
-                    Some(ConstVal::Num(value)) => values.insert(id.clone(), SExpr::Num(value)),
-                    Some(ConstVal::Text(value)) => values.insert(id.clone(), SExpr::Text(value)),
-                    _ => values.remove(id),
+                match fact_of(value, values) {
+                    None | Some(Fact::Is(ConstVal::Bool(_))) => values.remove(id),
+                    Some(fact) => values.insert(id.clone(), fact),
                 };
             }
-            SStmt::If { cond, then, els } => match known_value(cond, values) {
-                Some(value) => self.walk(if value.to_bool() { then } else { els }, state),
-                None => {
-                    let mut other = state.clone();
-                    self.walk(then, state);
-                    self.walk(els, &mut other);
-                    meet(state, &other);
+            SStmt::If { cond, then, els } => {
+                if let Some(Fact::Is(value)) = fact_of(cond, values) {
+                    return self.walk(if value.to_bool() { then } else { els }, state);
                 }
-            },
+                let mut other = values.clone();
+                narrow(values, cond, true);
+                narrow(&mut other, cond, false);
+                let mut other = Some(other);
+                self.walk(then, state);
+                self.walk(els, &mut other);
+                meet(state, &other, false);
+            }
             SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
                 self.enter_loop(body, state);
             }
-            SStmt::Call { def, .. } => {
-                meet(&mut self.entry[*def], &Some(values.clone()));
+            SStmt::Call { def, args } => {
+                let params = &self.params[*def];
+                let mut inside = values.clone();
+                inside.retain(|id, _| !id.starts_with('\u{2}'));
+                for (param, arg) in params.iter().zip(args) {
+                    match fact_of(arg, values) {
+                        None | Some(Fact::Is(ConstVal::Bool(_))) => {}
+                        Some(fact) => {
+                            inside.insert(arg_key(param), fact);
+                        }
+                    }
+                }
+                // 自分へ戻る呼び出しでは、範囲が少しずつ広がり続けることがある。
+                meet(&mut self.entry[*def], &Some(inside), self.recursive[*def]);
                 if let Some(exit) = &self.exit[*def] {
                     let writes = &self.writes[*def];
                     values.retain(|id, _| !writes.contains(id));
                     let written = exit.iter().filter(|(id, _)| writes.contains(*id));
-                    values.extend(written.map(|(id, value)| (id.clone(), value.clone())));
+                    values.extend(written.map(|(id, fact)| (id.clone(), fact.clone())));
                 } else {
                     *state = None;
                 }
             }
             SStmt::Stop => {
-                meet(&mut self.stops, state);
+                meet(&mut self.stops, state, false);
                 *state = None;
             }
             SStmt::ClearGfx => {
                 for id in EFFECT_STATES {
-                    values.insert(id.to_owned(), SExpr::Num(0.0));
+                    values.insert(id.to_owned(), Fact::Is(ConstVal::Num(0.0)));
                 }
             }
             SStmt::SetEffect { value, .. }
@@ -935,17 +1138,10 @@ impl Known<'_> {
                     SStmt::SwitchCostume { .. } => is_size_costume(value),
                     _ => true,
                 };
-                match known_value(value, values).filter(|_| fits) {
-                    Some(ConstVal::Text(value)) => {
-                        values.insert(id.to_owned(), SExpr::Text(value));
-                    }
-                    Some(value) => {
-                        values.insert(id.to_owned(), SExpr::Num(value.to_number()));
-                    }
-                    None => {
-                        values.remove(id);
-                    }
-                }
+                match fact_of(value, values).filter(|_| fits) {
+                    Some(fact @ Fact::Is(_)) => values.insert(id.to_owned(), fact),
+                    _ => values.remove(id),
+                };
             }
             _ => {}
         }
@@ -956,7 +1152,7 @@ impl Known<'_> {
         loop {
             let mut end = state.clone();
             self.walk(body, &mut end);
-            if !meet(state, &end) {
+            if !meet(state, &end, true) {
                 return;
             }
         }
@@ -974,22 +1170,24 @@ impl Known<'_> {
                 return;
             };
             for (expr, _) in exprs_mut(&mut stmt) {
-                replace_vars(expr, values);
+                apply_facts(expr, values);
                 simplify(expr, Use::Value, false);
             }
+            let holds = |id: &str, value: &SExpr| match values.get(id) {
+                Some(Fact::Is(old)) => value.const_val().as_ref() == Some(old),
+                _ => false,
+            };
             let same = match &stmt {
-                SStmt::SetVar { id, value, .. } => values.get(id) == Some(value),
+                SStmt::SetVar { id, value, .. } => holds(id, value),
                 SStmt::SetEffect { value, .. }
                 | SStmt::PointDir { dir: value }
                 | SStmt::SetSize { size: value }
                 | SStmt::SwitchCostume { costume: value } => {
                     let fits =
                         !matches!(stmt, SStmt::SetSize { .. }) || values.contains_key(COSTUME);
-                    fits && values.get(state_writes(&stmt)[0]) == Some(value)
+                    fits && holds(state_writes(&stmt)[0], value)
                 }
-                SStmt::ClearGfx => EFFECT_STATES
-                    .iter()
-                    .all(|id| values.get(*id) == Some(&SExpr::Num(0.0))),
+                SStmt::ClearGfx => EFFECT_STATES.iter().all(|id| holds(id, &SExpr::Num(0.0))),
                 _ => false,
             };
             if same {
@@ -1006,10 +1204,13 @@ impl Known<'_> {
                         skipped.clear();
                         self.rewrite(taken, state);
                     } else {
-                        let mut other = state.clone();
+                        let mut other = values.clone();
+                        narrow(values, cond, true);
+                        narrow(&mut other, cond, false);
+                        let mut other = Some(other);
                         self.rewrite(then, state);
                         self.rewrite(els, &mut other);
-                        meet(state, &other);
+                        meet(state, &other, false);
                     }
                 }
                 SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
@@ -1024,14 +1225,18 @@ impl Known<'_> {
 
 fn spread_constants(defs: &mut [DefInfo]) {
     let writes = def_writes(defs);
+    let params: Vec<Vec<String>> = defs.iter().map(|def| def.direct_params.clone()).collect();
+    let recursive = recursive_defs(defs);
     let mut known = Known {
         writes: &writes,
+        params: &params,
+        recursive: &recursive,
         entry: vec![None; defs.len()],
         exit: vec![None; defs.len()],
         stops: None,
     };
     // 旗を押すと、画像効果は必ず消える。変数は前の回の値が残っている。
-    let zero = EFFECT_STATES.map(|id| (id.to_owned(), SExpr::Num(0.0)));
+    let zero = EFFECT_STATES.map(|id| (id.to_owned(), Fact::Is(ConstVal::Num(0.0))));
     known.entry[flag_index_of(defs)] = Some(HashMap::from(zero));
     known.solve(defs);
     for (i, def) in defs.iter_mut().enumerate() {
@@ -1111,6 +1316,63 @@ fn used_effects(defs: &[DefInfo], counts: impl Fn(&SExpr) -> bool) -> HashSet<&'
         collect(&def.body, &counts, &mut out);
     }
     out
+}
+
+/// 読まれない引数と、どの呼び出しでもほかの引数と同じ引数をなくす。
+fn drop_spare_params(defs: &mut [DefInfo]) {
+    fn visit(stmts: &mut [SStmt], target: usize, f: &mut dyn FnMut(&mut Vec<SExpr>)) {
+        for stmt in stmts {
+            if let SStmt::Call { def, args } = stmt
+                && *def == target
+            {
+                f(args);
+            }
+            for body in bodies_mut(stmt) {
+                visit(body, target, f);
+            }
+        }
+    }
+    for target in 0..defs.len() {
+        let mut k = defs[target].direct_params.len();
+        while k > 0 {
+            k -= 1;
+            let mut twins = vec![true; k];
+            for def in defs.iter_mut() {
+                visit(&mut def.body, target, &mut |args| {
+                    for (i, twin) in twins.iter_mut().enumerate() {
+                        *twin &= args.get(i).is_some() && args.get(i) == args.get(k);
+                    }
+                });
+            }
+            let params = &defs[target].direct_params;
+            let name = params[k].clone();
+            if let Some(i) = twins.iter().position(|twin| *twin) {
+                let twin = SExpr::Arg {
+                    name: params[i].clone(),
+                };
+                replace_args(
+                    &mut defs[target].body,
+                    &HashMap::from([(name.clone(), twin)]),
+                );
+            }
+            let mut read = false;
+            each_expr(&defs[target].body, &mut |expr| {
+                read |= matches!(expr, SExpr::Arg { name: arg } if *arg == name);
+            });
+            if read {
+                continue;
+            }
+            defs[target].direct_params.remove(k);
+            defs[target].arg_ids.remove(k);
+            for def in defs.iter_mut() {
+                visit(&mut def.body, target, &mut |args| {
+                    if k < args.len() {
+                        args.remove(k);
+                    }
+                });
+            }
+        }
+    }
 }
 
 /// 中身のなくなった定義を呼ぶ文を消す。
@@ -2209,6 +2471,33 @@ mod tests {
             switch("picture"),
             SStmt::Stamp,
         ];
+        let defs = run(vec![def("frame", &[], body.clone())]);
+        assert_eq!(defs[0].body, body);
+    }
+
+    #[test]
+    fn ranges_decide_conditions_only_for_numbers() {
+        let draw = |ghost: SExpr| {
+            vec![
+                set("g", ghost),
+                SStmt::If {
+                    cond: pair(BinaryOp::Lt, var("g"), SExpr::Num(100.0)),
+                    then: vec![
+                        SStmt::SetEffect {
+                            effect: "GHOST",
+                            value: var("g"),
+                        },
+                        SStmt::Stamp,
+                    ],
+                    els: Vec::new(),
+                },
+            ]
+        };
+        let modulo = |value| pair(BinaryOp::Mod, value, SExpr::Num(60.0));
+        let defs = run(vec![def("frame", &[], draw(modulo(SExpr::Timer)))]);
+        assert_eq!(defs[0].body.len(), 2);
+        // 前から残っている変数は数とは限らず、余りが NaN になることがある。
+        let body = draw(modulo(var("x")));
         let defs = run(vec![def("frame", &[], body.clone())]);
         assert_eq!(defs[0].body, body);
     }
