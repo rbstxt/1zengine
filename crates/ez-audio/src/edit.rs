@@ -577,7 +577,7 @@ impl StructuralState {
         while used < budget {
             if self.channel >= channels {
                 *len = self.new_len;
-                return Progress { used, done: true };
+                return Ok(Progress { used, done: true });
             }
             if self.phase == StructuralPhase::Start {
                 self.prepare_channel(clipboard, channels);
