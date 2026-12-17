@@ -110,8 +110,8 @@ fn insert_asset(assets: &mut Assets, name: &str, svg: &str) {
 }
 
 const ORB_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><circle cx="60" cy="60" r="54" fill="#4c97ff"/><circle cx="60" cy="60" r="38" fill="#855cd6" opacity="0.55"/><circle cx="42" cy="36" r="15" fill="#ffffff" opacity="0.65"/></svg>"##;
-const TITLE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="72" viewBox="0 0 320 72"><text x="160" y="50" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif" font-size="48" font-weight="700" fill="#ffffff">1zengine</text></svg>"##;
-const BETA_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="56" viewBox="0 0 160 56"><text x="80" y="39" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif" font-size="34" font-weight="700" fill="#ffffff">BETA</text></svg>"##;
+const TITLE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="72" viewBox="0 0 320 72"><text x="160" y="50" text-anchor="middle" font-family="sans-serif" font-size="48" font-weight="700" fill="#ffffff">1zengine</text></svg>"##;
+const BETA_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="56" viewBox="0 0 160 56"><text x="80" y="39" text-anchor="middle" font-family="sans-serif" font-size="34" font-weight="700" fill="#ffffff">BETA</text></svg>"##;
 
 pub fn project_assets() -> (Project, Assets) {
     let project = Project {
