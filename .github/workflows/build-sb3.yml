@@ -42,9 +42,21 @@ jobs:
           name: sb3test
           path: /tmp/sb3test
           retention-days: 1
+      - name: 計測の題材を作る
+        run: cargo run -p ez-workloads --example write -- /tmp/ez-workloads 1.0
+      - name: 基準のソースを取り出す
+        run: |
+          git fetch --depth=1 origin main
+          git worktree add --detach /tmp/ez-base FETCH_HEAD
+      - name: 基準の題材を sb3 にする
+        run: |
+          mkdir -p /tmp/ez-base-sb3
+          for f in /tmp/ez-workloads/*.1z; do
+            name="$(basename "$f" .1z)"
+            cargo run --manifest-path /tmp/ez-base/Cargo.toml -p ez-build --example build -- "$f" "/tmp/ez-base-sb3/$name.sb3"
+          done
       - name: 計測の題材を sb3 にする
         run: |
-          cargo run -p ez-workloads --example write -- /tmp/ez-workloads 1.0
           mkdir -p /tmp/ez-sb3
           for f in /tmp/ez-workloads/*.1z; do
             name="$(basename "$f" .1z)"
@@ -73,6 +85,33 @@ jobs:
           for f in /tmp/ez-sb3/*.sb3; do
             NODE_PATH=/tmp/vmtest/node_modules node crates/ez-build/tests/vm_load.js "$f"
           done
+      - name: 1フレームの時間とブロック数を測る
+        run: |
+          rm -f /tmp/sb3-perf.jsonl
+          for f in /tmp/ez-sb3/*.sb3; do
+            name="$(basename "$f")"
+            NODE_PATH=/tmp/vmtest/node_modules node crates/ez-build/tests/vm_perf.js "/tmp/ez-base-sb3/$name" "$f" >> /tmp/sb3-perf.jsonl
+          done
+          python3 - <<'PY'
+          import json
+          print('| file | 前 ms | 後 ms | ms比 | 前 blocks | 後 blocks | block比 |')
+          print('| --- | ---: | ---: | ---: | ---: | ---: | ---: |')
+          for line in open('/tmp/sb3-perf.jsonl'):
+              row = json.loads(line)
+              print('| {name} | {bm:.3f} | {am:.3f} | {mr:.3f} | {bb} | {ab} | {br:.3f} |'.format(
+                  name=row['name'], bm=row['before']['ms'], am=row['after']['ms'],
+                  mr=row['msRatio'], bb=row['before']['blocks'], ab=row['after']['blocks'],
+                  br=row['blockRatio']))
+          PY
+      - name: 速度の計測を残す
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sb3-perf
+          path: /tmp/sb3-perf.jsonl
+          retention-days: 1
+      - name: 大きさを基準と比べる
+        run: python3 crates/ez-build/tests/sb3_size_compare.py /tmp/ez-base-sb3 /tmp/ez-sb3
       - name: 本家の parser を入れる
         run: npm install --prefix /tmp/vmtest scratch-parser@6.0.1
       - name: 本家の parser で検査する

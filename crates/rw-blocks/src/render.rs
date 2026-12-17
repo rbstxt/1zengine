@@ -119,7 +119,7 @@ mod perf {
     }
 }
 
-const ATLAS_ZOOM_DEBOUNCE_SECS: f64 = 0.12;
+pub(crate) const ATLAS_ZOOM_DEBOUNCE_SECS: f64 = 0.12;
 #[cfg(target_arch = "wasm32")]
 const ATLAS_ZOOM_REPAINT_MS: u64 = 135;
 

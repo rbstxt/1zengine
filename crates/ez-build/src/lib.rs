@@ -812,6 +812,65 @@ mod tests {
     }
 
     #[test]
+    fn flag_body_has_no_repeat_before_reset_timer() {
+        use crate::ir::SStmt;
+
+        fn has_repeat(stmts: &[SStmt]) -> bool {
+            stmts.iter().any(|stmt| match stmt {
+                SStmt::Repeat { .. } => true,
+                SStmt::If { then, els, .. } => has_repeat(then) || has_repeat(els),
+                SStmt::RepeatUntil { body, .. } => has_repeat(body),
+                _ => false,
+            })
+        }
+
+        let frame = vec![
+            block(
+                1,
+                Stmt::Assign {
+                    to: Place {
+                        var: "a".to_owned(),
+                        index: None,
+                    },
+                    how: Assign::Set,
+                    value: Expr::Read {
+                        place: Place {
+                            var: "l".to_owned(),
+                            index: Some(Box::new(Expr::Num { value: 1.0 })),
+                        },
+                    },
+                },
+            ),
+            block(
+                2,
+                Stmt::Push {
+                    list: "l".to_owned(),
+                    value: Expr::Num { value: 1.0 },
+                },
+            ),
+        ];
+        let mut file = sample_file(frame);
+        file.project.vars.push(ez_core::Var {
+            name: "l".to_owned(),
+            kind: ez_core::VarKind::List,
+        });
+        let program = Gen::new(&file).run(&BuildOptions::default()).unwrap();
+        let reset = program
+            .flag_body
+            .iter()
+            .position(|stmt| matches!(stmt, SStmt::ResetTimer))
+            .expect("タイマーを戻す命令がありません");
+        assert!(
+            !has_repeat(&program.flag_body[..reset]),
+            "ResetTimer の前に繰り返しがあり、開始が1フレーム遅れます"
+        );
+        assert!(
+            has_repeat(&program.defs[0].body),
+            "控え取りの繰り返しが init の定義にありません"
+        );
+    }
+
+    #[test]
     fn queue_and_easing_power_two() {
         let frame = vec![
             block(
