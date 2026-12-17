@@ -832,3 +832,72 @@ fn polygon_edges_have_half_coverage() {
         );
     }
 }
+
+#[test]
+fn bands_preserve_edges_and_holes() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut commands = vec![];
+    for i in 0..5 {
+        let mut c = shape(i, i as f32 * 90. - 190., 60., 31., 35., [1., 0., 0., 0.7]);
+        c.b[0] = 106.;
+        commands.push(c);
+        c.a[1] = -50.;
+        c.b[3] = 30.;
+        commands.push(c);
+    }
+    for (x, inner) in [(-90., 49.9), (90., 35.)] {
+        commands.push(DrawCommand {
+            kind: DrawKind::Arc as u32,
+            a: [x, -105., inner, 50.],
+            b: [30., 390., 0., 0.],
+            c: [0., 1., 0., 0.8],
+            ..Default::default()
+        });
+    }
+    let mut draw = |mode| {
+        renderer.set_fill_mode(mode);
+        renderer
+            .render_to_rgba(&device, &queue, [960, 720], &commands)
+            .unwrap()
+    };
+    let reference = draw(crate::FillMode::Original);
+    let band = draw(crate::FillMode::Full);
+    let diff = reference
+        .pixels
+        .iter()
+        .zip(band.pixels)
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    assert!(diff <= 2, "最大差 {diff}");
+}
+
+#[test]
+fn opaque_center_hides_only_when_it_covers_the_stage() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: png(64, 64, |x, y| {
+            if (4..60).contains(&x) && (4..60).contains(&y) {
+                [0, 255, 0, 255]
+            } else {
+                [0; 4]
+            }
+        }),
+        format: CostumeFormat::Png,
+        center: [32.; 2],
+        size: [64.; 2],
+    }]);
+    let back = shape(0, 0., 0., 0., 300., [1., 0., 0., 1.]);
+    for (size, ghost, expected) in [(1200., 0., 1), (900., 0., 2), (1200., 1., 2)] {
+        let mut front = DrawCommand::costume(0, 0., 0., size, 135.);
+        front.c[2] = ghost;
+        renderer
+            .render_to_rgba(&device, &queue, [480, 360], &[back, front])
+            .unwrap();
+        assert_eq!(renderer.drawn.len(), expected);
+    }
+}

@@ -311,7 +311,7 @@ fn vs_band(v: VsIn) -> VsOut {
     return VsOut(clip, stage, v.corner, v.a, v.b, v.c, v.info);
 }
 
-fn sd_arc(p: vec2<f32>, inner: f32, outer: f32, start: f32, end: f32) -> f32 {
+fn sd_arc(p: vec2<f32>, inner: f32, outer: f32, start: f32, end: f32, inside: bool) -> f32 {
     var inn = max(inner, 0.0);
     var outr = max(outer, 0.0);
     if (inn > outr) {
@@ -325,7 +325,7 @@ fn sd_arc(p: vec2<f32>, inner: f32, outer: f32, start: f32, end: f32) -> f32 {
         radial = max(inn - r, r - outr);
     }
     let span = span_of(start, end);
-    if (span >= 359.999) {
+    if (inside || span >= 359.999) {
         return radial;
     }
     var ang = degrees(atan2(p.x, p.y));
@@ -590,17 +590,21 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
         }
         let p = input_data.stage - input_data.a.xy;
         let span = span_of(input_data.b.x, input_data.b.y);
+        var inside = false;
         if (span < 359.999 && max(abs(input_data.b.x), abs(input_data.b.y)) < 3600.0) {
             let sides = vec2<f32>(dot(p, bitcast<vec2<f32>>(input_data.info.zw)), -dot(p, input_data.uv));
             let side = select(max(sides.x, sides.y), min(sides.x, sides.y), span <= 180.0);
-            if (side < -pixel - outr * 0.0001) { return vec4<f32>(0.0); }
+            // 半直線までの距離が十分に大きいところでは角度による濃さが変わらない。
+            let margin = pixel + outr * 0.0001;
+            if (side < -margin) { return vec4<f32>(0.0); }
+            inside = side > margin;
         }
         let thick = outr - inn;
         let mid = (outr + inn) * 0.5;
         let thick_draw = max(thick, pixel);
         let inn_d = max(mid - thick_draw * 0.5, 0.0);
         let out_d = mid + thick_draw * 0.5;
-        let sd = sd_arc(input_data.stage - input_data.a.xy, inn_d, out_d, input_data.b.x, input_data.b.y);
+        let sd = sd_arc(p, inn_d, out_d, input_data.b.x, input_data.b.y, inside);
         let cover = aa(sd, pixel) * min(thick / max(pixel, 1e-4), 1.0)
             * stripes(local_of(input_data.stage, input_data.a.xy, input_data.b.w), input_data.b.z, pixel);
         return premul(input_data.c.rgb, input_data.c.a * cover);
