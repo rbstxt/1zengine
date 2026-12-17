@@ -123,7 +123,11 @@ impl Panel for StagePanel {
             let bottom = (stage_area.bottom() - 20.0).max(stage_area.top() + 1.0);
             stage_area = Rect::from_min_max(stage_area.min, pos2(stage_area.right(), bottom));
         }
-        let stage = layout::fit_4_3(stage_area);
+        let stage = layout::fit_stage(
+            stage_area,
+            ctx.document.project().stage.width,
+            ctx.document.project().stage.height,
+        );
 
         let signatures = costume_signatures(ctx.document.project(), ctx.document.assets());
         if self.costume_signatures != signatures {
