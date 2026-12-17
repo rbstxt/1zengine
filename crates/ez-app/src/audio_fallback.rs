@@ -11,9 +11,9 @@ pub fn clip_from_interleaved(
     let channels = usize::from(channels.max(1)).min(2);
     let frames = samples.len() / channels;
     let mut planar = vec![Vec::with_capacity(frames); channels];
-    for frame in 0..frames {
-        for channel in 0..channels {
-            planar[channel].push(samples[frame * channels + channel]);
+    for frame in samples.chunks_exact(channels).take(frames) {
+        for (target, sample) in planar.iter_mut().zip(frame.iter()) {
+            target.push(*sample);
         }
     }
     AudioClip::new(sample_rate, planar).map_err(|error| error.to_string())

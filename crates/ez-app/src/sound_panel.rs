@@ -617,8 +617,57 @@ impl Default for WebSource {
 }
 
 #[cfg(target_arch = "wasm32")]
+struct ClipCopy {
+    source: Arc<AudioClip>,
+    sample_rate: u32,
+    frames: usize,
+    next_frame: usize,
+    channels: Vec<Vec<f32>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ClipCopy {
+    fn new(source: Arc<AudioClip>) -> Self {
+        let frames = source.frame_count();
+        Self {
+            sample_rate: source.sample_rate(),
+            frames,
+            next_frame: 0,
+            channels: (0..source.channel_count())
+                .map(|_| Vec::with_capacity(frames))
+                .collect(),
+            source,
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        let start = self.next_frame;
+        let len = (self.frames - start).min(RENDER_CHUNK_FRAMES);
+        if len == 0 {
+            return true;
+        }
+        let end = start + len;
+        for (target, source) in self.channels.iter_mut().zip(
+            self.source
+                .channels()
+                .iter()
+                .map(|channel| channel.as_slice()),
+        ) {
+            target.extend_from_slice(&source[start..end]);
+        }
+        self.next_frame = end;
+        self.next_frame >= self.frames
+    }
+
+    fn finish(self) -> Result<AudioClip, String> {
+        AudioClip::new(self.sample_rate, self.channels).map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 enum WebRender {
     Idle,
+    Copying { copy: ClipCopy, plan: RenderPlan },
     Rendering { job: RenderJob, plan: RenderPlan },
     Peaks { clip: AudioClip, build: PeakBuild },
     Ready(ReadySound),
@@ -1114,6 +1163,20 @@ impl SoundPanel {
         }
         let render = std::mem::replace(&mut entry.render, WebRender::Idle);
         entry.render = match render {
+            WebRender::Copying { mut copy, plan } => {
+                working = true;
+                if copy.poll() {
+                    match copy.finish() {
+                        Ok(clip) => {
+                            let job = RenderJob::new_owned(clip, plan.ops.clone());
+                            WebRender::Rendering { job, plan }
+                        }
+                        Err(error) => WebRender::Failed(error),
+                    }
+                } else {
+                    WebRender::Copying { copy, plan }
+                }
+            }
             WebRender::Rendering { mut job, plan } => match job.step(RENDER_CHUNK_FRAMES) {
                 Ok(false) => {
                     working = true;
@@ -1220,9 +1283,9 @@ impl SoundPanel {
                     let source = source.clone();
                     let plan = render_plan(&source, &entry.snapshots, &edits);
                     let base_edits = plan.base_edits.clone();
-                    let job = RenderJob::new_owned((*plan.base_clip).clone(), plan.ops.clone());
+                    let copy = ClipCopy::new(plan.base_clip.clone());
                     retain_base_snapshot(entry, &base_edits);
-                    entry.render = WebRender::Rendering { job, plan };
+                    entry.render = WebRender::Copying { copy, plan };
                 }
             }
             working |= Self::poll_web_entry(entry);
@@ -1310,7 +1373,9 @@ impl SoundPanel {
                 #[cfg(not(target_arch = "wasm32"))]
                 RenderState::Loading => return Some("編集を適用しています".to_owned()),
                 #[cfg(target_arch = "wasm32")]
-                WebRender::Rendering { .. } | WebRender::Peaks { .. } => {
+                WebRender::Copying { .. }
+                | WebRender::Rendering { .. }
+                | WebRender::Peaks { .. } => {
                     return Some("編集を適用しています".to_owned());
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1955,10 +2020,9 @@ impl SoundPanel {
             .clipboard
             .as_ref()
             .is_some_and(|clipboard| clipboard.sound > index)
+            && let Some(clipboard) = &mut self.clipboard
         {
-            if let Some(clipboard) = &mut self.clipboard {
-                clipboard.sound -= 1;
-            }
+            clipboard.sound -= 1;
         }
         document.edit(edit);
         if self.selected == Some(index) {

@@ -13,3 +13,4 @@ serde_json.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }
 md5 = "0.7"
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+rw-native-audio = { workspace = true, default-features = false }

@@ -234,6 +234,28 @@ fn wav_rate_and_count(bytes: &[u8]) -> Option<(u32, usize)> {
 }
 
 /// 編集済みの音は16bitステレオWAVにする。モノラルの入力は左右同じ音でステレオへそろえる。
+fn decode_sound_for_render(bytes: &[u8], extension: &str) -> Result<ez_audio::AudioClip, String> {
+    match ez_audio::decode_audio(bytes, Some(extension)) {
+        Ok(clip) => Ok(clip),
+        Err(error) => {
+            let decoded =
+                rw_native_audio::decode_audio(bytes, Some(extension)).map_err(|fallback| {
+                    format!("{error}。Scratch形式の音も復号できません: {fallback}")
+                })?;
+            let channels = usize::from(decoded.channels.max(1)).min(2);
+            let frames = decoded.samples.len() / channels;
+            let mut planar = vec![Vec::with_capacity(frames); channels];
+            for frame in decoded.samples.chunks_exact(channels).take(frames) {
+                for (target, sample) in planar.iter_mut().zip(frame.iter()) {
+                    target.push(*sample);
+                }
+            }
+            ez_audio::AudioClip::new(decoded.sample_rate, planar)
+                .map_err(|clip_error| clip_error.to_string())
+        }
+    }
+}
+
 fn render_edited_sound(
     bytes: &[u8],
     extension: &str,

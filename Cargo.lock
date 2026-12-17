@@ -1029,6 +1029,7 @@ dependencies = [
  "ez-file",
  "md5",
  "resvg",
+ "rw-native-audio",
  "serde",
  "serde_json",
  "zip",
