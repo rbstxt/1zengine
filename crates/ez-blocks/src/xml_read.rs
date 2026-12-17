@@ -591,10 +591,28 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
             if unchanged_default {
                 None
             } else {
+                let text = text
+                    .strip_prefix("grid:")
+                    .map(str::to_owned)
+                    .unwrap_or(text);
                 Some(Expr::Text { value: text })
             }
         } else {
             optional_input_expr(workspace, block, &param_input(param))
+        };
+        let value = if builtin == Builtin::Shockwave && param.name == "grid" {
+            let grid_type = field(block, &menu_field(&params[0]))
+                .is_some_and(|shape| shape.starts_with("grid:"));
+            match (grid_type, value) {
+                (true, None) => Some(Expr::Num { value: 10.0 }),
+                (true, Some(Expr::Num { value })) if value == 0.0 => {
+                    Some(Expr::Num { value: 10.0 })
+                }
+                (false, Some(Expr::Num { value })) if value != 0.0 => None,
+                (_, value) => value,
+            }
+        } else {
+            value
         };
         set_arg(&mut args, index, value);
         index += 1;

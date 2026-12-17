@@ -1053,7 +1053,90 @@ fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
     tokens
 }
 
-fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
+fn output_index_label_number(name: &str) -> Option<usize> {
+    for prefix in ["OUTIDXOPEN", "OUTIDXCLOSE", "OUTINDEX"] {
+        if let Some(rest) = name.strip_prefix(prefix)
+            && !rest.is_empty()
+            && rest.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return rest.parse().ok();
+        }
+    }
+    None
+}
+
+fn output_target_is_indexed(block: &Block, workspace: &Workspace, index: usize) -> bool {
+    let Some(variable) = block.fields.get(&format!("OUT{index}")) else {
+        return false;
+    };
+    workspace
+        .variables
+        .values()
+        .find(|candidate| candidate.name == variable.text)
+        .is_some_and(|candidate| candidate.kind == "list" || candidate.kind.starts_with("array:"))
+}
+
+fn hide_ez_arg(block: &Block, workspace: &Workspace, arg: &Arg) -> bool {
+    if let Some(index) = output_index_label_number(&arg.name) {
+        return !output_target_is_indexed(block, workspace, index);
+    }
+    if let Some(rest) = arg.name.strip_prefix("OUTHOW")
+        && !rest.is_empty()
+        && rest.bytes().all(|byte| byte.is_ascii_digit())
+        && (block.opcode.starts_with("ez_builtin_rotate_")
+            || block.opcode.starts_with("ez_builtin_bezier_"))
+    {
+        return block
+            .fields
+            .get(&arg.name)
+            .is_none_or(|field| field.text == "set");
+    }
+    if matches!(arg.name.as_str(), "P_speed" | "L_SPEED")
+        && (block.opcode.starts_with("ez_builtin_easing_")
+            || block.opcode.starts_with("ez_builtin_batch_easing_"))
+    {
+        let explicit = block
+            .inputs
+            .get("P_speed")
+            .and_then(|input| input.active.as_ref())
+            .is_some();
+        return !explicit
+            && block
+                .fields
+                .get("F_kind")
+                .is_some_and(|field| field.text != "Elastic");
+    }
+    if matches!(arg.name.as_str(), "P_grid" | "L_GRID_PERCENT")
+        && block.opcode.starts_with("ez_builtin_shockwave_")
+    {
+        let explicit = block
+            .inputs
+            .get("P_grid")
+            .and_then(|input| input.active.as_ref())
+            .is_some();
+        return !explicit
+            && block
+                .fields
+                .get("F_shape")
+                .is_some_and(|field| !field.text.starts_with("grid:"));
+    }
+    if matches!(arg.name.as_str(), "P_offset_power" | "L_OFFSET_POWER")
+        && block.opcode.starts_with("ez_builtin_batch_easing_")
+    {
+        let explicit = block
+            .inputs
+            .get("P_offset_power")
+            .and_then(|input| input.active.as_ref())
+            .is_some();
+        return !explicit
+            && block.fields.get("F_order").is_some_and(|field| {
+                !matches!(field.text.as_str(), "curve_in" | "curve_out")
+            });
+    }
+    false
+}
+
+fn rows(block: &Block, def: &Definition, workspace: &Workspace, debugger_blocks: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut inline = Vec::new();
     let mut tokens: Vec<(Token, RowAlign)> = Vec::new();
@@ -1115,28 +1198,32 @@ fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
         for (raw_msg, args, align) in &def.rows {
             let resolved = message(raw_msg);
             for token in interpolate(&resolved, args) {
+                if matches!(&token, Token::Arg(arg) if hide_ez_arg(block, workspace, arg)) {
+                    continue;
+                }
                 tokens.push((token, *align));
             }
         }
     }
     for name in block.inputs.keys() {
+        let fallback = Arg {
+            name: name.clone(),
+            kind: if block.inputs[name].statement {
+                "input_statement"
+            } else {
+                "input_value"
+            }
+            .into(),
+            ..Arg::default()
+        };
+        if hide_ez_arg(block, workspace, &fallback) {
+            continue;
+        }
         if !tokens
             .iter()
             .any(|(token, _)| matches!(token, Token::Arg(arg) if arg.name == *name))
         {
-            tokens.push((
-                Token::Arg(Box::new(Arg {
-                    name: name.clone(),
-                    kind: if block.inputs[name].statement {
-                        "input_statement"
-                    } else {
-                        "input_value"
-                    }
-                    .into(),
-                    ..Arg::default()
-                })),
-                RowAlign::Left,
-            ));
+            tokens.push((Token::Arg(Box::new(fallback)), RowAlign::Left));
         }
     }
     let mut row_align = RowAlign::Left;
@@ -1492,7 +1579,7 @@ impl Measure {
         } else {
             colors[0]
         };
-        let rows = rows(block, def, debugger_blocks);
+        let rows = rows(block, def, workspace, debugger_blocks);
         let has_mouth = rows.iter().any(|row| row.statement.is_some());
         // Block labels live in Scratch Blocks' RTL block, so they take the block's own direction
         // (a plain `\u202B` RTL embedding covers them; only editable `math_number` fields get the

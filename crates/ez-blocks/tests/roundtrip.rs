@@ -304,6 +304,7 @@ fn sample_project() -> Project {
         &[
             ("shape", text("Half")),
             ("start", num(1.5)),
+            ("grid", num(20.0)),
             ("length", num(2.25)),
             ("h", num(12.34)),
             ("s", num(45.67)),
@@ -499,6 +500,46 @@ fn project_roundtrip_is_exact() {
         document
             .definitions_json
             .contains("set item %2 of %1 to %3")
+    );
+    let definitions: serde_json::Value =
+        serde_json::from_str(&document.definitions_json).expect("定義 JSON が読める");
+    let easing = definitions
+        .as_array()
+        .expect("定義は配列")
+        .iter()
+        .find(|definition| {
+            definition["type"]
+                .as_str()
+                .is_some_and(|opcode| opcode.starts_with("ez_builtin_easing_"))
+        })
+        .expect("Easing の定義がある");
+    assert!(
+        easing["message0"]
+            .as_str()
+            .expect("文面がある")
+            .starts_with("Easing %1%2%3%4 %5")
+    );
+    assert!(document.definitions_json.contains("Grid SW"));
+    assert!(document.definitions_json.contains("1/2 SW"));
+    assert!(document.definitions_json.contains("Curve In"));
+}
+
+#[test]
+fn grid_shape_choice_preserves_grid_width() {
+    let project = sample_project();
+    let (roundtrip, _, workspace) = roundtrip(&project);
+    assert_eq!(roundtrip, project);
+    let shockwave = workspace
+        .blocks
+        .values()
+        .find(|block| block.opcode.starts_with("ez_builtin_shockwave_"))
+        .expect("SW がある");
+    assert_eq!(
+        shockwave
+            .fields
+            .get("F_shape")
+            .map(|field| field.text.as_str()),
+        Some("grid:Half")
     );
 }
 

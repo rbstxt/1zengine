@@ -330,11 +330,20 @@ impl Writer<'_> {
                 && matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume);
             let value = args.get(index).and_then(Option::as_ref);
             if direct_menu {
-                let text = value
+                let mut text = value
                     .and_then(expr_text)
                     .map(str::to_owned)
                     .or_else(|| effective_text(args, params, index))
                     .unwrap_or_default();
+                if builtin == Builtin::Shockwave && param.name == "shape" {
+                    let grid = builtin
+                        .param_index("grid")
+                        .and_then(|grid| effective_num(args, params, grid))
+                        .unwrap_or(0.0);
+                    if grid != 0.0 {
+                        text = format!("grid:{text}");
+                    }
+                }
                 self.write_field(&menu_field(param), &text);
             } else {
                 self.write_optional_input(id, &param_input(param), value, param);
@@ -576,8 +585,17 @@ fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(S
                 if matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume)
                     && bits & menu_bit(params, index) != 0
                     && args.get(index).and_then(Option::as_ref).is_none()
-                    && let Some(text) = effective_text(args, params, index)
+                    && let Some(mut text) = effective_text(args, params, index)
                 {
+                    if builtin == Builtin::Shockwave && param.name == "shape" {
+                        let grid = builtin
+                            .param_index("grid")
+                            .and_then(|grid| effective_num(args, params, grid))
+                            .unwrap_or(0.0);
+                        if grid != 0.0 {
+                            text = format!("grid:{text}");
+                        }
+                    }
                     attrs.push((format!("ez_menu_none_{}", param.name), "1".to_owned()));
                     attrs.push((format!("ez_menu_default_{}", param.name), text));
                 }
