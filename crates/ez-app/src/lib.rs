@@ -9,6 +9,7 @@ mod audio_native;
 mod audio_web;
 pub mod blocks_panel;
 pub mod document;
+pub mod export;
 pub mod files;
 pub mod layout;
 pub mod panels;
