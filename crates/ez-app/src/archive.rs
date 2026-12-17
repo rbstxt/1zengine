@@ -15,6 +15,10 @@ impl Assets {
         self.files.insert(name, data);
     }
 
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.files.retain(|name, _| keep(name));
+    }
+
     pub fn get(&self, name: &str) -> Option<&Arc<[u8]>> {
         self.files.get(name)
     }

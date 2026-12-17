@@ -57,7 +57,18 @@ impl Edit for CostumeDocumentEdit {
     }
 }
 
-fn commit_costumes(document: &mut Document, project: Project, assets: Assets, group: Option<u64>) {
+fn commit_costumes(
+    document: &mut Document,
+    project: Project,
+    mut assets: Assets,
+    group: Option<u64>,
+) {
+    // 差し替えや削除で参照がなくなった画像は、履歴側だけに残す。
+    assets.retain(|name| {
+        !is_costume_file_name(name)
+            || project.costumes.iter().any(|costume| costume.file == name)
+            || project.sounds.iter().any(|sound| sound.file == name)
+    });
     let edit = CostumeDocumentEdit { project, assets };
     if let Some(group) = group {
         document.edit_grouped(group, edit);
@@ -360,12 +371,18 @@ impl CostumesPanel {
                     .cloned()
                     .unwrap_or_else(|| self.empty_bytes.clone());
                 let format = costume_format(&costume.file, &bytes);
-                let natural = self
-                    .measure(&costume.file, &bytes, format, options)
-                    .unwrap_or(costume.size.map(|v| v as f32));
+                let is_selected = Some(index) == selected;
+                let natural = if is_selected {
+                    self.measure(&costume.file, &bytes, format, options)
+                } else {
+                    None
+                };
+                let fallback = costume.size.map(|v| v as f32);
                 let (center, resolution, size) = if format == CostumeFormat::Svg {
-                    (costume.center, 1.0, natural.map(f64::from))
-                } else if Some(index) == selected {
+                    let size = natural.unwrap_or(fallback);
+                    (costume.center, 1.0, size.map(f64::from))
+                } else if is_selected {
+                    let natural = natural.unwrap_or(fallback);
                     let logical_w = costume.size[0].max(0.000001) as f32;
                     let logical_h = costume.size[1].max(0.000001) as f32;
                     let rx = natural[0] / logical_w;
