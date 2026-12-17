@@ -2721,8 +2721,8 @@ impl Editor {
                         .get(index)
                         .and_then(|item| item.text_bounds(tree, index));
                     let visual = self.scene_bounds.visual.get(index).copied().flatten();
-                    let geometry = vector.item_bounds_indexed(tree, &self.scene_bounds, index);
-                    vector::union_bounds(text.into_iter().chain(visual).chain(geometry))
+                    let visible = vector::union_bounds(text.into_iter().chain(visual));
+                    visible.or_else(|| vector.item_bounds_indexed(tree, &self.scene_bounds, index))
                 }))
             }
             Document::Bitmap(bitmap) => {
