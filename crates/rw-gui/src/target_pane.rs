@@ -37,7 +37,7 @@ use rw_core::AppState;
 use rw_core::{Costume, Sound, Target};
 use rw_theme::{Theme, metrics};
 
-pub(crate) mod action_menu;
+pub mod action_menu;
 pub(crate) mod folders_ui;
 pub mod selector_item;
 mod sprite_info;

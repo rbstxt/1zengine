@@ -12,7 +12,10 @@ use egui::{
 };
 use ez_core::Costume;
 use ez_render::CostumeFormat;
-use rw_gui::target_pane::selector_item::{self, ItemOptions};
+use rw_gui::target_pane::{
+    action_menu::{self, ActionMenuClick, TooltipPlace},
+    selector_item::{self, ItemOptions},
+};
 use rw_theme::Theme;
 
 use crate::archive::Assets;
@@ -26,7 +29,6 @@ const THUMBNAIL_SIDE: u32 = 64;
 const THUMBNAIL_BUDGET_SECONDS: f64 = 0.004;
 const MAX_THUMBNAILS: usize = 512;
 const MAIN_BUTTON: f32 = 44.0;
-const MORE_BUTTON: f32 = 36.0;
 const NEW_BUTTONS_PADDING: f32 = 12.0;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -212,6 +214,7 @@ pub fn display_rows(
     let matches = |index: usize| {
         query.is_empty()
             || costumes[index].name.to_lowercase().contains(&query)
+            || costumes[index].file.to_lowercase().contains(&query)
             || costume_details(&costumes[index])
                 .to_lowercase()
                 .contains(&query)
@@ -253,12 +256,17 @@ pub fn display_rows(
 }
 
 /// 表示順に並んだコスチュームの添字。グループの見出しは含まない。
+/// 開いたグループのメンバーは直後の行に現れるため、見出しからは重ねない。
 pub fn item_order(rows: &[DisplayRow]) -> Vec<usize> {
     let mut order = Vec::new();
     for row in rows {
         match row {
             DisplayRow::Item { index, .. } => order.push(*index),
-            DisplayRow::Group { members, .. } => order.extend(members.iter().copied()),
+            DisplayRow::Group { members, open, .. } => {
+                if !*open {
+                    order.extend(members.iter().copied());
+                }
+            }
         }
     }
     order
@@ -529,46 +537,6 @@ fn thumbnail_source(texture: &TextureHandle) -> ImageSource<'static> {
     ImageSource::Texture(SizedTexture::from_handle(texture))
 }
 
-fn circle_button(
-    ui: &mut Ui,
-    rect: Rect,
-    icon: ImageSource<'static>,
-    tooltip: &str,
-    theme: &Theme,
-    main: bool,
-) -> Response {
-    let response = ui.interact(
-        rect,
-        egui::Id::unique(("costume-add-button", tooltip)),
-        Sense::click(),
-    );
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let fill = if response.hovered() {
-        theme.extensions_primary
-    } else if main {
-        theme.looks_secondary
-    } else {
-        theme.looks_secondary_dark
-    };
-    if main {
-        ui.painter().circle_filled(
-            rect.center(),
-            rect.width() * 0.5 + if response.hovered() { 6.0 } else { 4.0 },
-            theme.looks_transparent,
-        );
-    }
-    ui.painter()
-        .circle_filled(rect.center(), rect.width() * 0.5, fill);
-    let icon_side = if main { 28.0 } else { 20.0 };
-    egui::Image::new(icon).paint_at(
-        ui,
-        Rect::from_center_size(rect.center(), Vec2::splat(icon_side)),
-    );
-    response.on_hover_text(tooltip)
-}
-
 fn paint_add_menu(
     ui: &mut Ui,
     rect: Rect,
@@ -583,94 +551,43 @@ fn paint_add_menu(
         ),
         Vec2::splat(MAIN_BUTTON),
     );
-    let paint_rect = Rect::from_center_size(
-        pos2(main_rect.center().x, main_rect.top() - MORE_BUTTON * 0.5),
-        Vec2::splat(MORE_BUTTON),
-    );
-    let upload_rect = Rect::from_center_size(
-        pos2(main_rect.center().x, paint_rect.top() - MORE_BUTTON),
-        Vec2::splat(MORE_BUTTON),
-    );
-    let duplicate_rect = Rect::from_center_size(
-        pos2(main_rect.center().x, upload_rect.top() - MORE_BUTTON),
-        Vec2::splat(MORE_BUTTON),
-    );
-    let pointer = ui.ctx().pointer_hover_pos();
-    let drawer_rect = Rect::from_min_max(
-        pos2(duplicate_rect.left(), duplicate_rect.top()),
-        pos2(upload_rect.right(), main_rect.top() + MAIN_BUTTON * 0.5),
-    );
-    let open_id = egui::Id::unique("costume-add-menu-open");
-    let was_open = ui
-        .ctx()
-        .data(|data| data.get_temp::<bool>(open_id))
-        .unwrap_or(false);
-    let open = pointer.is_some_and(|pos| main_rect.contains(pos))
-        || (was_open && pointer.is_some_and(|pos| drawer_rect.contains(pos)));
-    ui.ctx().data_mut(|data| data.insert_temp(open_id, open));
-    if open {
-        ui.painter().rect_filled(
-            Rect::from_min_max(
-                duplicate_rect.min,
-                pos2(duplicate_rect.right(), main_rect.center().y),
-            ),
-            egui::CornerRadius {
-                nw: 18,
-                ne: 18,
-                sw: 0,
-                se: 0,
-            },
-            theme.looks_secondary_dark,
-        );
-        if circle_button(
-            ui,
-            duplicate_rect,
-            rw_theme::gui_asset!("components/action-menu/icon--duplicate.svg"),
-            "Duplicate Costume",
-            theme,
-            false,
-        )
-        .clicked()
-            && let Some(index) = selected
-        {
-            outcome.duplicate = Some(index);
-        }
-        if circle_button(
-            ui,
-            upload_rect,
-            rw_theme::gui_asset!("components/action-menu/icon--file-upload.svg"),
-            "Upload Costume",
-            theme,
-            false,
-        )
-        .clicked()
-        {
-            outcome.upload = true;
-        }
-        if circle_button(
-            ui,
-            paint_rect,
-            rw_theme::gui_asset!("components/action-menu/icon--paint.svg"),
+    // 1zengineにはライブラリとSurpriseがない。本家の先頭ボタンの代わりに、
+    // 実装済みのUploadを主ボタンへ置く。
+    let more = [
+        (
             "Paint",
-            theme,
-            false,
-        )
-        .clicked()
-        {
-            outcome.paint = true;
-        }
-    }
-    if circle_button(
+            rw_theme::gui_asset!("components/action-menu/icon--paint.svg"),
+        ),
+        (
+            "Duplicate Costume",
+            rw_theme::gui_asset!("components/action-menu/icon--duplicate.svg"),
+        ),
+    ];
+    let place = if rw_i18n::is_rtl() {
+        TooltipPlace::Left
+    } else {
+        TooltipPlace::Right
+    };
+    match action_menu::show_visual(
         ui,
+        egui::Id::unique("costume-add-menu"),
         main_rect,
-        rw_theme::gui_asset!("components/asset-panel/icon--add-costume-lib.svg"),
-        "Add Costume",
+        "Upload Costume",
+        rw_theme::gui_asset!("components/action-menu/icon--file-upload.svg"),
+        more.len(),
+        |index| more[index].0,
+        |index| more[index].1.clone(),
+        place,
         theme,
-        true,
-    )
-    .clicked()
-    {
-        outcome.upload = true;
+    ) {
+        Some(ActionMenuClick::Main) => outcome.upload = true,
+        Some(ActionMenuClick::More(0)) => outcome.paint = true,
+        Some(ActionMenuClick::More(1)) => {
+            if let Some(index) = selected {
+                outcome.duplicate = Some(index);
+            }
+        }
+        Some(ActionMenuClick::More(_)) | None => {}
     }
 }
 
