@@ -73,6 +73,7 @@ pub struct TimelinePanel {
     tracks_key: Option<(u64, u64, Option<TrackId>)>,
     tracks: Vec<Track>,
     active_drag: Option<TrackId>,
+    drag_original: Option<(TrackId, f64, f64)>,
 }
 
 impl StagePanel {
@@ -250,6 +251,16 @@ fn track_color(theme: &Theme) -> Color32 {
     theme.motion_primary
 }
 
+/// ドラッグ中に動かしている行の値だけを直す。行の集め直しは離したときに1回だけ。
+fn set_track_range(tracks: &mut [Track], id: TrackId, start: f64, end: f64) {
+    for track in tracks.iter_mut() {
+        if track.id == id {
+            track.start = start;
+            track.end = end;
+        }
+    }
+}
+
 fn selected_track(ctx: &PanelContext<'_>) -> Option<TrackId> {
     (*ctx.selected_time_arg).map(|(block, param)| TrackId { block, param })
 }
@@ -257,7 +268,8 @@ fn selected_track(ctx: &PanelContext<'_>) -> Option<TrackId> {
 impl Panel for TimelinePanel {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut PanelContext) {
         let cache_key = (ctx.document_generation, ctx.document.revision());
-        if self.cache_key != Some(cache_key) {
+        // ドラッグ中は集め直さない。離してグループが閉じたあとの1回だけ集める。
+        if !ctx.document.group_open() && self.cache_key != Some(cache_key) {
             self.ranges = collect_time_ranges(ctx.document.project());
             self.cache_key = Some(cache_key);
         }
@@ -281,7 +293,7 @@ impl Panel for TimelinePanel {
 
         let selected = selected_track(ctx);
         let tracks_key = (cache_key.0, cache_key.1, selected);
-        if self.tracks_key != Some(tracks_key) {
+        if !ctx.document.group_open() && self.tracks_key != Some(tracks_key) {
             self.tracks_key = Some(tracks_key);
             self.tracks = match selected {
                 Some(id) => ranges_for_selected(&self.ranges, id)
@@ -351,6 +363,9 @@ impl Panel for TimelinePanel {
 
         let bpm = ctx.document.project().timeline.bpm;
         let offset = ctx.document.project().timeline.offset;
+        // 1フレームに複数の移動が来たら、最後の1つだけを反映する。
+        let mut pending_drag: Option<(TrackId, f64, f64)> = None;
+        let mut drag_finished = false;
         for event in events {
             match event {
                 TimelineEvent::Seek { beat } => {
@@ -361,16 +376,11 @@ impl Panel for TimelinePanel {
                     *ctx.selected_block = Some(id.block);
                 }
                 TimelineEvent::TrackDragged { id, start, end } => {
-                    self.active_drag = Some(id);
-                    set_range(
-                        ctx.document,
-                        id,
-                        start,
-                        end,
-                        Some(edit_group(id, RANGE_GROUP_SALT)),
-                    );
+                    pending_drag = Some((id, start, end));
                 }
                 TimelineEvent::TrackCommitted { id, start, end } => {
+                    drag_finished = true;
+                    set_track_range(&mut self.tracks, id, start, end);
                     set_range(
                         ctx.document,
                         id,
@@ -380,12 +390,20 @@ impl Panel for TimelinePanel {
                     );
                     ctx.document.end_group();
                     self.active_drag = None;
+                    self.drag_original = None;
                 }
                 TimelineEvent::TrackCancelled { id, .. } => {
+                    drag_finished = true;
                     if self.active_drag == Some(id) {
                         ctx.document.rollback_last();
                     }
+                    if let Some((original_id, start, end)) = self.drag_original
+                        && original_id == id
+                    {
+                        set_track_range(&mut self.tracks, id, start, end);
+                    }
                     self.active_drag = None;
+                    self.drag_original = None;
                 }
                 TimelineEvent::RangeCreated { id, start, end } => {
                     let group = edit_group(id, RANGE_GROUP_SALT);
@@ -393,6 +411,24 @@ impl Panel for TimelinePanel {
                     ctx.document.end_group();
                 }
             }
+        }
+        if !drag_finished && let Some((id, start, end)) = pending_drag {
+            if self.active_drag != Some(id) {
+                self.drag_original = self
+                    .tracks
+                    .iter()
+                    .find(|track| track.id == id)
+                    .map(|track| (id, track.start, track.end));
+            }
+            self.active_drag = Some(id);
+            set_track_range(&mut self.tracks, id, start, end);
+            set_range(
+                ctx.document,
+                id,
+                start,
+                end,
+                Some(edit_group(id, RANGE_GROUP_SALT)),
+            );
         }
     }
 }

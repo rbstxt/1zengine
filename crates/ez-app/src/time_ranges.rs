@@ -659,12 +659,18 @@ fn find_block_mut(project: &mut Project, id: BlockId) -> Option<&mut Block> {
     None
 }
 
-fn block_in_editable_root(project: &Project, id: BlockId) -> bool {
-    if find_in_blocks(&project.init, id).is_some() || find_in_blocks(&project.frame, id).is_some() {
-        return true;
+/// 編集できる場所にあるブロックだけを返す。ドラッグ中の走査を1回にまとめるため。
+fn find_editable_block(project: &Project, id: BlockId) -> Option<&Block> {
+    if let Some(block) = find_in_blocks(&project.init, id) {
+        return Some(block);
     }
-    project.functions.iter().any(|function| {
-        function.role == FunctionRole::User && find_in_blocks(&function.body, id).is_some()
+    if let Some(block) = find_in_blocks(&project.frame, id) {
+        return Some(block);
+    }
+    project.functions.iter().find_map(|function| {
+        (function.role == FunctionRole::User)
+            .then(|| find_in_blocks(&function.body, id))
+            .flatten()
     })
 }
 
@@ -744,26 +750,19 @@ fn push_edit(document: &mut Document, edit: BlockArgSwap, group: Option<u64>) {
     }
 }
 
-fn current_expr(project: &Project, id: TrackId, param: usize) -> Option<&Expr> {
-    let block = find_block(project, id.block)?;
-    let Stmt::Builtin { args, .. } = &block.stmt else {
-        return None;
-    };
-    arg(args, param)
-}
-
-fn set_numeric_arg(
+fn push_numeric_arg(
     document: &mut Document,
     id: TrackId,
     param: usize,
     value: f64,
     group: Option<u64>,
+    current: Option<Expr>,
 ) {
-    let expr = current_expr(document.project(), id, param);
-    if expr.is_some_and(|expr| !self_contained(expr)) {
+    if current.as_ref().is_some_and(|expr| !self_contained(expr)) {
         return;
     }
-    let same = expr
+    let same = current
+        .as_ref()
         .and_then(|expr| eval_numeric(expr, &Env::new()))
         .is_some_and(|current| (current - value).abs() < 1e-12);
     if same {
@@ -776,15 +775,17 @@ fn set_numeric_arg(
     );
 }
 
-fn set_text_arg(document: &mut Document, id: TrackId, param: usize, value: &str) {
-    let expr = current_expr(document.project(), id, param);
-    if expr.is_some_and(|expr| !self_contained(expr)) {
+fn push_text_arg(
+    document: &mut Document,
+    id: TrackId,
+    param: usize,
+    value: &str,
+    current: Option<Expr>,
+) {
+    if current.as_ref().is_some_and(|expr| !self_contained(expr)) {
         return;
     }
-    let same = matches!(
-        expr,
-        Some(Expr::Text { value: current }) if current == value
-    );
+    let same = matches!(&current, Some(Expr::Text { value: current }) if current == value);
     if same {
         return;
     }
@@ -803,15 +804,26 @@ fn set_text_arg(document: &mut Document, id: TrackId, param: usize, value: &str)
 
 /// 範囲の開始と長さを書き込む。呼び出し側がグループを終える。
 pub fn set_range(document: &mut Document, id: TrackId, start: f64, end: f64, group: Option<u64>) {
-    if !block_in_editable_root(document.project(), id.block)
-        || !current_expr(document.project(), id, id.param).is_none_or(self_contained)
-        || !current_expr(document.project(), id, id.param + 1).is_none_or(self_contained)
+    let Some(block) = find_editable_block(document.project(), id.block) else {
+        return;
+    };
+    let Stmt::Builtin { args, .. } = &block.stmt else {
+        return;
+    };
+    let start_expr = arg(args, id.param).cloned();
+    let length_expr = arg(args, id.param + 1).cloned();
+    if start_expr
+        .as_ref()
+        .is_some_and(|expr| !self_contained(expr))
+        || length_expr
+            .as_ref()
+            .is_some_and(|expr| !self_contained(expr))
     {
         return;
     }
     let length = (end - start).max(MIN_RANGE);
-    set_numeric_arg(document, id, id.param, start, group);
-    set_numeric_arg(document, id, id.param + 1, length, group);
+    push_numeric_arg(document, id, id.param, start, group, start_expr);
+    push_numeric_arg(document, id, id.param + 1, length, group, length_expr);
 }
 
 /// 1 回の操作をまとめる履歴グループ。実行中だけ区別できればよい。
@@ -904,34 +916,42 @@ pub fn set_curve_field(
     value: f64,
     group: Option<u64>,
 ) {
-    let Some((builtin, _)) = builtin_at(document.project(), id) else {
+    let Some(block) = find_editable_block(document.project(), id.block) else {
         return;
     };
-    if !matches!(builtin, Builtin::Easing | Builtin::BatchEasing)
-        || !block_in_editable_root(document.project(), id.block)
+    let Stmt::Builtin { builtin, args, .. } = &block.stmt else {
+        return;
+    };
+    if range_param(*builtin) != Some(id.param)
+        || !matches!(builtin, Builtin::Easing | Builtin::BatchEasing)
     {
         return;
     }
     let Some(param) = builtin.param_index(curve_field_name(field)) else {
         return;
     };
-    set_numeric_arg(document, id, param, value, group);
+    let current = arg(args, param).cloned();
+    push_numeric_arg(document, id, param, value, group, current);
 }
 
 /// 曲線の種類をブロックの引数へ写す。
 pub fn set_curve_kind(document: &mut Document, id: TrackId, kind: EasingKind) {
-    let Some((builtin, _)) = builtin_at(document.project(), id) else {
+    let Some(block) = find_editable_block(document.project(), id.block) else {
         return;
     };
-    if !matches!(builtin, Builtin::Easing | Builtin::BatchEasing)
-        || !block_in_editable_root(document.project(), id.block)
+    let Stmt::Builtin { builtin, args, .. } = &block.stmt else {
+        return;
+    };
+    if range_param(*builtin) != Some(id.param)
+        || !matches!(builtin, Builtin::Easing | Builtin::BatchEasing)
     {
         return;
     }
     let Some(param) = builtin.param_index("kind") else {
         return;
     };
-    set_text_arg(document, id, param, kind.as_str());
+    let current = arg(args, param).cloned();
+    push_text_arg(document, id, param, kind.as_str(), current);
 }
 
 #[cfg(test)]
