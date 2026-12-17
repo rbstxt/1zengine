@@ -16,3 +16,6 @@ rw-bridge.workspace = true
 rw-core.workspace = true
 rw-gui.workspace = true
 rw-theme.workspace = true
+
+[dev-dependencies]
+ez-file.workspace = true
