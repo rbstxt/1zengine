@@ -568,6 +568,21 @@ pub(crate) enum CostumeSrc {
         prefix: u32,
         num: u16,
     },
+    /// 連結を材料へ分け、名前を作るのは実行時だけにする。
+    Template(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CostumeTemplate {
+    pub start: u32,
+    pub len: u16,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CostumePart {
+    Text(u32),
+    Num(u16),
+    Val(u16),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -630,6 +645,8 @@ pub(crate) struct Compiled {
     /// 固定レジスタへ置いた値スロットとレジスタ。フレームのたびに初期値へ戻す。
     pub val_reg_slots: Vec<(u32, u16)>,
     pub strs: Vec<std::sync::Arc<str>>,
+    pub costume_templates: Vec<CostumeTemplate>,
+    pub costume_parts: Vec<CostumePart>,
     pub calls: Vec<CallInst>,
     pub eases: Vec<EaseInst>,
     pub batches: Vec<BatchInst>,

@@ -1750,6 +1750,44 @@ impl Machine {
                     None
                 }
             }
+            CostumeSrc::Template(index) => {
+                let Some(template) = self
+                    .program
+                    .code
+                    .costume_templates
+                    .get(index as usize)
+                    .copied()
+                else {
+                    return None;
+                };
+                let mut name = Cell::Text(Arc::clone(&self.empty));
+                for at in 0..usize::from(template.len) {
+                    let Some(part) = self
+                        .program
+                        .code
+                        .costume_parts
+                        .get(template.start as usize + at)
+                        .copied()
+                    else {
+                        return None;
+                    };
+                    let piece = match part {
+                        crate::op::CostumePart::Text(index) => Cell::Text(self.str_at(index)),
+                        crate::op::CostumePart::Num(reg) => Cell::Num(self.nr(reg)),
+                        crate::op::CostumePart::Val(reg) => self.vr(reg),
+                    };
+                    name = self.join_cached(&name, &piece);
+                }
+                if let Some(index) = with_cell_str(&name, |name| {
+                    self.program.costumes.by_name.get(name).copied()
+                }) {
+                    Some(index)
+                } else {
+                    let missing = with_cell_str(&name, str::to_owned);
+                    self.note_missing_name(missing, block);
+                    None
+                }
+            }
             CostumeSrc::Prefix { prefix, num: reg } => {
                 let number = self.nr(reg);
                 let found = {

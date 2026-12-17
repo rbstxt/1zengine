@@ -121,6 +121,8 @@ impl<'a> Emit<'a> {
                 val_to_reg,
                 val_reg_slots,
                 strs: text_values,
+                costume_templates: Vec::new(),
+                costume_parts: Vec::new(),
                 eases: Vec::new(),
                 batches: Vec::new(),
                 beziers: Vec::new(),
@@ -2282,7 +2284,70 @@ impl<'a> Emit<'a> {
                 num,
             };
         }
+        if let Some(value) = self.const_text(expr) {
+            return self.costume_const(&value);
+        }
+        if let Some(template) = self.costume_template(expr) {
+            return CostumeSrc::Template(template);
+        }
         CostumeSrc::Dynamic(self.emit_val(expr))
+    }
+
+    fn costume_template(&mut self, expr: &Expr) -> Option<u32> {
+        if !matches!(
+            expr,
+            Expr::Binary {
+                kind: BinaryOp::Join,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let start = self.code.costume_parts.len();
+        self.costume_part(expr);
+        let len = self.code.costume_parts.len() - start;
+        if len == 0 || len > usize::from(u16::MAX) {
+            return None;
+        }
+        let index = self.code.costume_templates.len() as u32;
+        self.code
+            .costume_templates
+            .push(crate::op::CostumeTemplate {
+                start: start as u32,
+                len: len as u16,
+            });
+        Some(index)
+    }
+
+    fn costume_part(&mut self, expr: &Expr) {
+        if let Expr::Binary {
+            kind: BinaryOp::Join,
+            a,
+            b,
+        } = expr
+        {
+            self.costume_part(a);
+            self.costume_part(b);
+            return;
+        }
+        if let Some(value) = self.const_text(expr) {
+            let s = self.intern(&value);
+            self.code
+                .costume_parts
+                .push(crate::op::CostumePart::Text(s));
+            return;
+        }
+        if self.ty(expr) == Ty::Num {
+            let reg = self.emit_num(expr);
+            self.code
+                .costume_parts
+                .push(crate::op::CostumePart::Num(reg));
+        } else {
+            let reg = self.emit_val(expr);
+            self.code
+                .costume_parts
+                .push(crate::op::CostumePart::Val(reg));
+        }
     }
 
     fn costume_const(&mut self, name: &str) -> CostumeSrc {
