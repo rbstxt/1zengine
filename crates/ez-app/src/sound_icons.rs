@@ -9,6 +9,8 @@ use egui::{Color32, load::Bytes};
 pub enum SoundIcon {
     Play,
     Stop,
+    Undo,
+    Redo,
     Copy,
     Paste,
     Delete,
@@ -26,6 +28,8 @@ impl SoundIcon {
         match self {
             Self::Play => "components/sound-editor/icon--play.svg",
             Self::Stop => "components/sound-editor/icon--stop.svg",
+            Self::Undo => "components/sound-editor/icon--undo.svg",
+            Self::Redo => "components/sound-editor/icon--redo.svg",
             Self::Copy => "components/sound-editor/icon--copy.svg",
             Self::Paste => "components/sound-editor/icon--paste.svg",
             Self::Delete => "components/sound-editor/icon--delete.svg",
@@ -40,7 +44,10 @@ impl SoundIcon {
     }
 
     fn recolor(self) -> bool {
-        matches!(self, Self::Copy | Self::Paste | Self::Delete | Self::Trim)
+        matches!(
+            self,
+            Self::Undo | Self::Redo | Self::Copy | Self::Paste | Self::Delete | Self::Trim
+        )
     }
 
     fn bytes(self) -> &'static [u8] {
@@ -56,6 +63,8 @@ impl SoundIcon {
         match self {
             Self::Play => asset!("components/sound-editor/icon--play.svg"),
             Self::Stop => asset!("components/sound-editor/icon--stop.svg"),
+            Self::Undo => asset!("components/sound-editor/icon--undo.svg"),
+            Self::Redo => asset!("components/sound-editor/icon--redo.svg"),
             Self::Copy => asset!("components/sound-editor/icon--copy.svg"),
             Self::Paste => asset!("components/sound-editor/icon--paste.svg"),
             Self::Delete => asset!("components/sound-editor/icon--delete.svg"),

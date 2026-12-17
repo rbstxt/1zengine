@@ -2057,6 +2057,46 @@ impl SoundPanel {
         enabled && response.clicked()
     }
 
+    /// TurboWarpの小さい角丸アイコンボタン。
+    fn small_icon_button(
+        &mut self,
+        ui: &mut Ui,
+        theme: &Theme,
+        icon: SoundIcon,
+        enabled: bool,
+    ) -> bool {
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(31.0, 31.0),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if enabled && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        ui.painter().rect(
+            rect,
+            4.0,
+            if enabled && response.is_pointer_button_down_on() {
+                theme.looks_light_transparent
+            } else {
+                theme.input_background
+            },
+            Stroke::new(1.0, theme.ui_black_transparent),
+            StrokeKind::Inside,
+        );
+        self.icons.paint(
+            ui,
+            icon,
+            Rect::from_center_size(rect.center(), vec2(20.0, 20.0)),
+            theme.looks_secondary,
+            if enabled { 1.0 } else { 0.25 },
+        );
+        enabled && response.clicked()
+    }
+
     /// TurboWarpの大きい丸い再生ボタン。
     fn play_button(&mut self, ui: &mut Ui, theme: &Theme, playing: bool, enabled: bool) -> bool {
         let (rect, response) = ui.allocate_exact_size(
@@ -2726,18 +2766,49 @@ impl SoundPanel {
             ui.add_space(7.0);
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(12.0);
-                let name_width = text::width(ui.ctx(), &name, text::NORMAL, true);
-                let (name_rect, _) =
-                    ui.allocate_exact_size(vec2(name_width + 8.0, 34.0), Sense::hover());
-                text::paint(
-                    ui.painter(),
-                    name_rect.left_center(),
-                    Align2::LEFT_CENTER,
-                    &name,
-                    text::NORMAL,
-                    true,
-                    ctx.theme.text_primary,
+                let name_width = 140.0;
+                let (name_rect, name_response) =
+                    ui.allocate_exact_size(vec2(name_width, 32.0), Sense::click());
+                ui.painter().rect(
+                    name_rect,
+                    4.0,
+                    ctx.theme.input_background,
+                    Stroke::new(1.0, ctx.theme.ui_black_transparent),
+                    StrokeKind::Inside,
                 );
+                if self.rename_index == Some(index) {
+                    let edit = ui.put(
+                        name_rect.shrink2(vec2(5.0, 2.0)),
+                        egui::TextEdit::singleline(&mut self.rename_text)
+                            .desired_width(name_rect.width() - 10.0)
+                            .frame(false),
+                    );
+                    if edit.lost_focus() || ui.input(|input| input.key_pressed(Key::Enter)) {
+                        actions.push(SoundAction::Rename(index));
+                    }
+                } else {
+                    text::paint(
+                        &ui.painter()
+                            .with_clip_rect(name_rect.shrink2(vec2(6.0, 0.0))),
+                        pos2(name_rect.left() + 6.0, name_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &name,
+                        text::NORMAL,
+                        false,
+                        ctx.theme.text_primary,
+                    );
+                    if name_response.double_clicked() {
+                        self.rename_index = Some(index);
+                        self.rename_text = name.clone();
+                    }
+                }
+                ui.add_space(8.0);
+                if self.small_icon_button(ui, ctx.theme, SoundIcon::Undo, ctx.document.can_undo()) {
+                    ctx.document.undo();
+                }
+                if self.small_icon_button(ui, ctx.theme, SoundIcon::Redo, ctx.document.can_redo()) {
+                    ctx.document.redo();
+                }
                 ui.add_space(8.0);
                 for (icon, label, action, enabled) in [
                     (SoundIcon::Copy, "コピー", SoundAction::Copy, has_selection),
