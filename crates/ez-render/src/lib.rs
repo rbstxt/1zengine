@@ -996,7 +996,22 @@ pub fn costume_preview(
     max_side: u32,
     options: &resvg::usvg::Options,
 ) -> Option<FrameRgba> {
-    let [natural_w, natural_h] = measure_costume(&bytes, format, options)?;
+    // サイズ読み取りと描画で二重に解析しないよう、開いた結果から大きさも取る。
+    let probe = CostumeSource {
+        bytes: Arc::clone(&bytes),
+        format,
+        center: [0.0, 0.0],
+        size: [1.0, 1.0],
+    };
+    let image = raster::open(&probe, options);
+    let [natural_w, natural_h] = match &image {
+        raster::Image::Svg(tree) => {
+            let size = tree.size();
+            (size.width() > 0.0 && size.height() > 0.0).then_some([size.width(), size.height()])?
+        }
+        raster::Image::Bitmap(width, height) => [*width as f32, *height as f32],
+        raster::Image::Broken => return None,
+    };
     let scale = f32::min(
         max_side.max(1) as f32 / natural_w.max(1.0),
         max_side.max(1) as f32 / natural_h.max(1.0),
@@ -1009,7 +1024,6 @@ pub fn costume_preview(
         center: [natural_w / 2.0, natural_h / 2.0],
         size: [natural_w, natural_h],
     };
-    let image = raster::open(&source, options);
     let decoded = raster::rasterize(
         &source,
         &image,

@@ -24,6 +24,11 @@ pub trait Edit {
 
     fn as_any_mut(&mut self) -> &mut dyn Any;
 
+    /// ステージの VM を作り直す必要がある変更なら true。音だけの変更は false にする。
+    fn affects_stage(&self) -> bool {
+        true
+    }
+
     /// 同じまとまりの続きを1つへ畳めるときは true。`next` はすでに現在の文書へ適用済み。
     fn merge_grouped(&mut self, _next: &mut dyn Edit) -> bool {
         false
@@ -72,6 +77,8 @@ pub struct Document {
     open_group: Option<u64>,
     /// 内容が変わるたびに増える番号。表示側の集計キャッシュに使う。
     revision: u64,
+    /// ステージへ見える内容が変わるたびに増える番号。
+    stage_revision: u64,
 }
 
 impl Document {
@@ -85,6 +92,7 @@ impl Document {
             saved_at: Some(0),
             open_group: None,
             revision: 0,
+            stage_revision: 0,
         }
     }
 
@@ -168,24 +176,36 @@ impl Document {
         self.revision
     }
 
+    pub fn stage_revision(&self) -> u64 {
+        self.stage_revision
+    }
+
     /// 直前の変更を、やり直しの履歴に残さず取り消す。ドラッグの中断だけに使う。
     pub(crate) fn rollback_last(&mut self) -> bool {
         self.open_group = None;
         let Some(mut entry) = self.undo.pop() else {
             return false;
         };
+        let affects_stage = entry.iter().any(|edit| edit.affects_stage());
         for edit in entry.iter_mut().rev() {
             edit.revert(&mut self.project);
             edit.revert_assets(&mut self.assets);
         }
         self.revision = self.revision.wrapping_add(1);
+        if affects_stage {
+            self.stage_revision = self.stage_revision.wrapping_add(1);
+        }
         true
     }
 
     fn push(&mut self, group: Option<u64>, mut edit: Box<dyn Edit>) {
+        let affects_stage = edit.affects_stage();
         edit.apply(&mut self.project);
         edit.apply_assets(&mut self.assets);
         self.revision = self.revision.wrapping_add(1);
+        if affects_stage {
+            self.stage_revision = self.stage_revision.wrapping_add(1);
+        }
         self.redo.clear();
         if self.saved_at.is_some_and(|saved| saved > self.undo.len()) {
             self.saved_at = None;
@@ -217,12 +237,16 @@ impl Document {
         let Some(mut entry) = self.undo.pop() else {
             return false;
         };
+        let affects_stage = entry.iter().any(|edit| edit.affects_stage());
         for edit in entry.iter_mut().rev() {
             edit.revert(&mut self.project);
             edit.revert_assets(&mut self.assets);
         }
         self.redo.push(entry);
         self.revision = self.revision.wrapping_add(1);
+        if affects_stage {
+            self.stage_revision = self.stage_revision.wrapping_add(1);
+        }
         true
     }
 
@@ -231,12 +255,16 @@ impl Document {
         let Some(mut entry) = self.redo.pop() else {
             return false;
         };
+        let affects_stage = entry.iter().any(|edit| edit.affects_stage());
         for edit in entry.iter_mut() {
             edit.apply(&mut self.project);
             edit.apply_assets(&mut self.assets);
         }
         self.undo.push(entry);
         self.revision = self.revision.wrapping_add(1);
+        if affects_stage {
+            self.stage_revision = self.stage_revision.wrapping_add(1);
+        }
         true
     }
 }

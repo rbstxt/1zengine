@@ -409,6 +409,15 @@ impl Palette {
             .unwrap_or(Color32::TRANSPARENT)
     }
 
+    /// 配置の作り置き可否を分けるためのパレットの指紋。
+    pub(crate) fn palette_key(self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = rustc_hash::FxHasher::default();
+        self.0.to_string().hash(&mut hasher);
+        self.1.hash(&mut hasher);
+        hasher.finish()
+    }
+
     pub fn insertion_marker(self) -> Color32 {
         // scratch-blocks/core/block.js:681-685, core/colours.js:108-109.
         // GUI mode and block style resolve through scratch-gui/src/lib/themes/index.js:116-122.

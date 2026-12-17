@@ -164,6 +164,7 @@ fn install_beforeunload_guard(window: &web_sys::Window) {
 /// web/index.html から `start("ez-canvas")` で呼ぶ。
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn start(canvas_id: String) -> Result<(), JsValue> {
+    rw_i18n::force_english();
     install_panic_hook();
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("window is unavailable"))?;
     let canvas = window

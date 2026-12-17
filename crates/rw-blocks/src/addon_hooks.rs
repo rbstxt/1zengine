@@ -502,8 +502,7 @@ impl Editor {
         let Some(drag) = &self.drag else {
             return false;
         };
-        let workspace = drag.before.as_ref().unwrap_or(&drag.workspace);
-        self.can_delete_stack(workspace, &drag.root, false)
+        drag.deletable
     }
 
     /// `Blockly.Toolbox.prototype.setSelectedItem` wrapper — the "category click" mode's core

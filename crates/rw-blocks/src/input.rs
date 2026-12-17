@@ -663,7 +663,7 @@ impl Editor {
             if self.script_drop_zone.is_some_and(|zone| zone.contains(pointer))
                 && let Some(drag) = &self.drag
             {
-                if drag.before.is_some()
+                if drag.from_workspace()
                     && let Some(script) = drag.layout.scripts.first()
                 {
                     self.script_drop = Some(ScriptDrop {
@@ -949,11 +949,7 @@ impl Editor {
         };
         // `InsertionMarkerManager.shouldDelete_`: the top block must be deletable and unparented
         // (`core/insertion_marker_manager.js:451-461`).
-        self.over_delete_area(pointer, flyout, categories)
-            && drag.before.as_ref().map_or_else(
-                || self.can_delete_stack(&drag.workspace, &drag.root, false),
-                |before| self.can_delete_stack(before, &drag.root, false),
-            )
+        self.over_delete_area(pointer, flyout, categories) && drag.deletable
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -972,7 +968,7 @@ impl Editor {
         // with the hovered non-editing target, then marks it as having received blocks.
         if let Some(dest_id) = state.block_drop_target_at([pointer.x, pointer.y]).cloned()
             && let Some(drag) = &self.drag
-            && drag.before.is_some()
+            && drag.from_workspace()
         {
             let block_ids: Vec<String> = drag.workspace.blocks.keys().cloned().collect();
             let source_id = state.editing_target.clone();
@@ -999,14 +995,11 @@ impl Editor {
         if over_delete || !workspace.contains(pointer) {
             let deletable = self.drag_would_delete(pointer, flyout, categories);
             if !deletable {
-                let proc_blocked = self.drag.is_some()
-                    && over_delete
-                    && self.drag.as_ref().is_some_and(|drag| {
-                        drag.before.as_ref().map_or_else(
-                            || self.is_procedure_blocked(&drag.workspace, &drag.root, false),
-                            |before| self.is_procedure_blocked(before, &drag.root, false),
-                        )
-                    });
+                let proc_blocked = over_delete
+                    && self
+                        .drag
+                        .as_ref()
+                        .is_some_and(|drag| drag.procedure_blocked);
                 self.cancel_drag();
                 if proc_blocked {
                     self.warn_procedure_used();
@@ -1017,7 +1010,7 @@ impl Editor {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        let dragged_from_workspace = drag.before.is_some();
+        let dragged_from_workspace = drag.from_workspace();
         let before = drag.before.or_else(|| self.local_edit.is_none().then(|| self.workspace.clone()));
         let no_bumping = self
             .addon_settings
@@ -1106,6 +1099,18 @@ impl Editor {
             return;
         } else {
             self.selected_block = None;
+        }
+        // 差分だけ持っていたときは、消した塊の分を配置とパレットに知らせる。
+        if drag.patch.is_some() {
+            self.layout_dirty = true;
+            if drag
+                .workspace
+                .blocks
+                .values()
+                .any(|b| b.opcode == "procedures_prototype")
+            {
+                self.flyout_dirty = true;
+            }
         }
         self.finish_drop(before, rt);
         if dragged_from_workspace && let Some(settings) = self.addon_settings.as_deref() {
@@ -1696,18 +1701,7 @@ impl Editor {
             let clip = toolbox::flyout_clip(flyout);
             let view = clip.translate(vec2(0.0, toolbox::FLYOUT_SCROLLBAR_PADDING));
             let content_height = self.flyout.scroll_content_height(view.height());
-            let content_width = self.flyout.scroll_content_width();
-            if !rtl && let Some(bar) = Scrollbar::new(
-                clip,
-                true,
-                false,
-                rtl,
-                thickness,
-                vec2(content_width, view.height()),
-                vec2(self.flyout_scroll_x, 0.0),
-            ) {
-                bars.push(bar);
-            }
+            // 本家のパレットには横スクロールバーがないため、縦だけ出す。
             if let Some(bar) = Scrollbar::new(
                 view,
                 false,

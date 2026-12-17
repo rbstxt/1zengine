@@ -217,20 +217,20 @@ pub(crate) fn find(
         }
     };
 
-    let mut bounds = Rect::from_pos(
-        previous_point
-            .or(output_point)
-            .or(statement_point)
-            .or(tail_next)
-            .unwrap_or(at),
-    );
+    // 候補は接続点ごとに小さい範囲で集める。端と端を結ぶ大きな矩形で探すと、長い塊の
+    // 高さぜんぶが走査範囲になり、塊の下のほうにある無関係なブロックまで毎フレーム調べる。
+    let mut nearby: Vec<(&Id, &crate::layout::PlacedBlock)> = Vec::new();
+    let mut seen: rustc_hash::FxHashSet<&str> = Default::default();
     for point in [previous_point, output_point, statement_point, tail_next]
         .into_iter()
         .flatten()
     {
-        bounds = bounds.union(Rect::from_pos(point));
+        for (root_id, target) in layout.query_rect(Rect::from_pos(point).expand(limit)) {
+            if seen.insert(target.id.as_str()) {
+                nearby.push((root_id, target));
+            }
+        }
     }
-    let nearby = layout.query_rect(bounds.expand(limit));
     for (root_id, target) in nearby {
         if target.id.as_str() == source || is_dragged(&target.id) {
             continue;
@@ -430,7 +430,8 @@ pub(crate) fn preview(
         layout,
         definitions,
     );
-    let overlay = Layout::build_with_marker(
+    // 挿入先の脚本だけが変わるので、前回の配置から測り置きと頂点を使い回す。
+    let overlay = Layout::build_reusing(
         ctx,
         &sub_workspace,
         definitions,
@@ -438,6 +439,8 @@ pub(crate) fn preview(
         None,
         |block, arg| crate::toolbox::menu_options(&sub_workspace, state, block, arg),
         Some((id, width)),
+        crate::layout::context_flatten(ctx),
+        Some((layout, [Some(hidden_script), None])),
     );
     Some(DragPreview {
         hidden_script: Some(hidden_script),
@@ -764,6 +767,9 @@ mod tests {
                 layout: build(&floating),
                 workspace: floating.clone(),
                 before: None,
+                patch: None,
+                deletable: true,
+                procedure_blocked: false,
                 offset: Vec2::ZERO,
                 at,
                 origin_at: at,
@@ -944,6 +950,9 @@ mod tests {
                 layout: drag_layout,
                 workspace: floating.clone(),
                 before: None,
+                patch: None,
+                deletable: true,
+                procedure_blocked: false,
                 offset: Vec2::ZERO,
                 at,
                 origin_at: at,
@@ -998,6 +1007,9 @@ mod tests {
                 }),
                 workspace: terminal.clone(),
                 before: None,
+                patch: None,
+                deletable: true,
+                procedure_blocked: false,
                 offset: Vec2::ZERO,
                 at,
                 origin_at: at,

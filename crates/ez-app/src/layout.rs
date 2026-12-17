@@ -12,7 +12,9 @@ const MIN_RIGHT_W: f32 = 140.0;
 const MIN_TOP_H: f32 = 80.0;
 const MIN_TIMELINE_H: f32 = 64.0;
 const MIN_STAGE_H: f32 = 80.0;
-const MIN_CURVE_H: f32 = 56.0;
+pub const MIN_CURVE_H: f32 = 56.0;
+/// Easing を選んでいるときの曲線欄の最低高さ。グラフだけで80px以上にする。
+pub const MIN_CURVE_H_EASING: f32 = 144.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,6 +25,9 @@ pub struct Layout {
     pub stage_h: f32,
     /// ブロックなどの下の段（メニューを除く高さ）のうち、タイムラインが使う割合。
     pub timeline_h: f32,
+    /// 曲線欄の最低高さ。保存せず、毎フレーム Easing の選択に合わせてアプリが設定する。
+    #[serde(skip)]
+    pub curve_min_h: f32,
 }
 
 impl Default for Layout {
@@ -31,6 +36,7 @@ impl Default for Layout {
             blocks_w: 0.6,
             stage_h: 0.7,
             timeline_h: 0.3,
+            curve_min_h: MIN_CURVE_H,
         }
     }
 }
@@ -51,6 +57,11 @@ impl Layout {
             blocks_w: sane(self.blocks_w, default.blocks_w, 0.05, 0.95),
             stage_h: sane(self.stage_h, default.stage_h, 0.05, 0.95),
             timeline_h: sane(self.timeline_h, default.timeline_h, 0.05, 0.8),
+            curve_min_h: if self.curve_min_h >= MIN_CURVE_H {
+                self.curve_min_h
+            } else {
+                MIN_CURVE_H
+            },
         }
     }
 
@@ -141,7 +152,7 @@ pub fn compute(full: Rect, layout: &Layout) -> Areas {
         right.height(),
         right.height() * layout.stage_h,
         MIN_STAGE_H,
-        MIN_CURVE_H,
+        layout.curve_min_h,
     );
     let stage_slot = Rect::from_min_size(right.min, vec2(right.width(), stage_h));
     let split_stage = Rect::from_min_max(
@@ -192,5 +203,34 @@ mod tests {
             "stage height changed: {stage_height} -> {}",
             after.stage_slot.height()
         );
+    }
+
+    #[test]
+    fn easing_curve_minimum_survives_stage_growth() {
+        for size in [vec2(1280.0, 800.0), vec2(1440.0, 900.0)] {
+            let full = Rect::from_min_size(pos2(0.0, 0.0), size);
+            let layout = Layout {
+                curve_min_h: MIN_CURVE_H_EASING,
+                ..Default::default()
+            };
+            let areas = compute(full, &layout);
+            assert!(
+                areas.curve.height() >= MIN_CURVE_H_EASING - 0.01,
+                "curve {} at {size:?}",
+                areas.curve.height()
+            );
+            // ステージを最大まで広げても曲線欄はつぶれない。
+            let layout = Layout {
+                stage_h: 0.95,
+                curve_min_h: MIN_CURVE_H_EASING,
+                ..Default::default()
+            };
+            let areas = compute(full, &layout);
+            assert!(
+                areas.curve.height() >= MIN_CURVE_H_EASING - 0.01,
+                "curve {} at {size:?}",
+                areas.curve.height()
+            );
+        }
     }
 }

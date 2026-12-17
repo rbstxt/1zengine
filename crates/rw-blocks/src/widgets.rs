@@ -1352,22 +1352,113 @@ impl Editor {
                         .iter()
                         .any(|script| script.opacity < 1.0);
                 let color = Color32::from_black_alpha(palette.drag_shadow_alpha());
-                let cached_shadow = self.drag_shadow_texture.as_mut().and_then(|shadow| {
-                    shadow.translated_drag_shape(&shadow_painter, drag_view, color)
-                });
-                if let Some(shadow) = cached_shadow.or_else(|| {
-                    stack_glow::StackGlow::shape(
-                        &mut self.drag_shadow_texture,
-                        &shadow_painter,
-                        drag_view,
-                        color,
-                        stack_glow::StackFilter::DragShadow,
-                        drag.layout.scripts.iter().flat_map(|s| &s.blocks),
-                        &[],
-                    )
-                }) && !grouped
-                {
-                    shadow_painter.add(shadow);
+                if grouped {
+                    let cached_shadow = self.drag_shadow_texture.as_mut().and_then(|shadow| {
+                        shadow.translated_drag_shape(&shadow_painter, drag_view, color)
+                    });
+                    let _ = cached_shadow.or_else(|| {
+                        stack_glow::StackGlow::shape(
+                            &mut self.drag_shadow_texture,
+                            &shadow_painter,
+                            drag_view,
+                            color,
+                            stack_glow::StackFilter::DragShadow,
+                            drag.layout.scripts.iter().flat_map(|s| &s.blocks),
+                            &[],
+                        )
+                    });
+                } else {
+                    let ppp = shadow_painter.pixels_per_point();
+                    let texture_limit = shadow_painter.ctx().input(|i| i.max_texture_side) as f32;
+                    let whole_px = drag.layout.bounds.map_or(vec2(0.0, 0.0), |b| {
+                        (b.size() + vec2(64.0, 64.0)) * view.zoom * ppp
+                    });
+                    let whole_fits = drag.layout.bounds.is_some()
+                        && whole_px.x * whole_px.y <= 1024.0 * 1024.0
+                        && whole_px.x <= texture_limit
+                        && whole_px.y <= texture_limit;
+                    if whole_fits {
+                        let cached_shadow = self.drag_shadow_texture.as_mut().and_then(|shadow| {
+                            shadow.translated_drag_shape(&shadow_painter, drag_view, color)
+                        });
+                        if let Some(shadow) = cached_shadow.or_else(|| {
+                            stack_glow::StackGlow::shape(
+                                &mut self.drag_shadow_texture,
+                                &shadow_painter,
+                                drag_view,
+                                color,
+                                stack_glow::StackFilter::DragShadow,
+                                drag.layout.scripts.iter().flat_map(|s| &s.blocks),
+                                &[],
+                            )
+                        }) {
+                            shadow_painter.add(shadow);
+                        }
+                    } else {
+                        // 画面より大きい塊は、影を8ブロックずつ作り置き、見える分だけ平行移動で描く。
+                        if self.drag_shadow_tiles.is_empty() {
+                            let mut bounds: Vec<Rect> = Vec::new();
+                            let mut current = Rect::NOTHING;
+                            let mut count = 0;
+                            for block in drag.layout.scripts.iter().flat_map(|s| &s.blocks) {
+                                current = current.union(block.bounds);
+                                count += 1;
+                                if count == 8 {
+                                    bounds.push(current);
+                                    current = Rect::NOTHING;
+                                    count = 0;
+                                }
+                            }
+                            if count > 0 {
+                                bounds.push(current);
+                            }
+                            self.drag_shadow_tiles = (0..bounds.len()).map(|_| None).collect();
+                            self.drag_shadow_tile_bounds = bounds;
+                        }
+                        let tile_count = self.drag_shadow_tile_bounds.len();
+                        for tile in 0..tile_count {
+                            let bounds = self.drag_shadow_tile_bounds[tile];
+                            if !bounds.is_positive() {
+                                continue;
+                            }
+                            if !drag_view.rect(bounds).intersects(editor_rect.expand(96.0)) {
+                                continue;
+                            }
+                            let px = (bounds.size() + vec2(64.0, 64.0)) * view.zoom * ppp;
+                            if px.x > texture_limit
+                                || px.y > texture_limit
+                                || px.x * px.y > 1024.0 * 1024.0
+                            {
+                                continue;
+                            }
+                            let built = self.drag_shadow_tiles[tile].as_mut().and_then(|t| {
+                                t.translated_drag_shape(&shadow_painter, drag_view, color)
+                            });
+                            let shadow = built.or_else(|| {
+                                stack_glow::StackGlow::shape(
+                                    &mut self.drag_shadow_tiles[tile],
+                                    &shadow_painter,
+                                    drag_view,
+                                    color,
+                                    stack_glow::StackFilter::DragShadow,
+                                    drag.layout
+                                        .scripts
+                                        .iter()
+                                        .flat_map(|s| &s.blocks)
+                                        .skip(tile * 8)
+                                        .take(8),
+                                    &[],
+                                )
+                            });
+                            if let Some(shadow) = shadow
+                                && self.drag_shadow_tiles[tile]
+                                    .as_ref()
+                                    .is_some_and(|t| t.is_whole_drag_surface())
+                            {
+                                shadow_painter.add(shadow);
+                            }
+                        }
+                    }
                 }
                 render::draw(
                     &drag_painter,
@@ -1391,6 +1482,8 @@ impl Editor {
         }
         if self.drag.is_none() {
             self.drag_shadow_texture = None;
+            self.drag_shadow_tiles.clear();
+            self.drag_shadow_tile_bounds.clear();
         }
         // The dragged stack's attached comments are drawn last, above the blocks on the drag
         // surface, matching `.blocklyBubbleCanvas` sitting above `.blocklyBlockCanvas`
@@ -1906,7 +1999,7 @@ impl Editor {
                 (id.clone(), comment.clone(), view, anchor, false)
             })
             .collect();
-        self.paint_comments(ui, painter, view, rt, jobs);
+        self.paint_comments(ui, painter, rt, jobs);
     }
 
     /// Attached comments of a dragged stack ride along with it (scratch-blocks
@@ -1938,14 +2031,13 @@ impl Editor {
                 (id.clone(), comment, drag_view, anchor, true)
             })
             .collect();
-        self.paint_comments(ui, painter, drag_view, rt, jobs);
+        self.paint_comments(ui, painter, rt, jobs);
     }
 
     fn paint_comments(
         &mut self,
         ui: &mut egui::Ui,
         painter: &Painter,
-        view: View,
         rt: &mut dyn Runtime,
         jobs: Vec<(Id, Comment, View, Option<(Rect, Color32)>, bool)>,
     ) {
@@ -2958,11 +3050,18 @@ impl Editor {
                                 .unwrap_or_else(|| self.view(workspace).point(block_at));
                             let at = self.view(workspace).world(pointer) - vec2(12.0, 12.0);
                             self.field = None;
+                            let before = self.workspace.clone();
+                            let deletable = self.can_delete_stack(&before, &root, false);
+                            let procedure_blocked =
+                                self.is_procedure_blocked(&before, &root, false);
                             self.drag = Some(Drag {
                                 root,
                                 workspace: floating,
                                 layout: drag_layout,
-                                before: Some(self.workspace.clone()),
+                                before: Some(before),
+                                patch: None,
+                                deletable,
+                                procedure_blocked,
                                 offset: vec2(12.0, 12.0),
                                 at,
                                 origin_at: block_at,
@@ -3492,7 +3591,7 @@ impl Editor {
         let mut selected = None;
         let mut hex_commit = false;
         let mut close = false;
-        let mut action = None;
+        let action = None;
         const NEW_BROADCAST: &str = "NEW_BROADCAST_MESSAGE_ID";
         const RENAME_BROADCAST: &str = "RENAME_BROADCAST_MESSAGE_ID";
         const CREATE_VARIABLE: &str = "EZ_CREATE_VARIABLE_ID";
