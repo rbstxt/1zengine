@@ -1874,7 +1874,7 @@ impl Machine {
         if text.len() < 16 {
             return crate::value::letter_unit(index, &text);
         }
-        let key = Arc::as_ptr(&text) as usize;
+        let key = Arc::as_ptr(&text) as *const u8 as usize;
         if !self.letter_scan.contains_key(&key) {
             if self.letter_scan.len() >= 128 {
                 self.letter_scan.clear();
