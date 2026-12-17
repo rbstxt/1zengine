@@ -97,16 +97,29 @@ async function measureTime(file) {
 }
 
 async function measureBlocks(file) {
-  const vm = await startVm(file, false, true);
+  const vm = new VM();
+  try { vm.setCompilerOptions({ enabled: false }); } catch (e) {}
+  try { vm.attachRenderer(universalMock()); } catch (e) {}
+  try { vm.setRuntimeOptions({ fencing: false }); } catch (e) {}
+  await vm.loadProject(fs.readFileSync(file));
+  let counted = 0;
+  vm.runtime.enableProfiling((frame) => {
+    if (typeof frame.arg === 'string') counted += frame.count;
+  });
+  const stepMs = 1000 / 60;
+  let tick = 0;
+  vm.runtime.updateCurrentMSecs = function () {
+    tick += 1;
+    this.currentMSecs = tick * stepMs;
+  };
+  vm.runtime.currentStepTime = stepMs;
+  vm.greenFlag();
   for (let i = 0; i < 2; i++) vm.runtime._step();
-  const sum = () => (vm.runtime.profiler ? vm.runtime.profiler.counters : [])
-    .reduce((total, frame) => total + (frame ? frame.count : 0), 0);
-  const before = sum();
+  counted = 0;
   vm.runtime._step();
-  const count = sum() - before;
   try { vm.stopAll(); } catch (e) {}
   try { vm.quit(); } catch (e) {}
-  return count;
+  return counted;
 }
 
 async function measure(file) {
