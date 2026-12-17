@@ -870,7 +870,12 @@ impl Body<'_> {
                         a,
                         b,
                         ..
-                    } => w.mod_fast(a, b, const_reg(code, a), const_reg(code, b)),
+                    } => {
+                        w.int(BIN_MOD.into());
+                        w.raw_operand(a, const_reg(code, a));
+                        w.raw_operand(b, const_reg(code, b));
+                        w.put(&[0x10, 1]);
+                    }
                     Op::NBin { kind, a, b, .. } => {
                         w.int(kind.into());
                         w.reg(a);
