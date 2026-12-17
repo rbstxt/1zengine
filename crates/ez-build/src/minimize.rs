@@ -50,6 +50,14 @@ pub(crate) fn minimize(defs: &mut Vec<DefInfo>, flag: &mut Vec<SStmt>, names: &m
     settle(defs, names);
     let index = flag_index_of(defs);
     *flag = defs.remove(index).body;
+    // 旗より後ろに足した定義の番号が1つ詰まる。
+    let shifted: Vec<usize> = (0..=defs.len())
+        .map(|i| i - usize::from(i > index))
+        .collect();
+    renumber(flag, &shifted);
+    for def in defs.iter_mut() {
+        renumber(&mut def.body, &shifted);
+    }
     drop_unused_variables(defs, flag, names);
 }
 
@@ -1306,6 +1314,17 @@ fn inline_into(
     false
 }
 
+fn renumber(stmts: &mut [SStmt], index: &[usize]) {
+    for stmt in stmts {
+        if let SStmt::Call { def, .. } = stmt {
+            *def = index[*def];
+        }
+        for body in bodies_mut(stmt) {
+            renumber(body, index);
+        }
+    }
+}
+
 fn remove_unused_defs(defs: &mut Vec<DefInfo>) {
     let flag = flag_index_of(defs);
     let mut used = vec![false; defs.len()];
@@ -1326,16 +1345,6 @@ fn remove_unused_defs(defs: &mut Vec<DefInfo>) {
     }
     let mut keep = used.iter();
     defs.retain(|_| *keep.next().expect("同じ数"));
-    fn renumber(stmts: &mut [SStmt], index: &[usize]) {
-        for stmt in stmts {
-            if let SStmt::Call { def, .. } = stmt {
-                *def = index[*def];
-            }
-            for body in bodies_mut(stmt) {
-                renumber(body, index);
-            }
-        }
-    }
     for def in defs {
         renumber(&mut def.body, &index);
     }

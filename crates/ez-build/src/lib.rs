@@ -1090,6 +1090,24 @@ mod tests {
         assert!(!project_text.contains("~frame"));
     }
 
+    /// 変数を横の位置に使う Render Queue。読まれない変数は書き出しで消えるので、読む側を作る。
+    fn queue_at(id: u64, place: Place) -> Block {
+        let mut args: Vec<Option<Expr>> = vec![None; 7];
+        args[0] = Some(Expr::Read { place });
+        args[1] = Some(Expr::Num { value: 10.0 });
+        args[4] = Some(Expr::Text {
+            value: "Red".to_owned(),
+        });
+        block(
+            id,
+            Stmt::Builtin {
+                builtin: Builtin::Queue,
+                args,
+                outputs: Vec::new(),
+            },
+        )
+    }
+
     #[test]
     fn flag_body_has_no_repeat_before_reset_timer() {
         use crate::ir::SStmt;
@@ -1125,6 +1143,13 @@ mod tests {
                 Stmt::Push {
                     list: "l".to_owned(),
                     value: Expr::Num { value: 1.0 },
+                },
+            ),
+            queue_at(
+                3,
+                Place {
+                    var: "a".to_owned(),
+                    index: None,
                 },
             ),
         ];
@@ -1224,21 +1249,26 @@ mod tests {
 
     #[test]
     fn constant_array_becomes_scalars() {
-        let frame = vec![block(
-            1,
-            Stmt::Assign {
-                to: Place {
-                    var: "b".to_owned(),
-                    index: Some(Box::new(Expr::Num { value: 2.0 })),
+        let place = || Place {
+            var: "b".to_owned(),
+            index: Some(Box::new(Expr::Num { value: 2.0 })),
+        };
+        let frame = vec![
+            block(
+                1,
+                Stmt::Assign {
+                    to: place(),
+                    how: Assign::Set,
+                    value: Expr::Num { value: 57.0 },
                 },
-                how: Assign::Set,
-                value: Expr::Num { value: 5.0 },
-            },
-        )];
+            ),
+            queue_at(2, place()),
+        ];
         let output = build(&sample_file(frame), &BuildOptions::default()).unwrap();
         let json = unzip_project(&output.sb3);
-        assert!(json.contains("b[2]"), "b[2] の変数がない");
-        assert!(output.report.variable_count >= 3);
+        assert!(!json.contains("data_itemoflist"), "配列がリストのまま");
+        assert!(json.contains("\"57\""), "代入した値が使われていない");
+        assert_eq!(output.report.list_count, 0);
     }
 
     #[test]

@@ -260,11 +260,14 @@ struct RestoreScalar {
     backup_name: String,
 }
 
+/// リストの ID と名前。
+type ListName = (String, String);
+
 /// 長さの変わらない配列は、全体の控えを毎フレーム書き戻す。
 #[derive(Clone, Debug)]
 struct RestoreCopy {
-    source: (String, String),
-    backup: (String, String),
+    source: ListName,
+    backup: ListName,
     len: usize,
 }
 
@@ -2587,10 +2590,7 @@ impl<'a> Gen<'a> {
     }
 
     /// 同じ長さの組を1つの繰り返しで写す。短いほうを越えた番号への書き込みは無視される。
-    fn copy_lists(
-        &mut self,
-        pairs: Vec<((String, String), (String, String), usize)>,
-    ) -> Vec<SStmt> {
+    fn copy_lists(&mut self, pairs: Vec<(ListName, ListName, usize)>) -> Vec<SStmt> {
         let items = pairs
             .into_iter()
             .map(|((from_id, from_name), to, len)| {
@@ -2607,7 +2607,7 @@ impl<'a> Gen<'a> {
     }
 
     /// 長さの決まった配列の全部の要素を書き直す。
-    fn fill_lists(&mut self, items: Vec<((String, String), SExpr, usize)>) -> Vec<SStmt> {
+    fn fill_lists(&mut self, items: Vec<(ListName, SExpr, usize)>) -> Vec<SStmt> {
         let Some(longest) = items.iter().map(|(_, _, len)| *len).max() else {
             return Vec::new();
         };
