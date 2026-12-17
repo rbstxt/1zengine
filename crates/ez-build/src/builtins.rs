@@ -1467,34 +1467,39 @@ impl<'a> Gen<'a> {
                 )
             }
             None => {
-                let entry = track.clone();
-                let mut then_track = entry.clone();
-                let then_stmts = self.hsva_once(
-                    ctx,
-                    &mut then_track,
-                    raw.clone(),
-                    costume.clone(),
-                    hp,
-                    no_hue,
-                    fisheye_override.clone(),
-                );
+                // 本体を二重に作らず、座標だけを分ける。変換は式の計算だけなので、
+                // 先に入れても絵は変わらない。
+                let x = self.temp("hsva_cam_x", "~hvcx", true);
+                let y = self.temp("hsva_cam_y", "~hvcy", true);
+                let d = self.temp("hsva_cam_d", "~hvcd", true);
+                let z = self.temp("hsva_cam_z", "~hvcz", true);
+                let mut out = vec![
+                    self.set_temp_pub(&x, raw.0.clone()),
+                    self.set_temp_pub(&y, raw.1.clone()),
+                    self.set_temp_pub(&d, raw.2.clone()),
+                    self.set_temp_pub(&z, raw.3.clone()),
+                ];
                 let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
-                let mut else_track = entry.clone();
-                let else_stmts = self.hsva_once(
+                out.push(SStmt::If {
+                    cond: no_cam.expr.clone(),
+                    then: Vec::new(),
+                    els: vec![
+                        self.set_temp_pub(&x, transformed.0),
+                        self.set_temp_pub(&y, transformed.1),
+                        self.set_temp_pub(&d, transformed.2),
+                        self.set_temp_pub(&z, transformed.3),
+                    ],
+                });
+                out.extend(self.hsva_once(
                     ctx,
-                    &mut else_track,
-                    transformed,
+                    track,
+                    (x, y, d, z),
                     costume,
                     hp,
                     no_hue,
                     fisheye_override,
-                );
-                *track = Track::merge(&then_track, &else_track);
-                vec![SStmt::If {
-                    cond: no_cam.expr.clone(),
-                    then: then_stmts,
-                    els: else_stmts,
-                }]
+                ));
+                out
             }
         }
     }
@@ -1793,17 +1798,29 @@ impl<'a> Gen<'a> {
             fisheye: fisheye_override,
             ..EffectOverride::default()
         };
-        let mut second = self.stamp_once(
-            ctx,
-            &mut stamp_track,
-            coords.0,
-            coords.1,
-            coords.2,
-            coords.3,
-            costume,
-            Some(v168),
-            &overrides2,
-        );
+        // 2回目は同じ位置、向き、大きさ、コスチューム、色、魚眼のまま重ねる。
+        // 変わる明るさと透明度だけを直前の1回目のあとで設定する。
+        let mut second = vec![
+            SStmt::SetEffect {
+                effect: EFF_NAMES[EFF_BRIGHT],
+                value: v170,
+            },
+            SStmt::SetEffect {
+                effect: EFF_NAMES[EFF_GHOST],
+                value: v172,
+            },
+            SStmt::Stamp,
+        ];
+        stamp_track.emitted[EFF_BRIGHT] = overrides2
+            .brightness
+            .as_ref()
+            .and_then(SExpr::const_val)
+            .map(|v| v.to_number());
+        stamp_track.emitted[EFF_GHOST] = overrides2
+            .ghost
+            .as_ref()
+            .and_then(SExpr::const_val)
+            .map(|v| v.to_number());
         stamps.append(&mut second);
         let a_dynamic = hp.a.const_val().is_none();
         if a_dynamic {
