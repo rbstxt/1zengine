@@ -1508,7 +1508,7 @@ impl SoundPanel {
                         sound.file.rsplit('.').next(),
                         repaint.clone(),
                     ) {
-                        Ok(outcome) => entry.source = WebSource::Decoding(outcome),
+                        Ok(source) => entry.source = source,
                         Err(error) => entry.source = WebSource::Failed(error),
                     },
                     None => {
