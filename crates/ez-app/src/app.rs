@@ -1106,7 +1106,8 @@ impl EditorApp {
         ];
         let overlap = 0.5 * rw_theme::REM;
         let list_width = 250.0_f32.min(strip.width());
-        let tab_width = list_width / tabs.len() as f32;
+        let tab_width = (list_width + overlap * (tabs.len() - 1) as f32) / tabs.len() as f32;
+        let tab_step = tab_width - overlap;
         let mut tab_rects = Vec::with_capacity(tabs.len());
         let mut x = strip.left();
         for (index, _) in tabs.iter().enumerate() {
@@ -1116,7 +1117,7 @@ impl EditorApp {
                 pos2(x, strip.bottom() - height),
                 pos2(x + tab_width, strip.bottom()),
             ));
-            x += tab_width - overlap;
+            x += tab_step;
         }
 
         let mut chosen = self.left_tab;
