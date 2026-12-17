@@ -2266,6 +2266,7 @@ impl Measure {
                 x += GRID_UNIT;
             }
             let cy = y + height / 2.0;
+            let mut previous_editable = false;
             for (i, token) in row.inline.iter().enumerate() {
                 match token {
                     Token::Label(text) => {
@@ -2284,8 +2285,10 @@ impl Measure {
                             text_style.direction(label_direction),
                             width_cache,
                         );
+                        previous_editable = false;
                     }
                     Token::Arg(arg) if is_value_slot(arg) => {
+                        previous_editable = false;
                         if shape.previous() {
                             // scratch-blocks/core/block_render_svg_vertical.js:409,901
                             x = x.max(m.input_and_field_min_x);
@@ -2352,6 +2355,7 @@ impl Measure {
                         }
                     }
                     Token::Arg(arg) if arg.kind == "field_image" => {
+                        previous_editable = false;
                         let size = vec2(arg.width, arg.height);
                         // Only offset the leading extension header icon on row 0; footer icons
                         // such as BlockType.LOOP `media://repeat.svg` stay vertically centered in
@@ -2376,6 +2380,7 @@ impl Measure {
                         x += size.x;
                     }
                     Token::Arg(arg) if arg.kind == "field_vertical_separator" => {
+                        previous_editable = false;
                         let is_hat = !shape.previous() && shape.next();
                         // scratch-blocks/core/block_render_svg_vertical.js:149 (ICON_SEPARATOR_HEIGHT = 40wu)
                         let sep_h = if is_hat {
@@ -2400,6 +2405,21 @@ impl Measure {
                             // scratch-blocks/core/block_render_svg_vertical.js:409,901
                             x = x.max(m.input_and_field_min_x);
                         }
+                        let editable = !matches!(
+                            arg.kind.as_str(),
+                            "field_label"
+                                | "field_label_serializable"
+                                | "field_variable_getter"
+                                | "field_image"
+                                | "field_vertical_separator"
+                                | "field_colour_slider"
+                        );
+                        // 隣り合う編集できる欄の間にもう 8wu 空く
+                        // (scratch-blocks/core/block_render_svg_vertical.js:874,905)。
+                        if previous_editable && editable {
+                            x += m.padding;
+                        }
+                        previous_editable = editable;
                         let start = x;
                         let field = block.fields.get(&arg.name);
                         let value = field
@@ -2447,15 +2467,6 @@ impl Measure {
                             continue;
                         }
                         let color = arg.kind == "field_colour_slider";
-                        let editable = !matches!(
-                            arg.kind.as_str(),
-                            "field_label"
-                                | "field_label_serializable"
-                                | "field_variable_getter"
-                                | "field_image"
-                                | "field_vertical_separator"
-                                | "field_colour_slider"
-                        );
                         let display = if color {
                             std::borrow::Cow::Borrowed("")
                         } else {
@@ -2479,22 +2490,25 @@ impl Measure {
                         };
                         // 影でないブロックへ直に置いた文字の欄も箱を持つ
                         // (scratch-blocks/core/field_textinput.js:127-139)
-                        let text_box = arg.kind == "field_input" && !shadow_field && !input_text;
+                        let text_box =
+                            !shadow_field && !menu && (arg.kind == "field_input" || input_text);
                         let boxed = menu && !block.shadow || text_box;
                         // BOX_FIELD_PADDING (8wu) on both sides (scratch-blocks/core/field.js:494-497)
                         let box_padding = if boxed { 2.0 * m.box_field_padding } else { 0.0 };
+                        // 影の colour_picker は MIN_BLOCK_X_SHADOW_OUTPUT (40wu) まで広がる
+                        // (scratch-blocks/core/block_render_svg_vertical.js:1014-1027)。
                         let field_width = if color {
-                            m.field_width
+                            m.shadow_width.max(m.field_width)
                         } else if menu && input_text {
                             // field_numberdropdown / field_textdropdown: text pill + dropdown arrow
                             // (scratch-blocks/core/field_textdropdown.js:76)
                             (base + arrow).max(m.field_width)
-                        } else if input_text {
+                        } else if input_text && !boxed {
                             base.max(m.field_width)
                         } else {
                             base + arrow + box_padding
                         };
-                        if input_text && !menu && row.inline.len() == 1 {
+                        if input_text && !menu && shadow_field && row.inline.len() == 1 {
                             x = x.max((SHADOW_WIDTH - field_width) / 2.0);
                         }
                         let field_left = x;
@@ -2592,16 +2606,7 @@ impl Measure {
                 }
             }
             let row_end = x + padding(row.inline.last());
-            // Single-label procedure reporters use the centered field position within
-            // MIN_BLOCK_X_OUTPUT (scratch-blocks core/block_render_svg_vertical.js:1014–1027,1691–1698).
-            let align = if matches!(
-                block.opcode.as_str(),
-                "argument_reporter_string_number" | "argument_reporter_boolean"
-            ) {
-                RowAlign::Centre
-            } else {
-                row.align
-            };
+            let align = row.align;
             if align != RowAlign::Left {
                 aligned_rows.push(AlignedRow {
                     align,
@@ -3162,7 +3167,9 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert!(label_x > arg.measure.outline.size.x / 3.0);
+        // 引数 reporter の dummy 入力は左寄せなので、丸い出力の左余白 12wu から始まる
+        // (scratch-blocks/core/block_render_svg_vertical.js:448-460,1691-1698)。
+        assert!((label_x - 12.0).abs() < 0.01, "label_x = {label_x}");
     }
 
     /// Output blocks use `MIN_BLOCK_X_OUTPUT` / `MIN_BLOCK_X_SHADOW_OUTPUT`, not the row height.

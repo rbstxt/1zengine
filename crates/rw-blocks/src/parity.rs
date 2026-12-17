@@ -139,6 +139,12 @@ pub fn layout_report(
             .next
             .as_ref()
             .filter(|id| workspace.blocks.contains_key(*id));
+        // Scratch Blocks の height は下のノッチ分 8 を含む (block_render_svg_vertical.js:1425-1444)。
+        let notch_height = if measure.outline.shape.next() {
+            crate::geometry::NOTCH_HEIGHT * measure.outline.scale.notch
+        } else {
+            0.0
+        };
         let inputs: serde_json::Map<String, Value> = block
             .inputs
             .iter()
@@ -164,7 +170,7 @@ pub fn layout_report(
             "inputs": inputs,
             "next": next,
             "at": [placed.at.x, placed.at.y],
-            "size": [measure.outline.size.x, measure.outline.size.y],
+            "size": [measure.outline.size.x, measure.outline.size.y + notch_height],
             "fill": hex(measure.colors[0]),
             "stroke": hex(measure.colors[2]),
             "texts": texts,

@@ -49,13 +49,14 @@ const measure = async report => page.evaluate(report => {
   const unknown = new Set();
   Blockly.Field.getCachedWidth = element => {
     const text = plain(element.textContent);
-    if (!widths.has(text)) unknown.add(text);
+    // 色の欄は空の代わりに NBSP を測るが、1zengine 側は空文字で持つ。幅はブロックの最小幅に収まる。
+    if (!widths.has(text) && text.trim() !== '') unknown.add(text);
     return widths.get(text) ?? text.length * 8;
   };
 
   const byId = new Map(report.blocks.map(block => [block.id, block]));
   const real = new Set(['math_number', 'text', 'argument_reporter_string_number', 'argument_reporter_boolean',
-    'procedures_definition', 'procedures_prototype', 'colour_picker']);
+    'data_variable', 'data_listcontents', 'procedures_definition', 'procedures_prototype', 'colour_picker']);
   const types = new Map();
   const define = block => {
     const json = {extensions: []};
@@ -90,6 +91,7 @@ const measure = async report => page.evaluate(report => {
           case 'field_label_serializable':
           case 'field_variable_getter': return {type: 'field_label_serializable', name, text: token.text};
           case 'field_dropdown':
+          case 'field_dropdown_search':
           case 'field_variable': return {type: 'field_dropdown', name, options: [[token.text, token.text]]};
           default: throw new Error(`知らない欄です: ${token.kind}`);
         }
@@ -190,7 +192,7 @@ const measure = async report => page.evaluate(report => {
           const group = field.getSvgRoot();
           if (!group || field instanceof Blockly.FieldImage) continue;
           const [x, y] = translate(group);
-          if (field.textElement_ && field.getText() && !(field instanceof Blockly.FieldColourSlider)) {
+          if (field.textElement_ && !(field instanceof Blockly.FieldColourSlider)) {
             entry.texts.push({
               text: plain(field.textElement_.textContent),
               center: field instanceof Blockly.FieldLabel
