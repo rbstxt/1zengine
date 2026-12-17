@@ -429,3 +429,109 @@ fn function_used_in_stmt(stmt: &Stmt, name: &str) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ez_core::{Assign, BlockId, FORMAT, Stage, Timeline};
+
+    fn test_project() -> Project {
+        let read_score = || Expr::Read {
+            place: Place {
+                var: "score".to_owned(),
+                index: None,
+            },
+        };
+        let assign_score = |id| Block {
+            id: BlockId(id),
+            stmt: Stmt::Assign {
+                how: Assign::Set,
+                to: Place {
+                    var: "score".to_owned(),
+                    index: None,
+                },
+                value: read_score(),
+            },
+        };
+        Project {
+            format: FORMAT,
+            name: "test".to_owned(),
+            stage: Stage {
+                width: 1280,
+                height: 720,
+                fps: 60.0,
+            },
+            timeline: Timeline {
+                bpm: 120.0,
+                offset: 0.0,
+                end: 1.0,
+                music: None,
+                sync: Vec::new(),
+                sections: Vec::new(),
+                lyrics: Vec::new(),
+            },
+            vars: vec![Var {
+                name: "score".to_owned(),
+                kind: VarKind::Scalar,
+            }],
+            functions: vec![
+                Function {
+                    name: "use score".to_owned(),
+                    params: Vec::new(),
+                    outputs: Vec::new(),
+                    locals: Vec::new(),
+                    body: vec![assign_score(2)],
+                    role: FunctionRole::User,
+                },
+                Function {
+                    name: "shadow score".to_owned(),
+                    params: Vec::new(),
+                    outputs: Vec::new(),
+                    locals: vec!["score".to_owned()],
+                    body: vec![assign_score(3)],
+                    role: FunctionRole::User,
+                },
+            ],
+            init: vec![assign_score(1)],
+            frame: Vec::new(),
+            costumes: Vec::new(),
+            sounds: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rename_variable_reaches_init_and_function_references() {
+        let mut project = test_project();
+        rename_variable(&mut project, "score", "total").expect("rename");
+
+        assert_eq!(project.vars[0].name, "total");
+        let names = |blocks: &[Block]| {
+            blocks
+                .iter()
+                .map(|block| match &block.stmt {
+                    Stmt::Assign { to, value, .. } => {
+                        let read = match value {
+                            Expr::Read { place } => place.var.as_str(),
+                            _ => "",
+                        };
+                        (to.var.clone(), read.to_owned())
+                    }
+                    _ => (String::new(), String::new()),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&project.init),
+            vec![("total".to_owned(), "total".to_owned())]
+        );
+        assert_eq!(
+            names(&project.functions[0].body),
+            vec![("total".to_owned(), "total".to_owned())]
+        );
+        assert_eq!(
+            names(&project.functions[1].body),
+            vec![("score".to_owned(), "score".to_owned())],
+            "関数の局所変数に隠れた名前はグローバルの改名で変えない"
+        );
+    }
+}

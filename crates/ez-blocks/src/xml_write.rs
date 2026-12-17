@@ -619,7 +619,7 @@ fn expr_opcode(project: Option<&Project>, expr: &Expr) -> String {
         Expr::Read { place } => {
             let list = project
                 .and_then(|project| project.vars.iter().find(|var| var.name == place.var))
-                .is_some_and(|var| var.kind == VarKind::List);
+                .is_some_and(|var| matches!(var.kind, VarKind::Array { .. } | VarKind::List));
             if list {
                 "data_listcontents".to_owned()
             } else {

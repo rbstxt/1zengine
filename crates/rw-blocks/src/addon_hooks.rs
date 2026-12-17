@@ -1221,6 +1221,11 @@ impl Editor {
             entry.target == target && Some(entry.palette) == self.palette_signature
         })
     }
+
+    /// 変数一覧のような全対象共通の状態が変わったとき、古い対象を捨てる。
+    pub fn clear_target_cache(&mut self) {
+        self.target_cache.clear();
+    }
 }
 
 /// `Blockly.Block.getSurroundParent` (`scratch-blocks/core/block.js:468-480`): walk up the parent

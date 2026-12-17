@@ -264,6 +264,7 @@ impl BlocksEditor {
         let edited = self.runtime.edited;
         let extension_actions = self.runtime.finish();
         let var_renames = self.runtime.take_var_renames();
+        let var_deletions = self.runtime.take_var_deletions();
 
         let mut events = std::mem::take(&mut self.pending_events);
         if edited {
@@ -271,6 +272,9 @@ impl BlocksEditor {
             let variables_before = variable_signatures(&self.project);
             for (old, new) in var_renames {
                 let _ = rename_variable(&mut self.project, &old, new);
+            }
+            for name in var_deletions {
+                delete_variable_references(&mut self.project, &name);
             }
             let (project, id_map) = project_from_section_workspace(
                 self.editor.workspace(),
@@ -287,6 +291,7 @@ impl BlocksEditor {
                     &self.project,
                     self.show_tmp_variables,
                 )));
+                self.editor.clear_target_cache();
             }
             if signatures_changed {
                 self.editor.on_event(&Event::ToolboxUpdate {
@@ -570,6 +575,7 @@ struct CaptureRuntime {
     edited: bool,
     extension_actions: Vec<String>,
     var_renames: Vec<(String, String)>,
+    var_deletions: Vec<String>,
 }
 
 impl CaptureRuntime {
@@ -577,6 +583,7 @@ impl CaptureRuntime {
         self.edited = false;
         self.extension_actions.clear();
         self.var_renames.clear();
+        self.var_deletions.clear();
     }
 
     fn finish(&mut self) -> Vec<String> {
@@ -585,6 +592,10 @@ impl CaptureRuntime {
 
     fn take_var_renames(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.var_renames)
+    }
+
+    fn take_var_deletions(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.var_deletions)
     }
 }
 
@@ -601,6 +612,11 @@ impl Runtime for CaptureRuntime {
                         )
                     {
                         self.var_renames.push((old.to_owned(), new.to_owned()));
+                    }
+                    if kind == Some("var_delete")
+                        && let Some(name) = event.get("varName").and_then(|name| name.as_str())
+                    {
+                        self.var_deletions.push(name.to_owned());
                     }
                     if matches!(
                         kind,
@@ -869,6 +885,108 @@ impl ManageDialog {
 }
 
 type FunctionSignature = (String, Vec<String>, Vec<String>, Vec<String>);
+
+fn delete_variable_references(project: &mut Project, name: &str) {
+    delete_variable_in_blocks(&mut project.init, name, false);
+    delete_variable_in_blocks(&mut project.frame, name, false);
+    for function in &mut project.functions {
+        let shadowed = function.locals.iter().any(|local| local == name)
+            || function.outputs.iter().any(|output| output == name);
+        delete_variable_in_blocks(&mut function.body, name, shadowed);
+    }
+}
+
+fn delete_variable_in_blocks(blocks: &mut Vec<ProjectBlock>, name: &str, shadowed: bool) {
+    blocks.retain_mut(|block| {
+        let keep = match &mut block.stmt {
+            Stmt::Assign { to, value, .. } => {
+                scrub_deleted_variable(value, name, shadowed);
+                scrub_place_index(&mut to.index, name, shadowed);
+                shadowed || to.var.as_str() != name
+            }
+            Stmt::Push { list, value } => {
+                scrub_deleted_variable(value, name, shadowed);
+                shadowed || list.as_str() != name
+            }
+            Stmt::Clear { list } => shadowed || list.as_str() != name,
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                scrub_deleted_variable(cond, name, shadowed);
+                delete_variable_in_blocks(then, name, shadowed);
+                delete_variable_in_blocks(otherwise, name, shadowed);
+                true
+            }
+            Stmt::Repeat { times, body } => {
+                scrub_deleted_variable(times, name, shadowed);
+                delete_variable_in_blocks(body, name, shadowed);
+                true
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                scrub_deleted_variable(cond, name, shadowed);
+                delete_variable_in_blocks(body, name, shadowed);
+                true
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for arg in args {
+                    scrub_deleted_variable(arg, name, shadowed);
+                }
+                for output in outputs {
+                    scrub_place_index(&mut output.to.index, name, shadowed);
+                }
+                shadowed || outputs.iter().all(|output| output.to.var.as_str() != name)
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for arg in args.iter_mut().flatten() {
+                    scrub_deleted_variable(arg, name, shadowed);
+                }
+                for output in outputs {
+                    scrub_place_index(&mut output.to.index, name, shadowed);
+                }
+                shadowed || outputs.iter().all(|output| output.to.var.as_str() != name)
+            }
+            Stmt::Return | Stmt::Comment { .. } => true,
+        };
+        keep
+    });
+}
+
+fn scrub_place_index(index: &mut Option<Box<Expr>>, name: &str, shadowed: bool) {
+    if let Some(index) = index {
+        scrub_deleted_variable(index, name, shadowed);
+    }
+}
+
+fn scrub_deleted_variable(expr: &mut Expr, name: &str, shadowed: bool) {
+    if !shadowed
+        && match expr {
+            Expr::Read { place } => place.var == name,
+            Expr::ListLength { list } => list == name,
+            _ => false,
+        }
+    {
+        *expr = Expr::Num { value: 0.0 };
+        return;
+    }
+    match expr {
+        Expr::Read { place } => scrub_place_index(&mut place.index, name, shadowed),
+        Expr::Binary { a, b, .. } => {
+            scrub_deleted_variable(a, name, shadowed);
+            scrub_deleted_variable(b, name, shadowed);
+        }
+        Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
+            scrub_deleted_variable(a, name, shadowed);
+        }
+        Expr::Num { .. }
+        | Expr::Text { .. }
+        | Expr::Bool { .. }
+        | Expr::Arg { .. }
+        | Expr::Clock { .. }
+        | Expr::ListLength { .. } => {}
+    }
+}
 
 fn variable_signatures(project: &Project) -> Vec<(String, VarKind)> {
     project
