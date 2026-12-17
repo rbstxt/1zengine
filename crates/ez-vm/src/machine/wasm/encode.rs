@@ -18,7 +18,8 @@ const ITMP2: u8 = 8;
 const TEMP: u8 = 9;
 const TEMP2: u8 = 10;
 const REG_LOCAL_START: u32 = 11;
-const IMPORTS: u32 = 4;
+const IMPORTS: u32 = 5;
+const EXEC_MANY: u8 = 4;
 const STRAIGHT_LINE_MIN: usize = 64;
 
 #[derive(Default)]
@@ -338,18 +339,19 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
     bytes.put(b"\0asm\x01\0\0\0");
     let mut types = Bytes::default();
     types.put(&[
-        4, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
-        F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0,
+        5, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
+        F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0, 0x60, 4, I32, I32, I32, I32, 1, I32,
     ]);
     bytes.section(1, &types);
 
     let mut imports = Bytes::default();
-    imports.put(&[5]);
+    imports.put(&[6]);
     for (name, ty) in [
         ("exec", 0),
         ("binary", 1),
         ("unary", 2),
         ("compare", 1),
+        ("exec_many", 4),
         ("memory", 3),
     ] {
         imports.blob(b"vm");
@@ -453,6 +455,22 @@ fn unsupported_branch(op: Op) -> bool {
             | Op::JumpContainsIfNot { .. }
             | Op::JumpVIf { .. }
             | Op::JumpVIfNot { .. }
+    )
+}
+
+// プログラムカウンタと残り回数を外から変えない、ホストへ任せる描画と変形の命令。
+fn host_group(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Ease(_)
+            | Op::Bezier(_)
+            | Op::Rotate(_)
+            | Op::Distance(_)
+            | Op::Direction(_)
+            | Op::ClampB(_)
+            | Op::Draw(_)
+            | Op::Shock(_)
+            | Op::Effect { .. }
     )
 }
 
@@ -644,8 +662,28 @@ impl Body<'_> {
                 }
             }
             self.bytes.charge(pc - start);
-            for at in start..pc {
-                self.instruction(at)?;
+            let mut at = start;
+            while at < pc {
+                if host_group(self.op(at)?) {
+                    let mut end = at + 1;
+                    while end < pc && host_group(self.op(end)?) {
+                        end += 1;
+                    }
+                    if end == at + 1 {
+                        self.instruction(at)?;
+                    } else {
+                        let count = end - at;
+                        self.bytes.put(&[0x20, 0, 0x20, 1]);
+                        self.bytes.int(at);
+                        self.bytes.int(count);
+                        self.bytes.put(&[0x10, EXEC_MANY]);
+                        self.bytes.trap_if();
+                    }
+                    at = end;
+                } else {
+                    self.instruction(at)?;
+                    at += 1;
+                }
             }
         }
         while self.labels.len() > base {

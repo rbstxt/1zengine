@@ -52,6 +52,7 @@ impl WasmFrame {
             ("binary", binary as *const () as u32),
             ("unary", unary as *const () as u32),
             ("compare", compare as *const () as u32),
+            ("exec_many", exec_many as *const () as u32),
         ] {
             let function = table.get(index).ok()?;
             Reflect::set(&env, &name.into(), &function).ok()?;
@@ -183,25 +184,63 @@ fn note_write(machine: &mut Machine, slot: u32) {
     machine.dirty_nums.push(slot);
 }
 
-extern "C" fn exec(machine: &mut Machine, out: &mut Vec<DrawCommand>, pc: u32) -> u32 {
+fn fail_exec() -> bool {
     let remaining = FAIL_EXEC.with(|flag| flag.get());
-    if remaining != 0 {
-        FAIL_EXEC.with(|flag| flag.set(remaining - 1));
-        if remaining == 1 {
-            return 1;
-        }
+    if remaining == 0 {
+        return false;
     }
+    FAIL_EXEC.with(|flag| flag.set(remaining - 1));
+    remaining == 1
+}
+
+fn exec_op(
+    machine: &mut Machine,
+    out: &mut Vec<DrawCommand>,
+    pc: u32,
+    steps: u32,
+) -> Result<u32, ()> {
     let Some(&op) = machine.exec_code().ops.get(pc as usize) else {
-        return 1;
+        return Err(());
     };
-    let steps = machine.steps;
-    match machine.exec::<true>(op, &mut 0, out, pc, steps) {
+    machine
+        .exec::<true>(op, &mut 0, out, pc, steps)
+        .map_err(|_| ())
+}
+
+extern "C" fn exec(machine: &mut Machine, out: &mut Vec<DrawCommand>, pc: u32) -> u32 {
+    if fail_exec() {
+        return 1;
+    }
+    match exec_op(machine, out, pc, machine.steps) {
         Ok(steps) => {
             machine.steps = steps;
             0
         }
-        Err(_) => 1,
+        Err(()) => 1,
     }
+}
+
+extern "C" fn exec_many(
+    machine: &mut Machine,
+    out: &mut Vec<DrawCommand>,
+    pc: u32,
+    count: u32,
+) -> u32 {
+    let mut steps = machine.steps;
+    for offset in 0..count {
+        if fail_exec() {
+            return 1;
+        }
+        let Some(at) = pc.checked_add(offset) else {
+            return 1;
+        };
+        match exec_op(machine, out, at, steps) {
+            Ok(rest) => steps = rest,
+            Err(()) => return 1,
+        }
+    }
+    machine.steps = steps;
+    0
 }
 
 extern "C" fn binary(kind: u32, a: f64, b: f64) -> f64 {
