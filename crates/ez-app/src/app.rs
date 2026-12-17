@@ -428,12 +428,20 @@ impl EditorApp {
 
     fn menu_label(ui: &mut Ui, value: &str, theme: &Theme) {
         let width = text::width(ui.ctx(), value, text::NORMAL, false) + 4.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
+        Self::menu_label_width(ui, value, width, theme);
+    }
+
+    fn menu_label_width(ui: &mut Ui, value: &str, width: f32, theme: &Theme) {
+        let (rect, _) = ui.allocate_exact_size(vec2(width.max(0.0), 20.0), Sense::hover());
+        let value = Self::fit_text(ui.ctx(), value, width - 4.0, text::NORMAL, false);
+        if value.is_empty() {
+            return;
+        }
         text::paint(
             ui.painter(),
             pos2(rect.left(), rect.center().y),
             Align2::LEFT_CENTER,
-            value,
+            &value,
             text::NORMAL,
             false,
             theme.menu_bar_foreground,
@@ -489,8 +497,11 @@ impl EditorApp {
         response.on_hover_text(label)
     }
 
-    fn volume_slider(ui: &mut Ui, volume: &mut f32, theme: &Theme) -> bool {
-        let (rect, response) = ui.allocate_exact_size(vec2(108.0, 20.0), Sense::click_and_drag());
+    fn volume_slider(ui: &mut Ui, volume: &mut f32, width: f32, theme: &Theme) -> bool {
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(width.clamp(64.0, 108.0), 20.0),
+            Sense::click_and_drag(),
+        );
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -656,18 +667,23 @@ impl EditorApp {
                     .max_rect(rect)
                     .layout(EguiLayout::right_to_left(egui::Align::Center)),
                 |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(8.0);
                     if self.document.is_dirty()
                         && Self::menu_button(ui, "保存", true, &theme).clicked()
                     {
                         save = true;
                     }
+                    ui.add_space(8.0);
                     if Self::mute_button(ui, self.muted, &theme).clicked() {
                         toggle_mute = true;
                     }
-                    if Self::volume_slider(ui, &mut volume, &theme) {
+                    ui.add_space(8.0);
+                    let slider_width = if rect.width() < 900.0 { 76.0 } else { 108.0 };
+                    if Self::volume_slider(ui, &mut volume, slider_width, &theme) {
                         volume_changed = true;
                     }
+                    ui.add_space(8.0);
                     Self::menu_label(ui, "音量", &theme);
                 },
             )
@@ -681,14 +697,32 @@ impl EditorApp {
                 .max_rect(left_rect)
                 .layout(EguiLayout::left_to_right(egui::Align::Center)),
             |ui| {
-                ui.add_space(6.0);
-                Self::menu_label(ui, APP_TITLE, &theme);
-                ui.add_space(4.0);
-                for (menu, icon, label) in [
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let menu_items = [
                     (EditorMenu::Settings, BarIcon::Settings, "設定"),
                     (EditorMenu::File, BarIcon::File, "ファイル"),
                     (EditorMenu::Edit, BarIcon::Edit, "編集"),
-                ] {
+                ];
+                let menu_width: f32 = menu_items
+                    .iter()
+                    .map(|(_, _, label)| chrome::bar_item_width(ui.ctx(), label) + chrome::SPACE)
+                    .sum();
+                let divider_width = 1.0 + chrome::SPACE;
+                let title_min_width = 32.0;
+                let full_version_width =
+                    text::width(ui.ctx(), APP_TITLE, text::NORMAL, false) + 4.0;
+                let version_width = full_version_width.min(
+                    (left_rect.width() - 6.0 - 4.0 - menu_width - divider_width - title_min_width)
+                        .max(0.0),
+                );
+                let show_version = version_width >= 24.0;
+
+                ui.add_space(6.0);
+                if show_version {
+                    Self::menu_label_width(ui, APP_TITLE, version_width, &theme);
+                    ui.add_space(4.0);
+                }
+                for (menu, icon, label) in menu_items {
                     let width = chrome::bar_item_width(ui.ctx(), label);
                     if ui.available_width() < width {
                         break;
@@ -730,9 +764,8 @@ impl EditorApp {
                     ui.add_space(chrome::SPACE);
                 }
 
-                let title_width = (0.75 * ui.available_width()).clamp(32.0, 12.0 * rw_theme::REM);
-                let title_width = title_width.min(ui.available_width());
-                if title_width >= 32.0 {
+                let title_width = ui.available_width().min(12.0 * rw_theme::REM);
+                if title_width >= 12.0 {
                     let (title_rect, _) = ui
                         .allocate_exact_size(vec2(title_width, left_rect.height()), Sense::hover());
                     self.title_input_ui(ui, title_rect);
