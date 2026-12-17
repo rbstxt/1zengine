@@ -1441,15 +1441,7 @@ impl Editor {
             cp.clip_rect()
                 .intersect(Rect::from_min_max(rect.min, extension.right_top())),
         );
-        let effective_scroll = self.flyout_scroll_target.unwrap_or(self.flyout_scroll);
-        // scratch-blocks/core/flyout_base.js:641-654 compares the rounded workspace position.
-        let workspace_y = js_round(effective_scroll / START_SCALE);
-        let selected = self
-            .flyout
-            .categories
-            .iter()
-            .rposition(|c| c.y <= workspace_y)
-            .unwrap_or(0);
+        let selected = self.selected_category_index().unwrap_or(0);
         // hide-flyout "category click" deselects the category when it closes the palette
         // (`item.setSelected(false)`, scratch-gui/src/addons/addons/hide-flyout/
         // userscript.js:145, 149, 165, 195); `Blockly.Toolbox.Category.prototype.setSelected`
@@ -1633,6 +1625,9 @@ impl Editor {
                     label_color,
                 );
             }
+        }
+        if !self.options.show_extension_button {
+            return;
         }
         let button = if columns {
             let button = input::columns_button_rect(rect, rtl);

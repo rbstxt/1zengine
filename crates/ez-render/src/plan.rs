@@ -347,16 +347,18 @@ impl Renderer {
         Ok(())
     }
 
-    /// 直前の画像の塗り面積。画面と各台形を画像座標の外接矩形で近似する。
+    /// 直前の描画面積。回転した画面と台形は外接矩形で近似する。
     #[cfg(feature = "measure-fill")]
     pub fn frame_fill(&self) -> [f64; 5] {
         let mut fill = [0.; 5];
-        if !self.plan.as_ref().is_some_and(|p| p.ready) {
+        let Some(plan) = self.plan.as_ref().filter(|p| p.ready) else {
             return fill;
-        }
+        };
+        let [px, py] = geom::pixel_stage(plan.viewport);
         for batch in &self.batches {
             for cmd in &self.drawn[batch.instances.start as usize..batch.instances.end as usize] {
                 if !textured(cmd) {
+                    fill[batch.shader as usize] += geom::primitive_fill(cmd, px.max(py));
                     continue;
                 }
                 let item = self.atlas.items()[cmd.costume as usize];
@@ -381,7 +383,9 @@ impl Renderer {
                     [0., 0., 1., 1.]
                 } else if matches!(
                     batch.shader,
-                    super::fill::Shader::Image | super::fill::Shader::Solid
+                    super::fill::Shader::Image
+                        | super::fill::Shader::Solid
+                        | super::fill::Shader::Bright
                 ) {
                     cmd.b
                 } else {
