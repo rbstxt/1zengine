@@ -734,6 +734,9 @@ impl CostumesPanel {
         self.paint.hide();
         let edits = self.paint.take_edits();
         self.apply_paint_edits(document, edits);
+        if self.pending_rename.take().is_some() {
+            self.paint.reload_active();
+        }
     }
 
     fn measure(
@@ -1465,10 +1468,12 @@ impl Panel for CostumesPanel {
         self.apply_paint_edits(ctx.document, edits);
         match self.paint.take_history() {
             Some(PaintHistory::Undo) => {
+                self.pending_rename = None;
                 ctx.document.undo();
                 self.paint.reload_active();
             }
             Some(PaintHistory::Redo) => {
+                self.pending_rename = None;
                 ctx.document.redo();
                 self.paint.reload_active();
             }
@@ -1835,8 +1840,7 @@ mod tests {
         assert_eq!(document.project().costumes[1].name, "two");
     }
 
-    #[test]
-    fn costume_prefix_detection_follows_constant_joins() {
+    fn dynamic_costume_block() -> Block {
         let index = Builtin::Queue.param_index("costume").unwrap();
         let mut args = vec![None; Builtin::Queue.params().len()];
         args[index] = Some(Expr::Binary {
@@ -1846,15 +1850,45 @@ mod tests {
             }),
             b: Box::new(Expr::Num { value: 1.0 }),
         });
-        let mut project = crate::document::empty_project();
-        project.frame.push(Block {
+        Block {
             id: BlockId(2),
             stmt: Stmt::Builtin {
                 builtin: Builtin::Queue,
                 args,
                 outputs: Vec::new(),
             },
+        }
+    }
+
+    #[test]
+    fn dynamic_costume_rename_waits_for_confirmation() {
+        let mut project = crate::document::empty_project();
+        project.costumes.push(Costume {
+            name: "Text//0".into(),
+            file: "text.svg".into(),
+            center: [0.0, 0.0],
+            size: [1.0, 1.0],
         });
+        project.frame.push(dynamic_costume_block());
+        let mut document = Document::new(project, Assets::default(), None);
+        let mut panel = CostumesPanel::default();
+        panel.apply_paint_edits(
+            &mut document,
+            vec![PaintEdit::Rename {
+                index: 0,
+                name: "still".into(),
+            }],
+        );
+        assert_eq!(document.project().costumes[0].name, "Text//0");
+        let pending = panel.pending_rename.take().expect("rename confirmation");
+        panel.confirm_rename(&mut document, pending);
+        assert_eq!(document.project().costumes[0].name, "still");
+    }
+
+    #[test]
+    fn costume_prefix_detection_follows_constant_joins() {
+        let mut project = crate::document::empty_project();
+        project.frame.push(dynamic_costume_block());
         assert!(costume_prefix_used(&project, "Text//0"));
         assert!(costume_prefix_used(&project, "Text//anything"));
         assert!(!costume_prefix_used(&project, "Other"));
