@@ -284,7 +284,7 @@ impl Renderer {
                 pipeline("vs_image", "fs_image"),
                 pipeline("vs_fish", "fs_fish"),
                 pipeline("vs_solid", "fs_solid"),
-                pipeline("vs_bright", "fs_bright"),
+                pipeline("vs_image", "fs_bright"),
             ],
             batches: Vec::new(),
             mode: FillMode::default(),

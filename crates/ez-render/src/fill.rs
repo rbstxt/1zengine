@@ -267,6 +267,7 @@ pub(super) fn compile(
             && c.c[0] == 0.
         {
             shader = Shader::Bright;
+            c.b = atlas.items()[c.costume as usize].crop;
         }
         if !strips.is_empty() {
             for &b in strips {

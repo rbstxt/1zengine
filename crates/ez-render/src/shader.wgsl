@@ -306,8 +306,24 @@ fn sd_arc(p: vec2<f32>, inner: f32, outer: f32, start: f32, end: f32) -> f32 {
     return max(radial, wedge);
 }
 
+// 対称軸で折り返すと、最短距離を測る辺は上の頂点から右下への1本になる。
+fn sd_symmetric(p: vec2<f32>, kind: u32) -> f32 {
+    var q = abs(p);
+    var normal = vec2<f32>(0.8660254, -0.5);
+    if (kind == 2u) {
+        q = vec2<f32>(min(q.x, q.y), max(q.x, q.y));
+        normal = vec2<f32>(0.92387953, -0.38268343);
+    }
+    q = abs(q - 2.0 * max(dot(q, normal), 0.0) * normal);
+    let edge = shape_pt(kind, 1u) - vec2<f32>(0.0, -1.0);
+    let w = vec2<f32>(q.x, 1.0 - q.y);
+    let d = length(w - edge * clamp(dot(w, edge) / dot(edge, edge), 0.0, 1.0));
+    return select(d, -d, edge.x * w.y > edge.y * w.x);
+}
+
 fn sd_polygon(p: vec2<f32>, kind: u32) -> f32 {
     if (kind == 0u) { return sd_box(p.x + 1.0, p.y, 2.0, 1.0); }
+    if (kind >= 1u && kind <= 3u) { return sd_symmetric(p, kind); }
     let n = i32(shape_count(kind));
     if (n < 3) {
         return 1e9;
@@ -580,6 +596,7 @@ struct ImageOut {
     @location(1) @interpolate(flat) limits: vec4<f32>,
     @location(2) @interpolate(flat) layer: u32,
     @location(3) @interpolate(flat) alpha: f32,
+    @location(4) @interpolate(flat) brightness: f32,
 }
 
 fn clip_corner(uv: vec2<f32>, a: vec4<f32>, item: AtlasItem) -> vec4<f32> {
@@ -598,6 +615,7 @@ fn vs_image(v: VsIn) -> ImageOut {
     o.limits = vec4<f32>((item.origin.xy + 0.5) / item.origin.zw,
         (item.origin.xy + wh - 0.5) / item.origin.zw);
     o.layer = item.place.x;
+    o.brightness = clamp(v.c.y, -100.0, 100.0) / 100.0;
     o.alpha = 1.0 - clamp(v.c.z * 0.01, 0.0, 1.0);
     return o;
 }
@@ -664,28 +682,14 @@ fn fs_fish(v: FishOut) -> @location(0) vec4<f32> {
     return sample_atlas(v.crop.xy + uv * v.crop.zw, item) * v.effect.y;
 }
 
-struct BrightOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) @interpolate(flat) origin: vec4<f32>,
-    @location(2) @interpolate(flat) place: vec3<u32>,
-    @location(3) @interpolate(flat) effect: vec2<f32>,
-}
-
-@vertex
-fn vs_bright(v: VsIn) -> BrightOut {
-    let item = items[v.info.y];
-    let uv = mix(item.crop.xy, item.crop.zw, v.corner);
-    let effect = vec2<f32>(v.c.y, 1.0 - clamp(v.c.z, 0.0, 100.0) / 100.0);
-    return BrightOut(clip_corner(uv, v.a, item), uv, item.origin, item.place.xyz, effect);
-}
-
 @fragment
-fn fs_bright(v: BrightOut) -> @location(0) vec4<f32> {
-    var item: AtlasItem;
-    item.place = vec4<u32>(v.place, 0u);
-    item.origin = v.origin;
-    return apply_color(sample_atlas(v.uv, item), 0.0, v.effect.x) * v.effect.y;
+fn fs_bright(v: ImageOut) -> @location(0) vec4<f32> {
+    let uv = clamp(v.uv, v.limits.xy, v.limits.zw);
+    let tex = textureSampleLevel(atlas_tex, atlas_samp, uv, i32(v.layer), 0.0);
+    // 乗算済みなので明るさの増分と上限にもアルファを掛ける。
+    let limit = tex.a + EPSILON;
+    let rgb = clamp(tex.rgb + v.brightness * limit, vec3<f32>(0.0), vec3<f32>(limit));
+    return vec4<f32>(rgb, tex.a) * v.alpha;
 }
 
 @fragment
