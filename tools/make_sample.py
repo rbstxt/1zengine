@@ -21,8 +21,8 @@ _BAND_ALONG = (_BAND_DX / _BAND_LEN, _BAND_DY / _BAND_LEN)
 _BAND_LEAD = (-_BAND_DY / _BAND_LEN, _BAND_DX / _BAND_LEN)
 _WIPE_WIDTH = 4000.0
 _WIPE_HALF = 2800.0
-# 半帯ぶん戻し、さらに 2 だけ潜らせて境目に隙間を作らない。
-_WIPE_SHIFT = _WIPE_WIDTH / 2.0 - BAND_WIDTH / 2.0 - 2.0
+# 半帯ぶん戻した位置から、帯が赤を 6px かぶせる。後ろにはみ出すと赤線が残る。
+_WIPE_SHIFT = _WIPE_WIDTH / 2.0 - BAND_WIDTH / 2.0 + 6.0
 WIPE_OX = _WIPE_SHIFT * _BAND_LEAD[0]
 WIPE_OY = _WIPE_SHIFT * _BAND_LEAD[1]
 WIPE_AX = _WIPE_HALF * _BAND_ALONG[0]
