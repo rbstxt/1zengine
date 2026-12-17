@@ -494,10 +494,11 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
             },
         }
 
-        let mut state = self
+        let mut guard = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = &mut *guard;
         if state.renderer.is_none()
             && let Some(format) = state.target_format
         {
