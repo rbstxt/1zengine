@@ -32,10 +32,18 @@ try {
   if (q.get('mode') === 'vm') {
     const start = +(q.get('start') || 0), seconds = +(q.get('seconds') || 20);
     const fps = +(q.get('fps') || 60), rounds = +(q.get('rounds') || 4);
-    const generate = q.get("vmmode") !== "interp";
-    text = q.has('shot')
-      ? await vmShot(project, canvas, +q.get('shot'), generate)
-      : await run(project, canvas, start, seconds, fps, rounds, generate);
+    const mode = q.get('vmmode') || 'wasm';
+    if (!['interp', 'wasm', 'both'].includes(mode)) throw new Error('vmmode は interp、wasm、both のいずれかにしてください');
+    const measure = generate => q.has('shot')
+      ? vmShot(project, canvas, +q.get('shot'), generate)
+      : run(project, canvas, start, seconds, fps, rounds, generate);
+    if (mode === 'both') {
+      const interp = JSON.parse(await measure(false));
+      const wasm = JSON.parse(await measure(true));
+      text = JSON.stringify({interp, wasm});
+    } else {
+      text = await measure(mode === 'wasm');
+    }
   } else {
     const framesName = q.get('frames');
     if (!framesName) throw new Error('frames をクエリで指定してください');

@@ -1,9 +1,10 @@
 //! 作品ごとの関数と本体の間で、同期呼び出しの間だけ記憶を共有する。
 
 mod encode;
+mod locals;
 
 use super::{DrawCommand, Machine, Program, RuntimeError};
-use crate::value::{bin_num, cmp_flag, compare_nums, un_num};
+use crate::value::{BIN_MOD, bin_num, cmp_flag, compare_nums, un_num};
 use js_sys::{Function, Object, Reflect, WebAssembly};
 use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
@@ -108,6 +109,13 @@ extern "C" fn exec(machine: &mut Machine, out: &mut Vec<DrawCommand>, pc: u32) -
 }
 
 extern "C" fn binary(kind: u32, a: f64, b: f64) -> f64 {
+    // 正の32ビット整数同士なら、整数の余りと符号・丸めが一致する。
+    if kind == u32::from(BIN_MOD) && a > 0.0 && b > 0.0 {
+        let (x, y) = (a as u32, b as u32);
+        if a == f64::from(x) && b == f64::from(y) {
+            return f64::from(x % y);
+        }
+    }
     bin_num(kind as u8, a, b)
 }
 

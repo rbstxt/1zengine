@@ -17,32 +17,35 @@ const TEMP: u8 = 7;
 const IMPORTS: u32 = 4;
 
 #[derive(Default)]
-struct Bytes(Vec<u8>);
+struct Bytes {
+    data: Vec<u8>,
+    locals: Vec<u16>,
+}
 
 impl Bytes {
     fn put(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
+        self.data.extend_from_slice(bytes);
     }
 
     fn uint(&mut self, mut n: u32) {
         while n >= 128 {
-            self.0.push(n as u8 | 128);
+            self.data.push(n as u8 | 128);
             n >>= 7;
         }
-        self.0.push(n as u8);
+        self.data.push(n as u8);
     }
 
     fn int(&mut self, mut n: u32) {
-        self.0.push(0x41);
+        self.data.push(0x41);
         while n >= 64 {
-            self.0.push(n as u8 | 128);
+            self.data.push(n as u8 | 128);
             n >>= 7;
         }
-        self.0.push(n as u8);
+        self.data.push(n as u8);
     }
 
     fn float(&mut self, n: f64) {
-        self.0.push(0x44);
+        self.data.push(0x44);
         self.put(&n.to_le_bytes());
     }
 
@@ -52,8 +55,8 @@ impl Bytes {
     }
 
     fn section(&mut self, id: u8, data: &Bytes) {
-        self.0.push(id);
-        self.blob(&data.0);
+        self.data.push(id);
+        self.blob(&data.data);
     }
 
     fn load(&mut self, base: u8, index: u32) {
@@ -62,7 +65,19 @@ impl Bytes {
     }
 
     fn reg(&mut self, r: u16) {
-        self.load(REGS, r.into());
+        if let Some(local) = self.local(r) {
+            self.put(&[0x20]);
+            self.uint(local);
+        } else {
+            self.load(REGS, r.into());
+        }
+    }
+
+    fn local(&self, r: u16) -> Option<u32> {
+        self.locals
+            .binary_search(&r)
+            .ok()
+            .map(|i| i as u32 + u32::from(TEMP) + 1)
     }
 
     fn store(&mut self, index: u32) {
@@ -100,7 +115,8 @@ impl Bytes {
 }
 
 pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
-    let mut bytes = Bytes(b"\0asm\x01\0\0\0".to_vec());
+    let mut bytes = Bytes::default();
+    bytes.put(b"\0asm\x01\0\0\0");
     let mut types = Bytes::default();
     types.put(&[
         4, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
@@ -129,7 +145,9 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
     let count = code.func_entry.len() as u32 + 1;
     let mut functions = Bytes::default();
     functions.uint(count);
-    functions.0.extend(std::iter::repeat_n(3, count as usize));
+    functions
+        .data
+        .extend(std::iter::repeat_n(3, count as usize));
     bytes.section(3, &functions);
     let mut exports = Bytes::default();
     exports.put(&[1]);
@@ -147,12 +165,20 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
         } else {
             code.frame_ip..code.ops.len() as u32
         };
+        let locals =
+            super::locals::registers(code, &code.ops[range.start as usize..range.end as usize]);
+        let mut instructions = Bytes {
+            data: vec![2, 1, I32],
+            locals,
+        };
+        instructions.uint(instructions.locals.len() as u32 + 1);
+        instructions.put(&[F64]);
         let mut body = Body {
             code,
             writes: &mut writes,
             loops: BTreeMap::new(),
             labels: Vec::new(),
-            bytes: Bytes(vec![2, 1, I32, 1, F64]),
+            bytes: instructions,
         };
         for pc in range.clone() {
             if let Some(target) = branch(code.ops[pc as usize]) {
@@ -170,10 +196,10 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
         }
         body.scope(range, 0)?;
         body.bytes.put(&[END]);
-        bodies.blob(&body.bytes.0);
+        bodies.blob(&body.bytes.data);
     }
     bytes.section(10, &bodies);
-    Some((bytes.0, writes.into_iter().collect()))
+    Some((bytes.data, writes.into_iter().collect()))
 }
 
 fn branch(op: Op) -> Option<u32> {
@@ -351,7 +377,10 @@ impl Body<'_> {
             | Op::NBin { dst, .. }
             | Op::NUn { dst, .. }
             | Op::NCmp { dst, .. } => {
-                w.put(&[0x20, REGS]);
+                let local = w.local(dst);
+                if local.is_none() {
+                    w.put(&[0x20, REGS]);
+                }
                 match op {
                     Op::NImm { c, .. } => w.float(self.code.consts[c as usize]),
                     Op::NCopy { src, .. } => w.reg(src),
@@ -386,7 +415,12 @@ impl Body<'_> {
                     }
                     _ => return None,
                 }
-                w.store(dst.into());
+                if let Some(local) = local {
+                    w.put(&[0x21]);
+                    w.uint(local);
+                } else {
+                    w.store(dst.into());
+                }
             }
             _ => {
                 w.put(&[0x20, 0, 0x20, 1]);
