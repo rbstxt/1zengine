@@ -221,7 +221,7 @@ impl Panel for BlocksPanel {
             egui::Stroke::new(1.0, ctx.theme.ui_black_transparent),
         );
 
-        let sections = self.editor.section_labels();
+        let sections = self.editor.sections();
         let current = self.editor.section();
         let theme = ctx.theme;
         let mut chosen = None;

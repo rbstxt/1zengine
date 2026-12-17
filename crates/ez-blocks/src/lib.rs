@@ -357,9 +357,24 @@ impl BlocksEditor {
     }
 
     pub fn sections(&self) -> Vec<(BlockSection, String)> {
-        self.section_labels()
-            .map(|(section, label)| (section, label.to_owned()))
-            .collect()
+        let mut sections = vec![
+            (BlockSection::Init, "init".to_owned()),
+            (BlockSection::Frame, "frame".to_owned()),
+        ];
+        sections.extend(
+            self.project
+                .functions
+                .iter()
+                .enumerate()
+                .filter(|(_, function)| function.role == FunctionRole::User)
+                .map(|(index, function)| {
+                    (
+                        BlockSection::Function(index),
+                        function_display_name(function),
+                    )
+                }),
+        );
+        sections
     }
 
     /// 編集場所を切り替える。ワークスペースは rw-blocks の対象キャッシュに任せる。
@@ -453,9 +468,12 @@ impl BlocksEditor {
                 self.send_definitions();
             }
             // 作られたばかりの関数があれば、その定義へ移る。
+            // frame 側に残った定義ブロックは、戻ったときに作り直して消す。
             if signatures_changed && self.project.functions.len() > functions_before {
                 let index = self.project.functions.len() - 1;
                 if self.project.functions[index].role == FunctionRole::User {
+                    self.loaded_sections.remove(&BlockSection::Frame);
+                    self.loaded_sections.remove(&BlockSection::Init);
                     self.open_function(index, false);
                 }
             }
@@ -1058,6 +1076,33 @@ type FunctionSignature = (
     Vec<String>,
 );
 
+fn function_display_name(function: &ez_core::Function) -> String {
+    if let Some(template) = &function.template {
+        let first_label =
+            schema::parse_proccode(template)
+                .into_iter()
+                .find_map(|part| match part {
+                    schema::ProcPart::Label(label) => Some(label),
+                    schema::ProcPart::Arg(_) => None,
+                });
+        return first_label
+            .map(|label| {
+                label
+                    .trim_end_matches(|c: char| c.is_whitespace() || c == '(' || c == ',')
+                    .to_owned()
+            })
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| function.name.clone());
+    }
+    let mut name = function.name.as_str();
+    for param in function.params.iter().rev() {
+        if let Some(stripped) = name.strip_suffix(param.as_str()) {
+            name = stripped.trim_end();
+        }
+    }
+    name.to_owned()
+}
+
 fn is_reporter_opcode(opcode: &str) -> bool {
     matches!(
         opcode,
@@ -1603,6 +1648,58 @@ mod tests {
             "ブロックの左端がコード欄の内側にそろうはず: pan.x={}, expected={}",
             pan.x,
             expected
+        );
+    }
+
+    #[test]
+    fn flyout_variable_report_uses_the_frame_value() {
+        let project = Project {
+            format: FORMAT,
+            name: "report".to_owned(),
+            stage: Stage {
+                width: 480.0,
+                height: 360.0,
+                fps: 60.0,
+            },
+            timeline: Timeline {
+                bpm: 120.0,
+                offset: 0.0,
+                end: 10.0,
+                music: None,
+                sync: Vec::new(),
+                sections: Vec::new(),
+                lyrics: Vec::new(),
+            },
+            vars: vec![
+                Var {
+                    name: "score".to_owned(),
+                    kind: VarKind::Scalar,
+                },
+                Var {
+                    name: "camera.x".to_owned(),
+                    kind: VarKind::Scalar,
+                },
+            ],
+            functions: Vec::new(),
+            init: Vec::new(),
+            frame: vec![ProjectBlock {
+                id: BlockId(1),
+                stmt: Stmt::Assign {
+                    to: Place {
+                        var: "score".to_owned(),
+                        index: None,
+                    },
+                    how: Assign::Set,
+                    value: Expr::Num { value: 5.0 },
+                },
+            }],
+            costumes: Vec::new(),
+            sounds: Vec::new(),
+        };
+        let mut editor = BlocksEditor::new(project, None);
+        assert_eq!(
+            editor.flyout_report("v0"),
+            Some(("v0".to_owned(), "5".to_owned()))
         );
     }
 }

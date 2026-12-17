@@ -152,6 +152,7 @@ pub(super) struct Procedure {
     pub(super) editing: Option<String>,
     return_kind: Option<String>,
     output_text: String,
+    locals_text: String,
     outputs_enabled: bool,
     extra_attrs: BTreeMap<String, String>,
     focus_part: Option<usize>,
@@ -173,6 +174,7 @@ impl Default for Procedure {
             editing: None,
             return_kind: None,
             output_text: String::new(),
+            locals_text: String::new(),
             outputs_enabled: false,
             extra_attrs: BTreeMap::new(),
             focus_part: Some(0),
@@ -216,12 +218,19 @@ impl Procedure {
             .attr("ezoutputs")
             .and_then(|value| serde_json::from_str(value).ok())
             .unwrap_or_default();
+        let locals: Vec<String> = mutation
+            .attr("ezlocals")
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default();
         let extra_attrs = mutation
             .attrs
             .iter()
             .filter(|(key, _)| {
                 key.starts_with("ez")
-                    && !matches!(key.as_str(), "ezoutputs" | "ezgenerated" | "ezname")
+                    && !matches!(
+                        key.as_str(),
+                        "ezoutputs" | "ezlocals" | "ezgenerated" | "ezname"
+                    )
             })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
@@ -234,6 +243,7 @@ impl Procedure {
             editing: Some(code.to_owned()),
             return_kind: mutation.attr("return").map(str::to_owned),
             output_text: outputs.join(", "),
+            locals_text: locals.join(", "),
             outputs_enabled: false,
             extra_attrs,
         }
@@ -283,6 +293,16 @@ impl Procedure {
             mutation
                 .attrs
                 .insert("ezoutputs".into(), json!(outputs).to_string());
+            let locals: Vec<String> = self
+                .locals_text
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect();
+            mutation
+                .attrs
+                .insert("ezlocals".into(), json!(locals).to_string());
         }
         mutation
     }

@@ -17,13 +17,13 @@ pub enum EditError {
 impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyName => write!(f, "名前が空です"),
-            Self::DuplicateName(name) => write!(f, "「{name}」はすでに使われています"),
-            Self::InUse(name) => write!(f, "「{name}」は使われているので削除できません"),
-            Self::NotFound(name) => write!(f, "「{name}」が見つかりません"),
-            Self::InvalidArrayLength => write!(f, "配列の長さは 1 以上にしてください"),
+            Self::EmptyName => write!(f, "The name is empty"),
+            Self::DuplicateName(name) => write!(f, "\"{name}\" is already in use"),
+            Self::InUse(name) => write!(f, "\"{name}\" is in use and cannot be deleted"),
+            Self::NotFound(name) => write!(f, "\"{name}\" was not found"),
+            Self::InvalidArrayLength => write!(f, "The array length must be at least 1"),
             Self::ProtectedName(name) => {
-                write!(f, "「{name}」は保護されているので変更できません")
+                write!(f, "\"{name}\" is protected and cannot be changed")
             }
         }
     }
