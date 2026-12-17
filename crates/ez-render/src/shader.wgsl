@@ -324,32 +324,15 @@ fn sd_symmetric(p: vec2<f32>, kind: u32) -> f32 {
 fn sd_polygon(p: vec2<f32>, kind: u32) -> f32 {
     if (kind == 0u) { return sd_box(p.x + 1.0, p.y, 2.0, 1.0); }
     if (kind >= 1u && kind <= 3u) { return sd_symmetric(p, kind); }
-    let n = i32(shape_count(kind));
-    if (n < 3) {
-        return 1e9;
-    }
-    let p0 = shape_pt(kind, 0u);
-    var d = dot(p - p0, p - p0);
-    var s = 1.0;
-    var j = n - 1;
-    for (var i = 0; i < n; i = i + 1) {
-        let vi = shape_pt(kind, u32(i));
-        let vj = shape_pt(kind, u32(j));
-        let e = vj - vi;
-        let w = p - vi;
-        let denom = max(dot(e, e), 1e-8);
-        let t = clamp(dot(w, e) / denom, 0.0, 1.0);
-        let b = w - e * t;
-        d = min(d, dot(b, b));
-        let c0 = p.y >= vi.y;
-        let c1 = p.y < vj.y;
-        let c2 = e.x * w.y > e.y * w.x;
-        if ((c0 && c1 && c2) || (!c0 && !c1 && !c2)) {
-            s = -s;
-        }
-        j = i;
-    }
-    return s * sqrt(d);
+    // 矢印は上下対称なので、上半分の2辺だけを調べる。
+    let q = vec2<f32>(p.x, -abs(p.y));
+    let a = shape_pt(4u, 1u);
+    let b = shape_pt(4u, 2u);
+    let d = min(dist_segment(q, vec4<f32>(0.0, 0.0, a)), dist_segment(q, vec4<f32>(a, b)));
+    let e = b - a;
+    let w = q - a;
+    let inside = a.x * q.y > a.y * q.x && e.x * w.y > e.y * w.x;
+    return select(d, -d, inside);
 }
 
 // 図形を回す前の座標。中心が原点、x は右、y は下。
@@ -684,8 +667,7 @@ fn fs_fish(v: FishOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_bright(v: ImageOut) -> @location(0) vec4<f32> {
-    let uv = clamp(v.uv, v.limits.xy, v.limits.zw);
-    let tex = textureSampleLevel(atlas_tex, atlas_samp, uv, i32(v.layer), 0.0);
+    let tex = textureSampleLevel(atlas_tex, atlas_samp, v.uv, i32(v.layer), 0.0);
     // 乗算済みなので明るさの増分と上限にもアルファを掛ける。
     let limit = tex.a + EPSILON;
     let rgb = clamp(tex.rgb + v.brightness * limit, vec3<f32>(0.0), vec3<f32>(limit));

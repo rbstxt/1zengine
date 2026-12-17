@@ -128,8 +128,12 @@ impl Coverage {
     }
 }
 
+fn image(c: &DrawCommand) -> bool {
+    c.kind == DrawKind::Costume as u32 && c.b == [0.; 4] && c.c[0] == 0.
+}
+
 fn simple(c: &DrawCommand) -> bool {
-    c.kind == DrawKind::Costume as u32 && c.b == [0.; 4] && c.c[..2] == [0.; 2]
+    image(c) && c.c[1] == 0.
 }
 
 fn covers(atlas: &Atlas, c: &DrawCommand) -> bool {
@@ -261,13 +265,17 @@ pub(super) fn compile(
                 fish_ring(c, hole, coverage.outer, output);
                 *extra -= 15;
             }
-        } else if mode == FillMode::Full
-            && c.kind == DrawKind::Costume as u32
-            && c.b == [0.; 4]
-            && c.c[0] == 0.
-        {
+        } else if mode == FillMode::Full && atlas.bordered && image(&c) {
             shader = Shader::Bright;
             c.b = atlas.items()[c.costume as usize].crop;
+        }
+        if atlas.bordered
+            && shader == Shader::Image
+            && input
+                .get(skip + i + 1)
+                .is_some_and(|next| image(next) && next.c[1] != 0.)
+        {
+            shader = Shader::Bright;
         }
         if !strips.is_empty() {
             for &b in strips {
