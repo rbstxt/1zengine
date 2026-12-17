@@ -353,48 +353,70 @@ impl Renderer {
             max_scale: f32::INFINITY,
             center_inside: false,
         };
-        let changed = (self.costumes.len() == costumes.len()).then(|| {
-            self.costumes
-                .iter()
-                .zip(&costumes)
-                .enumerate()
-                .filter_map(|(index, (old, new))| {
-                    (!same_costume_source(&old.source, new)).then_some(index)
-                })
-                .collect::<Vec<_>>()
-        });
-        let replace_one = changed.as_ref().is_some_and(|changed| {
-            changed.len() == 1
-                && self.costumes[changed[0]].source.center == costumes[changed[0]].center
-                && self.costumes[changed[0]].source.size == costumes[changed[0]].size
-        });
-        if changed.as_ref().is_some_and(|changed| changed.is_empty()) {
+        if self.costumes.len() != costumes.len() {
+            self.costumes = costumes.into_iter().map(make).collect();
+            self.preload.clear();
+            self.plan = None;
+            self.atlas.reset(self.costumes.len());
+            return false;
+        }
+        let changed = self
+            .costumes
+            .iter()
+            .zip(&costumes)
+            .enumerate()
+            .filter_map(|(index, (old, new))| {
+                (!same_costume_source(&old.source, new)).then_some(index)
+            })
+            .collect::<Vec<_>>();
+        if changed.is_empty() {
             return true;
         }
-        if replace_one {
-            let index = changed.as_ref().expect("checked")[0];
+        if changed.len() == costumes.len() {
+            self.costumes = costumes.into_iter().map(make).collect();
+            self.preload.clear();
+            self.plan = None;
+            self.atlas.reset(self.costumes.len());
+            return false;
+        }
+
+        let mut replacements: Vec<Option<Costume>> = std::iter::repeat_with(|| None)
+            .take(costumes.len())
+            .collect();
+        let mut same_geometry = vec![false; costumes.len()];
+        for &index in &changed {
             let mut costume = make(costumes[index].clone());
             costume.open(&self.svg_options);
             self.costumes[index].open(&self.svg_options);
-            let same_geometry = same_plan_geometry(&self.costumes[index], &costume);
-            self.costumes[index] = costume;
+            same_geometry[index] = same_plan_geometry(&self.costumes[index], &costume);
+            replacements[index] = Some(costume);
+        }
+
+        let old_costumes = std::mem::take(&mut self.costumes);
+        self.costumes = old_costumes
+            .into_iter()
+            .zip(costumes)
+            .enumerate()
+            .map(|(index, (old, _source))| replacements[index].take().unwrap_or(old))
+            .collect();
+
+        let mut geometry_kept = true;
+        for index in changed {
             self.atlas.reset_costume(index as u32);
-            if same_geometry {
+            self.preload.retain(|&item| item != index as u32);
+            if same_geometry[index] {
                 if let Some(plan) = self.plan.as_mut() {
                     let costume = &self.costumes[index];
                     plan.update_costume(index, costume);
                 }
             } else {
-                self.plan = None;
+                geometry_kept = false;
             }
-            self.preload.retain(|&item| item != index as u32);
-            return same_geometry;
         }
-        self.costumes = costumes.into_iter().map(make).collect();
-        self.preload.clear();
-        self.plan = None;
-        self.atlas.reset(self.costumes.len());
-        false
+        if !geometry_kept {
+            self.plan = None;
+        }
+        geometry_kept
     }
 
     /// SVG の文字に使う書体。書体の選び方は今の `svg_options` を保つ。
@@ -990,7 +1012,9 @@ fn same_costume_source(a: &CostumeSource, b: &CostumeSource) -> bool {
 
 /// 計画済みの切り抜きと倍率を保てるか。絵の中身だけの違いなら true。
 fn same_plan_geometry(old: &Costume, new: &Costume) -> bool {
-    old.bounds == new.bounds
+    old.source.center == new.source.center
+        && old.source.size == new.source.size
+        && old.bounds == new.bounds
         && old.radius == new.radius
         && old.ready == new.ready
         && old.max_scale == new.max_scale
