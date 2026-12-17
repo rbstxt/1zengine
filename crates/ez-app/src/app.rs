@@ -371,6 +371,7 @@ impl EditorApp {
         }
         if actions.home {
             self.transport.stop();
+            self.transport.seek(0.0);
         }
         if actions.frame_steps != 0 || actions.beat_steps != 0 {
             let project = self.document.project();
@@ -652,6 +653,7 @@ impl EditorApp {
         let mut export = false;
         let mut undo = false;
         let mut redo = false;
+        let mut go_start = false;
         let mut toggle_theme = false;
         let mut volume = self.volume;
         let mut volume_changed = false;
@@ -811,6 +813,7 @@ impl EditorApp {
                     EditorMenu::Edit => vec![
                         MenuRow::new("戻す", MenuAction::Undo, can_undo),
                         MenuRow::new("やり直す", MenuAction::Redo, can_redo),
+                        MenuRow::new("先頭へ", MenuAction::GoStart, true).section(),
                     ],
                 };
                 let outcome = chrome::show_dropdown(ui.ctx(), menu, anchor, &rows, &theme);
@@ -822,6 +825,7 @@ impl EditorApp {
                         MenuAction::Export => export = true,
                         MenuAction::Undo => undo = can_undo,
                         MenuAction::Redo => redo = can_redo,
+                        MenuAction::GoStart => go_start = true,
                         MenuAction::ToggleTheme => toggle_theme = true,
                     }
                     self.open_menu = None;
@@ -862,6 +866,10 @@ impl EditorApp {
         if redo {
             self.document.redo();
             self.costumes_panel.reload_paint();
+        }
+        if go_start {
+            self.transport.stop();
+            self.transport.seek(0.0);
         }
         if toggle_theme {
             self.toggle_theme(ui.ctx());
@@ -1002,12 +1010,19 @@ impl EditorApp {
 
         let playing = self.transport.is_playing();
         let flag_response =
-            Self::stage_control_button(ui, "stage-green-flag", flag, playing, &theme);
+            Self::stage_control_button(ui, "stage-green-flag", flag, playing, &theme)
+                .on_hover_text("先頭から再生");
         chrome::paint_stage_icon(ui, chrome::StageIcon::GreenFlag, flag.shrink(6.0), None);
-        let stop_response = Self::stage_control_button(ui, "stage-stop-all", stop, playing, &theme);
+        let stop_response = Self::stage_control_button(ui, "stage-stop-all", stop, playing, &theme)
+            .on_hover_text("その場で停止");
         let stop_tint = (!playing).then(|| Color32::from_white_alpha(128));
         chrome::paint_stage_icon(ui, chrome::StageIcon::StopAll, stop.shrink(6.0), stop_tint);
-        let pause_response = Self::stage_control_button(ui, "stage-pause", pause, false, &theme);
+        let pause_response = Self::stage_control_button(ui, "stage-pause", pause, false, &theme)
+            .on_hover_text(if playing {
+                "一時停止"
+            } else {
+                "今の位置から再生"
+            });
         chrome::paint_stage_icon(
             ui,
             if playing {

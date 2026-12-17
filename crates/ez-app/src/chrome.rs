@@ -43,6 +43,7 @@ pub enum MenuAction {
     Export,
     Undo,
     Redo,
+    GoStart,
     ToggleTheme,
 }
 
