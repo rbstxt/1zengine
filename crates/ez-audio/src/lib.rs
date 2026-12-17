@@ -15,7 +15,7 @@ pub use decode::decode_audio;
 pub use edit::{EditHistory, RenderJob, render};
 pub use error::AudioError;
 pub use ez_core::{EditList, EditOp};
-pub use wav::{encode_wav16, resample_channel};
+pub use wav::{WavEncoder, encode_wav16, resample_channel};
 pub use waveform::{
     MAX_WAVEFORM_COLUMNS, MinMax, WaveformPeaks, WaveformPeaksBuilder, WaveformWindow,
 };
