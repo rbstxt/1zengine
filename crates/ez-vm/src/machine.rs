@@ -10,7 +10,7 @@ use crate::easing::{self, DYN, EaseIn, element_offset, eval, unit_out};
 use crate::error::{Diagnostic, RuntimeError};
 use crate::geom::{
     Cubic, bezier_at, clamp_value, direction, distance, f32_finite, hsv_to_rgb, parse_points,
-    rotate, rotate_trig, shape_kind,
+    rotate_trig, shape_kind,
 };
 use crate::op::{
     BatchStore, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst,
@@ -20,8 +20,8 @@ use crate::program::ClockNow;
 use crate::program::{NameKind, Program, lookup_prefix};
 use crate::value::{
     BIN_ADD, Cell, UN_ROUND, bin_num, cmp_flag, compare, compare_nums, finite_i64, join_cells,
-    list_index, num, number_string, scratch_atan_deg, scratch_mod, to_number, truth, truth_num,
-    un_num,
+    list_index, num, number_string, scratch_atan_deg, scratch_cos, scratch_mod, scratch_sin,
+    to_number, truth, truth_num, un_num,
 };
 use ez_curve::{BatchOrder, CurveKind};
 
@@ -83,6 +83,9 @@ pub struct Machine {
     steps: u32,
     step_kind: &'static str,
     bezier_cache: Option<(String, Arc<[Cubic]>)>,
+    trig_cache: [(u64, f64, f64); 8],
+    trig_cache_len: usize,
+    trig_cache_next: usize,
     cam_cache: Option<Cam>,
     letter_cache: HashMap<u16, Arc<str>>,
     letter_scan: HashMap<usize, LetterScan>,
@@ -289,6 +292,9 @@ impl Machine {
             steps: FRAME_STEP_LIMIT,
             step_kind: "初期化",
             bezier_cache: None,
+            trig_cache: [(0.0f64.to_bits(), 1.0, 0.0); 8],
+            trig_cache_len: 1,
+            trig_cache_next: 1,
             cam_cache: None,
             letter_cache: HashMap::new(),
             letter_scan: HashMap::new(),
@@ -1194,6 +1200,27 @@ impl Machine {
         segments
     }
 
+    fn trig(&mut self, angle: f64) -> (f64, f64) {
+        let key = angle.to_bits();
+        for entry in &self.trig_cache[..self.trig_cache_len] {
+            if entry.0 == key {
+                return (entry.1, entry.2);
+            }
+        }
+        let value = (scratch_cos(angle), scratch_sin(angle));
+        let at = if self.trig_cache_len < self.trig_cache.len() {
+            let at = self.trig_cache_len;
+            self.trig_cache_len += 1;
+            at
+        } else {
+            let at = self.trig_cache_next;
+            self.trig_cache_next = (self.trig_cache_next + 1) % self.trig_cache.len();
+            at
+        };
+        self.trig_cache[at] = (key, value.0, value.1);
+        value
+    }
+
     fn exec_rotate(&mut self, inst: PairInst) {
         let (x, y) = if inst.angle_const != 0 {
             rotate_trig(
@@ -1204,12 +1231,12 @@ impl Machine {
                 num(self.nr(inst.d)),
             )
         } else {
-            rotate(
-                self.nr(inst.a),
-                self.nr(inst.b),
-                self.nr(inst.c),
-                self.nr(inst.d),
-            )
+            let x = num(self.nr(inst.a));
+            let y = num(self.nr(inst.b));
+            let angle = num(self.nr(inst.c));
+            let scale = num(self.nr(inst.d));
+            let (cos, sin) = self.trig(angle);
+            rotate_trig(x, y, cos, sin, scale)
         };
         self.apply_num(inst.x, inst.x_how, x);
         self.apply_num(inst.y, inst.y_how, y);
