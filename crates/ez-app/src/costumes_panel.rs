@@ -182,10 +182,11 @@ impl Edit for CostumeImageEdit {
     }
 
     fn revert_assets(&mut self, assets: &mut Assets) {
-        if self.before.file != self.after.file && self.before_detached {
-            if let Some(bytes) = &self.before_bytes {
-                assets.insert(self.before.file.clone(), Arc::clone(bytes));
-            }
+        if self.before.file != self.after.file
+            && self.before_detached
+            && let Some(bytes) = &self.before_bytes
+        {
+            assets.insert(self.before.file.clone(), Arc::clone(bytes));
         }
         if self.remove_after_on_revert {
             assets.remove(&self.after.file);
@@ -417,6 +418,15 @@ struct PendingDelete {
     dynamic: bool,
 }
 
+#[derive(Clone)]
+struct PendingRename {
+    index: usize,
+    file: String,
+    before: String,
+    requested: String,
+    after: String,
+}
+
 pub struct CostumesPanel {
     paint: PaintEditor,
     selected: Option<usize>,
@@ -434,7 +444,7 @@ pub struct CostumesPanel {
     reveal_selected: bool,
     list_width: Option<f32>,
     error: Option<String>,
-    rename_notice: Option<String>,
+    pending_rename: Option<PendingRename>,
     empty_bytes: Arc<[u8]>,
 }
 
@@ -457,7 +467,7 @@ impl Default for CostumesPanel {
             reveal_selected: false,
             list_width: None,
             error: None,
-            rename_notice: None,
+            pending_rename: None,
             empty_bytes: Arc::from(Vec::<u8>::new().into_boxed_slice()),
         }
     }
@@ -802,6 +812,35 @@ impl CostumesPanel {
             .collect()
     }
 
+    fn confirm_rename(&mut self, document: &mut Document, pending: PendingRename) {
+        let prepared = {
+            let project = document.project();
+            let Some(costume) = project.costumes.get(pending.index) else {
+                return;
+            };
+            if costume.file != pending.file || costume.name != pending.before {
+                return;
+            }
+            let unique = unique_name_except(project, &pending.after, Some(pending.index));
+            if unique == costume.name {
+                return;
+            }
+            (
+                CostumeRenameEdit {
+                    index: pending.index,
+                    before: costume.name.clone(),
+                    after: unique.clone(),
+                },
+                unique != pending.requested,
+            )
+        };
+        let (edit, reload_for_unique_name) = prepared;
+        document.edit(edit);
+        if reload_for_unique_name {
+            self.paint.reload_active();
+        }
+    }
+
     fn apply_paint_edits(&mut self, document: &mut Document, edits: Vec<PaintEdit>) {
         if edits.is_empty() {
             return;
@@ -824,15 +863,20 @@ impl CostumesPanel {
                             continue;
                         }
                         let unique = unique_name_except(project, trimmed, Some(index));
-                        reload_for_unique_name |= unique != trimmed;
+                        let collided = unique != trimmed;
                         if costume_prefix_used(project, &costume.name)
                             || costume_prefix_used(project, &unique)
                         {
-                            self.rename_notice = Some(
-                                "コスチューム名が式で組み立てる名前と重なる可能性があります。式の側も確かめてください。"
-                                    .into(),
-                            );
+                            self.pending_rename = Some(PendingRename {
+                                index,
+                                file: costume.file.clone(),
+                                before: costume.name.clone(),
+                                requested: trimmed.to_owned(),
+                                after: unique,
+                            });
+                            continue;
                         }
+                        reload_for_unique_name |= collided;
                         CostumeRenameEdit {
                             index,
                             before: costume.name.clone(),
@@ -1269,7 +1313,7 @@ impl Panel for CostumesPanel {
             self.drag_from = None;
             self.drag_target = None;
             self.error = None;
-            self.rename_notice = None;
+            self.pending_rename = None;
         }
 
         let rect = ui.max_rect();
@@ -1325,19 +1369,20 @@ impl Panel for CostumesPanel {
             self.duplicate(ctx.document, index);
             ui.ctx().request_repaint();
         }
-        if delete_requested && let Some(index) = self.selected {
-            if let Some(costume) = ctx.document.project().costumes.get(index) {
-                let constant = costume_name_used(ctx.document.project(), &costume.name);
-                let dynamic = costume_prefix_used(ctx.document.project(), &costume.name);
-                if constant || dynamic {
-                    self.pending_delete = Some(PendingDelete {
-                        name: costume.name.clone(),
-                        file: costume.file.clone(),
-                        dynamic: dynamic && !constant,
-                    });
-                } else {
-                    self.delete(ctx.document, index);
-                }
+        if delete_requested
+            && let Some(index) = self.selected
+            && let Some(costume) = ctx.document.project().costumes.get(index)
+        {
+            let constant = costume_name_used(ctx.document.project(), &costume.name);
+            let dynamic = costume_prefix_used(ctx.document.project(), &costume.name);
+            if constant || dynamic {
+                self.pending_delete = Some(PendingDelete {
+                    name: costume.name.clone(),
+                    file: costume.file.clone(),
+                    dynamic: dynamic && !constant,
+                });
+            } else {
+                self.delete(ctx.document, index);
             }
         }
 
@@ -1478,23 +1523,48 @@ impl Panel for CostumesPanel {
             }
         }
 
-        if self.rename_notice.is_some() {
-            let mut open = true;
-            let mut close = false;
-            egui::Window::new("コスチューム名の注意")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .show(ui.ctx(), |ui| {
-                    if let Some(message) = &self.rename_notice {
-                        ui.label(message);
-                    }
-                    if ui.button("閉じる").clicked() {
-                        close = true;
-                    }
+        if let Some(pending) = self.pending_rename.clone() {
+            let valid = ctx
+                .document
+                .project()
+                .costumes
+                .get(pending.index)
+                .is_some_and(|costume| {
+                    costume.file == pending.file && costume.name == pending.before
                 });
-            if close || !open {
-                self.rename_notice = None;
+            if !valid {
+                self.pending_rename = None;
+                self.paint.reload_active();
+            } else {
+                let mut open = true;
+                let mut cancel = false;
+                let mut confirm = false;
+                egui::Window::new("コスチューム名の確認")
+                    .collapsible(false)
+                    .resizable(false)
+                    .open(&mut open)
+                    .show(ui.ctx(), |ui| {
+                        ui.label("式で組み立てる名前と重なる可能性があります。");
+                        ui.label(format!(
+                            "「{}」から「{}」へ改名しますか？",
+                            pending.before, pending.after
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui.button("やめる").clicked() {
+                                cancel = true;
+                            }
+                            if ui.button("改名する").clicked() {
+                                confirm = true;
+                            }
+                        });
+                    });
+                if confirm {
+                    self.pending_rename = None;
+                    self.confirm_rename(ctx.document, pending);
+                } else if cancel || !open {
+                    self.pending_rename = None;
+                    self.paint.reload_active();
+                }
             }
         }
 
@@ -1658,7 +1728,10 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use ez_core::{BinaryOp, BlockId, Expr};
+    use ez_core::{BinaryOp, BlockId, Costume, Expr};
+    use rw_paint::PaintEdit;
+
+    use crate::{archive::Assets, document::Document};
 
     fn costume_param_block(name: &str) -> Block {
         let index = Builtin::Queue.param_index("costume").unwrap();
