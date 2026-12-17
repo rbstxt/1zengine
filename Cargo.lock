@@ -956,6 +956,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "ez-blocks",
+ "ez-build",
  "ez-core",
  "ez-file",
  "ez-render",

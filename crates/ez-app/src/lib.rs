@@ -5,6 +5,7 @@ pub mod archive;
 pub mod blocks_panel;
 pub mod costumes_panel;
 pub mod document;
+pub mod export;
 pub mod files;
 pub mod layout;
 pub mod panels;
