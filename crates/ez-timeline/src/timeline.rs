@@ -89,6 +89,8 @@ pub fn snap_beat(beat: f64) -> f64 {
 pub struct TimelineInput<'a> {
     /// 作品の終わりの拍。
     pub end: f64,
+    /// 左へスクロールできる拍。曲の前奏に合わせて0拍より前へ広げられる。
+    pub min_view_beat: f64,
     pub tracks: &'a [Track],
     pub sections: &'a [Section],
     pub lyrics: &'a [Lyric],
@@ -113,6 +115,7 @@ impl<'a> TimelineInput<'a> {
     pub fn new(end: f64, tracks: &'a [Track]) -> Self {
         Self {
             end,
+            min_view_beat: -4.0,
             tracks,
             sections: &[],
             lyrics: &[],
@@ -309,10 +312,16 @@ impl TimelineState {
         self.pixels_per_beat = pixels_per_beat.clamp(MIN_PIXELS_PER_BEAT, MAX_PIXELS_PER_BEAT);
     }
 
-    fn clamp_view(&mut self, end: f64) {
+    fn clamp_view(&mut self, end: f64, min_view_beat: f64) {
         let end = end.max(0.0) + 4.0;
-        self.view_start = self.view_start.clamp(-4.0, end);
+        self.view_start = self.view_start.clamp(min_view_beat.min(-4.0), end);
     }
+}
+
+#[derive(Clone, Copy)]
+struct ViewBounds {
+    end: f64,
+    min_start: f64,
 }
 
 fn show_section_strip(input: &TimelineInput<'_>) -> bool {
@@ -402,7 +411,7 @@ impl<'a> Timeline<'a> {
             pos2(time_right, body_rect.bottom()),
         );
 
-        state.clamp_view(input.end);
+        state.clamp_view(input.end, input.min_view_beat);
         if let Some(id) = input.reveal
             && let Some(track) = input.tracks.iter().find(|track| track.id == id)
             && let Some(group) = &track.group
@@ -425,7 +434,10 @@ impl<'a> Timeline<'a> {
                 id,
                 body_rect.height(),
                 time_rect.width(),
-                input.end,
+                ViewBounds {
+                    end: input.end,
+                    min_start: input.min_view_beat,
+                },
             );
         }
 
@@ -477,7 +489,7 @@ impl<'a> Timeline<'a> {
                 let vertical = if modifiers.shift { 0.0 } else { wheel.y };
                 if horizontal != 0.0 {
                     state.view_start -= f64::from(horizontal) / state.pixels_per_beat;
-                    state.clamp_view(input.end);
+                    state.clamp_view(input.end, input.min_view_beat);
                 }
                 if vertical != 0.0 {
                     state.row_scroll = (state.row_scroll - vertical).clamp(0.0, max_scroll);
@@ -670,7 +682,7 @@ fn reveal_track(
     id: TrackId,
     row_viewport_height: f32,
     time_viewport_width: f32,
-    end: f64,
+    view: ViewBounds,
 ) {
     let Some(track_index) = tracks.iter().position(|track| track.id == id) else {
         return;
@@ -700,7 +712,7 @@ fn reveal_track(
     }
     let center = (track.start + track.end) / 2.0;
     state.view_start = center - width / state.pixels_per_beat / 2.0;
-    state.clamp_view(end);
+    state.clamp_view(view.end, view.min_start);
 }
 
 fn zoom_at(state: &mut TimelineState, pointer_x: f32, origin_x: f32, zoom: f32) {
@@ -1639,6 +1651,7 @@ mod tests {
                 result = Timeline::new(
                     TimelineInput {
                         end: timeline_input.end,
+                        min_view_beat: timeline_input.min_view_beat,
                         tracks: timeline_input.tracks,
                         sections: timeline_input.sections,
                         lyrics: timeline_input.lyrics,

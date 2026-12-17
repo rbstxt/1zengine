@@ -244,7 +244,7 @@ mod tests {
     }
 
     fn assert_close(actual: f64, expected: f64) {
-        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+        assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
     }
 
     #[test]

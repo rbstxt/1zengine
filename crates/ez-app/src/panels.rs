@@ -13,7 +13,7 @@ use rw_theme::Theme;
 pub use crate::blocks_panel::BlocksPanel;
 
 use crate::{
-    audio::WaveformPeaks,
+    audio::{WaveformPeaks, sound_start_beat},
     document::Document,
     layout,
     stage::{FrameSource, StageRenderState, costume_sources, costumes_key, stage_paint_callback},
@@ -328,6 +328,9 @@ impl Panel for TimelinePanel {
             input.pending = pending;
             input.reveal = ctx.timeline_reveal.take();
 
+            if ctx.waveform.is_some() {
+                input.min_view_beat = (sound_start_beat(&project.timeline) - 1.0).min(-4.0);
+            }
             let mut waveform_channels: Vec<&[(f32, f32)]> = Vec::new();
             if let Some(peaks) = &ctx.waveform {
                 let width = (ui.available_width() - self.state.label_width() - 8.0).max(1.0);
