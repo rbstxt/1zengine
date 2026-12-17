@@ -52,6 +52,10 @@ struct Owner {
     costume: u32,
     level: usize,
     layer: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
 }
 
 pub struct Atlas {
@@ -128,6 +132,15 @@ impl Atlas {
 
     pub fn take_dirty(&mut self) -> std::ops::Range<usize> {
         std::mem::take(&mut self.dirty)
+    }
+
+    /// 1 枚のコスチュームを引き直せるように、通常参照とタイル参照だけを外す。
+    /// 棚の場所は再利用できないが、層を追い出すときにまとめて片付く。
+    pub fn reset_costume(&mut self, costume: u32) {
+        if let Some(levels) = self.table.get_mut(costume as usize) {
+            levels.fill(NONE);
+        }
+        self.tiles.retain(|&(owner, _, _), _| owner != costume);
     }
 
     /// コスチュームが入れ替わったので、全部を空にする。
@@ -235,6 +248,10 @@ impl Atlas {
             costume,
             level,
             layer,
+            x,
+            y,
+            width,
+            height,
         };
         let coverage = super::fill::Coverage::new(image, item.crop);
         let slot = if let Some(slot) = self.free.pop() {
@@ -265,6 +282,67 @@ impl Atlas {
             self.dirty.end = self.dirty.end.max(i + 1);
         }
         Some(slot)
+    }
+
+    /// 同じ寸法の場所へ、変わったコスチュームの絵だけを入れ直す。
+    pub fn replace(
+        &mut self,
+        queue: &wgpu::Queue,
+        slot: u32,
+        costume: u32,
+        center_size: [f32; 4],
+        image: &Decoded,
+    ) -> bool {
+        let Some(owner) = self.owners.get(slot as usize).copied() else {
+            return false;
+        };
+        let (w, h) = (image.width, image.height);
+        if owner.costume != costume
+            || w == 0
+            || h == 0
+            || self.items[slot as usize].place[1] != w
+            || self.items[slot as usize].place[2] != h
+            || image.premul.len() < (w * h * 4) as usize
+        {
+            return false;
+        }
+        if [owner.width, owner.height] == [w, h] {
+            self.upload(queue, owner.layer, owner.x, owner.y, image);
+        } else {
+            let padded = border(image, owner.width, owner.height);
+            self.upload(queue, owner.layer, owner.x, owner.y, &padded);
+        }
+        let dx = (owner.width - w) / 2;
+        let dy = (owner.height - h) / 2;
+        let side = self.texture.width() as f32;
+        let mut crop = image.crop();
+        if owner.tile.is_some() && crop[2] > 0. {
+            let pad = 1. / w as f32;
+            crop[0] = crop[0].max(pad);
+            crop[1] = crop[1].max(pad);
+            crop[2] = crop[2].min(1. - pad);
+            crop[3] = crop[3].min(1. - pad);
+        }
+        let item = AtlasItem {
+            place: [owner.layer, w, h, 0],
+            origin: [(owner.x + dx) as f32, (owner.y + dy) as f32, side, side],
+            crop,
+            center_size,
+        };
+        self.items[slot as usize] = item;
+        self.coverage[slot as usize] = super::fill::Coverage::new(image, item.crop);
+        if owner.tile.is_none() {
+            self.table[costume as usize][owner.level] = slot;
+        }
+        let index = slot as usize;
+        if self.dirty.is_empty() {
+            self.dirty = index..index + 1;
+        } else {
+            self.dirty.start = self.dirty.start.min(index);
+            self.dirty.end = self.dirty.end.max(index + 1);
+        }
+        self.layers[owner.layer as usize].last_used = self.frame;
+        true
     }
 
     /// 載せてある画素数と、確保してある画素数。
