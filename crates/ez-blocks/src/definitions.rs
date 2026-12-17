@@ -235,6 +235,19 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
         "more",
         Shape::Round,
     ));
+    for clock in [
+        ez_core::Clock::Beat,
+        ez_core::Clock::Seconds,
+        ez_core::Clock::Section,
+        ez_core::Clock::Lyric,
+    ] {
+        definitions.push(definition(
+            format!("ez_clock_{}", clock_key(clock)),
+            rows1(clock_key(clock), Vec::new()),
+            "sensing",
+            Shape::Round,
+        ));
+    }
     definitions.push(definition(
         "ez_clock",
         rows1(
@@ -242,14 +255,14 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
             vec![dropdown(
                 "CLOCK",
                 vec![
-                    ("拍".to_owned(), "beat".to_owned()),
-                    ("秒".to_owned(), "seconds".to_owned()),
-                    ("セクション".to_owned(), "section".to_owned()),
-                    ("歌詞".to_owned(), "lyric".to_owned()),
+                    ("beat".to_owned(), "beat".to_owned()),
+                    ("seconds".to_owned(), "seconds".to_owned()),
+                    ("section".to_owned(), "section".to_owned()),
+                    ("lyric".to_owned(), "lyric".to_owned()),
                 ],
             )],
         ),
-        "operators",
+        "sensing",
         Shape::Round,
     ));
     for (kind, message, boolean) in [

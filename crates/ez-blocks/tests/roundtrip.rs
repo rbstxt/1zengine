@@ -503,6 +503,38 @@ fn project_roundtrip_is_exact() {
 }
 
 #[test]
+fn clocks_are_separate_blocks_and_lyric_stays_out_of_the_palette() {
+    let project = sample_project();
+    let document = document_for_project(&project, &BTreeMap::new());
+    assert!(document.workspace_xml.contains(r#"type="ez_clock_lyric""#));
+    assert!(
+        document
+            .definitions_json
+            .contains(r#""type":"ez_clock_beat""#)
+    );
+    assert!(
+        document
+            .definitions_json
+            .contains(r#""type":"ez_clock_seconds""#)
+    );
+    assert!(
+        document
+            .definitions_json
+            .contains(r#""type":"ez_clock_section""#)
+    );
+    assert!(!document.toolbox_xml.contains(r#"type="ez_clock_lyric""#));
+    let sensing = document
+        .toolbox_xml
+        .split(r#"<category id="sensing""#)
+        .nth(1)
+        .and_then(|rest| rest.split("</category>").next())
+        .expect("Sensing カテゴリがある");
+    for opcode in ["ez_clock_beat", "ez_clock_seconds", "ez_clock_section"] {
+        assert!(sensing.contains(opcode), "{opcode} がパレットにない");
+    }
+}
+
+#[test]
 fn optional_inputs_can_be_omitted_and_made_explicit() {
     let mut project = sample_project();
     let queue_index = project

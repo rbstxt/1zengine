@@ -595,7 +595,7 @@ fn expr_opcode(expr: &Expr) -> String {
         Expr::Read { place } if place.index.is_some() => "ez_var_at".to_owned(),
         Expr::Read { .. } => "ez_var".to_owned(),
         Expr::Arg { .. } => "ez_arg".to_owned(),
-        Expr::Clock { .. } => "ez_clock".to_owned(),
+        Expr::Clock { clock } => format!("ez_clock_{}", clock_key(*clock)),
         Expr::Binary { kind, .. } => binary_opcode(*kind),
         Expr::Not { .. } => "ez_not".to_owned(),
         Expr::Math {
@@ -853,10 +853,13 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
                 value: String::new(),
             }),
         },
-        Expr::Clock { clock: Clock::Beat },
     ] {
         operators.push(sampler.expr(expr));
     }
+    let sensing = [Clock::Beat, Clock::Seconds, Clock::Section]
+        .into_iter()
+        .map(|clock| sampler.expr(Expr::Clock { clock }))
+        .collect::<Vec<_>>();
 
     let first_var = project
         .vars
@@ -952,6 +955,7 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
     push_category(&mut xml, "pen", "Drawing", &drawing, &[]);
     push_category(&mut xml, "motion", "Motion", &motion, &[]);
     push_category(&mut xml, "control", "Control", &control, &[]);
+    push_category(&mut xml, "sensing", "Sensing", &sensing, &[]);
     push_category(&mut xml, "operators", "Operators", &operators, &[]);
     push_category(
         &mut xml,

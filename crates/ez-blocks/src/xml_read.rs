@@ -834,6 +834,18 @@ fn parse_expr(workspace: &Workspace, block: &WorkspaceBlock) -> Expr {
                 .and_then(|value| clock_from_key(&value))
                 .unwrap_or(ez_core::Clock::Beat),
         },
+        "ez_clock_beat" => Expr::Clock {
+            clock: ez_core::Clock::Beat,
+        },
+        "ez_clock_seconds" => Expr::Clock {
+            clock: ez_core::Clock::Seconds,
+        },
+        "ez_clock_section" => Expr::Clock {
+            clock: ez_core::Clock::Section,
+        },
+        "ez_clock_lyric" => Expr::Clock {
+            clock: ez_core::Clock::Lyric,
+        },
         "ez_not" => Expr::Not {
             a: Box::new(input_expr(
                 workspace,
