@@ -175,7 +175,45 @@ const edge = project(
   ],
 );
 
-for (const [name, value] of Object.entries({control, data, edge})) {
+const counterReuse = project(
+  [scalar('x'),scalar('y'),scalar('z')],
+  [],
+  [set('x',num(1)),set('y',num(2))],
+  [
+    repeat(num(3),[]),
+    set('z',binary('lt',
+      binary('add',read('x'),read('y')),
+      binary('div',num(0),num(0)))),
+    draw(read('z')),
+  ],
+);
+
+const boolParam = project(
+  [scalar('out')],
+  [
+    {name:'boolParam', params:['p'], outputs:['result'], locals:[], body:[
+      set('result',join(text(''),arg('p'))),
+    ]},
+  ],
+  [],
+  [
+    call('boolParam',[bool(true)],[output('out')]),
+    draw(num(0)),
+  ],
+);
+
+const modZero = project(
+  [scalar('z'),scalar('m')],
+  [],
+  [],
+  [
+    set('z',binary('mul',sec,num(0))),
+    set('m',binary('mod',num(5),read('z'))),
+    draw(read('m')),
+  ],
+);
+
+for (const [name, value] of Object.entries({control, data, edge, counterReuse, boolParam, modZero})) {
   const count = await compareVm(json(value), true);
   assert(count > 0, name);
   console.log(name, count);
