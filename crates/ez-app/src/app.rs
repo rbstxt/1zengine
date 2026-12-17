@@ -1444,7 +1444,7 @@ impl eframe::App for EditorApp {
                                 sound_ui.painter(),
                                 rect.center(),
                                 Align2::CENTER_CENTER,
-                                "音の編集は準備中です",
+                                "Sound editing is not ready yet",
                                 text::NORMAL,
                                 false,
                                 panel_ctx.theme.text_primary_transparent,

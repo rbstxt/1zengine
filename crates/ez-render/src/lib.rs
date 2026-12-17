@@ -743,7 +743,7 @@ impl Renderer {
         self.prepare(device, queue, &mut encoder, [width, height], commands);
         self.export = false;
         if self.incomplete {
-            return Err("拡大した SVG がアトラスの上限を超えました".into());
+            return Err("The scaled SVG exceeds the atlas limit".into());
         }
         self.read_frame(device, queue, encoder, width, height)
     }
