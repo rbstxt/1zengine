@@ -358,7 +358,8 @@ fn add_builtin_definitions(definitions: &mut Vec<Value>, project: &Project) {
     let variable_options = variable_options(project, true);
     let costume_options = costume_options(project);
     for builtin in Builtin::ALL {
-        for bits in 0..32 {
+        let available = crate::schema::builtin_features(builtin, &[]);
+        for bits in (0..32).filter(|bits| bits & !available == 0) {
             definitions.push(definition(
                 builtin_opcode(builtin, bits),
                 builtin_rows(builtin, bits, &variable_options, &costume_options),
@@ -485,8 +486,7 @@ fn builtin_rows(
             row.label(" | ");
             conditional_label(&mut row, "L_POWER", "Power: ");
             param(&mut row, builtin, "power", bits, costume_options);
-            row.label(" | ");
-            conditional_label(&mut row, "L_SPEED", "Speed: ");
+            conditional_label(&mut row, "L_SPEED", "| Speed: ");
             param(&mut row, builtin, "speed", bits, costume_options);
         }
         Builtin::BatchEasing => {
@@ -511,8 +511,7 @@ fn builtin_rows(
             row.label(" | ");
             conditional_label(&mut row, "L_POWER", "Power: ");
             param(&mut row, builtin, "power", bits, costume_options);
-            row.label(" | ");
-            conditional_label(&mut row, "L_SPEED", "Speed: ");
+            conditional_label(&mut row, "L_SPEED", "| Speed: ");
             param(&mut row, builtin, "speed", bits, costume_options);
             row.label(" | ");
             param(&mut row, builtin, "order", bits, costume_options);
@@ -604,13 +603,13 @@ fn builtin_rows(
             param(&mut row, builtin, "no_camera", bits, costume_options);
         }
         Builtin::Rotate => {
-            row.label("Rotate2D ( x ");
+            row.label("Rotate2D ( ");
             output_target(&mut row, 0, variable_options);
-            row.label(" , y ");
-            output_target(&mut row, 1, variable_options);
-            row.label(" ) ");
             output_how(&mut row, 0);
+            row.label(" , ");
+            output_target(&mut row, 1, variable_options);
             output_how(&mut row, 1);
+            row.label(" ) = ");
             row.label(" ( x ");
             param(&mut row, builtin, "x", bits, costume_options);
             row.label(" , y ");
@@ -665,13 +664,13 @@ fn builtin_rows(
             row.label(" )");
         }
         Builtin::Bezier => {
-            row.label("Bezier ( x ");
+            row.label("Bezier ( ");
             output_target(&mut row, 0, variable_options);
-            row.label(" , y ");
-            output_target(&mut row, 1, variable_options);
-            row.label(" ) ");
             output_how(&mut row, 0);
+            row.label(" , ");
+            output_target(&mut row, 1, variable_options);
             output_how(&mut row, 1);
+            row.label(" ) = ");
             row.label(" points ");
             param(&mut row, builtin, "points", bits, costume_options);
             row.label(" | t ");

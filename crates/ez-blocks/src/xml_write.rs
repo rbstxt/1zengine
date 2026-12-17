@@ -777,12 +777,16 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
         sampler.builtin(Builtin::Clamp),
         sampler.builtin(Builtin::Bezier),
     ];
+    let if_block = || Stmt::If {
+        cond: Expr::Bool { value: true },
+        then: Vec::new(),
+        otherwise: Vec::new(),
+    };
     let control = [
-        sampler.stmt(Stmt::If {
-            cond: Expr::Bool { value: true },
-            then: Vec::new(),
-            otherwise: Vec::new(),
-        }),
+        sampler.stmt(if_block()),
+        sampler
+            .stmt(if_block())
+            .replacen(r#"type="ez_if""#, r#"type="ez_if_else""#, 1),
         sampler.stmt(Stmt::Repeat {
             times: Expr::Num { value: 10.0 },
             body: Vec::new(),
@@ -888,6 +892,10 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
     for expr in [
         Expr::Not {
             a: Box::new(Expr::Bool { value: false }),
+        },
+        Expr::Math {
+            kind: MathOp::Round,
+            a: Box::new(Expr::Num { value: 0.0 }),
         },
         Expr::Math {
             kind: MathOp::Abs,

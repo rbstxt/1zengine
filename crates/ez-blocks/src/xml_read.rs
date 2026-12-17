@@ -551,9 +551,9 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
     let argc = attr(block, "ez_argc")
         .and_then(|count| count.parse::<usize>().ok())
         .unwrap_or(params.len());
-    let mut args = vec![None; argc];
+    let mut args = vec![None; params.len()];
     let mut index = 0;
-    while index < argc.min(params.len()) {
+    while index < params.len() {
         let param = &params[index];
         if bits & TIME_BIT != 0 && is_time_pair(params, index) {
             let (start, length) = parse_time_field(block, param);
@@ -609,18 +609,23 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
             if unchanged_default {
                 None
             } else {
-                let text = text
-                    .strip_prefix("grid:")
-                    .map(str::to_owned)
-                    .unwrap_or(text);
+                let text = if builtin == Builtin::Shockwave && param.name == "shape" {
+                    text.strip_prefix("grid:")
+                        .map(str::to_owned)
+                        .unwrap_or(text)
+                } else {
+                    text
+                };
                 Some(Expr::Text { value: text })
             }
         } else {
             optional_input_expr(workspace, block, &param_input(param))
         };
-        let value = if builtin == Builtin::Shockwave && param.name == "grid" {
-            let grid_type = field(block, &menu_field(&params[0]))
-                .is_some_and(|shape| shape.starts_with("grid:"));
+        let value = if builtin == Builtin::Shockwave
+            && param.name == "grid"
+            && let Some(shape) = field(block, "F_shape")
+        {
+            let grid_type = shape.starts_with("grid:");
             match (grid_type, value) {
                 (true, None) => Some(Expr::Num { value: 10.0 }),
                 (true, Some(Expr::Num { value: 0.0 })) => Some(Expr::Num { value: 10.0 }),
@@ -633,9 +638,10 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
         set_arg(&mut args, index, value);
         index += 1;
     }
-    let outc = attr(block, "ez_outc")
-        .and_then(|count| count.parse::<usize>().ok())
-        .unwrap_or_else(|| builtin.outputs().len());
+    while args.len() > argc && args.last().is_some_and(Option::is_none) {
+        args.pop();
+    }
+    let outc = builtin.outputs().len();
     let outputs = (0..outc)
         .filter_map(|index| parse_output(workspace, block, index))
         .collect();

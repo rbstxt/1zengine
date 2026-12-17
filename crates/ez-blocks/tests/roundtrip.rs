@@ -534,6 +534,13 @@ fn project_roundtrip_is_exact() {
             .expect("文面がある")
             .starts_with("Easing %1%2%3%4 %5")
     );
+    for opcode in ["ez_if", "ez_if_else", "ez_round"] {
+        assert!(
+            document
+                .toolbox_xml
+                .contains(&format!(r#"type="{opcode}""#))
+        );
+    }
     assert!(document.definitions_json.contains("Grid SW"));
     assert!(document.definitions_json.contains("1/2 SW"));
     assert!(document.definitions_json.contains("Curve In"));
