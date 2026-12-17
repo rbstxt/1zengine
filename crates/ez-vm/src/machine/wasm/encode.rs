@@ -1,6 +1,8 @@
 //! 基本命令から、関数ごとに wasm のブロックとループを組み立てる。
-use crate::op::{Compiled, Op};
-use crate::value::{BIN_ADD, BIN_DIV, BIN_MUL, BIN_SUB};
+use crate::op::{
+    Compiled, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, Op,
+};
+use crate::value::{BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT, num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -9,11 +11,20 @@ const F64: u8 = 0x7c;
 const EMPTY: u8 = 0x40;
 const END: u8 = 0x0b;
 const REGS: u8 = 2;
+const NUMS: u8 = 3;
 const CLOCK: u8 = 4;
 const STEPS: u8 = 5;
 const FIRST: u8 = 6;
-const TEMP: u8 = 7;
-const IMPORTS: u32 = 6;
+const ITMP: u8 = 7;
+const ITMP2: u8 = 8;
+const TEMP: u8 = 9;
+const TEMP2: u8 = 10;
+const REG_LOCAL_START: u32 = 11;
+const IMPORTS: u32 = 8;
+const EXEC_MANY: u8 = 4;
+const EASE: u8 = 5;
+const EASE_VALUES: u8 = 6;
+const DRAW: u8 = 7;
 const STRAIGHT_LINE_MIN: usize = 64;
 
 #[derive(Default)]
@@ -77,7 +88,7 @@ impl Bytes {
         self.locals
             .binary_search(&r)
             .ok()
-            .map(|i| i as u32 + u32::from(TEMP) + 1)
+            .map(|i| i as u32 + REG_LOCAL_START)
     }
 
     fn store(&mut self, index: u32) {
@@ -85,11 +96,36 @@ impl Bytes {
         self.uint(index * 8);
     }
 
+    fn local_get(&mut self, index: u8) {
+        self.put(&[0x20, index]);
+    }
+
+    fn local_set(&mut self, index: u8) {
+        self.put(&[0x21, index]);
+    }
+
     fn number(&mut self) {
         // NaN だけを +0 にし、-0 は残す。
         self.put(&[0x22, TEMP]);
         self.float(0.);
         self.put(&[0x20, TEMP, 0x20, TEMP, 0x61, 0x1b]);
+    }
+
+    fn number_operand(&mut self, r: u16, constant: Option<f64>) {
+        if let Some(value) = constant {
+            self.float(num(value));
+        } else {
+            self.reg(r);
+            self.number();
+        }
+    }
+
+    fn raw_operand(&mut self, r: u16, constant: Option<f64>) {
+        if let Some(value) = constant {
+            self.float(value);
+        } else {
+            self.reg(r);
+        }
     }
 
     fn truth(&mut self, r: u16) {
@@ -111,6 +147,141 @@ impl Bytes {
         self.put(&[0x20, STEPS, 0x20, STEPS, 0x28, 2, 0]);
         self.int(count);
         self.put(&[0x6b, 0x36, 2, 0]);
+    }
+
+    fn prepare_index(&mut self, idx: u16) {
+        self.reg(idx);
+        self.put(&[0x9c]);
+        self.local_set(TEMP);
+    }
+
+    fn index_in_range(&mut self, len: u32) {
+        self.local_get(TEMP);
+        self.float(1.0);
+        self.put(&[0x66]);
+        self.local_get(TEMP);
+        self.float(f64::from(len));
+        self.put(&[0x65, 0x71]);
+    }
+
+    fn address_at(&mut self, base: u32) {
+        self.put(&[0x20, NUMS, 0x20, TEMP]);
+        self.float(base as f64 - 1.0);
+        // 加算、符号なし変換、8倍、base pointer への加算。
+        self.put(&[0xa0, 0xab, 0x41, 3, 0x74, 0x6a]);
+        self.local_set(ITMP);
+    }
+
+    fn load_itmp(&mut self) {
+        self.put(&[0x20, ITMP, 0x2b, 3, 0]);
+    }
+
+    fn compare_fast(&mut self, kind: u8, a: u16, b: u16) {
+        let compare = match kind {
+            CMP_LT => 0x63,
+            CMP_GT => 0x64,
+            CMP_EQ => 0x61,
+            _ => {
+                self.int(kind.into());
+                self.reg(a);
+                self.reg(b);
+                self.put(&[0x10, 3]);
+                return;
+            }
+        };
+        self.reg(a);
+        self.local_set(TEMP);
+        self.reg(b);
+        self.local_set(TEMP2);
+        self.local_get(TEMP);
+        self.local_get(TEMP);
+        self.put(&[0x61]);
+        self.local_get(TEMP2);
+        self.local_get(TEMP2);
+        self.put(&[0x61, 0x71, 0x04, F64]);
+        self.local_get(TEMP);
+        self.local_get(TEMP2);
+        self.put(&[compare, 0xb7, 0x05]);
+        self.int(kind.into());
+        self.local_get(TEMP);
+        self.local_get(TEMP2);
+        self.put(&[0x10, 3, END]);
+    }
+
+    // 正の32ビット整数同士なら、剰余をホストへ呼ばずに計算する。
+    fn mod_fast(&mut self, a: u16, b: u16, ac: Option<f64>, bc: Option<f64>) {
+        let positive = |value: f64| {
+            (value > 0.0 && value <= f64::from(u32::MAX) && value.fract() == 0.0)
+                .then_some(value as u32)
+        };
+        let ai = ac.and_then(positive);
+        let bi = bc.and_then(positive);
+        if ac.is_some() && ai.is_none() || bc.is_some() && bi.is_none() {
+            self.int(BIN_MOD.into());
+            self.raw_operand(a, ac);
+            self.raw_operand(b, bc);
+            self.put(&[0x10, 1]);
+            return;
+        }
+        if let (Some(x), Some(y)) = (ai, bi) {
+            self.float(f64::from(x % y));
+            return;
+        }
+        if ai.is_none() {
+            self.reg(a);
+            self.put(&[0xfc, 0x03]);
+            self.local_set(ITMP);
+        }
+        if bi.is_none() {
+            self.reg(b);
+            self.put(&[0xfc, 0x03]);
+            self.local_set(ITMP2);
+        }
+        let mut checks = 0;
+        for (r, local, missing) in [(a, ITMP, ai.is_none()), (b, ITMP2, bi.is_none())] {
+            if !missing {
+                continue;
+            }
+            // 丸めて戻った値が等しく、整数が0でなければ正の整数。
+            self.local_get(local);
+            self.put(&[0x45, 0x45]);
+            self.local_get(local);
+            self.put(&[0xb8]);
+            self.reg(r);
+            self.put(&[0x61, 0x71]);
+            checks += 1;
+        }
+        if checks == 2 {
+            self.put(&[0x71]);
+        }
+        self.put(&[0x04, F64]);
+        match ai {
+            Some(x) => self.u32_const(x),
+            None => self.local_get(ITMP),
+        }
+        match bi {
+            Some(y) => self.u32_const(y),
+            None => self.local_get(ITMP2),
+        }
+        self.put(&[0x70, 0xb8, 0x05]);
+        self.int(BIN_MOD.into());
+        self.raw_operand(a, ac);
+        self.raw_operand(b, bc);
+        self.put(&[0x10, 1, END]);
+    }
+
+    fn u32_const(&mut self, value: u32) {
+        self.put(&[0x41]);
+        let mut n = value as i32;
+        loop {
+            let byte = (n as u8) & 0x7f;
+            n >>= 7;
+            let done = (n == 0 && byte & 0x40 == 0) || (n == -1 && byte & 0x40 != 0);
+            self.put(&[if done { byte } else { byte | 0x80 }]);
+            if done {
+                break;
+            }
+        }
     }
 }
 
@@ -177,25 +348,29 @@ fn valid_range(code: &Compiled, start: u32, end: u32) -> Option<Range<u32>> {
     }
 }
 
-pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
+pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
     let mut bytes = Bytes::default();
     bytes.put(b"\0asm\x01\0\0\0");
     let mut types = Bytes::default();
     types.put(&[
-        5, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
-        F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0, 0x60, 2, I32, I32, 1, I32,
+        8, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
+        F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0, 0x60, 4, I32, I32, I32, I32, 1, I32, 0x60,
+        2, I32, I32, 1, I32, 0x60, 9, I32, I32, F64, F64, F64, F64, F64, F64, F64, 1, I32, 0x60,
+        15, I32, I32, I32, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, 1, I32,
     ]);
     bytes.section(1, &types);
 
     let mut imports = Bytes::default();
-    imports.put(&[7]);
+    imports.put(&[9]);
     for (name, ty) in [
         ("exec", 0),
         ("binary", 1),
         ("unary", 2),
         ("compare", 1),
-        ("branch", 4),
-        ("prepare", 4),
+        ("exec_many", 4),
+        ("ease", 5),
+        ("ease_values", 6),
+        ("draw", 7),
         ("memory", 3),
     ] {
         imports.blob(b"vm");
@@ -233,15 +408,17 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
         let ops = code.ops.get(range.start as usize..range.end as usize)?;
         let locals = super::locals::registers(code, ops);
         let mut instructions = Bytes {
-            data: vec![2, 1, I32],
+            data: vec![2, 3, I32],
             locals,
         };
-        instructions.uint(instructions.locals.len() as u32 + 1);
+        instructions.uint(instructions.locals.len() as u32 + 2);
         instructions.put(&[F64]);
         let mut body = Body {
             code,
+            layout,
             writes: &mut writes,
             loops: BTreeMap::new(),
+            fast_counters: BTreeSet::new(),
             labels: Vec::new(),
             bytes: instructions,
         };
@@ -249,15 +426,24 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
             let Some(op) = code.ops.get(pc as usize).copied() else {
                 return None;
             };
+            if unsupported_branch(op) {
+                return None;
+            }
             if let Some(target) = branch(op) {
                 if !range.contains(&target) {
                     return None;
                 }
                 if target <= pc {
-                    let repeat = matches!(op, Op::JumpIf { .. } | Op::NRepeat { .. });
+                    let repeat = matches!(op, Op::JumpIf { .. });
                     let start = target.checked_sub(u32::from(repeat))?;
                     if start < range.start || body.loops.insert(start, (pc, repeat)).is_some() {
                         return None;
+                    }
+                    if repeat
+                        && let Some(counter) = fast_repeat_counter(code, &range, start, pc, target)
+                    {
+                        body.fast_counters.insert((start + 1, counter));
+                        body.fast_counters.insert((pc - 1, counter));
                     }
                 }
             }
@@ -272,28 +458,152 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
 
 fn branch(op: Op) -> Option<u32> {
     match op {
-        Op::Jump(ip)
-        | Op::JumpIf { ip, .. }
-        | Op::JumpIfNot { ip, .. }
-        | Op::JumpCmpIf { ip, .. }
-        | Op::JumpCmpIfNot { ip, .. }
-        | Op::JumpCmpNumAtIf { ip, .. }
-        | Op::JumpCmpNumAtIfNot { ip, .. }
-        | Op::JumpContainsIf { ip, .. }
-        | Op::JumpContainsIfNot { ip, .. }
-        | Op::JumpVIf { ip, .. }
-        | Op::JumpVIfNot { ip, .. }
-        | Op::NRepeat { ip, .. } => Some(ip),
+        Op::Jump(ip) | Op::JumpIf { ip, .. } | Op::JumpIfNot { ip, .. } => Some(ip),
         _ => None,
     }
 }
 
+fn unsupported_branch(op: Op) -> bool {
+    matches!(
+        op,
+        Op::NRepeat { .. }
+            | Op::JumpCmpIf { .. }
+            | Op::JumpCmpIfNot { .. }
+            | Op::JumpCmpNumAtIf { .. }
+            | Op::JumpCmpNumAtIfNot { .. }
+            | Op::JumpContainsIf { .. }
+            | Op::JumpContainsIfNot { .. }
+            | Op::JumpVIf { .. }
+            | Op::JumpVIfNot { .. }
+    )
+}
+
+fn direct_ease(inst: crate::op::EaseInst) -> bool {
+    matches!(inst.dest, Dest::Num(_) | Dest::Val(_))
+}
+
+fn draw_len(op: u8) -> usize {
+    match op {
+        DRAW_QUEUE => 6,
+        DRAW_HSVA | DRAW_SHAPE => 10,
+        DRAW_LINE => 12,
+        DRAW_ARC => 11,
+        _ => 0,
+    }
+}
+
+// プログラムカウンタと残り回数を外から変えない、ホストへ任せる描画と変形の命令。
+fn host_group(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Bezier(_)
+            | Op::Rotate(_)
+            | Op::Distance(_)
+            | Op::Direction(_)
+            | Op::ClampB(_)
+            | Op::Shock(_)
+            | Op::Effect { .. }
+    )
+}
+
 struct Body<'a> {
     code: &'a Compiled,
+    layout: &'a Compiled,
     writes: &'a mut BTreeSet<u32>,
     loops: BTreeMap<u32, (u32, bool)>,
+    fast_counters: BTreeSet<(u32, u16)>,
     labels: Vec<u32>,
     bytes: Bytes,
+}
+
+// 基本命令の回数ループに合う内部カウンタだけを調べる。
+fn fast_repeat_counter(
+    code: &Compiled,
+    range: &Range<u32>,
+    start: u32,
+    last: u32,
+    target: u32,
+) -> Option<u16> {
+    if start < range.start + 1 || last < start + 3 {
+        return None;
+    }
+    let Op::NImm { dst: one, c } = code.ops.get(start as usize - 1).copied()? else {
+        return None;
+    };
+    if code.consts.get(c as usize).copied() != Some(1.0) {
+        return None;
+    }
+    let Op::Jump(check) = code.ops.get(start as usize).copied()? else {
+        return None;
+    };
+    if check != last - 1 {
+        return None;
+    }
+    let Op::NBin {
+        kind: BIN_ADD,
+        dst,
+        a,
+        b,
+    } = code.ops.get(start as usize + 1).copied()?
+    else {
+        return None;
+    };
+    if dst != a || b != one {
+        return None;
+    }
+    let Op::NCmp {
+        kind: CMP_LT,
+        dst: cond,
+        a: compared,
+        ..
+    } = code.ops.get(last as usize - 1).copied()?
+    else {
+        return None;
+    };
+    if compared != dst {
+        return None;
+    }
+    let Op::JumpIf { r, ip } = code.ops.get(last as usize).copied()? else {
+        return None;
+    };
+    (r == cond && ip == target).then_some(dst)
+}
+
+fn fixed_num(layout: &Compiled, slot: u32) -> Option<u16> {
+    let reg = *layout.num_to_reg.get(slot as usize)?;
+    (reg != u16::MAX).then_some(reg)
+}
+
+fn write_num_slot(
+    bytes: &mut Bytes,
+    layout: &Compiled,
+    writes: &mut BTreeSet<u32>,
+    slot: u32,
+    value: impl FnOnce(&mut Bytes),
+) {
+    writes.insert(slot);
+    let fixed = fixed_num(layout, slot);
+    let (base, index) = match fixed {
+        Some(reg) => (REGS, u32::from(reg)),
+        None => (NUMS, slot),
+    };
+    bytes.put(&[0x20, base]);
+    value(bytes);
+    bytes.store(index);
+}
+
+fn store_array_range(writes: &mut BTreeSet<u32>, base: u32, len: u32) -> Option<()> {
+    let end = base.checked_add(len)?;
+    for slot in base..end {
+        writes.insert(slot);
+    }
+    Some(())
+}
+
+fn const_reg(code: &Compiled, r: u16) -> Option<f64> {
+    code.const_holds
+        .iter()
+        .find_map(|&(reg, value)| (reg == r).then_some(value))
 }
 
 impl Body<'_> {
@@ -384,8 +694,28 @@ impl Body<'_> {
                 }
             }
             self.bytes.charge(pc - start);
-            for at in start..pc {
-                self.instruction(at)?;
+            let mut at = start;
+            while at < pc {
+                if host_group(self.op(at)?) {
+                    let mut end = at + 1;
+                    while end < pc && host_group(self.op(end)?) {
+                        end += 1;
+                    }
+                    if end == at + 1 {
+                        self.instruction(at)?;
+                    } else {
+                        let count = end - at;
+                        self.bytes.put(&[0x20, 0, 0x20, 1]);
+                        self.bytes.int(at);
+                        self.bytes.int(count);
+                        self.bytes.put(&[0x10, EXEC_MANY]);
+                        self.bytes.trap_if();
+                    }
+                    at = end;
+                } else {
+                    self.instruction(at)?;
+                    at += 1;
+                }
             }
         }
         while self.labels.len() > base {
@@ -399,14 +729,11 @@ impl Body<'_> {
 
     fn instruction(&mut self, pc: u32) -> Option<()> {
         let op = self.op(pc)?;
+        let code = self.code;
         let w = &mut self.bytes;
         match op {
             Op::Stop | Op::Return { .. } => w.put(&[0x0f]),
             Op::Call(call) => {
-                w.put(&[0x20, 0]);
-                w.int(pc);
-                w.put(&[0x10, 5]);
-                w.trap_if();
                 let func = self.code.calls.get(call as usize)?.func;
                 for i in 0..6 {
                     w.put(&[0x20, i]);
@@ -428,25 +755,143 @@ impl Body<'_> {
                 }
                 w.uint(depth as u32);
             }
-            Op::NRepeat { .. }
-            | Op::JumpCmpIf { .. }
-            | Op::JumpCmpIfNot { .. }
-            | Op::JumpCmpNumAtIf { .. }
-            | Op::JumpCmpNumAtIfNot { .. }
-            | Op::JumpContainsIf { .. }
-            | Op::JumpContainsIfNot { .. }
-            | Op::JumpVIf { .. }
-            | Op::JumpVIfNot { .. } => {
-                let ip = branch(op)?;
-                let depth = self.labels.iter().rev().position(|&label| label == ip)?;
+            Op::NStore { slot, src } => {
+                write_num_slot(&mut *w, self.layout, self.writes, slot, |w| w.reg(src));
+            }
+            Op::ZeroNum { slot } => {
+                write_num_slot(&mut *w, self.layout, self.writes, slot, |w| w.float(0.0));
+            }
+            Op::NAddTo { slot, src } | Op::NMulTo { slot, src } => {
+                let add = matches!(op, Op::NAddTo { .. });
+                let fixed = fixed_num(self.layout, slot);
+                write_num_slot(&mut *w, self.layout, self.writes, slot, |w| {
+                    if let Some(reg) = fixed {
+                        w.reg(reg);
+                    } else {
+                        w.load(NUMS, slot);
+                    }
+                    w.number();
+                    w.reg(src);
+                    w.number();
+                    w.put(&[if add { 0xa0 } else { 0xa2 }]);
+                });
+            }
+            Op::NLoadAt {
+                dst,
+                base,
+                len,
+                idx,
+            } => {
+                let local = w.local(dst);
+                if local.is_none() {
+                    w.put(&[0x20, REGS]);
+                }
+                w.prepare_index(idx);
+                w.index_in_range(len);
+                w.put(&[0x04, F64]);
+                w.address_at(base);
+                w.load_itmp();
+                w.put(&[0x05]);
+                w.float(0.0);
+                w.put(&[END]);
+                if let Some(local) = local {
+                    w.put(&[0x21]);
+                    w.uint(local);
+                } else {
+                    w.store(dst.into());
+                }
+            }
+            Op::NStoreAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                store_array_range(self.writes, base, len)?;
+                w.reg(src);
+                w.local_set(TEMP2);
+                w.prepare_index(idx);
+                w.index_in_range(len);
+                w.put(&[0x04, EMPTY]);
+                w.address_at(base);
+                w.put(&[0x20, ITMP, 0x20, TEMP2, 0x39, 3, 0, END]);
+            }
+            Op::NAddAt {
+                base,
+                len,
+                idx,
+                src,
+            }
+            | Op::NMulAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                store_array_range(self.writes, base, len)?;
+                let add = matches!(op, Op::NAddAt { .. });
+                w.reg(src);
+                w.local_set(TEMP2);
+                w.prepare_index(idx);
+                w.index_in_range(len);
+                w.put(&[0x04, EMPTY]);
+                w.address_at(base);
+                w.load_itmp();
+                w.number();
+                w.local_get(TEMP2);
+                w.number();
+                w.put(&[if add { 0xa0 } else { 0xa2 }]);
+                w.local_set(TEMP2);
+                w.put(&[0x20, ITMP, 0x20, TEMP2, 0x39, 3, 0, END]);
+            }
+            Op::Ease(index) => {
                 w.put(&[0x20, 0]);
-                w.int(pc);
-                w.put(&[0x10, 4]);
-                w.put(&[0x0d]);
-                w.uint(depth as u32);
+                w.int(index.into());
+                let inst = code.eases.get(index as usize).copied()?;
+                if direct_ease(inst) {
+                    for r in [
+                        inst.start,
+                        inst.length,
+                        inst.from,
+                        inst.to,
+                        inst.offset,
+                        inst.power,
+                        inst.speed,
+                    ] {
+                        w.raw_operand(r, const_reg(code, r));
+                    }
+                    w.put(&[0x10, EASE_VALUES]);
+                } else {
+                    w.put(&[0x10, EASE]);
+                }
+                w.trap_if();
+            }
+            Op::Draw(index) => {
+                w.put(&[0x20, 0, 0x20, 1]);
+                w.int(index.into());
+                let inst = code.draws.get(index as usize).copied()?;
+                let len = draw_len(inst.op);
+                let costume_num = match inst.costume {
+                    CostumeSrc::Prefix { num, .. } => Some(num),
+                    _ => None,
+                };
+                for (i, r) in inst.r.into_iter().enumerate() {
+                    if i == 10
+                        && let Some(num) = costume_num
+                    {
+                        w.raw_operand(num, const_reg(code, num));
+                    } else if i < len {
+                        w.raw_operand(r, const_reg(code, r));
+                    } else {
+                        w.float(0.0);
+                    }
+                }
+                w.put(&[0x10, DRAW]);
+                w.trap_if();
             }
             Op::NImm { dst, .. }
             | Op::NCopy { dst, .. }
+            | Op::NLoad { dst, .. }
             | Op::Clock { dst, .. }
             | Op::NTruth { dst, .. }
             | Op::NBin { dst, .. }
@@ -459,6 +904,13 @@ impl Body<'_> {
                 match op {
                     Op::NImm { c, .. } => w.float(*self.code.consts.get(c as usize)?),
                     Op::NCopy { src, .. } => w.reg(src),
+                    Op::NLoad { slot, .. } => {
+                        if let Some(reg) = fixed_num(self.layout, slot) {
+                            w.reg(reg);
+                        } else {
+                            w.load(NUMS, slot);
+                        }
+                    }
                     Op::Clock { kind, .. } => w.load(CLOCK, kind.into()),
                     Op::NTruth { src, .. } => {
                         w.truth(src);
@@ -466,26 +918,49 @@ impl Body<'_> {
                     }
                     Op::NBin {
                         kind: kind @ (BIN_ADD | BIN_SUB | BIN_MUL | BIN_DIV),
+                        dst,
+                        a,
+                        b,
+                    } => {
+                        if kind == BIN_ADD && dst == a && self.fast_counters.contains(&(pc, dst)) {
+                            w.reg(a);
+                            w.float(1.0);
+                            w.put(&[0xa0]);
+                        } else {
+                            let ac = const_reg(code, a);
+                            let bc = const_reg(code, b);
+                            w.number_operand(a, ac);
+                            w.number_operand(b, bc);
+                            w.put(&[0xa0 + kind]);
+                        }
+                    }
+                    Op::NBin {
+                        kind: BIN_MOD,
                         a,
                         b,
                         ..
                     } => {
-                        w.reg(a);
-                        w.number();
-                        w.reg(b);
-                        w.number();
-                        w.put(&[0xa0 + kind]);
+                        w.mod_fast(a, b, const_reg(code, a), const_reg(code, b));
                     }
-                    Op::NBin { kind, a, b, .. } | Op::NCmp { kind, a, b, .. } => {
+                    Op::NBin { kind, a, b, .. } => {
                         w.int(kind.into());
                         w.reg(a);
                         w.reg(b);
-                        w.put(&[0x10, if matches!(op, Op::NCmp { .. }) { 3 } else { 1 }]);
+                        w.put(&[0x10, 1]);
                     }
                     Op::NUn { kind, a, .. } => {
                         w.int(kind.into());
                         w.reg(a);
                         w.put(&[0x10, 2]);
+                    }
+                    Op::NCmp { kind, a, b, .. } => {
+                        if kind == CMP_LT && self.fast_counters.contains(&(pc, a)) {
+                            w.reg(a);
+                            w.reg(b);
+                            w.put(&[0x63, 0xb7]);
+                        } else {
+                            w.compare_fast(kind, a, b);
+                        }
                     }
                     _ => return None,
                 }

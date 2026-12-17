@@ -4,7 +4,10 @@ mod encode;
 mod locals;
 
 use super::{DrawCommand, Machine, Program, RuntimeError};
-use crate::value::{BIN_ADD, BIN_MOD, bin_num, cmp_flag, compare_nums, truth, truth_num, un_num};
+use crate::easing::EaseIn;
+use crate::op::{Compiled, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE};
+use crate::value::{BIN_MOD, bin_num, cmp_flag, compare_nums, un_num};
+use ez_core::Project;
 use js_sys::{Function, Object, Reflect, WebAssembly};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -18,6 +21,7 @@ thread_local! {
 /// 生成中も同じ Program の Machine で解釈実行できる。
 pub struct WasmFrame {
     program: Arc<Program>,
+    code: Arc<Compiled>,
     run: Option<Function>,
     writes: Vec<u32>,
     bytes: usize,
@@ -25,20 +29,22 @@ pub struct WasmFrame {
 }
 
 impl WasmFrame {
-    pub async fn compile(program: Arc<Program>) -> Option<Self> {
-        if !encode::worth(&program.code) {
+    pub async fn compile(project: &Project, program: Arc<Program>) -> Option<Self> {
+        let code = program.compile_wasm_code(project)?;
+        if !encode::worth(&code) {
             return None;
         }
-        Self::compile_unchecked(program).await
+        Self::compile_unchecked(program, Arc::new(code)).await
     }
 
     /// 照合テストでは、軽い作品でも生成経路を確かめる。
-    pub async fn compile_forced(program: Arc<Program>) -> Option<Self> {
-        Self::compile_unchecked(program).await
+    pub async fn compile_forced(project: &Project, program: Arc<Program>) -> Option<Self> {
+        let code = program.compile_wasm_code(project)?;
+        Self::compile_unchecked(program, Arc::new(code)).await
     }
 
-    async fn compile_unchecked(program: Arc<Program>) -> Option<Self> {
-        let (bytes, writes) = encode::module(&program.code)?;
+    async fn compile_unchecked(program: Arc<Program>, code: Arc<Compiled>) -> Option<Self> {
+        let (bytes, writes) = encode::module(&code, &program.code)?;
         let env = Object::new();
         let imports = Object::new();
         let table: WebAssembly::Table = wasm_bindgen::function_table().dyn_into().ok()?;
@@ -47,8 +53,10 @@ impl WasmFrame {
             ("binary", binary as *const () as u32),
             ("unary", unary as *const () as u32),
             ("compare", compare as *const () as u32),
-            ("branch", eval_branch as *const () as u32),
-            ("prepare", prepare_call as *const () as u32),
+            ("exec_many", exec_many as *const () as u32),
+            ("ease", ease as *const () as u32),
+            ("ease_values", ease_values as *const () as u32),
+            ("draw", draw as *const () as u32),
         ] {
             let function = table.get(index).ok()?;
             Reflect::set(&env, &name.into(), &function).ok()?;
@@ -68,6 +76,7 @@ impl WasmFrame {
             .ok()?;
         Some(Self {
             program,
+            code,
             run: Some(run),
             writes,
             bytes: bytes.len(),
@@ -97,6 +106,15 @@ impl WasmFrame {
         if let Some(run) = &self.run
             && Arc::ptr_eq(&machine.program, &self.program)
         {
+            if machine.nreg.len() < usize::from(self.code.nregs) {
+                machine.nreg.resize(usize::from(self.code.nregs), 0.0);
+            }
+            if machine.vreg.len() < usize::from(self.code.vregs) {
+                machine
+                    .vreg
+                    .resize(usize::from(self.code.vregs), crate::value::Cell::num(0.0));
+            }
+            machine.wasm_code = Some(Arc::clone(&self.code));
             machine.begin_frame(seconds, out);
             let clock = [
                 machine.clock.beat,
@@ -121,6 +139,7 @@ impl WasmFrame {
             if fail != 0 {
                 FAIL_EXEC.with(|flag| flag.set(0));
             }
+            machine.wasm_code = None;
             if result.is_ok() {
                 self.record_writes(machine);
                 return Ok(());
@@ -138,10 +157,12 @@ impl WasmFrame {
             if machine.num_stamp.get(index).copied() != Some(0) {
                 continue;
             }
-            let changed = match (
-                machine.nums.get(index).copied(),
-                machine.num_base.get(index).copied(),
-            ) {
+            let current = if let Some(reg) = machine.num_reg(slot) {
+                machine.nreg.get(reg as usize).copied()
+            } else {
+                machine.nums.get(index).copied()
+            };
+            let changed = match (current, machine.num_base.get(index).copied()) {
                 (Some(current), Some(base)) => current.to_bits() != base.to_bits(),
                 _ => false,
             };
@@ -167,67 +188,157 @@ fn note_write(machine: &mut Machine, slot: u32) {
     machine.dirty_nums.push(slot);
 }
 
-extern "C" fn exec(machine: &mut Machine, out: &mut Vec<DrawCommand>, pc: u32) -> u32 {
+fn fail_exec() -> bool {
     let remaining = FAIL_EXEC.with(|flag| flag.get());
-    if remaining != 0 {
-        FAIL_EXEC.with(|flag| flag.set(remaining - 1));
-        if remaining == 1 {
-            return 1;
-        }
+    if remaining == 0 {
+        return false;
     }
-    let Some(&op) = machine.program.code.ops.get(pc as usize) else {
-        return 1;
+    FAIL_EXEC.with(|flag| flag.set(remaining - 1));
+    remaining == 1
+}
+
+fn exec_op(
+    machine: &mut Machine,
+    out: &mut Vec<DrawCommand>,
+    pc: u32,
+    steps: u32,
+) -> Result<u32, ()> {
+    let Some(&op) = machine.exec_code().ops.get(pc as usize) else {
+        return Err(());
     };
-    let steps = machine.steps;
-    match machine.exec::<true>(op, &mut 0, out, pc, steps) {
+    machine
+        .exec::<true>(op, &mut 0, out, pc, steps)
+        .map_err(|_| ())
+}
+
+extern "C" fn exec(machine: &mut Machine, out: &mut Vec<DrawCommand>, pc: u32) -> u32 {
+    if fail_exec() {
+        return 1;
+    }
+    match exec_op(machine, out, pc, machine.steps) {
         Ok(steps) => {
             machine.steps = steps;
             0
         }
-        Err(_) => 1,
+        Err(()) => 1,
     }
 }
 
-// 分岐命令の条件だけを本体側で確かめる。NRepeat はカウンタを進める必要がある。
-extern "C" fn eval_branch(machine: &mut Machine, pc: u32) -> u32 {
-    let Some(&op) = machine.program.code.ops.get(pc as usize) else {
-        return 0;
-    };
-    let taken = match op {
-        crate::op::Op::NRepeat { counter, limit, .. } => {
-            let next = bin_num(BIN_ADD, machine.nr(counter), 1.0);
-            machine.nw(counter, next);
-            compare_nums(next, machine.nr(limit)) < 0
+extern "C" fn exec_many(
+    machine: &mut Machine,
+    out: &mut Vec<DrawCommand>,
+    pc: u32,
+    count: u32,
+) -> u32 {
+    let mut steps = machine.steps;
+    for offset in 0..count {
+        if fail_exec() {
+            return 1;
         }
-        crate::op::Op::JumpIf { r, .. } => truth_num(machine.nr(r)),
-        crate::op::Op::JumpIfNot { r, .. } => !truth_num(machine.nr(r)),
-        crate::op::Op::JumpCmpIf { kind, a, b, .. } => {
-            cmp_flag(kind, compare_nums(machine.nr(a), machine.nr(b))) != 0.0
+        let Some(at) = pc.checked_add(offset) else {
+            return 1;
+        };
+        match exec_op(machine, out, at, steps) {
+            Ok(rest) => steps = rest,
+            Err(()) => return 1,
         }
-        crate::op::Op::JumpCmpIfNot { kind, a, b, .. } => {
-            cmp_flag(kind, compare_nums(machine.nr(a), machine.nr(b))) == 0.0
-        }
-        crate::op::Op::JumpCmpNumAtIf { cmp, .. } => machine.num_at_cmp(cmp),
-        crate::op::Op::JumpCmpNumAtIfNot { cmp, .. } => !machine.num_at_cmp(cmp),
-        crate::op::Op::JumpContainsIf { hay, needle, .. } => machine.contains_regs(hay, needle),
-        crate::op::Op::JumpContainsIfNot { hay, needle, .. } => !machine.contains_regs(hay, needle),
-        crate::op::Op::JumpVIf { r, .. } => truth(machine.vref(r)),
-        crate::op::Op::JumpVIfNot { r, .. } => !truth(machine.vref(r)),
-        _ => false,
-    };
-    u32::from(taken)
+    }
+    machine.steps = steps;
+    0
 }
 
-// 関数へ入る前の引数代入だけを本体側で行う。関数本体の呼び出しは生成したwasmが行う。
-extern "C" fn prepare_call(machine: &mut Machine, pc: u32) -> u32 {
-    let Some(&crate::op::Op::Call(index)) = machine.program.code.ops.get(pc as usize) else {
+extern "C" fn ease(machine: &mut Machine, index: u32) -> u32 {
+    if fail_exec() {
+        return 1;
+    }
+    let Some(inst) = machine.exec_code().eases.get(index as usize).copied() else {
         return 1;
     };
-    let program = Arc::clone(&machine.program);
-    let Some(inst) = program.code.calls.get(index as usize) else {
+    machine.exec_ease::<true>(inst);
+    0
+}
+
+extern "C" fn ease_values(
+    machine: &mut Machine,
+    index: u32,
+    start: f64,
+    length: f64,
+    from: f64,
+    to: f64,
+    offset: f64,
+    power: f64,
+    speed: f64,
+) -> u32 {
+    let Some(inst) = machine.exec_code().eases.get(index as usize).copied() else {
         return 1;
     };
-    machine.call_moves::<true>(inst);
+    if fail_exec() {
+        for (reg, value) in [
+            (inst.start, start),
+            (inst.length, length),
+            (inst.from, from),
+            (inst.to, to),
+            (inst.offset, offset),
+            (inst.power, power),
+            (inst.speed, speed),
+        ] {
+            machine.nw(reg, value);
+        }
+        return 1;
+    }
+    let input = EaseIn {
+        beat: machine.clock.beat,
+        start,
+        length,
+        from,
+        to,
+        offset,
+        power,
+        speed,
+    };
+    machine.exec_ease_input::<true>(inst, input);
+    0
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "C" fn draw(
+    machine: &mut Machine,
+    out: &mut Vec<DrawCommand>,
+    index: u32,
+    r0: f64,
+    r1: f64,
+    r2: f64,
+    r3: f64,
+    r4: f64,
+    r5: f64,
+    r6: f64,
+    r7: f64,
+    r8: f64,
+    r9: f64,
+    r10: f64,
+    r11: f64,
+) -> u32 {
+    let Some(inst) = machine.exec_code().draws.get(index as usize).copied() else {
+        return 1;
+    };
+    let r = [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11];
+    if fail_exec() {
+        let len = match inst.op {
+            DRAW_QUEUE => 6,
+            DRAW_HSVA | DRAW_SHAPE => 10,
+            DRAW_LINE => 12,
+            DRAW_ARC => 11,
+            _ => 0,
+        };
+        for (reg, value) in inst.r.into_iter().zip(r).take(len) {
+            machine.nw(reg, value);
+        }
+        if let CostumeSrc::Prefix { num, .. } = inst.costume {
+            machine.nw(num, r[10]);
+        }
+        return 1;
+    }
+    machine.exec_draw_values(inst, out, r);
     0
 }
 

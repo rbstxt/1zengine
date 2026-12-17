@@ -74,6 +74,7 @@ pub(crate) struct Port {
     pub check: Value,
 }
 
+#[derive(Clone)]
 pub(crate) struct PlacedBlock {
     pub id: Id,
     pub at: Pos2,
@@ -470,6 +471,66 @@ impl Layout {
         )
     }
 
+    // スクリプトの前にある頂点数や文字数だけが変わるため、各範囲の起点を移す。
+    fn append_script(
+        &mut self,
+        old: &Layout,
+        index: usize,
+        solid: &mut SolidBatch,
+        text: &mut TextScene,
+        strings: &mut FxHashMap<String, u32>,
+    ) {
+        let source = &old.scripts[index];
+        let vertices = old.solid.script_vertex_ranges[index].clone();
+        let indices = old.solid.script_index_ranges[index].clone();
+        let runs = old.text.script_run_ranges[index].clone();
+        let v = solid.vertices.len();
+        let i = solid.indices.len() as u32;
+        let t = text.runs.len();
+        let image = self.fallback_images.len();
+        solid.vertices.extend_from_slice(&old.solid.vertices[vertices.clone()]);
+        solid.indices.extend(old.solid.indices[indices.start as usize..indices.end as usize]
+            .iter().map(|&id| id - vertices.start as u32 + v as u32));
+        solid.script_vertex_ranges.push(v..solid.vertices.len());
+        solid.script_index_ranges.push(i..solid.indices.len() as u32);
+        for mut run in old.text.runs[runs.clone()].iter().copied() {
+            let label = &old.text.unique_strings[run.string_id as usize];
+            run.string_id = if let Some(&id) = strings.get(label) {
+                id
+            } else {
+                let id = text.unique_strings.len() as u32;
+                text.unique_strings.push(label.clone());
+                strings.insert(label.clone(), id);
+                id
+            };
+            text.runs.push(run);
+        }
+        text.script_run_ranges.push(t..text.runs.len());
+        self.fallback_images.extend_from_slice(&old.fallback_images[source.image_range.clone()]);
+        let mut script = Script {
+            opacity: source.opacity,
+            root: source.root.clone(),
+            blocks: source.blocks.clone(),
+            bounds: source.bounds,
+            image_range: image..self.fallback_images.len(),
+            chunks: Vec::new(),
+        };
+        fn rebase(range: &mut Range<usize>, old: usize, new: usize) {
+            *range = range.start - old + new..range.end - old + new;
+        }
+        for (n, block) in script.blocks.iter_mut().enumerate() {
+            rebase(&mut block.path_vertices, vertices.start, v);
+            rebase(&mut block.run_range, runs.start, t);
+            rebase(&mut block.image_range, source.image_range.start, image);
+            block.index_range = block.index_range.start - indices.start + i
+                ..block.index_range.end - indices.start + i;
+            self.block_index.insert(block.id.clone(), (self.scripts.len(), n));
+        }
+        script.chunks = build_chunks(&script, i, t);
+        self.bounds = Some(self.bounds.map_or(script.bounds, |b| b.union(script.bounds)));
+        self.scripts.push(script);
+    }
+
     /// Bake the outline curves for an explicit on-screen scale.
     ///
     /// The workspace stores `zoom × ppp` in context data (`Editor::show`); callers that layout for
@@ -485,6 +546,21 @@ impl Layout {
         choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
         marker: Option<(&str, f32)>,
         flatten: Flatten,
+    ) -> Self {
+        Self::build_reusing(ctx, workspace, definitions, palette, appearance, choices, marker, flatten, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_reusing(
+        ctx: &Context,
+        workspace: &Workspace,
+        definitions: &Definitions,
+        palette: Palette,
+        appearance: Option<StackAppearance>,
+        choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
+        marker: Option<(&str, f32)>,
+        flatten: Flatten,
+        previous: Option<(&Layout, [Option<usize>; 2])>,
     ) -> Self {
         #[cfg(test)]
         crate::LAYOUT_BUILDS.with(|count| count.set(count.get() + 1));
@@ -536,6 +612,14 @@ impl Layout {
         let rtl = rw_i18n::is_rtl();
 
         for root in &workspace.roots {
+            if let Some((old, changed)) = previous
+                && let Some(index) = old.script_index_of(root)
+                && !changed.contains(&Some(index))
+                && old.scripts[index].root == *root
+            {
+                result.append_script(old, index, &mut solid, &mut text_scene, &mut string_ids);
+                continue;
+            }
             let mut pending: Vec<(&str, bool)> = vec![(root.as_str(), false)];
             while let Some((id, ready)) = pending.pop() {
                 if measures.contains_key(id) {
@@ -2553,6 +2637,39 @@ mod tests {
         })
         .drop_without_applying_deltas();
         out.expect("layout built")
+    }
+
+    #[test]
+    fn reused_script_matches_full_rebuild_after_index_shift() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut ws = Workspace::parse(r#"<xml>
+            <block id="a" type="motion_movesteps" x="40" y="40"/>
+            <block id="b" type="event_whenflagclicked" x="40" y="180">
+              <next><block id="c" type="motion_turnright"/></next>
+            </block>
+        </xml>"#).unwrap();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let build = |ws: &Workspace, old: Option<&Layout>| Layout::build_reusing(
+                ui.ctx(), ws, &Definitions::new(), Palette::new(&theme, false, false),
+                None, |_, _| Vec::new(), None, Flatten::CANONICAL,
+                old.map(|layout| (layout, [Some(0), None])),
+            );
+            let old = build(&ws, None);
+            ws.blocks.get_mut("a").unwrap().opcode = "event_whenflagclicked".into();
+            let actual = build(&ws, Some(&old));
+            let expected = build(&ws, None);
+            assert!(Arc::ptr_eq(&old.block("c").unwrap().measure, &actual.block("c").unwrap().measure));
+            assert_eq!(bytemuck::cast_slice::<_, u8>(&actual.solid.vertices),
+                       bytemuck::cast_slice::<_, u8>(&expected.solid.vertices));
+            assert_eq!(actual.solid.indices, expected.solid.indices);
+            assert_eq!(actual.solid.script_vertex_ranges, expected.solid.script_vertex_ranges);
+            assert_eq!(actual.text.script_run_ranges, expected.text.script_run_ranges);
+            assert_eq!(actual.text.unique_strings, expected.text.unique_strings);
+            assert_eq!(actual.block("c").unwrap().image_range, expected.block("c").unwrap().image_range);
+        }).drop_without_applying_deltas();
     }
 
     /// Bug #6: `touching [mouse-pointer v]?`, `touching [colour v]?` and `[ ] > [ ]` are all

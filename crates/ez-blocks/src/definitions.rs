@@ -353,12 +353,51 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     ));
 }
 
+/// 作品で実際に使う標準ブロックの形（入力のまとめ方のビット）。
+pub(crate) fn builtin_forms(project: &Project) -> std::collections::BTreeSet<(Builtin, u8)> {
+    fn collect(forms: &mut std::collections::BTreeSet<(Builtin, u8)>, blocks: &[ez_core::Block]) {
+        use ez_core::Stmt;
+        for block in blocks {
+            match &block.stmt {
+                Stmt::Builtin { builtin, args, .. } => {
+                    forms.insert((*builtin, crate::schema::builtin_features(*builtin, args)));
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    collect(forms, then);
+                    collect(forms, otherwise);
+                }
+                Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => collect(forms, body),
+                _ => {}
+            }
+        }
+    }
+    let mut forms = std::collections::BTreeSet::new();
+    collect(&mut forms, &project.init);
+    collect(&mut forms, &project.frame);
+    for function in &project.functions {
+        if function.role == ez_core::FunctionRole::User {
+            collect(&mut forms, &function.body);
+        }
+    }
+    forms
+}
+
 fn add_builtin_definitions(definitions: &mut Vec<Value>, project: &Project) {
     let variable_options = variable_options(project, true);
     let costume_options = costume_options(project);
+    let used_forms = builtin_forms(project);
     for builtin in Builtin::ALL {
-        let available = crate::schema::builtin_features(builtin, &[]);
-        for bits in (0..32).filter(|bits| bits & !available == 0) {
+        let mut used: std::collections::BTreeSet<u8> = used_forms
+            .iter()
+            .filter(|(used_builtin, _)| *used_builtin == builtin)
+            .map(|(_, bits)| *bits)
+            .collect();
+        // パレットの既定形と、入力をすべて展開した形も編集時に使う。
+        used.insert(crate::schema::builtin_features(builtin, &[]));
+        used.insert(0);
+        for &bits in used.iter() {
             definitions.push(definition(
                 builtin_opcode(builtin, bits),
                 builtin_rows(builtin, bits, &variable_options, &costume_options),
