@@ -75,7 +75,7 @@ const SHADER: &str = include_str!("shader.wgsl");
 
 /// ステージの命令を wgpu で描く。`device` と `queue` は呼び出しのたびに受け取る。
 pub struct Renderer {
-    pipelines: [wgpu::RenderPipeline; 5],
+    pipelines: [wgpu::RenderPipeline; 6],
     direct: wgpu::RenderPipeline,
     direct_bright: wgpu::RenderPipeline,
     batches: Vec<fill::Batch>,
@@ -264,12 +264,20 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let items = items_buffer(device, 256);
+        // 最初の4頂点は通常の四角形。帯はその後に内外の組を17組置く。
+        let mut vertices = vec![[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+        for i in 0..=16 {
+            vertices.extend([[i as f32, 0.], [i as f32, 1.]]);
+        }
         let quad = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ez-render/quad"),
-            contents: bytemuck::cast_slice(&[[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]),
+            contents: bytemuck::cast_slice(&vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let indices: [u16; 6] = [0, 1, 2, 2, 1, 3];
+        let mut indices = vec![0u16, 1, 2, 2, 1, 3];
+        for i in (4..36).step_by(2) {
+            indices.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+        }
         let index_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ez-render/indices"),
             contents: bytemuck::cast_slice(&indices),
@@ -287,6 +295,7 @@ impl Renderer {
                 pipeline("vs_fish", "fs_fish"),
                 pipeline("vs_solid", "fs_solid"),
                 pipeline("vs_image", "fs_bright"),
+                pipeline("vs_band", "fs_main"),
             ],
             batches: Vec::new(),
             mode: FillMode::default(),
@@ -558,7 +567,12 @@ impl Renderer {
                 _ => &self.pipelines[batch.shader as usize],
             };
             pass.set_pipeline(pipeline);
-            pass.draw_indexed(0..6, 0, batch.instances.clone());
+            let indices = if batch.shader == fill::Shader::Band {
+                6..102
+            } else {
+                0..6
+            };
+            pass.draw_indexed(indices, 0, batch.instances.clone());
         }
     }
 
