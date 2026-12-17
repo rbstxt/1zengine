@@ -1252,3 +1252,34 @@ fn prepare_frame_max_scale_boundary_matches_plan() {
         assert_eq!(fast_batches, ref_batches);
     }
 }
+
+#[test]
+fn bright_batches_do_not_depend_on_previous_frame() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: png(32, 32, |x, _| [x as u8 * 8, 100, 50, 255]),
+        format: CostumeFormat::Png,
+        center: [16.0, 16.0],
+        size: [32.0, 32.0],
+    }]);
+    let image = DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0);
+    let mut bright = image;
+    bright.c[1] = 25.0;
+    let round = shape(0, 10.0, 10.0, 0.0, 20.0, [0.2, 0.8, 0.4, 1.0]);
+    let long = [round, round, round, bright];
+    let short = [bright, image, bright];
+    renderer
+        .plan(&device, [480, 360], [long.as_slice(), short.as_slice()])
+        .unwrap();
+    assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+    assert!(renderer.atlas.bordered);
+
+    // 前のフレームの最後のまとまりを、次のフレームへ混ぜない。
+    renderer.prepare_frame(&device, &queue, &long).unwrap();
+    renderer.prepare_frame(&device, &queue, &short).unwrap();
+    assert_eq!(renderer.batches.len(), 1);
+    assert_eq!(renderer.batches[0].shader, crate::fill::Shader::Bright);
+    assert_eq!(renderer.batches[0].instances, 0..3);
+}

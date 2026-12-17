@@ -179,7 +179,7 @@ extern "C" fn exec(machine: &mut Machine, out: &mut Vec<DrawCommand>, pc: u32) -
         return 1;
     };
     let steps = machine.steps;
-    match machine.exec(op, &mut 0, out, pc, steps) {
+    match machine.exec::<true>(op, &mut 0, out, pc, steps) {
         Ok(steps) => {
             machine.steps = steps;
             0
@@ -227,7 +227,7 @@ extern "C" fn prepare_call(machine: &mut Machine, pc: u32) -> u32 {
     let Some(inst) = program.code.calls.get(index as usize) else {
         return 1;
     };
-    machine.call_moves(inst);
+    machine.call_moves::<true>(inst);
     0
 }
 
