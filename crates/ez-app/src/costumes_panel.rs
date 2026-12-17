@@ -860,26 +860,7 @@ impl Panel for CostumesPanel {
         }
 
         let default_width = (rect.width() * 0.3).clamp(140.0, 180.0);
-        let mut left_width =
-            clamp_list_width(rect.width(), self.list_width.unwrap_or(default_width));
-        let splitter = Rect::from_center_size(
-            pos2(rect.left() + left_width, rect.center().y),
-            vec2(7.0, rect.height()),
-        );
-        let splitter_response = ui.interact(
-            splitter,
-            egui::Id::new("costume-list-splitter"),
-            Sense::drag(),
-        );
-        if splitter_response.hovered() || splitter_response.dragged() {
-            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-        }
-        if splitter_response.dragged()
-            && let Some(pointer) = ui.ctx().pointer_interact_pos()
-        {
-            left_width = clamp_list_width(rect.width(), pointer.x - rect.left());
-            self.list_width = Some(left_width);
-        }
+        let left_width = clamp_list_width(rect.width(), self.list_width.unwrap_or(default_width));
         let list_rect = Rect::from_min_size(rect.min, vec2(left_width, rect.height()));
         let editor_rect =
             Rect::from_min_max(pos2(rect.left() + left_width + 1.0, rect.top()), rect.max);
@@ -980,6 +961,25 @@ impl Panel for CostumesPanel {
                 }
             },
         );
+
+        // 行や編集画面よりあとに登録し、境目の近くでは幅変更を優先する。
+        let splitter = Rect::from_center_size(
+            pos2(list_rect.right(), rect.center().y),
+            vec2(7.0, rect.height()),
+        );
+        let splitter_response = ui.interact(
+            splitter,
+            egui::Id::new("costume-list-splitter"),
+            Sense::drag(),
+        );
+        if splitter_response.hovered() || splitter_response.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if splitter_response.dragged()
+            && let Some(pointer) = ui.ctx().pointer_interact_pos()
+        {
+            self.list_width = Some(clamp_list_width(rect.width(), pointer.x - rect.left()));
+        }
 
         let edits = self.paint.take_edits();
         self.apply_paint_edits(ctx.document, edits);
