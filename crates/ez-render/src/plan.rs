@@ -358,7 +358,11 @@ impl Renderer {
         for batch in &self.batches {
             for cmd in &self.drawn[batch.instances.start as usize..batch.instances.end as usize] {
                 if !textured(cmd) {
-                    fill[batch.shader as usize] += geom::primitive_fill(cmd, px.max(py));
+                    fill[0] += geom::primitive_fill(
+                        cmd,
+                        px.max(py),
+                        batch.shader == super::fill::Shader::Band,
+                    );
                     continue;
                 }
                 let item = self.atlas.items()[cmd.costume as usize];

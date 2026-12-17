@@ -968,6 +968,7 @@ dependencies = [
  "resvg",
  "rfd",
  "rw-i18n",
+ "rw-native-audio",
  "rw-paint",
  "rw-theme",
  "serde",

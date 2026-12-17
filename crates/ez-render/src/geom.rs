@@ -76,22 +76,22 @@ pub fn discard(cmd: &DrawCommand, radius: f32, pixel: [f32; 2]) -> bool {
     !core.inflate(px).overlaps_stage()
 }
 
-// シェーダーが描く四角形の面積。斜めの線は画面の外接矩形で近似する。
+// 帯は全面積と画面に入る外接矩形の小さい方で近似する。
 #[cfg(feature = "measure-fill")]
-pub(super) fn primitive_fill(cmd: &DrawCommand, pixel: f32) -> f64 {
+pub(super) fn primitive_fill(cmd: &DrawCommand, pixel: f32, band: bool) -> f64 {
     let area = if cmd.kind == DrawKind::Line as u32 || cmd.kind == DrawKind::SoftLine as u32 {
         let [x, y, u, v] = cmd.a;
         let len = (u - x).hypot(v - y);
         let width = cmd.b[0].abs();
         let (pad, reach) = if cmd.kind == DrawKind::Line as u32 {
-            (pixel, width.max(pixel) * 0.5 + pixel)
+            (pixel * 0.55, width.max(pixel) * 0.5 + pixel * 0.55)
         } else {
             let radius = if cmd.b[1] != 0. {
                 cmd.b[1].abs()
             } else {
                 width * 0.5
             };
-            let reach = radius.max(pixel) + pixel;
+            let reach = radius.max(pixel) + pixel * 0.05;
             (reach, reach)
         };
         let (cs, sn) = if len > 1e-6 {
@@ -107,12 +107,46 @@ pub(super) fn primitive_fill(cmd: &DrawCommand, pixel: f32) -> f64 {
             * ((across + reach).min(dy) - (across - reach).max(-dy)).max(0.)
     } else if let Some(bounds) = core_bounds(cmd, 0.) {
         let b = bounds.inflate(pixel);
-        (b.max[0].min(240.) - b.min[0].max(-240.)).max(0.)
-            * (b.max[1].min(180.) - b.min[1].max(-180.)).max(0.)
+        let limit = if band {
+            band_area(cmd, pixel)
+        } else {
+            f32::INFINITY
+        };
+        limit.min(
+            (b.max[0].min(240.) - b.min[0].max(-240.)).max(0.)
+                * (b.max[1].min(180.) - b.min[1].max(-180.)).max(0.),
+        )
     } else {
         0.
     };
     f64::from((area / (STAGE_W * STAGE_H)).min(1.))
+}
+
+#[cfg(feature = "measure-fill")]
+fn band_area(cmd: &DrawCommand, pixel: f32) -> f32 {
+    let (inner, outer) = ordered_radii(cmd.a[2], cmd.a[3]);
+    if cmd.kind == DrawKind::Arc as u32 {
+        let half = std::f32::consts::PI / 16.;
+        let r = (outer + pixel) / half.cos();
+        return 8. * (2. * half).sin() * (r * r - (inner - pixel).max(0.).powi(2));
+    }
+    let Some(kind) = shape_kind(cmd.b[1]) else {
+        return 0.;
+    };
+    let points = kind.points();
+    let mut area = 0.;
+    let mut a = points[points.len() - 1];
+    for &b in points {
+        area += a[0] * b[1] - a[1] * b[0];
+        a = b;
+    }
+    let pad = if kind == ShapeKind::Arrow { 3. } else { 2. } * pixel;
+    let hole = if cmd.b[3] == 0. {
+        (inner - pad).max(0.)
+    } else {
+        0.
+    };
+    area.abs() * 0.5 * ((outer + pad).powi(2) - hole * hole)
 }
 
 fn finite(cmd: &DrawCommand) -> bool {

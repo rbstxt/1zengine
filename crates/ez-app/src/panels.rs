@@ -13,6 +13,7 @@ use rw_theme::Theme;
 pub use crate::blocks_panel::BlocksPanel;
 
 use crate::{
+    audio::{WaveformPeaks, sound_start_beat},
     document::Document,
     layout,
     stage::{FrameSource, StageRenderState, costume_sources, costumes_key, stage_paint_callback},
@@ -42,6 +43,10 @@ pub struct PanelContext<'a> {
     pub document_generation: u64,
     /// コスチューム欄に落とされた画像。コスチューム欄だけが取り出す。
     pub costume_drops: &'a mut Vec<egui::DroppedFileHandle>,
+    /// 読み込み済みの曲の波形。復号中は `None`。
+    pub waveform: Option<Arc<WaveformPeaks>>,
+    /// タイムラインのルーラーをドラッグしている間は true。
+    pub timeline_scrubbing: &'a mut bool,
     pub theme: &'a Theme,
 }
 
@@ -324,10 +329,33 @@ impl Panel for TimelinePanel {
             input.bpm = project.timeline.bpm;
             input.pending = pending;
             input.reveal = ctx.timeline_reveal.take();
+
+            if ctx.waveform.is_some() {
+                input.min_view_beat = (sound_start_beat(&project.timeline) - 1.0).min(-4.0);
+            }
+            let mut waveform_channels: Vec<&[(f32, f32)]> = Vec::new();
+            if let Some(peaks) = &ctx.waveform {
+                let width = (ui.available_width() - self.state.label_width() - 8.0).max(1.0);
+                let pixels_per_beat = self.state.pixels_per_beat();
+                let visible_beats = f64::from(width) / pixels_per_beat;
+                let start_beat = self.state.view_start();
+                let start_seconds = project.timeline.beat_to_seconds(start_beat);
+                let end_seconds = project.timeline.beat_to_seconds(start_beat + visible_beats);
+                if let Some(slice) =
+                    peaks.slice(start_seconds, end_seconds, width.floor().max(1.0) as usize)
+                {
+                    input.waveform_start = project.timeline.seconds_to_beat(slice.start_seconds);
+                    input.waveform_step = slice.seconds_per_column * project.timeline.bpm / 60.0;
+                    waveform_channels.extend(slice.channels);
+                    input.waveform = &waveform_channels;
+                }
+            }
+
             Timeline::new(input, ctx.theme)
                 .height(ui.available_height())
                 .show(ui, &mut self.state)
         };
+        *ctx.timeline_scrubbing = self.state.is_seeking();
 
         let bpm = ctx.document.project().timeline.bpm;
         let offset = ctx.document.project().timeline.offset;

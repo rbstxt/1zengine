@@ -22,7 +22,7 @@ mod output;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use decode::{DEFAULT_SAMPLE_RATE, DecodeError, DecodedSound, decode_audio, decode_audio_or_empty};
@@ -180,6 +180,7 @@ pub struct NativeAudioEngine {
     target_keys: HashMap<String, TargetKey>,
     target_states: HashMap<TargetKey, TargetAudioState>,
     active_voices: HashMap<VoiceId, Arc<AtomicBool>>,
+    voice_positions: HashMap<VoiceId, (Arc<AtomicU64>, u32)>,
     completion_callbacks: HashMap<VoiceId, Box<dyn FnOnce(VoiceId) + Send>>,
     next_voice_id: u64,
     muted: bool,
@@ -221,6 +222,7 @@ impl NativeAudioEngine {
             target_keys: HashMap::new(),
             target_states: HashMap::new(),
             active_voices: HashMap::new(),
+            voice_positions: HashMap::new(),
             completion_callbacks: HashMap::new(),
             next_voice_id: 1,
             muted: false,
@@ -287,6 +289,42 @@ impl NativeAudioEngine {
         }
     }
 
+    /// 再生している音声の位置（秒）。終わった voice では `None`。
+    pub fn voice_position_secs(&self, voice_id: VoiceId) -> Option<f64> {
+        if !self.is_voice_playing(voice_id) {
+            return None;
+        }
+        let (position, sample_rate) = self.voice_positions.get(&voice_id)?;
+        let frames = f64::from_bits(position.load(Ordering::Acquire));
+        Some(frames / f64::from((*sample_rate).max(1)))
+    }
+
+    /// 出力側の遅れ（秒）。取れない環境では 0。
+    pub fn output_latency_secs(&self) -> f64 {
+        self.output.latency_secs()
+    }
+
+    /// 曲の途中から再生する。`start_secs` はソースの先頭からの秒数。
+    pub fn play_sound_from(
+        &mut self,
+        sound_id: &str,
+        target_id: &str,
+        start_secs: f64,
+    ) -> Result<VoiceId, AudioError> {
+        self.play_sound_inner(sound_id, target_id, start_secs, None)
+    }
+
+    /// 曲の途中から、長さを決めて再生する。
+    pub fn play_sound_span(
+        &mut self,
+        sound_id: &str,
+        target_id: &str,
+        start_secs: f64,
+        duration_secs: f64,
+    ) -> Result<VoiceId, AudioError> {
+        self.play_sound_inner(sound_id, target_id, start_secs, Some(duration_secs))
+    }
+
     /// Get a copy of the cached target audio state (volume, pitch, pan).
     pub fn target_state(&self, target_id: &str) -> TargetAudioState {
         self.target_keys
@@ -304,6 +342,54 @@ impl NativeAudioEngine {
         self.target_keys.insert(target_id.to_string(), key);
         self.target_states.insert(key, TargetAudioState::default());
         key
+    }
+
+    fn play_sound_inner(
+        &mut self,
+        sound_id: &str,
+        target_id: &str,
+        start_secs: f64,
+        duration_secs: Option<f64>,
+    ) -> Result<VoiceId, AudioError> {
+        let sound = self
+            .sounds
+            .get(sound_id)
+            .cloned()
+            .ok_or_else(|| AudioError::UnknownSound(sound_id.to_string()))?;
+
+        let target = self.intern_target(target_id);
+        let voice_id = VoiceId(self.next_voice_id);
+        self.next_voice_id = self.next_voice_id.wrapping_add(1).max(1);
+
+        let active = Arc::new(AtomicBool::new(sound.frame_count() > 0));
+        self.active_voices.insert(voice_id, active.clone());
+        let sample_rate = sound.sample_rate;
+        let start_position = if start_secs.is_finite() {
+            start_secs.max(0.0) * f64::from(sample_rate)
+        } else {
+            0.0
+        };
+        let frames = sound.frame_count() as f64;
+        let end_position = duration_secs
+            .filter(|duration| duration.is_finite())
+            .map_or(frames, |duration| {
+                (start_position + duration * f64::from(sample_rate)).min(frames)
+            });
+        let position = Arc::new(AtomicU64::new(start_position.to_bits()));
+        self.voice_positions
+            .insert(voice_id, (position.clone(), sample_rate));
+
+        self.commands.push(MixerCommand::Play {
+            voice_id,
+            target,
+            sound,
+            active,
+            start_position,
+            position,
+            end_position,
+        });
+
+        Ok(voice_id)
     }
 }
 
@@ -335,27 +421,7 @@ impl AudioBackend for NativeAudioEngine {
     }
 
     fn play_sound(&mut self, sound_id: &str, target_id: &str) -> Result<VoiceId, AudioError> {
-        let sound = self
-            .sounds
-            .get(sound_id)
-            .cloned()
-            .ok_or_else(|| AudioError::UnknownSound(sound_id.to_string()))?;
-
-        let target = self.intern_target(target_id);
-        let voice_id = VoiceId(self.next_voice_id);
-        self.next_voice_id = self.next_voice_id.wrapping_add(1).max(1);
-
-        let active = Arc::new(AtomicBool::new(sound.frame_count() > 0));
-        self.active_voices.insert(voice_id, active.clone());
-
-        self.commands.push(MixerCommand::Play {
-            voice_id,
-            target,
-            sound,
-            active,
-        });
-
-        Ok(voice_id)
+        self.play_sound_inner(sound_id, target_id, 0.0, None)
     }
 
     fn stop_voice(&mut self, voice_id: VoiceId) {
@@ -394,6 +460,8 @@ impl AudioBackend for NativeAudioEngine {
                 false
             }
         });
+        self.voice_positions
+            .retain(|id, _| self.active_voices.contains_key(id));
         completed.sort_unstable_by_key(|v| v.0);
         for &id in &completed {
             if let Some(cb) = self.completion_callbacks.remove(&id) {

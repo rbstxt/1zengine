@@ -16,7 +16,7 @@ const LABEL_SPLITTER_WIDTH: f32 = 6.0;
 const SCROLLBAR_WIDTH: f32 = 8.0;
 const RULER_HEIGHT: f32 = 24.0;
 const SECTION_HEIGHT: f32 = 18.0;
-const WAVE_HEIGHT: f32 = 46.0;
+const WAVE_HEIGHT: f32 = 56.0;
 const ROW_HEIGHT: f32 = 24.0;
 const KEYFRAME_HIT_HALF_WIDTH: f32 = 5.0;
 const SHORT_RANGE_HIT_WIDTH: f32 = 30.0;
@@ -87,14 +87,20 @@ pub fn snap_beat(beat: f64) -> f64 {
 
 /// タイムラインへの入力。所有権はアプリ側に残る。
 pub struct TimelineInput<'a> {
-    /// 曲の終わりの拍。波形は 0 からこの拍までに対応する。
+    /// 作品の終わりの拍。
     pub end: f64,
+    /// 左へスクロールできる拍。曲の前奏に合わせて0拍より前へ広げられる。
+    pub min_view_beat: f64,
     pub tracks: &'a [Track],
     pub sections: &'a [Section],
     pub lyrics: &'a [Lyric],
     pub sync: &'a [f64],
-    /// 1 チャンネルか 2 チャンネル。各値はその列の最小と最大。
+    /// 1 チャンネルか 2 チャンネル。各値はその列の最小と最大。表示に必要な部分だけでよい。
     pub waveform: &'a [&'a [(f32, f32)]],
+    /// 波形の最初の列が始まる拍。負なら0拍より前から音がある。
+    pub waveform_start: f64,
+    /// 波形1列の幅（拍）。
+    pub waveform_step: f64,
     pub playback_beat: f64,
     pub playing: bool,
     /// 表示用の曲の速さ。拍と秒の換算はアプリ側で行う。
@@ -109,11 +115,14 @@ impl<'a> TimelineInput<'a> {
     pub fn new(end: f64, tracks: &'a [Track]) -> Self {
         Self {
             end,
+            min_view_beat: -4.0,
             tracks,
             sections: &[],
             lyrics: &[],
             sync: &[],
             waveform: &[],
+            waveform_start: 0.0,
+            waveform_step: 1.0,
             playback_beat: 0.0,
             playing: false,
             bpm: 120.0,
@@ -289,6 +298,11 @@ impl TimelineState {
         self.label_width
     }
 
+    /// ルーラーを押して再生位置を動かしている間は true。
+    pub fn is_seeking(&self) -> bool {
+        self.seeking
+    }
+
     pub fn set_label_width(&mut self, width: f32) {
         self.label_width = width.clamp(MIN_LABEL_WIDTH, MAX_LABEL_WIDTH);
     }
@@ -298,10 +312,16 @@ impl TimelineState {
         self.pixels_per_beat = pixels_per_beat.clamp(MIN_PIXELS_PER_BEAT, MAX_PIXELS_PER_BEAT);
     }
 
-    fn clamp_view(&mut self, end: f64) {
+    fn clamp_view(&mut self, end: f64, min_view_beat: f64) {
         let end = end.max(0.0) + 4.0;
-        self.view_start = self.view_start.clamp(-4.0, end);
+        self.view_start = self.view_start.clamp(min_view_beat.min(-4.0), end);
     }
+}
+
+#[derive(Clone, Copy)]
+struct ViewBounds {
+    end: f64,
+    min_start: f64,
 }
 
 fn show_section_strip(input: &TimelineInput<'_>) -> bool {
@@ -391,7 +411,7 @@ impl<'a> Timeline<'a> {
             pos2(time_right, body_rect.bottom()),
         );
 
-        state.clamp_view(input.end);
+        state.clamp_view(input.end, input.min_view_beat);
         if let Some(id) = input.reveal
             && let Some(track) = input.tracks.iter().find(|track| track.id == id)
             && let Some(group) = &track.group
@@ -414,7 +434,10 @@ impl<'a> Timeline<'a> {
                 id,
                 body_rect.height(),
                 time_rect.width(),
-                input.end,
+                ViewBounds {
+                    end: input.end,
+                    min_start: input.min_view_beat,
+                },
             );
         }
 
@@ -466,7 +489,7 @@ impl<'a> Timeline<'a> {
                 let vertical = if modifiers.shift { 0.0 } else { wheel.y };
                 if horizontal != 0.0 {
                     state.view_start -= f64::from(horizontal) / state.pixels_per_beat;
-                    state.clamp_view(input.end);
+                    state.clamp_view(input.end, input.min_view_beat);
                 }
                 if vertical != 0.0 {
                     state.row_scroll = (state.row_scroll - vertical).clamp(0.0, max_scroll);
@@ -659,7 +682,7 @@ fn reveal_track(
     id: TrackId,
     row_viewport_height: f32,
     time_viewport_width: f32,
-    end: f64,
+    view: ViewBounds,
 ) {
     let Some(track_index) = tracks.iter().position(|track| track.id == id) else {
         return;
@@ -689,7 +712,7 @@ fn reveal_track(
     }
     let center = (track.start + track.end) / 2.0;
     state.view_start = center - width / state.pixels_per_beat / 2.0;
-    state.clamp_view(end);
+    state.clamp_view(view.end, view.min_start);
 }
 
 fn zoom_at(state: &mut TimelineState, pointer_x: f32, origin_x: f32, zoom: f32) {
@@ -949,10 +972,20 @@ fn paint_timeline(
     paint_sections(&painter, section_rect, transform, input.sections, theme);
     paint_waveform(&painter, wave_rect, transform, input, state, theme);
     paint_ruler(&painter, ruler_rect, transform, input.end, theme);
+    let bpm_label = format!("{} BPM", input.bpm);
+    let bpm_width =
+        rw_text::measure_width(painter.ctx(), &bpm_label, rw_text::TextStyle::gui(10.0)) + 12.0;
+    let bpm_left = (ruler_rect.right() - bpm_width).max(ruler_rect.left());
+    let bpm_rect = Rect::from_min_max(pos2(bpm_left, ruler_rect.top()), ruler_rect.max);
+    painter.rect_filled(bpm_rect, 0.0, theme.ui_secondary);
+    painter.line_segment(
+        [bpm_rect.left_top(), bpm_rect.left_bottom()],
+        Stroke::new(1.0, theme.ui_black_transparent),
+    );
     painter.text(
         pos2(ruler_rect.right() - 5.0, ruler_rect.center().y),
         Align2::RIGHT_CENTER,
-        format!("{} BPM", input.bpm),
+        bpm_label,
         FontId::proportional(10.0),
         theme.text_primary_transparent,
     );
@@ -1153,13 +1186,16 @@ fn paint_marks(
     }
 }
 
-fn waveform_key(
-    waveform: &[&[(f32, f32)]],
-    end: f64,
+#[derive(Clone, Copy)]
+struct WaveformMeshSpec {
+    start_beat: f64,
+    step_beats: f64,
     pixels_per_beat: f64,
     channel_height: f32,
     color: Color32,
-) -> u64 {
+}
+
+fn waveform_key(waveform: &[&[(f32, f32)]], spec: WaveformMeshSpec) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     waveform.len().hash(&mut hasher);
     for channel in waveform.iter().take(2) {
@@ -1169,36 +1205,26 @@ fn waveform_key(
             max.to_bits().hash(&mut hasher);
         }
     }
-    end.to_bits().hash(&mut hasher);
-    pixels_per_beat.to_bits().hash(&mut hasher);
-    channel_height.to_bits().hash(&mut hasher);
-    color.to_srgba_unmultiplied().hash(&mut hasher);
+    spec.start_beat.to_bits().hash(&mut hasher);
+    spec.step_beats.to_bits().hash(&mut hasher);
+    spec.pixels_per_beat.to_bits().hash(&mut hasher);
+    spec.channel_height.to_bits().hash(&mut hasher);
+    spec.color.to_srgba_unmultiplied().hash(&mut hasher);
     hasher.finish()
 }
 
 fn build_waveform_cache(
     waveform: &[&[(f32, f32)]],
-    end: f64,
-    pixels_per_beat: f64,
-    channel_height: f32,
-    color: Color32,
+    spec: WaveformMeshSpec,
     key: u64,
 ) -> WaveformCache {
     let mut channels = Vec::new();
     for channel in waveform.iter().take(2) {
         let mut chunks = Vec::new();
-        if channel.len() >= 2 && end > 0.0 {
+        if !channel.is_empty() && spec.step_beats.is_finite() && spec.step_beats > 0.0 {
             for start in (0..channel.len()).step_by(WAVE_CHUNK_COLUMNS) {
                 let stop = (start + WAVE_CHUNK_COLUMNS).min(channel.len());
-                let (mesh, min_x, max_x) = waveform_chunk_mesh(
-                    channel,
-                    start,
-                    stop,
-                    end,
-                    pixels_per_beat,
-                    channel_height,
-                    color,
-                );
+                let (mesh, min_x, max_x) = waveform_chunk_mesh(channel, start, stop, spec);
                 if !mesh.vertices.is_empty() {
                     chunks.push(WaveformChunk { min_x, max_x, mesh });
                 }
@@ -1213,30 +1239,31 @@ fn waveform_chunk_mesh(
     channel: &[(f32, f32)],
     start: usize,
     stop: usize,
-    end: f64,
-    pixels_per_beat: f64,
-    height: f32,
-    color: Color32,
+    spec: WaveformMeshSpec,
 ) -> (Mesh, f32, f32) {
     let mut mesh = Mesh::default();
-    let count = channel.len();
-    let dx = end * pixels_per_beat / (count - 1) as f64;
-    let column_width = (dx as f32).max(0.75);
-    let center = height / 2.0;
-    let half = height * 0.46;
+    let column_width = (spec.step_beats * spec.pixels_per_beat).max(0.75) as f32;
+    let center = spec.channel_height / 2.0;
+    let half = spec.channel_height * 0.46;
     mesh.vertices.reserve((stop - start) * 4);
     mesh.indices.reserve((stop - start) * 6);
     let mut min_x = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     for (index, &(min, max)) in channel.iter().enumerate().take(stop).skip(start) {
-        let x = (index as f64 * dx) as f32;
-        let top = center - max.clamp(-1.0, 1.0) * half;
-        let bottom = center - min.clamp(-1.0, 1.0) * half;
+        let beat = spec.start_beat + index as f64 * spec.step_beats;
+        let x = (beat * spec.pixels_per_beat) as f32;
+        let mut top = center - max.clamp(-1.0, 1.0) * half;
+        let mut bottom = center - min.clamp(-1.0, 1.0) * half;
+        if bottom - top < 1.0 {
+            let middle = (top + bottom) / 2.0;
+            top = middle - 0.5;
+            bottom = middle + 0.5;
+        }
         let base = mesh.vertices.len() as u32;
-        mesh.colored_vertex(pos2(x, top), color);
-        mesh.colored_vertex(pos2(x + column_width, top), color);
-        mesh.colored_vertex(pos2(x + column_width, bottom), color);
-        mesh.colored_vertex(pos2(x, bottom), color);
+        mesh.colored_vertex(pos2(x, top), spec.color);
+        mesh.colored_vertex(pos2(x + column_width, top), spec.color);
+        mesh.colored_vertex(pos2(x + column_width, bottom), spec.color);
+        mesh.colored_vertex(pos2(x, bottom), spec.color);
         mesh.add_triangle(base, base + 1, base + 2);
         mesh.add_triangle(base, base + 2, base + 3);
         min_x = min_x.min(x);
@@ -1260,26 +1287,20 @@ fn paint_waveform(
     }
     let channel_height = rect.height() / channels as f32;
     let color = theme.sound_primary.gamma_multiply(0.62);
-    let key = waveform_key(
-        input.waveform,
-        input.end,
-        transform.pixels_per_beat,
+    let spec = WaveformMeshSpec {
+        start_beat: input.waveform_start,
+        step_beats: input.waveform_step,
+        pixels_per_beat: transform.pixels_per_beat,
         channel_height,
         color,
-    );
+    };
+    let key = waveform_key(input.waveform, spec);
     if state
         .waveform_cache
         .as_ref()
         .is_none_or(|cache| cache.key != key)
     {
-        state.waveform_cache = Some(build_waveform_cache(
-            input.waveform,
-            input.end,
-            transform.pixels_per_beat,
-            channel_height,
-            color,
-            key,
-        ));
+        state.waveform_cache = Some(build_waveform_cache(input.waveform, spec, key));
     }
     let Some(cache) = state.waveform_cache.as_ref() else {
         return;
@@ -1645,11 +1666,14 @@ mod tests {
                 result = Timeline::new(
                     TimelineInput {
                         end: timeline_input.end,
+                        min_view_beat: timeline_input.min_view_beat,
                         tracks: timeline_input.tracks,
                         sections: timeline_input.sections,
                         lyrics: timeline_input.lyrics,
                         sync: timeline_input.sync,
                         waveform: timeline_input.waveform,
+                        waveform_start: timeline_input.waveform_start,
+                        waveform_step: timeline_input.waveform_step,
                         playback_beat: timeline_input.playback_beat,
                         playing: timeline_input.playing,
                         bpm: timeline_input.bpm,
