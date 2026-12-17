@@ -115,6 +115,14 @@ impl Bytes {
         }
     }
 
+    fn raw_operand(&mut self, r: u16, constant: Option<f64>) {
+        if let Some(value) = constant {
+            self.float(value);
+        } else {
+            self.reg(r);
+        }
+    }
+
     fn truth(&mut self, r: u16) {
         self.reg(r);
         self.number();
@@ -205,8 +213,8 @@ impl Bytes {
         let bi = bc.and_then(positive);
         if ac.is_some() && ai.is_none() || bc.is_some() && bi.is_none() {
             self.int(BIN_MOD.into());
-            self.number_operand(a, ac);
-            self.number_operand(b, bc);
+            self.raw_operand(a, ac);
+            self.raw_operand(b, bc);
             self.put(&[0x10, 1]);
             return;
         }
@@ -251,8 +259,8 @@ impl Bytes {
         }
         self.put(&[0x70, 0xb8, 0x05]);
         self.int(BIN_MOD.into());
-        self.number_operand(a, ac);
-        self.number_operand(b, bc);
+        self.raw_operand(a, ac);
+        self.raw_operand(b, bc);
         self.put(&[0x10, 1, END]);
     }
 
