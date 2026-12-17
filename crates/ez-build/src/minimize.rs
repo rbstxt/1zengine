@@ -1,0 +1,1787 @@
+//! 生成した定義の全体を見て、動きを変えずにブロックを減らす。
+//!
+//! 定義は画面を更新しない設定で、途中でほかのスクリプトが割り込まない。そのため変数の値は
+//! 文の並びだけで追える。書き出しは次の順に行う。
+//!
+//! 1. 式の整理、定数の受け渡し、読まれない代入の削除、1か所からしか呼ばない定義の展開
+//! 2. 形の似た文の並びを、違う所を引数にした定義へまとめる
+//! 3. 同じ式を何度も計算する所を一時変数にする
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+
+use ez_core::{BinaryOp, MathOp};
+
+use crate::generate::{sexpr_block_count, sstmt_block_count};
+use crate::ir::{ConstVal, DefInfo, SExpr, SStmt, const_binary, s_length, s_math, s_not};
+
+/// 名前と ID の発番。新しい変数は `scalars` に足す。
+pub(crate) struct Names<'a> {
+    pub next_id: &'a mut dyn FnMut() -> String,
+    pub scalars: &'a mut Vec<(String, String)>,
+    pub lists: &'a mut Vec<(String, String)>,
+}
+
+impl Names<'_> {
+    fn scalar(&mut self, numeric: bool) -> SExpr {
+        let id = (self.next_id)();
+        let name = format!("~m{id}");
+        self.scalars.push((id.clone(), name.clone()));
+        SExpr::Var { id, name, numeric }
+    }
+}
+
+pub(crate) fn minimize(defs: &mut Vec<DefInfo>, flag: &mut Vec<SStmt>, names: &mut Names<'_>) {
+    // 旗の本体も同じ規則で扱えるよう、最後の定義として並べておく。
+    defs.push(DefInfo {
+        proccode: String::new(),
+        direct_params: Vec::new(),
+        arg_ids: Vec::new(),
+        warp: false,
+        body: std::mem::take(flag),
+    });
+    settle(defs, names);
+    merge_effect_resets(defs);
+    crate::outline::share_similar_sequences(defs, names.next_id);
+    settle(defs, names);
+    localize_args(defs, names);
+    share_expressions(defs, names);
+    settle(defs, names);
+    let index = flag_index_of(defs);
+    *flag = defs.remove(index).body;
+    drop_unused_variables(defs, flag, names);
+}
+
+/// 旗の本体を入れた定義の今の番号。展開と削除でずれる。
+fn flag_index_of(defs: &[DefInfo]) -> usize {
+    defs.iter()
+        .position(|def| def.proccode.is_empty())
+        .expect("旗の本体があります")
+}
+
+fn settle(defs: &mut Vec<DefInfo>, names: &mut Names<'_>) {
+    for _ in 0..8 {
+        let before = total(defs);
+        for def in defs.iter_mut() {
+            tidy(&mut def.body);
+        }
+        let writes = def_writes(defs);
+        for def in defs.iter_mut() {
+            propagate(&mut def.body, &mut HashMap::new(), &writes);
+            tidy(&mut def.body);
+        }
+        spread_init_constants(defs);
+        drop_unread_writes(defs);
+        let locals = local_vars(defs);
+        let writes = def_writes(defs);
+        for def in defs.iter_mut() {
+            let mut live = HashSet::new();
+            drop_dead_stores(&mut def.body, &mut live, &locals);
+            forward_once(&mut def.body, &HashSet::new(), &locals, &writes);
+        }
+        inline_single_calls(defs, names);
+        if total(defs) == before {
+            break;
+        }
+    }
+}
+
+pub(crate) fn blocks_of(stmts: &[SStmt]) -> usize {
+    stmts.iter().map(sstmt_block_count).sum()
+}
+
+fn total(defs: &[DefInfo]) -> usize {
+    defs.iter()
+        .map(|def| 2 + def.direct_params.len() + blocks_of(&def.body))
+        .sum()
+}
+
+// ---------- 式と文をたどる道具 ----------
+
+/// 式の値がどう使われるか。数として使う所では `* 1` や `+ 0` を外せる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Use {
+    Value,
+    Num,
+    Bool,
+    Index,
+}
+
+/// 文が直接持つ式。入れ子の文の中は見ない。
+pub(crate) fn exprs(stmt: &SStmt) -> Vec<(&SExpr, Use)> {
+    match stmt {
+        SStmt::SetVar { value, .. } => vec![(value, Use::Value)],
+        SStmt::SetEffect { value, .. } => vec![(value, Use::Num)],
+        SStmt::Goto { x, y } => vec![(x, Use::Num), (y, Use::Num)],
+        SStmt::PointDir { dir } => vec![(dir, Use::Num)],
+        SStmt::SetSize { size } => vec![(size, Use::Num)],
+        SStmt::SwitchCostume { costume } => vec![(costume, Use::Value)],
+        SStmt::PlaySound { name } => vec![(name, Use::Value)],
+        SStmt::If { cond, .. } | SStmt::RepeatUntil { cond, .. } => vec![(cond, Use::Bool)],
+        SStmt::Repeat { times, .. } => vec![(times, Use::Num)],
+        SStmt::Call { args, .. } => args.iter().map(|arg| (arg, Use::Value)).collect(),
+        SStmt::AddToList { item, .. } => vec![(item, Use::Value)],
+        SStmt::DeleteList { index, .. } => vec![(index, Use::Index)],
+        SStmt::ReplaceList { index, item, .. } => vec![(index, Use::Index), (item, Use::Value)],
+        SStmt::Stamp
+        | SStmt::PenClear
+        | SStmt::Hide
+        | SStmt::ResetTimer
+        | SStmt::ClearGfx
+        | SStmt::Stop
+        | SStmt::ClearList { .. } => Vec::new(),
+    }
+}
+
+pub(crate) fn exprs_mut(stmt: &mut SStmt) -> Vec<(&mut SExpr, Use)> {
+    match stmt {
+        SStmt::SetVar { value, .. } => vec![(value, Use::Value)],
+        SStmt::SetEffect { value, .. } => vec![(value, Use::Num)],
+        SStmt::Goto { x, y } => vec![(x, Use::Num), (y, Use::Num)],
+        SStmt::PointDir { dir } => vec![(dir, Use::Num)],
+        SStmt::SetSize { size } => vec![(size, Use::Num)],
+        SStmt::SwitchCostume { costume } => vec![(costume, Use::Value)],
+        SStmt::PlaySound { name } => vec![(name, Use::Value)],
+        SStmt::If { cond, .. } | SStmt::RepeatUntil { cond, .. } => vec![(cond, Use::Bool)],
+        SStmt::Repeat { times, .. } => vec![(times, Use::Num)],
+        SStmt::Call { args, .. } => args.iter_mut().map(|arg| (arg, Use::Value)).collect(),
+        SStmt::AddToList { item, .. } => vec![(item, Use::Value)],
+        SStmt::DeleteList { index, .. } => vec![(index, Use::Index)],
+        SStmt::ReplaceList { index, item, .. } => vec![(index, Use::Index), (item, Use::Value)],
+        SStmt::Stamp
+        | SStmt::PenClear
+        | SStmt::Hide
+        | SStmt::ResetTimer
+        | SStmt::ClearGfx
+        | SStmt::Stop
+        | SStmt::ClearList { .. } => Vec::new(),
+    }
+}
+
+pub(crate) fn bodies(stmt: &SStmt) -> Vec<&Vec<SStmt>> {
+    match stmt {
+        SStmt::If { then, els, .. } => vec![then, els],
+        SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => vec![body],
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn bodies_mut(stmt: &mut SStmt) -> Vec<&mut Vec<SStmt>> {
+    match stmt {
+        SStmt::If { then, els, .. } => vec![then, els],
+        SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => vec![body],
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn children(expr: &SExpr) -> Vec<&SExpr> {
+    match expr {
+        SExpr::Binary { a, b, .. } => vec![a, b],
+        SExpr::Not(a) | SExpr::Math { a, .. } | SExpr::Length(a) => vec![a],
+        SExpr::ListItem { index, .. } => vec![index],
+        SExpr::ListContains { item, .. } => vec![item],
+        _ => Vec::new(),
+    }
+}
+
+fn children_mut(expr: &mut SExpr) -> Vec<&mut SExpr> {
+    match expr {
+        SExpr::Binary { a, b, .. } => vec![a, b],
+        SExpr::Not(a) | SExpr::Math { a, .. } | SExpr::Length(a) => vec![a],
+        SExpr::ListItem { index, .. } => vec![index],
+        SExpr::ListContains { item, .. } => vec![item],
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn any_expr(expr: &SExpr, test: &mut dyn FnMut(&SExpr) -> bool) -> bool {
+    test(expr)
+        || children(expr)
+            .into_iter()
+            .any(|child| any_expr(child, test))
+}
+
+fn each_expr(stmts: &[SStmt], visit: &mut dyn FnMut(&SExpr)) {
+    for stmt in stmts {
+        for (expr, _) in exprs(stmt) {
+            any_expr(expr, &mut |part| {
+                visit(part);
+                false
+            });
+        }
+        for body in bodies(stmt) {
+            each_expr(body, visit);
+        }
+    }
+}
+
+fn all_exprs(stmts: &[SStmt]) -> Vec<(&SExpr, Use)> {
+    let mut out = Vec::new();
+    for stmt in stmts {
+        out.extend(exprs(stmt));
+        for body in bodies(stmt) {
+            out.extend(all_exprs(body));
+        }
+    }
+    out
+}
+
+/// 式が読む変数とリストの ID。
+pub(crate) fn reads_of(expr: &SExpr) -> HashSet<String> {
+    let mut out = HashSet::new();
+    any_expr(expr, &mut |part| {
+        if let SExpr::Var { id, .. }
+        | SExpr::ListItem { id, .. }
+        | SExpr::ListLen { id, .. }
+        | SExpr::ListContains { id, .. } = part
+        {
+            out.insert(id.clone());
+        }
+        false
+    });
+    out
+}
+
+fn written_id(stmt: &SStmt) -> Option<&String> {
+    match stmt {
+        SStmt::SetVar { id, .. }
+        | SStmt::AddToList { id, .. }
+        | SStmt::ClearList { id, .. }
+        | SStmt::DeleteList { id, .. }
+        | SStmt::ReplaceList { id, .. } => Some(id),
+        _ => None,
+    }
+}
+
+/// 文が書き換える変数とリスト。呼び出す定義の中も含む。
+pub(crate) fn writes_of(stmt: &SStmt, defs: &[HashSet<String>], out: &mut HashSet<String>) {
+    if let Some(id) = written_id(stmt) {
+        out.insert(id.clone());
+    }
+    if let SStmt::Call { def, .. } = stmt {
+        out.extend(defs[*def].iter().cloned());
+    }
+    for body in bodies(stmt) {
+        for stmt in body {
+            writes_of(stmt, defs, out);
+        }
+    }
+}
+
+fn calls_in(stmts: &[SStmt], visit: &mut dyn FnMut(usize)) {
+    for stmt in stmts {
+        if let SStmt::Call { def, .. } = stmt {
+            visit(*def);
+        }
+        for body in bodies(stmt) {
+            calls_in(body, visit);
+        }
+    }
+}
+
+/// 定義ごとに、呼ぶと書き換わる変数とリストを集める。
+pub(crate) fn def_writes(defs: &[DefInfo]) -> Vec<HashSet<String>> {
+    let empty = vec![HashSet::new(); defs.len()];
+    let mut out: Vec<HashSet<String>> = defs
+        .iter()
+        .map(|def| {
+            let mut ids = HashSet::new();
+            for stmt in &def.body {
+                writes_of(stmt, &empty, &mut ids);
+            }
+            ids
+        })
+        .collect();
+    let calls: Vec<HashSet<usize>> = defs
+        .iter()
+        .map(|def| {
+            let mut calls = HashSet::new();
+            calls_in(&def.body, &mut |callee| {
+                calls.insert(callee);
+            });
+            calls
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for i in 0..defs.len() {
+            for &callee in &calls[i] {
+                if callee == i {
+                    continue;
+                }
+                let added: Vec<String> = out[callee].difference(&out[i]).cloned().collect();
+                changed |= !added.is_empty();
+                out[i].extend(added);
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+pub(crate) fn contains_stop(stmts: &[SStmt]) -> bool {
+    stmts.iter().any(|stmt| {
+        matches!(stmt, SStmt::Stop) || bodies(stmt).into_iter().any(|body| contains_stop(body))
+    })
+}
+
+pub(crate) fn hash_expr(expr: &SExpr, hasher: &mut DefaultHasher) {
+    std::mem::discriminant(expr).hash(hasher);
+    match expr {
+        SExpr::Num(value) => value.to_bits().hash(hasher),
+        SExpr::Text(value) => value.hash(hasher),
+        SExpr::Bool(value) => value.hash(hasher),
+        SExpr::Var { id, .. }
+        | SExpr::ListItem { id, .. }
+        | SExpr::ListLen { id, .. }
+        | SExpr::ListContains { id, .. } => id.hash(hasher),
+        SExpr::Arg { name } => name.hash(hasher),
+        SExpr::Binary { op, .. } => op.hash(hasher),
+        SExpr::Math { op, .. } => op.hash(hasher),
+        SExpr::Timer | SExpr::Not(_) | SExpr::Length(_) => {}
+    }
+    for child in children(expr) {
+        hash_expr(child, hasher);
+    }
+}
+
+// ---------- 式の整理 ----------
+
+fn is_bool(expr: &SExpr) -> bool {
+    matches!(
+        expr,
+        SExpr::Bool(_)
+            | SExpr::Not(_)
+            | SExpr::ListContains { .. }
+            | SExpr::Binary {
+                op: BinaryOp::Lt
+                    | BinaryOp::Gt
+                    | BinaryOp::Eq
+                    | BinaryOp::And
+                    | BinaryOp::Or
+                    | BinaryOp::Contains,
+                ..
+            }
+    )
+}
+
+/// 無限大や NaN を新しく作らない式。`* 0` を 0 にしてよい。
+fn stays_finite(expr: &SExpr) -> bool {
+    match expr {
+        SExpr::Num(value) => value.is_finite(),
+        SExpr::Math { op, a } => {
+            matches!(
+                op,
+                MathOp::Sin
+                    | MathOp::Cos
+                    | MathOp::Abs
+                    | MathOp::Floor
+                    | MathOp::Ceiling
+                    | MathOp::Round
+                    | MathOp::Atan
+            ) && stays_finite(a)
+        }
+        SExpr::Binary { op, a, b } => {
+            matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul)
+                && stays_finite(a)
+                && stays_finite(b)
+        }
+        _ => true,
+    }
+}
+
+fn num(expr: &SExpr) -> Option<f64> {
+    match expr {
+        SExpr::Num(value) if value.is_finite() => Some(*value),
+        _ => None,
+    }
+}
+
+fn pair(op: BinaryOp, a: SExpr, b: SExpr) -> SExpr {
+    SExpr::Binary {
+        op,
+        a: Box::new(a),
+        b: Box::new(b),
+    }
+}
+
+/// `x + c` を、`c` が負なら `x - |c|` にせず、いつも足し算の形にそろえる。
+/// 形がそろうと、似た並びをまとめやすい。
+fn plus(x: SExpr, c: f64) -> SExpr {
+    if let SExpr::Num(value) = x {
+        return SExpr::Num(value + c);
+    }
+    if c == 0.0 && x.is_numeric() {
+        return x;
+    }
+    pair(BinaryOp::Add, x, SExpr::Num(c))
+}
+
+/// `exact` のときは、浮動小数点の丸めが変わる組み替えをしない。
+fn rebuild(op: BinaryOp, a: SExpr, b: SExpr, exact: bool) -> SExpr {
+    if let (Some(x), Some(y)) = (a.const_val(), b.const_val()) {
+        return match const_binary(op, &x, &y) {
+            ConstVal::Num(value) => SExpr::Num(value),
+            ConstVal::Text(value) => SExpr::Text(value),
+            ConstVal::Bool(value) => SExpr::Bool(value),
+        };
+    }
+    match op {
+        BinaryOp::Add => {
+            // 足す順を入れ替えても結果は同じなので、定数は右に置く。
+            if let Some(c) = num(&a) {
+                return rebuild(op, b, SExpr::Num(c), exact);
+            }
+            if let Some(c) = num(&b) {
+                if !exact
+                    && let SExpr::Binary {
+                        op: inner,
+                        a: x,
+                        b: y,
+                    } = &a
+                {
+                    match (inner, num(x), num(y)) {
+                        (BinaryOp::Add, _, Some(d)) => return plus((**x).clone(), d + c),
+                        (BinaryOp::Sub, Some(d), _) => {
+                            return pair(BinaryOp::Sub, SExpr::Num(d + c), (**y).clone());
+                        }
+                        _ => {}
+                    }
+                }
+                return plus(a, c);
+            }
+            if let SExpr::Binary {
+                op: BinaryOp::Mul,
+                a: x,
+                b: y,
+            } = &b
+                && num(y) == Some(-1.0)
+            {
+                return rebuild(BinaryOp::Sub, a, (**x).clone(), exact);
+            }
+        }
+        BinaryOp::Sub => {
+            if let Some(c) = num(&b) {
+                return rebuild(BinaryOp::Add, a, SExpr::Num(-c), exact);
+            }
+            if let Some(c) = num(&a)
+                && !exact
+                && let SExpr::Binary {
+                    op: inner,
+                    a: x,
+                    b: y,
+                } = &b
+            {
+                match (inner, num(x), num(y)) {
+                    (BinaryOp::Add, _, Some(d)) => {
+                        return pair(BinaryOp::Sub, SExpr::Num(c - d), (**x).clone());
+                    }
+                    (BinaryOp::Sub, Some(d), _) => return plus((**y).clone(), c - d),
+                    _ => {}
+                }
+            }
+        }
+        BinaryOp::Mul => {
+            if let Some(c) = num(&a) {
+                return rebuild(op, b, SExpr::Num(c), exact);
+            }
+            if let Some(c) = num(&b) {
+                if c == 0.0 && stays_finite(&a) {
+                    return SExpr::Num(0.0);
+                }
+                if c == 1.0 && a.is_numeric() {
+                    return a;
+                }
+                if !exact
+                    && let SExpr::Binary {
+                        op: BinaryOp::Mul,
+                        a: x,
+                        b: y,
+                    } = &a
+                    && let Some(d) = num(y)
+                {
+                    return rebuild(op, (**x).clone(), SExpr::Num(d * c), exact);
+                }
+            }
+        }
+        BinaryOp::Div => {
+            if num(&b) == Some(1.0) && a.is_numeric() {
+                return a;
+            }
+        }
+        BinaryOp::And | BinaryOp::Or => {
+            let neutral = op == BinaryOp::And;
+            for (constant, other) in [(&a, &b), (&b, &a)] {
+                if let Some(value) = constant.const_val() {
+                    if value.to_bool() != neutral {
+                        return SExpr::Bool(!neutral);
+                    }
+                    if is_bool(other) {
+                        return other.clone();
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    pair(op, a, b)
+}
+
+/// 数として使う所では、数へ直すだけの計算を外せる。
+fn strip_cast(expr: SExpr) -> SExpr {
+    if let SExpr::Binary { op, a, b } = &expr {
+        let neutral = match op {
+            BinaryOp::Add | BinaryOp::Sub => num(b) == Some(0.0),
+            BinaryOp::Mul | BinaryOp::Div => num(b) == Some(1.0),
+            _ => false,
+        };
+        if neutral {
+            return strip_cast((**a).clone());
+        }
+    }
+    expr
+}
+
+fn simplify(expr: &mut SExpr, used: Use, exact: bool) {
+    // 番号は切り捨てて使うので、わずかな丸めの違いでも隣を指しうる。
+    let exact = exact || used == Use::Index;
+    let taken = std::mem::replace(expr, SExpr::Num(0.0));
+    let result = match taken {
+        SExpr::Binary { op, mut a, mut b } => {
+            let (inner, strict) = match op {
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => (Use::Num, exact),
+                BinaryOp::Mod => (Use::Num, true),
+                BinaryOp::And | BinaryOp::Or => (Use::Bool, true),
+                _ => (Use::Value, true),
+            };
+            simplify(&mut a, inner, strict);
+            simplify(&mut b, inner, strict);
+            rebuild(op, *a, *b, exact)
+        }
+        SExpr::Not(mut a) => {
+            simplify(&mut a, Use::Bool, true);
+            match *a {
+                SExpr::Not(inner) if is_bool(&inner) => *inner,
+                a => s_not(a),
+            }
+        }
+        SExpr::Math { op, mut a } => {
+            let strict = exact
+                || matches!(
+                    op,
+                    MathOp::Floor | MathOp::Ceiling | MathOp::Round | MathOp::Tan
+                );
+            simplify(&mut a, Use::Num, strict);
+            s_math(op, *a)
+        }
+        SExpr::Length(mut a) => {
+            simplify(&mut a, Use::Value, true);
+            s_length(*a)
+        }
+        SExpr::ListItem {
+            id,
+            name,
+            mut index,
+        } => {
+            simplify(&mut index, Use::Index, true);
+            SExpr::ListItem { id, name, index }
+        }
+        SExpr::ListContains { id, name, mut item } => {
+            simplify(&mut item, Use::Value, true);
+            SExpr::ListContains { id, name, item }
+        }
+        other => other,
+    };
+    *expr = match used {
+        Use::Num => strip_cast(result),
+        Use::Index => match strip_cast(result) {
+            // リストの番号は Scratch が自分で切り捨てる。
+            SExpr::Math {
+                op: MathOp::Floor,
+                a,
+            } if a.is_numeric() => *a,
+            other => other,
+        },
+        Use::Value | Use::Bool => result,
+    };
+}
+
+// ---------- 文の整理 ----------
+
+fn reads_any(expr: &SExpr, id: &str) -> bool {
+    any_expr(expr, &mut |part| {
+        matches!(part,
+            SExpr::Var { id: read, .. }
+            | SExpr::ListItem { id: read, .. }
+            | SExpr::ListLen { id: read, .. }
+            | SExpr::ListContains { id: read, .. } if read == id)
+    })
+}
+
+/// 定数の条件、空の分岐、分岐どうしの共通部分を片づける。
+fn tidy(stmts: &mut Vec<SStmt>) {
+    let old = std::mem::take(stmts);
+    for mut stmt in old {
+        for (expr, used) in exprs_mut(&mut stmt) {
+            simplify(expr, used, false);
+        }
+        for body in bodies_mut(&mut stmt) {
+            tidy(body);
+        }
+        match stmt {
+            SStmt::If {
+                cond,
+                mut then,
+                mut els,
+            } => {
+                if let Some(value) = cond.const_val() {
+                    stmts.extend(if value.to_bool() { then } else { els });
+                    continue;
+                }
+                let mut head = 0;
+                while head < then.len().min(els.len()) && then[head] == els[head] {
+                    let moves_condition = match &then[head] {
+                        SStmt::Call { .. } | SStmt::Stop => true,
+                        SStmt::ResetTimer => any_expr(&cond, &mut |e| matches!(e, SExpr::Timer)),
+                        other if !bodies(other).is_empty() => {
+                            let mut written = HashSet::new();
+                            let mut calls = false;
+                            calls_in(std::slice::from_ref(other), &mut |_| calls = true);
+                            if !calls {
+                                writes_of(other, &[], &mut written);
+                            }
+                            calls || written.iter().any(|id| reads_any(&cond, id))
+                        }
+                        other => written_id(other).is_some_and(|id| reads_any(&cond, id)),
+                    };
+                    if moves_condition || contains_stop(&then[head..=head]) {
+                        break;
+                    }
+                    head += 1;
+                }
+                stmts.extend(then.drain(..head));
+                els.drain(..head);
+                let mut tail = 0;
+                while tail < then.len().min(els.len())
+                    && then[then.len() - 1 - tail] == els[els.len() - 1 - tail]
+                {
+                    tail += 1;
+                }
+                let rest = then.split_off(then.len() - tail);
+                els.truncate(els.len() - tail);
+                if !then.is_empty() || !els.is_empty() {
+                    push_if(stmts, cond, then, els);
+                }
+                stmts.extend(rest);
+            }
+            SStmt::Repeat { times, body } => {
+                let count = times.const_val().map(|value| value.to_number().round());
+                if body.is_empty() || count.is_some_and(|count| count <= 0.0) {
+                    continue;
+                }
+                if count == Some(1.0) {
+                    stmts.extend(body);
+                } else {
+                    stmts.push(SStmt::Repeat { times, body });
+                }
+            }
+            SStmt::SetVar { id, name, value } => {
+                if matches!(&value, SExpr::Var { id: source, .. } if *source == id) {
+                    continue;
+                }
+                if matches!(stmts.last(), Some(SStmt::SetVar { id: last, .. }) if *last == id)
+                    && !reads_any(&value, &id)
+                {
+                    stmts.pop();
+                }
+                stmts.push(SStmt::SetVar { id, name, value });
+            }
+            other => stmts.push(other),
+        }
+    }
+}
+
+/// 直前の `if` と条件が同じで、その中が条件を変えないなら1つにまとめる。
+fn push_if(stmts: &mut Vec<SStmt>, cond: SExpr, then: Vec<SStmt>, els: Vec<SStmt>) {
+    if let Some(SStmt::If {
+        cond: last,
+        then: last_then,
+        els: last_els,
+    }) = stmts.last_mut()
+        && *last == cond
+        && !any_expr(&cond, &mut |part| matches!(part, SExpr::Timer))
+    {
+        let mut calls = false;
+        calls_in(last_then, &mut |_| calls = true);
+        calls_in(last_els, &mut |_| calls = true);
+        let mut written = HashSet::new();
+        if !calls {
+            for stmt in last_then.iter().chain(last_els.iter()) {
+                writes_of(stmt, &[], &mut written);
+            }
+        }
+        if !calls && !written.iter().any(|id| reads_any(&cond, id)) {
+            last_then.extend(then);
+            last_els.extend(els);
+            return;
+        }
+    }
+    stmts.push(SStmt::If { cond, then, els });
+}
+
+// ---------- 定数の受け渡し ----------
+
+fn replace_vars(expr: &mut SExpr, values: &HashMap<String, SExpr>) {
+    if let SExpr::Var { id, .. } = expr
+        && let Some(value) = values.get(id)
+    {
+        *expr = value.clone();
+        return;
+    }
+    for child in children_mut(expr) {
+        replace_vars(child, values);
+    }
+}
+
+/// 代入した定数を、次に書き換えるまでの読み出しへ入れる。
+fn propagate(stmts: &mut [SStmt], values: &mut HashMap<String, SExpr>, defs: &[HashSet<String>]) {
+    for stmt in stmts {
+        let loops = matches!(stmt, SStmt::Repeat { .. } | SStmt::RepeatUntil { .. });
+        if loops {
+            // 条件も2回目からは本体のあとの値を読む。
+            let mut written = HashSet::new();
+            writes_of(stmt, defs, &mut written);
+            values.retain(|id, _| !written.contains(id));
+        }
+        for (expr, _) in exprs_mut(stmt) {
+            replace_vars(expr, values);
+            simplify(expr, Use::Value, false);
+        }
+        match stmt {
+            SStmt::If { then, els, .. } => {
+                let mut other = values.clone();
+                propagate(then, values, defs);
+                propagate(els, &mut other, defs);
+                values.retain(|id, value| other.get(id) == Some(value));
+            }
+            SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
+                propagate(body, &mut values.clone(), defs);
+            }
+            SStmt::SetVar { id, value, .. } => {
+                if matches!(value, SExpr::Num(_) | SExpr::Text(_)) {
+                    values.insert(id.clone(), value.clone());
+                } else {
+                    values.remove(id);
+                }
+            }
+            SStmt::Call { def, .. } => values.retain(|id, _| !defs[*def].contains(id)),
+            _ => {}
+        }
+    }
+}
+
+/// init で1度だけ決め、あとで変えない定数は、frame の読み出しへ直接入れる。
+fn spread_init_constants(defs: &mut [DefInfo]) {
+    fn count(stmts: &[SStmt], out: &mut HashMap<String, usize>) {
+        for stmt in stmts {
+            if let Some(id) = written_id(stmt) {
+                *out.entry(id.clone()).or_default() += 1;
+            }
+            for body in bodies(stmt) {
+                count(body, out);
+            }
+        }
+    }
+    let Some(init) = defs.iter().position(|def| def.proccode == "init") else {
+        return;
+    };
+    let mut writes = HashMap::new();
+    for def in defs.iter() {
+        count(&def.body, &mut writes);
+    }
+    let mut values: HashMap<String, SExpr> = HashMap::new();
+    for stmt in &defs[init].body {
+        if let SStmt::SetVar { id, value, .. } = stmt
+            && matches!(value, SExpr::Num(_) | SExpr::Text(_))
+            && writes.get(id) == Some(&1)
+        {
+            values.insert(id.clone(), value.clone());
+        }
+    }
+    // 代入より前に走るかもしれない所で読むものは、旗を押し直したときの値が変わる。
+    let mut early = vec![false; defs.len()];
+    let mut stack = vec![init, flag_index_of(defs)];
+    while let Some(i) = stack.pop() {
+        if std::mem::replace(&mut early[i], true) {
+            continue;
+        }
+        for (expr, _) in all_exprs(&defs[i].body) {
+            values.retain(|id, _| !reads_any(expr, id));
+        }
+        if defs[i].proccode.is_empty() {
+            continue;
+        }
+        calls_in(&defs[i].body, &mut |callee| stack.push(callee));
+    }
+    if values.is_empty() {
+        return;
+    }
+    for def in defs.iter_mut() {
+        replace_in_stmts(&mut def.body, &values);
+    }
+}
+
+// ---------- 要らない代入 ----------
+
+fn remove_stmts(stmts: &mut Vec<SStmt>, drop: &dyn Fn(&SStmt) -> bool) {
+    stmts.retain(|stmt| !drop(stmt));
+    for stmt in stmts {
+        for body in bodies_mut(stmt) {
+            remove_stmts(body, drop);
+        }
+    }
+}
+
+/// どこからも読まれない変数とリストへの書き込みを消す。自分の更新だけが読むものも含む。
+fn drop_unread_writes(defs: &mut [DefInfo]) {
+    fn collect(stmts: &[SStmt], out: &mut HashSet<String>) {
+        for stmt in stmts {
+            let own = written_id(stmt);
+            for (expr, _) in exprs(stmt) {
+                out.extend(reads_of(expr).into_iter().filter(|id| Some(id) != own));
+            }
+            for body in bodies(stmt) {
+                collect(body, out);
+            }
+        }
+    }
+    loop {
+        let mut read = HashSet::new();
+        for def in defs.iter() {
+            collect(&def.body, &mut read);
+        }
+        let before: usize = defs.iter().map(|def| blocks_of(&def.body)).sum();
+        for def in defs.iter_mut() {
+            remove_stmts(&mut def.body, &|stmt| {
+                written_id(stmt).is_some_and(|id| !read.contains(id))
+            });
+        }
+        if defs.iter().map(|def| blocks_of(&def.body)).sum::<usize>() == before {
+            return;
+        }
+    }
+}
+
+/// `live` を、この並びの前で生きている変数に変える。`exposed` は定義ごとの、自分で書く前に
+/// 読む変数。定義の中だけで使う変数を調べるときは空でよい。
+fn live_before(stmts: &[SStmt], live: &mut HashSet<String>, exposed: &[HashSet<String>]) {
+    for stmt in stmts.iter().rev() {
+        match stmt {
+            SStmt::If { then, els, .. } => {
+                let mut other = live.clone();
+                live_before(then, live, exposed);
+                live_before(els, &mut other, exposed);
+                live.extend(other);
+            }
+            SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
+                let mut inner = live.clone();
+                for (expr, _) in exprs(stmt) {
+                    inner.extend(reads_of(expr));
+                }
+                live_before(body, &mut inner, exposed);
+                live.extend(inner);
+            }
+            SStmt::SetVar { id, .. } => {
+                live.remove(id);
+            }
+            SStmt::Call { def, .. } => {
+                live.extend(exposed.get(*def).into_iter().flatten().cloned());
+            }
+            SStmt::Stop => live.clear(),
+            _ => {}
+        }
+        for (expr, _) in exprs(stmt) {
+            live.extend(reads_of(expr));
+        }
+    }
+}
+
+/// どの定義でも、読む前に必ず自分で書いている変数。定義をまたいで値を渡さない。
+fn local_vars(defs: &[DefInfo]) -> HashSet<String> {
+    let mut exposed = vec![HashSet::new(); defs.len()];
+    loop {
+        let mut changed = false;
+        for (i, def) in defs.iter().enumerate() {
+            let mut live = HashSet::new();
+            live_before(&def.body, &mut live, &exposed);
+            if live.len() != exposed[i].len() {
+                changed = true;
+                exposed[i] = live;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let shared: HashSet<&String> = exposed.iter().flatten().collect();
+    let mut out = HashSet::new();
+    for def in defs {
+        fn collect(stmts: &[SStmt], shared: &HashSet<&String>, out: &mut HashSet<String>) {
+            for stmt in stmts {
+                if let SStmt::SetVar { id, .. } = stmt
+                    && !shared.contains(id)
+                {
+                    out.insert(id.clone());
+                }
+                for body in bodies(stmt) {
+                    collect(body, shared, out);
+                }
+            }
+        }
+        collect(&def.body, &shared, &mut out);
+    }
+    out
+}
+
+/// 次に読む前に書き直される代入を消す。`live` は並びのあとで読まれる変数。
+fn drop_dead_stores(stmts: &mut Vec<SStmt>, live: &mut HashSet<String>, locals: &HashSet<String>) {
+    let mut kept = Vec::with_capacity(stmts.len());
+    for mut stmt in std::mem::take(stmts).into_iter().rev() {
+        match &mut stmt {
+            SStmt::SetVar { id, .. } if locals.contains(id) => {
+                if !live.remove(id) {
+                    continue;
+                }
+            }
+            SStmt::If { then, els, .. } => {
+                let mut other = live.clone();
+                drop_dead_stores(then, live, locals);
+                drop_dead_stores(els, &mut other, locals);
+                live.extend(other);
+            }
+            SStmt::Repeat { .. } | SStmt::RepeatUntil { .. } => {
+                let mut around = live.clone();
+                for (expr, _) in exprs(&stmt) {
+                    around.extend(reads_of(expr));
+                }
+                let mut entry = around.clone();
+                for body in bodies(&stmt) {
+                    live_before(body, &mut entry, &[]);
+                }
+                around.extend(entry);
+                live.extend(around.iter().cloned());
+                for body in bodies_mut(&mut stmt) {
+                    drop_dead_stores(body, &mut around.clone(), locals);
+                }
+            }
+            SStmt::Stop => live.clear(),
+            _ => {}
+        }
+        for (expr, _) in exprs(&stmt) {
+            live.extend(reads_of(expr));
+        }
+        kept.push(stmt);
+    }
+    kept.reverse();
+    *stmts = kept;
+}
+
+struct Trace<'a> {
+    id: &'a str,
+    inputs: HashSet<String>,
+    defs: &'a [HashSet<String>],
+    /// 式の元になる変数が書き換わった。
+    killed: bool,
+    reads: usize,
+    loop_reads: bool,
+    failed: bool,
+}
+
+impl Trace<'_> {
+    fn count(&mut self, stmt: &SStmt, in_loop: bool) {
+        for (expr, _) in exprs(stmt) {
+            let mut found = 0;
+            any_expr(expr, &mut |part| {
+                found += usize::from(matches!(part, SExpr::Var { id, .. } if id == self.id));
+                false
+            });
+            if found > 0 {
+                self.reads += found;
+                self.loop_reads |= in_loop;
+                self.failed |= self.killed;
+            }
+        }
+    }
+
+    fn walk(&mut self, stmts: &[SStmt], in_loop: bool) {
+        for stmt in stmts {
+            let loops = matches!(stmt, SStmt::Repeat { .. } | SStmt::RepeatUntil { .. });
+            if loops {
+                let mut written = HashSet::new();
+                writes_of(stmt, self.defs, &mut written);
+                self.killed |= !written.is_disjoint(&self.inputs);
+            }
+            self.count(stmt, in_loop || matches!(stmt, SStmt::RepeatUntil { .. }));
+            match stmt {
+                SStmt::If { then, els, .. } => {
+                    let before = self.killed;
+                    self.walk(then, in_loop);
+                    let after = std::mem::replace(&mut self.killed, before);
+                    self.walk(els, in_loop);
+                    self.killed |= after;
+                }
+                SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
+                    self.walk(body, true);
+                }
+                _ => {}
+            }
+            if let Some(id) = written_id(stmt) {
+                self.failed |= id == self.id;
+                self.killed |= self.inputs.contains(id);
+            }
+            if let SStmt::Call { def, .. } = stmt {
+                self.failed |= self.defs[*def].contains(self.id);
+                self.killed |= !self.defs[*def].is_disjoint(&self.inputs);
+            }
+            self.killed |= matches!(stmt, SStmt::ResetTimer);
+        }
+    }
+}
+
+fn replace_in_stmts(stmts: &mut [SStmt], values: &HashMap<String, SExpr>) {
+    for stmt in stmts {
+        for (expr, _) in exprs_mut(stmt) {
+            replace_vars(expr, values);
+        }
+        for body in bodies_mut(stmt) {
+            replace_in_stmts(body, values);
+        }
+    }
+}
+
+/// 1度しか読まない一時変数は、読む所へ式を直接入れる。`live` は並びのあとで読む変数。
+fn forward_once(
+    stmts: &mut Vec<SStmt>,
+    live: &HashSet<String>,
+    locals: &HashSet<String>,
+    defs: &[HashSet<String>],
+) {
+    let mut i = 0;
+    while i < stmts.len() {
+        let mut after = live.clone();
+        let nested = !bodies(&stmts[i]).is_empty();
+        if nested {
+            live_before(&stmts[i + 1..], &mut after, &[]);
+            if matches!(stmts[i], SStmt::Repeat { .. } | SStmt::RepeatUntil { .. }) {
+                live_before(&stmts[i..=i], &mut after, &[]);
+            }
+            for body in bodies_mut(&mut stmts[i]) {
+                forward_once(body, &after, locals, defs);
+            }
+            i += 1;
+            continue;
+        }
+        let SStmt::SetVar { id, value, .. } = &stmts[i] else {
+            i += 1;
+            continue;
+        };
+        if !locals.contains(id) || reads_any(value, id) {
+            i += 1;
+            continue;
+        }
+        let cost = sexpr_block_count(value);
+        // 次に同じ変数へ代入する文まで。その文の式はまだ前の値を読む。
+        let end = stmts[i + 1..]
+            .iter()
+            .position(|stmt| matches!(stmt, SStmt::SetVar { id: next, .. } if next == id))
+            .map(|offset| i + 1 + offset);
+        if end.is_none() && live.contains(id) {
+            i += 1;
+            continue;
+        }
+        let mut trace = Trace {
+            id,
+            inputs: reads_of(value),
+            defs,
+            killed: false,
+            reads: 0,
+            loop_reads: false,
+            failed: any_expr(value, &mut |part| matches!(part, SExpr::Timer)),
+        };
+        trace.walk(&stmts[i + 1..end.unwrap_or(stmts.len())], false);
+        if let Some(end) = end {
+            trace.count(&stmts[end], false);
+        }
+        let worth = cost == 0 || (trace.reads == 1 && !trace.loop_reads);
+        if trace.failed || !worth {
+            i += 1;
+            continue;
+        }
+        let values = HashMap::from([(id.clone(), value.clone())]);
+        let last = end.map_or(stmts.len(), |end| end + 1);
+        replace_in_stmts(&mut stmts[i + 1..last], &values);
+        stmts.remove(i);
+    }
+}
+
+// ---------- 定義の展開 ----------
+
+fn replace_args(stmts: &mut [SStmt], values: &HashMap<String, SExpr>) {
+    fn in_expr(expr: &mut SExpr, values: &HashMap<String, SExpr>) {
+        if let SExpr::Arg { name } = expr
+            && let Some(value) = values.get(name)
+        {
+            *expr = value.clone();
+            return;
+        }
+        for child in children_mut(expr) {
+            in_expr(child, values);
+        }
+    }
+    for stmt in stmts {
+        for (expr, _) in exprs_mut(stmt) {
+            in_expr(expr, values);
+        }
+        for body in bodies_mut(stmt) {
+            replace_args(body, values);
+        }
+    }
+}
+
+/// 1か所からしか呼ばない定義を、呼ぶ所へ展開する。どこからも呼ばない定義は消す。
+fn inline_single_calls(defs: &mut Vec<DefInfo>, names: &mut Names<'_>) {
+    let flag = flag_index_of(defs);
+    let recursive = recursive_defs(defs);
+    loop {
+        let mut counts = vec![0usize; defs.len()];
+        for def in defs.iter() {
+            calls_in(&def.body, &mut |callee| counts[callee] += 1);
+        }
+        // 画面を更新しない設定は定義ごとに決まるので、旗の本体へは展開しない。
+        let mut from_flag = HashSet::new();
+        calls_in(&defs[flag].body, &mut |callee| {
+            from_flag.insert(callee);
+        });
+        let Some(target) = (0..defs.len()).find(|&i| {
+            i != flag
+                && counts[i] == 1
+                && !recursive[i]
+                && !from_flag.contains(&i)
+                && !contains_stop(&defs[i].body)
+        }) else {
+            break;
+        };
+        let callee = DefInfo {
+            body: std::mem::take(&mut defs[target].body),
+            ..defs[target].clone()
+        };
+        for def in defs.iter_mut() {
+            if inline_into(&mut def.body, target, &callee, names) {
+                break;
+            }
+        }
+    }
+    remove_unused_defs(defs);
+}
+
+fn inline_into(
+    stmts: &mut Vec<SStmt>,
+    target: usize,
+    callee: &DefInfo,
+    names: &mut Names<'_>,
+) -> bool {
+    for i in 0..stmts.len() {
+        if let SStmt::Call { def, args } = &stmts[i]
+            && *def == target
+        {
+            let args = args.clone();
+            let mut body = Vec::new();
+            let mut values = HashMap::new();
+            for (k, param) in callee.direct_params.iter().enumerate() {
+                let value = args
+                    .get(k)
+                    .cloned()
+                    .unwrap_or_else(|| SExpr::Text(String::new()));
+                let place = names.scalar(value.is_numeric());
+                let SExpr::Var { id, name, .. } = &place else {
+                    unreachable!("一時変数です");
+                };
+                body.push(SStmt::SetVar {
+                    id: id.clone(),
+                    name: name.clone(),
+                    value,
+                });
+                values.insert(param.clone(), place);
+            }
+            let start = body.len();
+            body.extend(callee.body.iter().cloned());
+            replace_args(&mut body[start..], &values);
+            stmts.splice(i..=i, body);
+            return true;
+        }
+        for body in bodies_mut(&mut stmts[i]) {
+            if inline_into(body, target, callee, names) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn remove_unused_defs(defs: &mut Vec<DefInfo>) {
+    let flag = flag_index_of(defs);
+    let mut used = vec![false; defs.len()];
+    let mut stack = vec![flag];
+    while let Some(i) = stack.pop() {
+        if std::mem::replace(&mut used[i], true) {
+            continue;
+        }
+        calls_in(&defs[i].body, &mut |callee| stack.push(callee));
+    }
+    let mut index = vec![usize::MAX; defs.len()];
+    let mut next = 0;
+    for (i, used) in used.iter().enumerate() {
+        if *used {
+            index[i] = next;
+            next += 1;
+        }
+    }
+    let mut keep = used.iter();
+    defs.retain(|_| *keep.next().expect("同じ数"));
+    fn renumber(stmts: &mut [SStmt], index: &[usize]) {
+        for stmt in stmts {
+            if let SStmt::Call { def, .. } = stmt {
+                *def = index[*def];
+            }
+            for body in bodies_mut(stmt) {
+                renumber(body, index);
+            }
+        }
+    }
+    for def in defs {
+        renumber(&mut def.body, &index);
+    }
+}
+
+// ---------- 同じ式の使い回し ----------
+
+/// 式の出てきた所。続けて使える範囲ごとに数える。
+struct Run {
+    expr: SExpr,
+    reads: HashSet<String>,
+    first: usize,
+    count: usize,
+}
+
+fn gather(expr: &SExpr, used: Use, at: usize, runs: &mut BTreeMap<u64, Vec<Run>>) {
+    let cost = sexpr_block_count(expr);
+    if cost == 0 {
+        return;
+    }
+    if used != Use::Bool
+        && !is_bool(expr)
+        && !any_expr(expr, &mut |part| matches!(part, SExpr::Timer))
+    {
+        let mut hasher = DefaultHasher::new();
+        hash_expr(expr, &mut hasher);
+        let found = runs.entry(hasher.finish()).or_default();
+        match found.last_mut() {
+            Some(run) if run.expr == *expr => run.count += 1,
+            _ => found.push(Run {
+                expr: expr.clone(),
+                reads: reads_of(expr),
+                first: at,
+                count: 1,
+            }),
+        }
+    }
+    let inner = match expr {
+        SExpr::Binary {
+            op: BinaryOp::And | BinaryOp::Or,
+            ..
+        }
+        | SExpr::Not(_) => Use::Bool,
+        _ => Use::Value,
+    };
+    for child in children(expr) {
+        gather(child, inner, at, runs);
+    }
+}
+
+fn gather_stmt(stmt: &SStmt, at: usize, runs: &mut BTreeMap<u64, Vec<Run>>) {
+    for (expr, used) in exprs(stmt) {
+        gather(expr, used, at, runs);
+    }
+    for body in bodies(stmt) {
+        for stmt in body {
+            gather_stmt(stmt, at, runs);
+        }
+    }
+}
+
+/// 続けて使えなくなった式を閉じる。`count` は残し、次からは別の範囲として数える。
+fn close_runs(
+    written: &HashSet<String>,
+    runs: &mut BTreeMap<u64, Vec<Run>>,
+    best: &mut Option<(usize, usize, usize, SExpr)>,
+    end: usize,
+) {
+    for found in runs.values_mut() {
+        found.retain(|run| {
+            if run.reads.is_disjoint(written) {
+                return true;
+            }
+            offer(run, best, end);
+            false
+        });
+    }
+}
+
+fn offer(run: &Run, best: &mut Option<(usize, usize, usize, SExpr)>, end: usize) {
+    let cost = sexpr_block_count(&run.expr);
+    let saved = ((run.count - 1) * cost).saturating_sub(1);
+    if saved > 0 && best.as_ref().is_none_or(|(old, ..)| saved > *old) {
+        *best = Some((saved, run.first, end, run.expr.clone()));
+    }
+}
+
+fn replace_expr(expr: &mut SExpr, from: &SExpr, to: &SExpr) {
+    if expr == from {
+        *expr = to.clone();
+        return;
+    }
+    for child in children_mut(expr) {
+        replace_expr(child, from, to);
+    }
+}
+
+fn replace_expr_in(stmts: &mut [SStmt], from: &SExpr, to: &SExpr) {
+    for stmt in stmts {
+        for (expr, _) in exprs_mut(stmt) {
+            replace_expr(expr, from, to);
+        }
+        for body in bodies_mut(stmt) {
+            replace_expr_in(body, from, to);
+        }
+    }
+}
+
+fn share_in_list(stmts: &mut Vec<SStmt>, defs: &[HashSet<String>], names: &mut Names<'_>) {
+    for stmt in stmts.iter_mut() {
+        for body in bodies_mut(stmt) {
+            share_in_list(body, defs, names);
+        }
+    }
+    for _ in 0..200 {
+        // 書き出しのたびに同じ結果になるよう、並びの決まった表を使う。
+        let mut runs: BTreeMap<u64, Vec<Run>> = BTreeMap::new();
+        let mut best = None;
+        for (i, stmt) in stmts.iter().enumerate() {
+            let mut written = HashSet::new();
+            writes_of(stmt, defs, &mut written);
+            if bodies(stmt).is_empty() {
+                // 文の式は、その文が書き換える前の値を読む。
+                gather_stmt(stmt, i, &mut runs);
+                close_runs(&written, &mut runs, &mut best, i + 1);
+            } else {
+                // 中で元の変数が変わる文には、またがって使い回さない。
+                close_runs(&written, &mut runs, &mut best, i);
+                let mut inner: BTreeMap<u64, Vec<Run>> = BTreeMap::new();
+                gather_stmt(stmt, i, &mut inner);
+                for (hash, found) in inner {
+                    for run in found {
+                        if !run.reads.is_disjoint(&written) {
+                            continue;
+                        }
+                        let open = runs.entry(hash).or_default();
+                        match open.iter_mut().find(|old| old.expr == run.expr) {
+                            Some(old) => old.count += run.count,
+                            None => open.push(run),
+                        }
+                    }
+                }
+            }
+        }
+        for run in runs.values().flatten() {
+            offer(run, &mut best, stmts.len());
+        }
+        let Some((_, first, end, expr)) = best else {
+            return;
+        };
+        let place = names.scalar(expr.is_numeric());
+        replace_expr_in(&mut stmts[first..end], &expr, &place);
+        let SExpr::Var { id, name, .. } = place else {
+            return;
+        };
+        stmts.insert(
+            first,
+            SStmt::SetVar {
+                id,
+                name,
+                value: expr,
+            },
+        );
+    }
+}
+
+fn share_expressions(defs: &mut [DefInfo], names: &mut Names<'_>) {
+    let writes = def_writes(defs);
+    let recursive = recursive_defs(defs);
+    for (def, recursive) in defs.iter_mut().zip(recursive) {
+        // 自分へ戻る呼び出しは、変数へ置いた値を上書きする。
+        if !recursive {
+            share_in_list(&mut def.body, &writes, names);
+        }
+    }
+}
+
+// ---------- 仕上げ ----------
+
+/// 自分へ戻ってくる呼び出しがある定義。
+fn recursive_defs(defs: &[DefInfo]) -> Vec<bool> {
+    (0..defs.len())
+        .map(|start| {
+            let mut seen = vec![false; defs.len()];
+            let mut stack = Vec::new();
+            calls_in(&defs[start].body, &mut |callee| stack.push(callee));
+            while let Some(i) = stack.pop() {
+                if i == start {
+                    return true;
+                }
+                if !std::mem::replace(&mut seen[i], true) {
+                    calls_in(&defs[i].body, &mut |callee| stack.push(callee));
+                }
+            }
+            false
+        })
+        .collect()
+}
+
+/// 引数は読むたびに1ブロック要る。何度も読むなら、先に変数へ写す。
+fn localize_args(defs: &mut [DefInfo], names: &mut Names<'_>) {
+    let recursive = recursive_defs(defs);
+    for (def, recursive) in defs.iter_mut().zip(recursive) {
+        if recursive {
+            continue;
+        }
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        each_expr(&def.body, &mut |expr| {
+            if let SExpr::Arg { name } = expr {
+                *counts.entry(name.clone()).or_default() += 1;
+            }
+        });
+        for param in &def.direct_params {
+            if counts.get(param).copied().unwrap_or(0) < 3 {
+                continue;
+            }
+            let place = names.scalar(false);
+            let values = HashMap::from([(param.clone(), place.clone())]);
+            replace_args(&mut def.body, &values);
+            let SExpr::Var { id, name, .. } = place else {
+                continue;
+            };
+            def.body.insert(
+                0,
+                SStmt::SetVar {
+                    id,
+                    name,
+                    value: SExpr::Arg {
+                        name: param.clone(),
+                    },
+                },
+            );
+        }
+    }
+}
+
+/// 使う効果を全部 0 に戻す並びは、「画像効果をなくす」1つで足りる。
+fn merge_effect_resets(defs: &mut [DefInfo]) {
+    fn collect(stmts: &[SStmt], out: &mut HashSet<&'static str>) {
+        for stmt in stmts {
+            if let SStmt::SetEffect { effect, .. } = stmt {
+                out.insert(effect);
+            }
+            for body in bodies(stmt) {
+                collect(body, out);
+            }
+        }
+    }
+    let mut used = HashSet::new();
+    for def in defs.iter() {
+        collect(&def.body, &mut used);
+    }
+    fn merge(stmts: &mut Vec<SStmt>, used: &HashSet<&'static str>) {
+        let mut i = 0;
+        while i < stmts.len() {
+            for body in bodies_mut(&mut stmts[i]) {
+                merge(body, used);
+            }
+            let mut end = i;
+            let mut reset = HashSet::new();
+            while let Some(SStmt::SetEffect { effect, value }) = stmts.get(end)
+                && num(value) == Some(0.0)
+            {
+                reset.insert(*effect);
+                end += 1;
+            }
+            if end - i >= 2 && used.is_subset(&reset) {
+                stmts.splice(i..end, [SStmt::ClearGfx]);
+            }
+            i += 1;
+        }
+    }
+    for def in defs.iter_mut() {
+        merge(&mut def.body, &used);
+    }
+}
+
+/// 使わなくなった変数とリストを、書き出す一覧から外す。
+fn drop_unused_variables(defs: &[DefInfo], flag: &[SStmt], names: &mut Names<'_>) {
+    fn collect(stmts: &[SStmt], out: &mut HashSet<String>) {
+        for stmt in stmts {
+            out.extend(written_id(stmt).cloned());
+            for (expr, _) in exprs(stmt) {
+                out.extend(reads_of(expr));
+            }
+            for body in bodies(stmt) {
+                collect(body, out);
+            }
+        }
+    }
+    let mut used = HashSet::new();
+    collect(flag, &mut used);
+    for def in defs {
+        collect(&def.body, &mut used);
+    }
+    names.scalars.retain(|(id, _)| used.contains(id));
+    names.lists.retain(|(id, _)| used.contains(id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn var(id: &str) -> SExpr {
+        SExpr::var(id, id, true)
+    }
+
+    fn set(id: &str, value: SExpr) -> SStmt {
+        SStmt::SetVar {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            value,
+        }
+    }
+
+    fn def(name: &str, params: &[&str], body: Vec<SStmt>) -> DefInfo {
+        DefInfo {
+            proccode: name.to_owned(),
+            direct_params: params.iter().map(|name| (*name).to_owned()).collect(),
+            arg_ids: params.iter().map(|name| format!("{name}_id")).collect(),
+            warp: true,
+            body,
+        }
+    }
+
+    fn run(mut defs: Vec<DefInfo>) -> (Vec<DefInfo>, Vec<SStmt>) {
+        let mut flag: Vec<SStmt> = (0..defs.len())
+            .filter(|&i| i == 0 || defs[i].proccode == "frame")
+            .map(|def| SStmt::Call {
+                def,
+                args: Vec::new(),
+            })
+            .collect();
+        let mut serial = 0;
+        let mut next_id = || {
+            serial += 1;
+            format!("n{serial}")
+        };
+        let mut scalars = Vec::new();
+        let mut lists = Vec::new();
+        let mut names = Names {
+            next_id: &mut next_id,
+            scalars: &mut scalars,
+            lists: &mut lists,
+        };
+        minimize(&mut defs, &mut flag, &mut names);
+        (defs, flag)
+    }
+
+    #[test]
+    fn clamp_is_not_moved_past_its_updates() {
+        let body = vec![
+            set("t", pair(BinaryOp::Div, SExpr::Timer, SExpr::Num(2.0))),
+            SStmt::If {
+                cond: pair(BinaryOp::Gt, var("t"), SExpr::Num(1.0)),
+                then: vec![set("t", SExpr::Num(1.0))],
+                els: Vec::new(),
+            },
+            SStmt::SetSize { size: var("t") },
+        ];
+        let (defs, _) = run(vec![def("frame", &[], body.clone())]);
+        assert_eq!(defs[0].body, body);
+    }
+
+    #[test]
+    fn single_use_temp_is_inlined_only_while_inputs_hold() {
+        let moved = vec![
+            set("a", pair(BinaryOp::Add, var("x"), SExpr::Num(1.0))),
+            set("x", SExpr::Timer),
+            SStmt::SetSize { size: var("a") },
+            SStmt::SetEffect {
+                effect: "GHOST",
+                value: var("x"),
+            },
+        ];
+        let (defs, _) = run(vec![def("frame", &[], moved.clone())]);
+        assert_eq!(defs[0].body, moved);
+        let still = vec![
+            set("a", pair(BinaryOp::Add, var("x"), SExpr::Num(1.0))),
+            SStmt::SetSize { size: var("a") },
+            set("x", SExpr::Timer),
+            SStmt::SetEffect {
+                effect: "GHOST",
+                value: var("x"),
+            },
+        ];
+        let (defs, _) = run(vec![def("frame", &[], still)]);
+        assert_eq!(defs[0].body.len(), 3);
+    }
+
+    #[test]
+    fn values_carried_between_calls_are_kept() {
+        let body = vec![
+            SStmt::SetSize { size: var("n") },
+            set("n", pair(BinaryOp::Add, var("n"), SExpr::Num(1.0))),
+        ];
+        let (defs, _) = run(vec![def("frame", &[], body.clone())]);
+        assert_eq!(defs[0].body, body);
+    }
+
+    #[test]
+    fn init_constants_reach_frame_unless_init_reads_them() {
+        let init = def(
+            "init",
+            &[],
+            vec![
+                set("y", var("b")),
+                set("a", SExpr::Num(3.0)),
+                set("b", SExpr::Num(4.0)),
+            ],
+        );
+        let frame = def(
+            "frame",
+            &[],
+            vec![SStmt::Goto {
+                x: var("a"),
+                y: pair(BinaryOp::Add, var("b"), var("y")),
+            }],
+        );
+        let (defs, _) = run(vec![init, frame]);
+        let Some(SStmt::Goto { x, y }) = defs[1].body.first() else {
+            panic!("{:?}", defs[1].body);
+        };
+        assert_eq!(*x, SExpr::Num(3.0));
+        assert!(reads_any(y, "b"));
+    }
+
+    #[test]
+    fn similar_sequences_become_one_definition() {
+        let part = |x: f64, name: &str| {
+            vec![
+                SStmt::Goto {
+                    x: pair(BinaryOp::Mul, var("z"), SExpr::Num(x)),
+                    y: pair(BinaryOp::Mul, var("w"), SExpr::Num(x)),
+                },
+                SStmt::SetSize {
+                    size: pair(BinaryOp::Add, var("z"), var("w")),
+                },
+                SStmt::SwitchCostume {
+                    costume: SExpr::Text(name.to_owned()),
+                },
+                SStmt::Stamp,
+            ]
+        };
+        let body: Vec<SStmt> = [(2.0, "a"), (3.0, "b"), (4.0, "c"), (5.0, "d")]
+            .into_iter()
+            .flat_map(|(x, name)| part(x, name))
+            .collect();
+        let before = blocks_of(&body);
+        let (defs, _) = run(vec![def("frame", &[], body)]);
+        assert_eq!(defs.len(), 2);
+        assert!(total(&defs) < before);
+        let SStmt::Call { args, .. } = &defs[0].body[1] else {
+            panic!("呼び出しになりません");
+        };
+        assert!(args.contains(&SExpr::Num(3.0)) && args.contains(&SExpr::Text("b".to_owned())));
+    }
+
+    #[test]
+    fn number_costumes_stay_numbers() {
+        let part = |costume: f64| {
+            vec![
+                SStmt::SetSize {
+                    size: pair(BinaryOp::Add, var("z"), var("w")),
+                },
+                SStmt::Goto {
+                    x: pair(BinaryOp::Add, var("z"), var("w")),
+                    y: pair(BinaryOp::Mul, var("z"), var("w")),
+                },
+                SStmt::SwitchCostume {
+                    costume: SExpr::Num(costume),
+                },
+            ]
+        };
+        let body = (1..6).flat_map(|n| part(f64::from(n))).collect();
+        let (defs, _) = run(vec![def("frame", &[], body)]);
+        let mut numbers = 0;
+        for def in &defs {
+            for stmt in &def.body {
+                numbers += usize::from(matches!(
+                    stmt,
+                    SStmt::SwitchCostume {
+                        costume: SExpr::Num(_)
+                    }
+                ));
+            }
+        }
+        assert_eq!(numbers, 5);
+    }
+
+    #[test]
+    fn repeated_expression_is_computed_once() {
+        let sum = pair(
+            BinaryOp::Mul,
+            pair(BinaryOp::Add, var("z"), var("w")),
+            var("z"),
+        );
+        let body = vec![
+            SStmt::SetSize { size: sum.clone() },
+            SStmt::PointDir { dir: sum.clone() },
+            SStmt::SetEffect {
+                effect: "GHOST",
+                value: sum,
+            },
+        ];
+        let (defs, _) = run(vec![def("frame", &[], body)]);
+        assert_eq!(blocks_of(&defs[0].body), 6);
+    }
+
+    #[test]
+    fn rounding_is_kept_under_comparisons() {
+        let mut expr = pair(
+            BinaryOp::Lt,
+            pair(
+                BinaryOp::Add,
+                pair(BinaryOp::Add, var("x"), SExpr::Num(0.1)),
+                SExpr::Num(0.2),
+            ),
+            SExpr::Num(1.0),
+        );
+        let before = expr.clone();
+        simplify(&mut expr, Use::Bool, false);
+        assert_eq!(expr, before);
+    }
+}

@@ -5,10 +5,11 @@
 //! 描画は Render Queue を作らず、その場でペンにスタンプする。
 
 mod builtins;
-mod dedupe;
 mod generate;
 mod ir;
 mod lower;
+mod minimize;
+mod outline;
 mod shapes;
 mod svgfix;
 mod tint;
@@ -561,13 +562,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     let removed_asset_count = removed_files.len();
 
     // project.json を作る。
-    let first_costume_name = sprite_costumes
-        .first()
-        .and_then(|c| c.get("name"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let lowerer = Lowerer::new(program.defs.clone(), first_costume_name);
+    let lowerer = Lowerer::new(program.defs.clone());
     let blocks = lowerer.lower_program(&program.flag_body);
     let block_count = blocks.len();
 
@@ -587,6 +582,8 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             .is_some_and(|(list_id, _)| list_id == id)
         {
             json!(author_costume_names.clone())
+        } else if let Some(values) = program.list_contents.get(id) {
+            json!(values)
         } else {
             json!([])
         };
