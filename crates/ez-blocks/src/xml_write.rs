@@ -603,7 +603,7 @@ fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(S
                     && args.get(index).and_then(Option::as_ref).is_none()
                     && let Some(mut text) = effective_text(args, params, index)
                 {
-                    if builtin == Builtin::Shockwave && param.name == "shape" {
+                    if *builtin == Builtin::Shockwave && param.name == "shape" {
                         let grid = builtin
                             .param_index("grid")
                             .and_then(|grid| effective_num(args, params, grid))

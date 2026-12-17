@@ -390,6 +390,36 @@ impl BlocksEditor {
         }
     }
 
+    fn change_color_input(&mut self, internal: &str, color: &str, expand: bool) {
+        let Some(block) = self.project_block_id(internal) else {
+            return;
+        };
+        let changed = {
+            let project = self.project.clone();
+            let mut changed = false;
+            self.editor
+                .update_workspace(&mut self.runtime, |workspace| {
+                    changed = if expand {
+                        expand::expand_builtin_color(workspace, &project, internal, block, color)
+                    } else {
+                        expand::collapse_builtin_color(workspace, &project, internal, block, color)
+                    };
+                });
+            changed
+        };
+        if changed {
+            let (project, id_map) = project_from_section_workspace(
+                self.editor.workspace(),
+                &self.project,
+                &self.workspace_to_block,
+                self.section,
+            );
+            self.project = project;
+            self.workspace_to_block = id_map;
+            self.pending_events.push(BlocksEvent::Edited);
+        }
+    }
+
     fn project_block_id(&self, internal: &str) -> Option<BlockId> {
         self.workspace_to_block
             .get(internal)
@@ -606,36 +636,6 @@ impl Runtime for CaptureRuntime {
                 }
             }
             _ => {}
-        }
-    }
-
-    fn change_color_input(&mut self, internal: &str, color: &str, expand: bool) {
-        let Some(block) = self.project_block_id(internal) else {
-            return;
-        };
-        let changed = {
-            let project = self.project.clone();
-            let mut changed = false;
-            self.editor
-                .update_workspace(&mut self.runtime, |workspace| {
-                    changed = if expand {
-                        expand::expand_builtin_color(workspace, &project, internal, block, color)
-                    } else {
-                        expand::collapse_builtin_color(workspace, &project, internal, block, color)
-                    };
-                });
-            changed
-        };
-        if changed {
-            let (project, id_map) = project_from_section_workspace(
-                self.editor.workspace(),
-                &self.project,
-                &self.workspace_to_block,
-                self.section,
-            );
-            self.project = project;
-            self.workspace_to_block = id_map;
-            self.pending_events.push(BlocksEvent::Edited);
         }
     }
 

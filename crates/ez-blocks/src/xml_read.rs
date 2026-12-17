@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ez_core::{
-    Block as ProjectBlock, BlockId, Expr, Function, FunctionRole, Output, ParamKind, Place,
-    Project, Stmt, Var, VarKind,
+    Block as ProjectBlock, BlockId, Builtin, Expr, Function, FunctionRole, Output, ParamKind,
+    Place, Project, Stmt, Var, VarKind,
 };
 use rw_blocks::blocks_model::{Block as WorkspaceBlock, Workspace};
 
