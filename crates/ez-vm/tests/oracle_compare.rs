@@ -46,8 +46,9 @@ fn first_diff(got: &[DrawCommand], want: &[DrawCommand]) -> Option<String> {
 }
 
 fn compare_frames(project: &Project, times: &[f64]) -> Result<(), String> {
-    let program = Program::compile(project).map_err(|err| format!("compile: {err:?}"))?;
-    let mut machine = Machine::new(Arc::new(program)).map_err(|err| format!("init vm: {err:?}"))?;
+    let program = Arc::new(Program::compile(project).map_err(|err| format!("compile: {err:?}"))?);
+    let mut machine =
+        Machine::new(Arc::clone(&program)).map_err(|err| format!("init vm: {err:?}"))?;
     let mut oracle = Oracle::new(project).map_err(|err| format!("init oracle: {err:?}"))?;
     for &seconds in times {
         for repeat in 0..2 {
@@ -60,13 +61,37 @@ fn compare_frames(project: &Project, times: &[f64]) -> Result<(), String> {
                 .frame(seconds, &mut want)
                 .map_err(|err| format!("frame oracle {seconds}: {err:?}"))?;
             if let Some(diff) = first_diff(&got, &want) {
+                let fresh = fresh_compare(&program, project, seconds);
                 return Err(format!(
-                    "時刻 {seconds}、{repeat} 回目の繰り返しで差: {diff}"
+                    "時刻 {seconds}、{repeat} 回目の繰り返しで差: {diff}。新規初期化では{fresh}"
                 ));
             }
         }
     }
     Ok(())
+}
+
+fn fresh_compare(program: &Arc<Program>, project: &Project, seconds: f64) -> String {
+    let mut machine = match Machine::new(Arc::clone(program)) {
+        Ok(machine) => machine,
+        Err(err) => return format!("vm の初期化に失敗: {err:?}"),
+    };
+    let mut oracle = match Oracle::new(project) {
+        Ok(oracle) => oracle,
+        Err(err) => return format!("oracle の初期化に失敗: {err:?}"),
+    };
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    if let Err(err) = machine.frame(seconds, &mut got) {
+        return format!("vm の frame に失敗: {err:?}");
+    }
+    if let Err(err) = oracle.frame(seconds, &mut want) {
+        return format!("oracle の frame に失敗: {err:?}");
+    }
+    match first_diff(&got, &want) {
+        Some(diff) => format!("差あり: {diff}"),
+        None => "一致".to_owned(),
+    }
 }
 
 fn shuffled_times() -> Vec<f64> {
@@ -669,6 +694,38 @@ fn random_project(seed: u64) -> Project {
             stmt: Stmt::Push {
                 list: "l0".to_owned(),
                 value: text_expr("seed"),
+            },
+        },
+        Block {
+            id: bid(806),
+            stmt: Stmt::Assign {
+                to: place_expr("s0", None),
+                how: Assign::Set,
+                value: num_expr(0.0),
+            },
+        },
+        Block {
+            id: bid(807),
+            stmt: Stmt::Assign {
+                to: place_expr("s1", None),
+                how: Assign::Set,
+                value: num_expr(0.0),
+            },
+        },
+        Block {
+            id: bid(808),
+            stmt: Stmt::Assign {
+                to: place_expr("t0", None),
+                how: Assign::Set,
+                value: num_expr(0.0),
+            },
+        },
+        Block {
+            id: bid(809),
+            stmt: Stmt::Assign {
+                to: place_expr("b0", None),
+                how: Assign::Set,
+                value: bool_expr(false),
             },
         },
         Block {

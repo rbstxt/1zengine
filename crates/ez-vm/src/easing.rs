@@ -117,47 +117,9 @@ pub(crate) fn shape(kind: CurveKind, input: EaseIn) -> EaseShape {
     EaseShape::Simple(value)
 }
 
-/// 端点で確定するときだけ、その値を返す。
-pub(crate) fn end_value(kind: CurveKind, input: EaseIn) -> Option<(f64, f64, f64)> {
-    let beat = num(input.beat);
-    let start = num(input.start);
-    let length = num(input.length);
-    let from = num(input.from);
-    let to = num(input.to);
-    let offset = num(input.offset);
-    let power = num(input.power);
-    let fast_end = power.is_finite() && power > 0.0;
-
-    if kind == CurveKind::InOut {
-        let half_length = length * 0.5;
-        let first_t = clamp_scratch((beat - offset - start) / half_length);
-        let second_t = clamp_scratch((beat - offset - (start + half_length)) / half_length);
-        let middle = (from + to) * 0.5;
-        let width = middle - from;
-        let end_is_exact = fast_end && middle.is_finite() && width.is_finite();
-        if end_is_exact && first_t == 0.0 && second_t == 0.0 {
-            return Some((from, from, 0.0));
-        }
-        if end_is_exact && first_t == 1.0 && second_t == 1.0 {
-            return Some((middle + width, middle, width));
-        }
-        return None;
-    }
-
-    let t = clamp_scratch((beat - offset - start) / length);
-    if fast_end && kind != CurveKind::Elastic && (t == 0.0 || t == 1.0) {
-        let value = t * (to - from) + from;
-        return Some((value, value, 0.0));
-    }
-    None
-}
-
 /// 結果と、`InOut` を乗算するときの前半・後半。
 #[cfg(test)]
 pub(crate) fn eval(kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
-    if let Some(value) = end_value(kind, input) {
-        return value;
-    }
     let shape = shape(kind, input);
     eval_with_shape(kind, input, shape)
 }
@@ -254,40 +216,7 @@ fn scratch_pow(base: f64, exponent: f64) -> f64 {
             f64::NAN
         };
     }
-    if exponent.fract() == 0.0 && exponent.abs() <= 16.0 {
-        return pow_int(base, exponent as i32);
-    }
-    if exponent == 0.5 {
-        return base.sqrt();
-    }
     (base.ln() * exponent).exp()
-}
-
-fn pow_int(base: f64, exponent: i32) -> f64 {
-    if exponent == 0 {
-        return 1.0;
-    }
-    let mut rest = exponent.unsigned_abs();
-    let mut factor = base;
-    let mut result = 1.0;
-    while rest != 0 {
-        if rest & 1 != 0 {
-            result *= factor;
-        }
-        rest >>= 1;
-        if rest != 0 {
-            factor *= factor;
-        }
-    }
-    if exponent < 0 { 1.0 / result } else { result }
-}
-
-fn finite_usize(value: f64) -> Option<usize> {
-    if value.is_finite() && value >= 0.0 && value < usize::MAX as f64 {
-        Some(value as usize)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

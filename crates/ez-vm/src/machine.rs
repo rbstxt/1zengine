@@ -6,9 +6,7 @@ use std::sync::Arc;
 use ez_core::{BlockId, DrawCommand, DrawKind};
 
 use crate::Value;
-use crate::easing::{
-    self, DYN, EaseIn, EaseShape, element_offset, end_value, eval_with_shape, unit_out,
-};
+use crate::easing::{self, DYN, EaseIn, EaseShape, element_offset, eval_with_shape, unit_out};
 use crate::error::{Diagnostic, RuntimeError};
 use crate::geom::{
     Cubic, bezier_at, clamp_value, direction, distance, f32_finite, hsv_to_rgb, parse_points,
@@ -1081,9 +1079,6 @@ impl Machine {
     }
 
     fn eval_ease(&mut self, kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
-        if let Some(value) = end_value(kind, input) {
-            return value;
-        }
         let shape = self.ease_shape(kind, input);
         eval_with_shape(kind, input, shape)
     }
