@@ -303,6 +303,50 @@ pub fn move_items(order: &[usize], moving: &BTreeSet<usize>, insertion: usize) -
     next
 }
 
+/// 戻す・やり直しで並びが変わっても、選択は同じコスチューム（名前と file）を追う。
+/// 名前か file が変わっただけのものは同じ番号で追い、なくなったものは外す。
+pub fn remap_selection(
+    before: &[(String, String)],
+    selection: &BTreeSet<usize>,
+    after: &[(String, String)],
+) -> BTreeSet<usize> {
+    let mut claimed = HashSet::new();
+    let mut out = BTreeSet::new();
+    for &index in selection {
+        let Some(key) = before.get(index) else {
+            continue;
+        };
+        let exact = after
+            .iter()
+            .enumerate()
+            .find(|(position, candidate)| !claimed.contains(position) && *candidate == key)
+            .map(|(position, _)| position);
+        let position = exact.or_else(|| {
+            (index < after.len()
+                && !claimed.contains(&index)
+                && (after[index].0 == key.0 || after[index].1 == key.1))
+                .then_some(index)
+        });
+        if let Some(position) = position {
+            claimed.insert(position);
+            out.insert(position);
+        }
+    }
+    out
+}
+
+/// 単一の選択を [`remap_selection`] と同じ規則で写す。
+pub fn remap_index(
+    before: &[(String, String)],
+    index: Option<usize>,
+    after: &[(String, String)],
+) -> Option<usize> {
+    let index = index?;
+    remap_selection(before, &BTreeSet::from([index]), after)
+        .into_iter()
+        .next()
+}
+
 fn digit_run(chars: &[char], start: usize) -> (usize, String) {
     let mut end = start;
     while end < chars.len() && chars[end].is_ascii_digit() {
@@ -1283,6 +1327,60 @@ mod tests {
         values.sort_by(|a, b| natural_name_compare(a, b));
         assert_eq!(values, names(&["item1", "item1a", "item2", "item10"]));
         assert_eq!(indices, vec![3, 2, 1, 0]);
+    }
+
+    fn keys(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(name, file)| ((*name).to_owned(), (*file).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn remap_selection_follows_costumes_after_reorder_undo() {
+        let before = keys(&[
+            ("a", "a.svg"),
+            ("b", "b.svg"),
+            ("c", "c.svg"),
+            ("d", "d.svg"),
+        ]);
+        // グループを動かして戻した並び。選択は番号でなく中身を追う。
+        let after = keys(&[
+            ("b", "b.svg"),
+            ("a", "a.svg"),
+            ("d", "d.svg"),
+            ("c", "c.svg"),
+        ]);
+        let selection = BTreeSet::from([1, 3]);
+        assert_eq!(
+            remap_selection(&before, &selection, &after),
+            BTreeSet::from([0, 2])
+        );
+        assert_eq!(remap_index(&before, Some(3), &after), Some(2));
+        assert_eq!(remap_index(&before, None, &after), None);
+    }
+
+    #[test]
+    fn remap_selection_drops_gone_and_keeps_renamed_or_replaced() {
+        let before = keys(&[("a", "a.svg"), ("b", "b.svg"), ("c", "c.svg")]);
+        // b が消えて c が前に詰まった場合、番号だけ残して c を選ばない。
+        let after = keys(&[("a", "a.svg"), ("c", "c.svg")]);
+        assert!(remap_selection(&before, &BTreeSet::from([1]), &after).is_empty());
+        assert_eq!(
+            remap_selection(&before, &BTreeSet::from([2]), &after),
+            BTreeSet::from([1])
+        );
+        // 改名（file は同じ）と素材入替（名前は同じ）は同じ番号で追う。
+        let renamed = keys(&[("a2", "a.svg"), ("b", "b.svg"), ("c", "c.svg")]);
+        assert_eq!(
+            remap_selection(&before, &BTreeSet::from([0]), &renamed),
+            BTreeSet::from([0])
+        );
+        let replaced = keys(&[("a", "a2.svg"), ("b", "b.svg"), ("c", "c.svg")]);
+        assert_eq!(
+            remap_selection(&before, &BTreeSet::from([0]), &replaced),
+            BTreeSet::from([0])
+        );
     }
 
     #[test]
