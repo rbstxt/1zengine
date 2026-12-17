@@ -125,11 +125,23 @@ function close(a, b) {
   return Math.abs(a - b) <= 1e-6 + 1e-6 * Math.abs(b);
 }
 
-// 色は200で1周する。明るさが100か-100なら絵は白か黒になり、色は関わらない。
+// 色は200で1周する。明るさは色に足されて 0〜1 に切られるので、色の値が違っても
+// 同じ色になることがある。HSVA は赤い絵を使うため、赤がどう見えるかで比べる。
+function tintedRed(color, brightness) {
+  const turn = (((color % 200) + 200) % 200) / 200 * 6;
+  return [0, 4, 2].map((shift) => {
+    const distance = Math.abs(((turn + shift) % 6) - 3);
+    const pure = Math.min(1, Math.max(0, distance - 1));
+    return Math.min(1, Math.max(0, pure + brightness / 100));
+  });
+}
+
 function sameColor(a, b) {
-  if (Math.abs(b.brightness) >= 100) return true;
   const turn = Math.abs(a.color - b.color) % 200;
-  return close(Math.min(turn, 200 - turn), 0);
+  if (close(Math.min(turn, 200 - turn), 0)) return true;
+  if (!b.brightness) return false;
+  const other = tintedRed(b.color, b.brightness);
+  return tintedRed(a.color, a.brightness).every((value, i) => close(value, other[i]));
 }
 
 function debugTarget(rec) {

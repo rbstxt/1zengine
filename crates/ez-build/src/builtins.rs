@@ -7,7 +7,7 @@ use crate::generate::{
 };
 use crate::ir::{
     ConstVal, SExpr, SStmt, binary, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length,
-    s_lt, s_math, s_mod, s_mul, s_not, s_or, s_pow, s_sub, scratch_mod,
+    s_lt, s_math, s_mod, s_mul, s_not, s_pow, s_sub, scratch_mod,
 };
 use crate::shapes::ShockwaveNeed;
 

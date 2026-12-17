@@ -241,17 +241,6 @@ fn each_expr(stmts: &[SStmt], visit: &mut dyn FnMut(&SExpr)) {
     }
 }
 
-fn all_exprs(stmts: &[SStmt]) -> Vec<(&SExpr, Use)> {
-    let mut out = Vec::new();
-    for stmt in stmts {
-        out.extend(exprs(stmt));
-        for body in bodies(stmt) {
-            out.extend(all_exprs(body));
-        }
-    }
-    out
-}
-
 /// 式が読む変数とリストの ID。
 pub(crate) fn reads_of(expr: &SExpr) -> HashSet<String> {
     let mut out = HashSet::new();
