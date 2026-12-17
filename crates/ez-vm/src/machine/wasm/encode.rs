@@ -348,7 +348,7 @@ impl Body<'_> {
                         0x41, 1, 0x21, FIRST, 0x03, EMPTY, 0x02, EMPTY, 0x20, FIRST, 0x0d, 0,
                     ]);
                     self.labels.extend([pc + 1, check]);
-                    if check <= pc || check >= last {
+                    if check <= pc || check > last {
                         return None;
                     }
                     self.scope(pc + 1..check, depth + 1)?;

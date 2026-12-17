@@ -121,6 +121,26 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
                     s.no_camera,
                 ]);
             }
+            Op::Call(call) => {
+                if let Some(inst) = code.calls.get(call as usize) {
+                    for mv in &inst.moves {
+                        let (src, slot) = match *mv {
+                            crate::op::CallMove::Num { slot, src }
+                            | crate::op::CallMove::ValNum { slot, src } => (src, slot),
+                            crate::op::CallMove::NumVal { .. }
+                            | crate::op::CallMove::Val { .. } => {
+                                continue;
+                            }
+                        };
+                        shared.insert(src);
+                        if let Some(reg) = code.num_to_reg.get(slot as usize).copied()
+                            && reg != u16::MAX
+                        {
+                            shared.insert(reg);
+                        }
+                    }
+                }
+            }
             Op::Stop
             | Op::Jump(_)
             | Op::JumpIf { .. }
@@ -135,7 +155,6 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
             | Op::LClear { .. }
             | Op::ZeroNum { .. }
             | Op::ZeroVal { .. }
-            | Op::Call(_)
             | Op::Return { .. } => {}
             // 畳み込んだ命令は本体へ返す。その命令が使うレジスタをwasmの局所変数へ移さない。
             _ => return Vec::new(),
