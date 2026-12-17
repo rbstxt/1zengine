@@ -739,11 +739,19 @@ impl<'a> Emit<'a> {
             }
             let top = self.n_top;
             let hold = self.alloc_n();
-            let value = self.emit_num(&expr);
-            self.op(Op::NCopy {
-                dst: hold,
-                src: value,
-            });
+            if self.basic
+                && let Some(value) = self.const_num(&expr)
+            {
+                let c = self.code.consts.len() as u32;
+                self.code.consts.push(value);
+                self.op(Op::NImm { dst: hold, c });
+            } else {
+                let value = self.emit_num(&expr);
+                self.op(Op::NCopy {
+                    dst: hold,
+                    src: value,
+                });
+            }
             self.n_top = top.saturating_add(1);
             self.n_floor = self.n_floor.max(self.n_top);
             entries.push((key, hold));
@@ -849,9 +857,11 @@ impl<'a> Emit<'a> {
             Expr::Arg { name } => self.val_num_arg(name),
             _ => false,
         };
-        if (!matches!(self.ty(expr), Ty::Num | Ty::Bool) && !converts_value)
-            || self.const_num(expr).is_some()
-        {
+        if !matches!(self.ty(expr), Ty::Num | Ty::Bool) && !converts_value {
+            return false;
+        }
+        let constant = self.const_num(expr).is_some();
+        if constant && !self.basic {
             return false;
         }
         let cost = match expr {
@@ -863,7 +873,7 @@ impl<'a> Emit<'a> {
             Expr::Math { .. } | Expr::Length { .. } | Expr::ListLength { .. } => 2,
             Expr::Read { place } => usize::from(self.val_num_place(place)),
             Expr::Arg { name } => usize::from(self.val_num_arg(name)),
-            _ => 0,
+            _ => usize::from(constant && self.basic),
         };
         if cost == 0 {
             return false;
@@ -891,9 +901,6 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_num(&mut self, expr: &Expr) -> u16 {
-        if self.const_num(expr).is_some() {
-            return self.emit_num_uncached(expr);
-        }
         let key = format!("{expr:?}");
         if let Some(reg) = self.hoisted_num_key(&key) {
             return reg;
