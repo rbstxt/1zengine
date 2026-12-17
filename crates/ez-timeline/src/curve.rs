@@ -558,6 +558,7 @@ fn number_input(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn process_curve_input(
     ui: &Ui,
     state: &mut CurveEditorState,
