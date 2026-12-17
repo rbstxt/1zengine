@@ -9,15 +9,22 @@ use ez_vm::{Machine, Program};
 use ez_workloads::Workload;
 
 fn main() {
-    let file = Workload::Compute.build(1.0);
+    for workload in [Workload::ManySmall, Workload::Shapes, Workload::Compute] {
+        measure(workload);
+    }
+}
+
+fn measure(workload: Workload) {
+    let name = workload.name();
+    let file = workload.build(1.0);
     let project = &file.project;
 
     let compile_start = Instant::now();
-    let program = Arc::new(Program::compile(project).expect("compute workload"));
+    let program = Arc::new(Program::compile(project).expect("workload"));
     let compile_ms = compile_start.elapsed().as_secs_f64() * 1.0e3;
 
     let init_start = Instant::now();
-    let mut machine = Machine::new(program).expect("compute workload init");
+    let mut machine = Machine::new(program).expect("workload init");
     let init_ms = init_start.elapsed().as_secs_f64() * 1.0e3;
 
     let mut out = Vec::new();
@@ -37,7 +44,7 @@ fn main() {
     frames.sort_by(f64::total_cmp);
     let p95 = frames[((frames.len() - 1) as f64 * 0.95) as usize];
     println!(
-        "compute compile_ms={compile_ms:.3} init_ms={init_ms:.3} frame_us_avg={average:.1} frame_us_p95={p95:.1} draws_avg={:.1}",
+        "{name} compile_ms={compile_ms:.3} init_ms={init_ms:.3} frame_us_avg={average:.1} frame_us_p95={p95:.1} draws_avg={:.1}",
         draws as f64 / times as f64,
     );
 }
