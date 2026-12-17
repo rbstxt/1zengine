@@ -148,11 +148,24 @@ pub struct ScriptDrop {
     pub thumbnail: String,
 }
 
+/// 掴む前に外した接続だけを戻せる差分。ワークスペース全体の複製の代わりに持つ。
+struct GrabPatch {
+    /// 接続先の親ブロック（掴む前の姿）。
+    parent: Option<(Id, model::Block)>,
+    /// 掴んだブロック（掴む前の姿、`next` を含む）。
+    root_block: model::Block,
+    roots: Vec<Id>,
+}
+
 struct Drag {
     root: Id,
     workspace: Workspace,
     layout: Layout,
     before: Option<Workspace>,
+    patch: Option<GrabPatch>,
+    /// 掴んだときに決まる。ドラッグ中は変わらないので毎フレーム確かめ直さない。
+    deletable: bool,
+    procedure_blocked: bool,
     offset: Vec2,
     at: Pos2,
     origin_at: Pos2,
@@ -160,6 +173,12 @@ struct Drag {
     click_to_drop: bool,
     snap: Option<Snap>,
     preview: Option<connect::DragPreview>,
+}
+
+impl Drag {
+    fn from_workspace(&self) -> bool {
+        self.before.is_some() || self.patch.is_some()
+    }
 }
 
 type PaletteSignature = (
@@ -423,6 +442,9 @@ pub struct Editor {
     clipboard: Option<(Workspace, Id, Pos2, bool)>,
     script_glows: BTreeSet<Id>,
     drag_shadow_texture: Option<stack_glow::StackGlow>,
+    /// 背の高い塊の影は小分けにして作り置く。平行移動だけで描くための置き場所と範囲。
+    drag_shadow_tiles: Vec<Option<stack_glow::StackGlow>>,
+    drag_shadow_tile_bounds: Vec<Rect>,
     stack_glow_textures: BTreeMap<Id, stack_glow::SceneGlow>,
     block_glows: BTreeSet<Id>,
     executing_blocks: Vec<Id>,
@@ -597,6 +619,8 @@ impl Editor {
             clipboard: None,
             script_glows: BTreeSet::new(),
             drag_shadow_texture: None,
+            drag_shadow_tiles: Vec::new(),
+            drag_shadow_tile_bounds: Vec::new(),
             stack_glow_textures: BTreeMap::new(),
             block_glows: BTreeSet::new(),
             executing_blocks: Vec::new(),
@@ -751,7 +775,7 @@ impl Editor {
     }
 
     pub fn dragging_script(&self) -> bool {
-        self.drag.as_ref().is_some_and(|drag| drag.before.is_some())
+        self.drag.as_ref().is_some_and(Drag::from_workspace)
     }
 
     pub fn workspace_drop(&self, pointer: Pos2) -> Option<(Rect, Pos2)> {
@@ -790,7 +814,7 @@ impl Editor {
             + self
                 .drag
                 .as_ref()
-                .filter(|drag| drag.before.is_some())
+                .filter(|drag| drag.from_workspace())
                 .map_or(0, |drag| {
                     drag.workspace.blocks.values().filter(|b| !b.shadow).count()
                 })
@@ -2093,8 +2117,16 @@ impl Editor {
         let duplicate_argument = src_shadow && src_opcode.starts_with("argument_reporter_");
         let is_duplicate =
             from_flyout || duplicate_argument || behavior.is_some_and(|behavior| behavior.duplicate);
-        let source = if from_flyout { source.duplicate_source(&id) } else { source.clone() };
-        let (root, before, hidden_script) = if is_duplicate {
+        // 埋め込み側が履歴を受け持つときは全体の複製をせず、戻すための差分だけを持つ。
+        let patch_mode = !is_duplicate && self.local_edit.is_some();
+        let source = if from_flyout {
+            source.duplicate_source(&id)
+        } else if patch_mode {
+            Workspace::default()
+        } else {
+            source.clone()
+        };
+        let (root, before, patch, hidden_script, drag_layout) = if is_duplicate {
             let Some(root) = floating.import(&source, &id, Pos2::ZERO, !single, || self.new_id())
             else {
                 return;
@@ -2107,13 +2139,24 @@ impl Editor {
             for comment in floating.comments.values_mut() {
                 comment.at += origin_at.to_vec2();
             }
-            (root, None, None)
+            (root, None, None, None, None)
         } else {
             let root_script = if !single && !has_parent {
                 self.layout.script_index_of(&id)
             } else {
                 None
             };
+            let patch = patch_mode.then(|| GrabPatch {
+                parent: self.workspace.parent_of(id.as_str()).and_then(|socket| {
+                    let parent_id = socket.parent().clone();
+                    self.workspace
+                        .blocks
+                        .get(&parent_id)
+                        .map(|b| (parent_id.clone(), b.clone()))
+                }),
+                root_block: self.workspace.blocks.get(&id).cloned().unwrap_or_default(),
+                roots: self.workspace.roots.clone(),
+            });
             if single {
                 self.heal_next(&id);
             }
@@ -2123,8 +2166,9 @@ impl Editor {
                     floating.blocks.insert((*desc_id).to_owned(), b.clone());
                 }
             }
+            let comment_source: &Workspace = if patch_mode { &self.workspace } else { &source };
             floating.comments.extend(
-                source
+                comment_source
                     .comments
                     .iter()
                     .filter(|(_, c)| c.block.as_deref().is_some_and(|cid| ids.contains(cid)))
@@ -2134,6 +2178,18 @@ impl Editor {
             if let Some(root_block) = floating.blocks.get_mut(&id) {
                 root_block.at = Pos2::ZERO;
             }
+            // 塊の配置は、残り側を作り直す前に今の配置から作り置く。
+            let drag_layout = Layout::build_reusing(
+                ctx,
+                &floating,
+                &self.definitions,
+                palette,
+                Some(rw_addons::theme::StackAppearance::Dragging),
+                |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+                None,
+                self.flatten,
+                Some((&self.layout, [self.layout.script_index_of(&id), None])),
+            );
             self.workspace.remove_tree(&id);
             if root_script.is_none() {
                 if self.local_edit.is_some() {
@@ -2143,23 +2199,52 @@ impl Editor {
                     self.layout_dirty = true;
                 }
             }
-            (id, Some(source), root_script)
+            (
+                id,
+                if patch_mode { None } else { Some(source) },
+                patch,
+                root_script,
+                Some(drag_layout),
+            )
         };
         self.field = None;
-        let layout = Layout::build(
-            ctx,
-            &floating,
-            &self.definitions,
-            palette,
-            Some(rw_addons::theme::StackAppearance::Dragging),
-            |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+        let layout = drag_layout.unwrap_or_else(|| {
+            let previous = if from_flyout {
+                &self.flyout.layout
+            } else {
+                &self.layout
+            };
+            Layout::build_reusing(
+                ctx,
+                &floating,
+                &self.definitions,
+                palette,
+                Some(rw_addons::theme::StackAppearance::Dragging),
+                |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+                None,
+                self.flatten,
+                Some((previous, [None, None])),
+            )
+        });
+        let deletable = before.as_ref().map_or_else(
+            || self.can_delete_stack(&floating, &root, false),
+            |before| self.can_delete_stack(before, &root, false),
+        );
+        let procedure_blocked = before.as_ref().map_or_else(
+            || self.is_procedure_blocked(&floating, &root, false),
+            |before| self.is_procedure_blocked(before, &root, false),
         );
         self.drag_shadow_texture = None;
+        self.drag_shadow_tiles.clear();
+        self.drag_shadow_tile_bounds.clear();
         self.drag = Some(Drag {
             root,
             workspace: floating,
             layout,
             before,
+            patch,
+            deletable,
+            procedure_blocked,
             offset,
             at,
             origin_at,
@@ -2171,11 +2256,28 @@ impl Editor {
     }
 
     fn cancel_drag(&mut self) {
-        if let Some(drag) = self.drag.take()
-            && let Some(old) = drag.before
-        {
-            self.workspace = old;
-            if drag.hidden_script.is_none() {
+        if let Some(mut drag) = self.drag.take() {
+            let from_workspace = drag.from_workspace();
+            if let Some(old) = drag.before.take() {
+                self.workspace = old;
+            } else if let Some(patch) = drag.patch.take() {
+                // 差分だけ戻す: 外した塊とコメントを戻し、親と根の並びを掴む前の姿にする。
+                let root = drag.root.clone();
+                for (block_id, block) in std::mem::take(&mut drag.workspace.blocks) {
+                    self.workspace.blocks.insert(block_id, block);
+                }
+                for (comment_id, comment) in std::mem::take(&mut drag.workspace.comments) {
+                    self.workspace.comments.insert(comment_id, comment);
+                }
+                if let Some((parent_id, parent)) = patch.parent {
+                    self.workspace.blocks.insert(parent_id, parent);
+                }
+                if let Some(block) = self.workspace.blocks.get_mut(&root) {
+                    *block = patch.root_block;
+                }
+                self.workspace.roots = patch.roots;
+            }
+            if from_workspace && drag.hidden_script.is_none() {
                 self.layout_dirty = true;
             }
         }

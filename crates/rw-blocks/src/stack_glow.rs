@@ -280,6 +280,7 @@ impl StackGlow {
             raster_rect,
             visible_bounds,
             &gaussian_kernel(sigma, radius),
+            sigma,
             color,
             filter,
         ) else {
@@ -317,6 +318,10 @@ impl StackGlow {
         let shape = glow.as_shape();
         *cached = Some(glow);
         Some(shape)
+    }
+
+    pub(crate) fn is_whole_drag_surface(&self) -> bool {
+        self.whole_drag_surface
     }
 
     /// The drag layout is immutable until the drop. A complete local shadow follows the
@@ -395,6 +400,76 @@ fn blur_axis(input: &[f32], output: &mut [f32], width: usize, kernel: &[f32], ho
     }
 }
 
+/// ガウスぼかしを箱ぼかしの3回重ねで近似するときの1回の半径。分散を合わせる。
+fn box_radius_for_sigma(sigma: f32) -> usize {
+    let width = (4.0 * sigma * sigma + 1.0).sqrt().round() as usize;
+    width.saturating_sub(1) / 2
+}
+
+fn blur_axis_box(input: &[f32], output: &mut [f32], width: usize, radius: usize, horizontal: bool) {
+    if width == 0 || input.is_empty() {
+        return;
+    }
+    let window = (2 * radius + 1) as f32;
+    if horizontal {
+        // 行ごとに滑らかな窓で走査する。
+        for (y, row) in input.chunks(width).enumerate() {
+            let mut sum: f32 = row[..(radius + 1).min(row.len())].iter().sum();
+            for x in 0..row.len() {
+                output[y * width + x] = sum / window;
+                let leave = x as isize - radius as isize;
+                if leave >= 0 {
+                    sum -= row[leave as usize];
+                }
+                let enter = x + radius + 1;
+                if enter < row.len() {
+                    sum += row[enter];
+                }
+            }
+        }
+    } else {
+        let axis_len = input.len() / width;
+        let mut col_sum = vec![0.0; width];
+        for y in 0..(radius + 1).min(axis_len) {
+            for x in 0..width {
+                col_sum[x] += input[y * width + x];
+            }
+        }
+        for y in 0..axis_len {
+            for x in 0..width {
+                output[y * width + x] = col_sum[x] / window;
+            }
+            let leave = y as isize - radius as isize;
+            if leave >= 0 {
+                for x in 0..width {
+                    col_sum[x] -= input[leave as usize * width + x];
+                }
+            }
+            let enter = y + radius + 1;
+            if enter < axis_len {
+                for x in 0..width {
+                    col_sum[x] += input[enter * width + x];
+                }
+            }
+        }
+    }
+}
+
+fn blur_gaussian_box3(mask: &mut [f32], width: usize, radius: usize) {
+    if radius == 0 || mask.is_empty() || width == 0 {
+        return;
+    }
+    let mut tmp = vec![0.0; mask.len()];
+    blur_axis_box(mask, &mut tmp, width, radius, true);
+    blur_axis_box(&tmp, mask, width, radius, true);
+    blur_axis_box(mask, &mut tmp, width, radius, true);
+    mask.copy_from_slice(&tmp);
+    blur_axis_box(mask, &mut tmp, width, radius, false);
+    blur_axis_box(&tmp, mask, width, radius, false);
+    blur_axis_box(mask, &mut tmp, width, radius, false);
+    mask.copy_from_slice(&tmp);
+}
+
 fn transfer_alpha(alpha: f32) -> f32 {
     // Linear interpolation between entries in feFuncA's table, then the feFlood opacity.
     (alpha * TRANSFER_SCALE).min(1.0) * FLOOD_OPACITY
@@ -409,6 +484,7 @@ fn rasterize(
     raster_rect: Rect,
     visible: Rect,
     kernel: &[f32],
+    sigma: f32,
     color: Color32,
     filter: StackFilter,
 ) -> Option<(Rect, Rect, ColorImage)> {
@@ -456,9 +532,15 @@ fn rasterize(
         Vec::new()
     };
 
-    let mut horizontal = vec![0.0; mask.len()];
-    blur_axis(&mask, &mut horizontal, width, kernel, true);
-    blur_axis(&horizontal, &mut mask, width, kernel, false);
+    if filter == StackFilter::DragShadow {
+        // ドラッグの影は柔らかい輪郭だけなので、箱ぼかしを3回重ねた近似で足りる。
+        // 画素ごとの畳み込みより桁違いに速い。
+        blur_gaussian_box3(&mut mask, width, box_radius_for_sigma(sigma));
+    } else {
+        let mut horizontal = vec![0.0; mask.len()];
+        blur_axis(&mask, &mut horizontal, width, kernel, true);
+        blur_axis(&horizontal, &mut mask, width, kernel, false);
+    }
     let pixels = mask
         .into_iter()
         .enumerate()
@@ -607,6 +689,7 @@ mod tests {
                 stack_width: 80.0,
                 tail_has_next: true,
             }),
+            fingerprint: 0,
             tertiary: color,
         };
         let ctx = egui::Context::default();
@@ -700,5 +783,19 @@ mod tests {
         assert!(transfer_alpha(blurred[64 * width + 27]) > 0.5);
         assert!(transfer_alpha(blurred[64 * width + 22]) < 0.5);
         assert!(transfer_alpha(blurred[64 * width + 20]) > 0.0);
+    }
+
+    #[test]
+    fn drag_shadow_box_blur_keeps_a_step_edge_soft() {
+        let width = 64;
+        let mut mask = vec![0.0; width * width];
+        for row in mask.chunks_mut(width) {
+            row[32..].fill(1.0);
+        }
+        blur_gaussian_box3(&mut mask, width, box_radius_for_sigma(4.0));
+        assert!(mask[32 * width + 50] > 0.99, "面の中は 1 のまま: {}", mask[32 * width + 50]);
+        assert!(mask[32 * width + 14] < 0.01, "遠くは 0 のまま: {}", mask[32 * width + 14]);
+        let edge = mask[32 * width + 32];
+        assert!((0.3..0.7).contains(&edge), "境目は半分程度: {edge}");
     }
 }
