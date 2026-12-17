@@ -1687,18 +1687,7 @@ impl Editor {
             let clip = toolbox::flyout_clip(flyout);
             let view = clip.translate(vec2(0.0, toolbox::FLYOUT_SCROLLBAR_PADDING));
             let content_height = self.flyout.scroll_content_height(view.height());
-            let content_width = self.flyout.scroll_content_width();
-            if !rtl && let Some(bar) = Scrollbar::new(
-                clip,
-                true,
-                false,
-                rtl,
-                thickness,
-                vec2(content_width, view.height()),
-                vec2(self.flyout_scroll_x, 0.0),
-            ) {
-                bars.push(bar);
-            }
+            // 本家のパレットには横スクロールバーがないため、縦だけ出す。
             if let Some(bar) = Scrollbar::new(
                 view,
                 false,
