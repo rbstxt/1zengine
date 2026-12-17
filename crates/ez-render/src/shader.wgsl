@@ -213,6 +213,9 @@ fn vs_main(input_data: VsIn) -> VsOut {
         stage = line_corner(input_data.corner, input_data.a, reach, reach);
     } else if (kind == KIND_ARC) {
         let outer = max(max(input_data.a.z, 0.0), max(input_data.a.w, 0.0)) + margin;
+        let angles = radians(vec2<f32>(wrap360(input_data.b.x), wrap360(input_data.b.y)));
+        result_data.info = vec4<u32>(input_data.info.xy,bitcast<vec2<u32>>(vec2<f32>(cos(angles.x), -sin(angles.x))));
+        result_data.uv = vec2<f32>(cos(angles.y), -sin(angles.y));
         let mn = input_data.a.xy - vec2<f32>(outer);
         let mx = input_data.a.xy + vec2<f32>(outer);
         stage = mix(mn, mx, input_data.corner);
@@ -288,12 +291,8 @@ fn vs_band(v: VsIn) -> VsOut {
     if (v.info.x == KIND_ARC) {
         // 細い線は1画素まで広げてから境界をぼかす。
         let hole = max(inner - pixel, 0.0);
-        let span = span_of(v.b.x, v.b.y);
-        let pad = pixel / max(hole, 0.001);
-        let sweep = select(radians(span) + 2.0 * pad, 2.0 * PI, hole < pixel || span >= 359.999);
-        let step = min(sweep, 2.0 * PI) / 16.0;
-        let i = select(v.corner.x, 0.0, v.corner.x == 16.0 && sweep >= 2.0 * PI);
-        let angle = radians(wrap360(v.b.x)) - pad + step * i;
+        let step = PI / 8.0;
+        let angle = step * f32(u32(v.corner.x) % 16u);
         let radius = select(hole, (outer + pixel) / cos(step * 0.5), outside);
         stage = v.a.xy + vec2<f32>(sin(angle), cos(angle)) * radius;
     } else {
@@ -588,6 +587,13 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
             let tmp = inn;
             inn = outr;
             outr = tmp;
+        }
+        let p = input_data.stage - input_data.a.xy;
+        let span = span_of(input_data.b.x, input_data.b.y);
+        if (span < 359.999 && max(abs(input_data.b.x), abs(input_data.b.y)) < 3600.0) {
+            let sides = vec2<f32>(dot(p, bitcast<vec2<f32>>(input_data.info.zw)), -dot(p, input_data.uv));
+            let side = select(max(sides.x, sides.y), min(sides.x, sides.y), span <= 180.0);
+            if (side < -pixel - outr * 0.0001) { return vec4<f32>(0.0); }
         }
         let thick = outr - inn;
         let mid = (outr + inn) * 0.5;
