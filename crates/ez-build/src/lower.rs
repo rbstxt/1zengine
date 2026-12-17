@@ -39,7 +39,6 @@ impl Lowerer {
         let id = self.next_id();
         let mut block = Map::new();
         block.insert("opcode".to_owned(), Value::String(opcode.to_owned()));
-        block.insert("next".to_owned(), Value::Null);
         block.insert(
             "parent".to_owned(),
             parent
@@ -61,10 +60,12 @@ impl Lowerer {
     }
 
     fn set_next(&mut self, id: &str, next: Option<&str>) {
-        let value = next
-            .map(|n| Value::String(n.to_owned()))
-            .unwrap_or(Value::Null);
-        self.block_mut(id).insert("next".to_owned(), value);
+        let block = self.block_mut(id);
+        if let Some(next) = next {
+            block.insert("next".to_owned(), Value::String(next.to_owned()));
+        } else {
+            block.remove("next");
+        }
     }
 
     fn set_parent(&mut self, id: &str, parent: &str) {

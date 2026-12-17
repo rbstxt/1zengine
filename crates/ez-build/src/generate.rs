@@ -52,6 +52,8 @@ pub struct BuiltProgram {
 pub struct Ctx {
     pub func: Option<usize>,
     pub in_loop: usize,
+    /// 共有にした標準ブロックの手続き引数を読めるようにする。
+    pub proc_args: bool,
 }
 
 impl Ctx {
@@ -59,6 +61,7 @@ impl Ctx {
         Self {
             func: None,
             in_loop: 0,
+            proc_args: false,
         }
     }
     fn in_function(index: usize) -> Self {
@@ -71,6 +74,7 @@ impl Ctx {
         Self {
             func: self.func,
             in_loop: self.in_loop + 1,
+            proc_args: self.proc_args,
         }
     }
 }
@@ -223,6 +227,8 @@ pub struct Gen<'a> {
     pub(crate) extra_defs: Vec<DefInfo>,
     pub(crate) extra_def_base: usize,
     pub(crate) hsva_proc_defs: HashMap<String, usize>,
+    pub(crate) builtin_proc_defs: HashMap<String, usize>,
+    pub(crate) builtin_use_counts: HashMap<String, usize>,
     func_plans: Vec<FuncPlan>,
     func_by_name: HashMap<String, usize>,
     def_index_of_func: HashMap<usize, usize>,
@@ -511,6 +517,8 @@ impl<'a> Gen<'a> {
             extra_defs: Vec::new(),
             extra_def_base: 0,
             hsva_proc_defs: HashMap::new(),
+            builtin_proc_defs: HashMap::new(),
+            builtin_use_counts: HashMap::new(),
             func_plans: Vec::new(),
             func_by_name: HashMap::new(),
             def_index_of_func: HashMap::new(),
@@ -1445,6 +1453,7 @@ impl<'a> Gen<'a> {
 
         self.prepare_restore();
         self.compute_integer_vars();
+        self.count_shared_builtin_uses(&project);
 
         // 定義を作る。
         let mut defs: Vec<DefInfo> = Vec::new();
@@ -2600,6 +2609,8 @@ impl<'a> Gen<'a> {
                             SExpr::Text(String::new())
                         }
                     }
+                } else if ctx.proc_args {
+                    SExpr::Arg { name: name.clone() }
                 } else {
                     self.error("関数の引数は関数の外で読めません");
                     SExpr::Text(String::new())
@@ -2865,6 +2876,63 @@ impl<'a> Gen<'a> {
             }
         }
         out
+    }
+
+    pub(crate) fn shared_builtin_positions(builtin: Builtin) -> &'static [usize] {
+        match builtin {
+            Builtin::Line => &[9, 10, 11],
+            Builtin::Arc => &[10],
+            Builtin::Shape => &[0, 10],
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn shared_builtin_key(&self, builtin: Builtin, args: &[Expr]) -> Option<String> {
+        let positions = Self::shared_builtin_positions(builtin);
+        if positions.is_empty() {
+            return None;
+        }
+        let mut key = format!("{builtin:?}");
+        for &pos in positions {
+            key.push('|');
+            match args.get(pos).and_then(const_eval) {
+                Some(value) => key.push_str(&format!("{value:?}")),
+                None => key.push('*'),
+            }
+        }
+        Some(key)
+    }
+
+    fn count_shared_builtin_uses(&mut self, project: &Project) {
+        fn scan(g: &Gen<'_>, stmts: &[Block], counts: &mut HashMap<String, usize>) {
+            for block in stmts {
+                match &block.stmt {
+                    Stmt::Builtin { builtin, args, .. } => {
+                        let full_args = g.builtin_args(*builtin, args);
+                        if let Some(key) = g.shared_builtin_key(*builtin, &full_args) {
+                            *counts.entry(key).or_insert(0) += 1;
+                        }
+                    }
+                    Stmt::If {
+                        then, otherwise, ..
+                    } => {
+                        scan(g, then, counts);
+                        scan(g, otherwise, counts);
+                    }
+                    Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                        scan(g, body, counts);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut counts = HashMap::new();
+        scan(self, &project.init, &mut counts);
+        scan(self, &project.frame, &mut counts);
+        for function in &project.functions {
+            scan(self, &function.body, &mut counts);
+        }
+        self.builtin_use_counts = counts;
     }
 
     fn compute_integer_vars(&mut self) {

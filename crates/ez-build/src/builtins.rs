@@ -85,6 +85,103 @@ impl<'a> Gen<'a> {
         None
     }
 
+    fn shared_builtin_def(&mut self, builtin: Builtin, key: &str, args: &[Expr]) -> usize {
+        if let Some(def) = self.builtin_proc_defs.get(key) {
+            return *def;
+        }
+        let serial = self.builtin_proc_defs.len();
+        let def_pos = self.extra_defs.len();
+        let def_index = self.extra_def_base + def_pos;
+        self.builtin_proc_defs.insert(key.to_owned(), def_index);
+
+        let positions = crate::generate::Gen::shared_builtin_positions(builtin);
+        let baked = |pos: usize| {
+            positions.contains(&pos) && crate::generate::const_eval(&args[pos]).is_some()
+        };
+        let mut direct_params = Vec::new();
+        for pos in 0..builtin.params().len() {
+            if !baked(pos) {
+                direct_params.push(format!("p{pos}"));
+            }
+        }
+        let placeholders = " %s".repeat(direct_params.len());
+        let proccode = format!("~b{serial}{placeholders}");
+        let arg_ids = (0..direct_params.len())
+            .map(|_| self.next_id())
+            .collect::<Vec<_>>();
+        self.extra_defs.push(crate::ir::DefInfo {
+            proccode,
+            direct_params: direct_params.clone(),
+            arg_ids,
+            warp: true,
+            body: Vec::new(),
+        });
+
+        let mut body_args = Vec::new();
+        for pos in 0..builtin.params().len() {
+            if baked(pos) {
+                body_args.push(args[pos].clone());
+            } else {
+                body_args.push(Expr::Arg {
+                    name: format!("p{pos}"),
+                });
+            }
+        }
+        let ctx = Ctx {
+            func: None,
+            in_loop: 0,
+            proc_args: true,
+        };
+        let mut proc_track = Track::frame_reset();
+        let mut body = match builtin {
+            Builtin::Line => self.gen_line(&body_args, &ctx, &mut proc_track),
+            Builtin::Arc => self.gen_arc_builtin(&body_args, &ctx, &mut proc_track),
+            Builtin::Shape => self.gen_shape(&body_args, &ctx, &mut proc_track),
+            _ => Vec::new(),
+        };
+        for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
+            body.push(SStmt::SetEffect {
+                effect,
+                value: SExpr::Num(0.0),
+            });
+        }
+        self.extra_defs[def_pos].body = body;
+        def_index
+    }
+
+    fn try_shared_builtin(
+        &mut self,
+        builtin: Builtin,
+        args: &[Expr],
+        ctx: &Ctx,
+        track: &mut Track,
+    ) -> Option<Vec<SStmt>> {
+        if !matches!(builtin, Builtin::Line | Builtin::Arc | Builtin::Shape) {
+            return None;
+        }
+        if !Self::hsva_effects_zero(track) {
+            return None;
+        }
+        let key = self.shared_builtin_key(builtin, args)?;
+        if self.builtin_use_counts.get(&key).copied().unwrap_or(0) < 2 {
+            return None;
+        }
+        let positions = crate::generate::Gen::shared_builtin_positions(builtin);
+        let def = self.shared_builtin_def(builtin, &key, args);
+        let mut call_args = Vec::new();
+        for pos in 0..builtin.params().len() {
+            let is_baked =
+                positions.contains(&pos) && crate::generate::const_eval(&args[pos]).is_some();
+            if !is_baked {
+                call_args.push(self.lower_ez(&args[pos], ctx));
+            }
+        }
+        Some(vec![SStmt::Call {
+            def,
+            args: call_args,
+        }])
+    }
+
     pub fn gen_builtin(
         &mut self,
         builtin: Builtin,
@@ -98,6 +195,9 @@ impl<'a> Gen<'a> {
             self.error(format!("{} の引数の数が合いません", builtin.label()));
         }
         let args = self.builtin_args(builtin, raw_args);
+        if let Some(shared) = self.try_shared_builtin(builtin, &args, ctx, track) {
+            return shared;
+        }
         let out = match builtin {
             Builtin::Queue => self.gen_queue(&args, ctx, track),
             Builtin::HsvaQueue => self.gen_hsva_queue(&args, ctx, track),
@@ -1057,6 +1157,7 @@ impl<'a> Gen<'a> {
         let ctx = Ctx {
             func: None,
             in_loop: 0,
+            proc_args: false,
         };
         let mut proc_track = Track::frame_reset();
         let mut body = self.hsva_stamp_inline(
