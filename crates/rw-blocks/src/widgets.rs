@@ -4054,7 +4054,7 @@ impl Editor {
                                     let l = label.to_lowercase();
                                     if l == query {
                                         0_u8
-                                    } else if l.starts_with(&q_lower) {
+                                    } else if l.starts_with(&query) {
                                         1_u8
                                     } else {
                                         2_u8
