@@ -467,6 +467,15 @@ mod tests {
     }
 
     #[test]
+    fn absent_audio_clock_uses_the_wall_clock() {
+        let mut clock = AudioClock::new(2.0, 5.0);
+        let first = clock.update(5.016, None, 0.0);
+        let reading = clock.update(6.016, None, 0.0);
+        assert_close(reading.position - first.position, 1.0);
+        assert!(!reading.restart_audio);
+    }
+
+    #[test]
     fn latency_increase_does_not_move_the_clock_back() {
         let mut clock = AudioClock::new(0.0, 0.0);
         let mut raw = 0.05;
