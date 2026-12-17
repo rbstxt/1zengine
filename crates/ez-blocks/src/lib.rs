@@ -1190,7 +1190,9 @@ mod tests {
         let expected = 32.0 - 40.0 * zoom;
         assert!(
             (pan.x - expected).abs() < 2.0,
-            "ブロックの左端がコード欄の内側にそろうはず: pan.x={pan.x}, expected={expected}"
+            "ブロックの左端がコード欄の内側にそろうはず: pan.x={}, expected={}",
+            pan.x,
+            expected
         );
     }
 }
