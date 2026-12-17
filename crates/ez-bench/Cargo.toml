@@ -10,7 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-vm = ["dep:ez-vm"]
+vm = ["dep:ez-vm", "ez-vm/wasm"]
 
 [dependencies]
 bytemuck = "1"
