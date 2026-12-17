@@ -83,6 +83,8 @@ const SHADER: &str = include_str!("shader.wgsl");
 /// ステージの命令を wgpu で描く。`device` と `queue` は呼び出しのたびに受け取る。
 pub struct Renderer {
     pipelines: [wgpu::RenderPipeline; 6],
+    tint: wgpu::RenderPipeline,
+    line_arc: wgpu::RenderPipeline,
     direct: wgpu::RenderPipeline,
     direct_bright: wgpu::RenderPipeline,
     batches: Vec<fill::Batch>,
@@ -295,6 +297,8 @@ impl Renderer {
         let atlas = Atlas::new(device);
         let bind = bind_group(device, &layout, &uniform, atlas.texture(), &sampler, &items);
         Self {
+            tint: pipeline("vs_main", "fs_tint"),
+            line_arc: pipeline("vs_main", "fs_line_arc"),
             direct: pipeline("vs_image", "fs_direct"),
             direct_bright: pipeline("vs_image", "fs_direct_bright"),
             pipelines: [
@@ -649,6 +653,22 @@ impl Renderer {
         }
     }
 
+    // 命令が交互に並ぶときも描画回数を増やさず、混在する範囲は従来どおり描く。
+    fn general_pipeline(&self, batch: &fill::Batch) -> &wgpu::RenderPipeline {
+        let commands = &self.drawn[batch.instances.start as usize..batch.instances.end as usize];
+        if self.atlas.bordered && commands.iter().all(|c| c.kind == DrawKind::Tint as u32) {
+            return &self.tint;
+        }
+        if commands.iter().all(|c| {
+            c.kind == DrawKind::Line as u32
+                || c.kind == DrawKind::SoftLine as u32
+                || c.kind == DrawKind::Arc as u32
+        }) {
+            return &self.line_arc;
+        }
+        &self.pipelines[fill::Shader::General as usize]
+    }
+
     pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.range.is_empty() {
             return;
@@ -659,6 +679,7 @@ impl Renderer {
         pass.set_bind_group(0, &self.bind, &[]);
         for batch in &self.batches[self.range.start as usize..self.range.end as usize] {
             let pipeline = match (self.atlas.bordered, batch.shader) {
+                (_, fill::Shader::General) => self.general_pipeline(batch),
                 (true, fill::Shader::Image) => &self.direct,
                 (true, fill::Shader::Bright) => &self.direct_bright,
                 _ => &self.pipelines[batch.shader as usize],
