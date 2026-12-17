@@ -738,11 +738,14 @@ impl<'a> Emit<'a> {
             if self.hoisted_num_key(&key).is_some() {
                 continue;
             }
+            let constant = self.basic.then(|| self.const_num(&expr)).flatten();
+            if constant.is_some() {
+                // 定数表は命令列全体で引くので、先に計算した一時値と同じ番号を使わない。
+                self.n_top = self.n_top.max(self.n_max);
+            }
             let top = self.n_top;
             let hold = self.alloc_n();
-            if self.basic
-                && let Some(value) = self.const_num(&expr)
-            {
+            if let Some(value) = constant {
                 let c = self.code.consts.len() as u32;
                 self.code.consts.push(value);
                 self.op(Op::NImm { dst: hold, c });
