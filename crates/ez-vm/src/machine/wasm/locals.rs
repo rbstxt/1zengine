@@ -133,7 +133,13 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
                     }
                 }
             }
-            Op::Stop
+            Op::NStore { .. }
+            | Op::NAddTo { .. }
+            | Op::NMulTo { .. }
+            | Op::NStoreAt { .. }
+            | Op::NAddAt { .. }
+            | Op::NMulAt { .. }
+            | Op::Stop
             | Op::Jump(_)
             | Op::JumpIf { .. }
             | Op::JumpIfNot { .. }
