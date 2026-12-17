@@ -125,20 +125,20 @@ impl WaveformPeaksBuilder {
                 channels: self.base,
             });
         }
-        loop {
-            let Some(previous) = levels.last() else {
-                break;
-            };
-            if previous.channels.iter().all(|channel| channel.len() < 2) {
-                break;
-            }
+        while levels
+            .last()
+            .is_some_and(|previous| previous.channels.iter().any(|channel| channel.len() >= 2))
+        {
+            let previous = levels.last().expect("length was checked");
             let width = previous.frames_per_column.saturating_mul(2);
             let channels = previous
                 .channels
                 .iter()
                 .map(|channel| {
                     channel
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|pair| MinMax {
                             min: pair[0].min.min(pair[1].min),
                             max: pair[0].max.max(pair[1].max),
@@ -248,7 +248,7 @@ impl WaveformPeaks {
         }
         let mut peak: Option<MinMax> = None;
         while pos < end {
-            if pos % BASE_FRAMES_PER_COLUMN != 0 {
+            if !pos.is_multiple_of(BASE_FRAMES_PER_COLUMN) {
                 let next = ((pos / BASE_FRAMES_PER_COLUMN) + 1) * BASE_FRAMES_PER_COLUMN;
                 let scan_end = next.min(end);
                 for &sample in &samples[pos..scan_end] {
@@ -288,7 +288,7 @@ impl WaveformPeaks {
     }
 
     fn aligned_level(&self, pos: usize, remaining: usize) -> Option<(usize, usize)> {
-        if self.levels.is_empty() || pos % BASE_FRAMES_PER_COLUMN != 0 {
+        if self.levels.is_empty() || !pos.is_multiple_of(BASE_FRAMES_PER_COLUMN) {
             return None;
         }
         let block = pos / BASE_FRAMES_PER_COLUMN;
@@ -350,16 +350,16 @@ mod tests {
         for (start, end, columns) in [(0, 1_037, 37), (13, 977, 31), (300, 310, 10), (64, 128, 1)] {
             let window = peaks.min_max(&clip, start, end, columns).unwrap();
             let span = end - start;
-            for channel in 0..2 {
+            for (channel, window_channel) in window.channels.iter().enumerate() {
                 let samples = clip.channel(channel).unwrap();
-                for column in 0..columns {
+                for (column, actual) in window_channel.iter().enumerate() {
                     let column_start = start + proportional(span, column, columns);
                     let mut column_end = start + proportional(span, column + 1, columns);
                     if column_end <= column_start {
                         column_end = (column_start + 1).min(end);
                     }
                     assert_eq!(
-                        window.channels[channel][column],
+                        *actual,
                         brute(samples, column_start, column_end),
                         "channel {channel} column {column} range {start}..{end}"
                     );
@@ -381,12 +381,6 @@ mod tests {
         builder.advance_frames(300);
         assert!(builder.is_complete());
         let incremental = builder.finish();
-        for channel in 0..2 {
-            for column in 0..4 {
-                let a = whole.levels[0].channels[channel][column];
-                let b = incremental.levels[0].channels[channel][column];
-                assert_eq!(a, b);
-            }
-        }
+        assert_eq!(whole.levels[0].channels, incremental.levels[0].channels);
     }
 }

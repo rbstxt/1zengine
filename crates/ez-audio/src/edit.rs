@@ -382,14 +382,12 @@ impl OpState {
             }
             EditOp::Reverse { start, end } => {
                 let (start, end) = clamp_range(start, end, len);
-                Ok((end - start >= 2).then(|| {
-                    Self::Reverse(ReverseState {
-                        start,
-                        end,
-                        channel: 0,
-                        offset: 0,
-                    })
-                }))
+                Ok((end - start >= 2).then_some(Self::Reverse(ReverseState {
+                    start,
+                    end,
+                    channel: 0,
+                    offset: 0,
+                })))
             }
             EditOp::ChannelGain {
                 start,

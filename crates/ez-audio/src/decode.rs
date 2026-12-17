@@ -97,7 +97,7 @@ fn decode_wav(bytes: &[u8]) -> Result<AudioClip, AudioError> {
     let mut out = vec![Vec::with_capacity(frames); channels];
     for frame in 0..frames {
         let frame_start = frame * block_align;
-        for channel in 0..channels {
+        for (channel, out_channel) in out.iter_mut().enumerate() {
             let at = frame_start + channel * bytes_per_sample;
             let sample = match (format, bits) {
                 (1, 8) => (f32::from(data[at]) - 128.0) / 128.0,
@@ -115,7 +115,7 @@ fn decode_wav(bytes: &[u8]) -> Result<AudioClip, AudioError> {
                 (3, 32) => f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]),
                 _ => unreachable!(),
             };
-            out[channel].push(sample);
+            out_channel.push(sample);
         }
     }
     AudioClip::new(sample_rate, out)
@@ -168,7 +168,7 @@ fn decode_with_symphonia(bytes: &[u8], format_hint: Option<&str>) -> Result<Audi
         .map(|channels| channels.count())
         .unwrap_or(1);
     let mut stream_format: Option<(u32, usize)> = None;
-    let mut out = vec![Vec::new(); initial_channels.min(2).max(1)];
+    let mut out = vec![Vec::new(); initial_channels.clamp(1, 2)];
     let mut packet_channels: Vec<Vec<f32>> = Vec::new();
     let mut decoded_frames = 0usize;
 
