@@ -103,7 +103,7 @@ impl RenderJob {
         ((done as f32 + active_ratio) / total).clamp(0.0, 1.0)
     }
 
-    /// `budget_frames` を目安に進める。構造の入れ替えは複製を避けるため、その場で行う。
+    /// `budget_frames` を目安に進める。構造の入れ替えも断片ごとに行う。
     pub fn step(&mut self, budget_frames: usize) -> Result<bool, AudioError> {
         if self.is_complete() {
             return Ok(true);
@@ -116,24 +116,29 @@ impl RenderJob {
             if self.state.is_none() {
                 let op = self.edits.ops[self.next_op].clone();
                 self.next_op += 1;
-                if is_fast_structural(&op) {
-                    let used = apply_fast_structural(
-                        &op,
-                        &mut self.clip,
-                        &mut self.len,
-                        &mut self.clipboard,
-                    )?;
-                    remaining = remaining.saturating_sub(used);
+                if matches!(op, EditOp::SwapChannels) {
+                    let channels = self.clip.channels_mut();
+                    if channels.len() == 2 {
+                        channels.swap(0, 1);
+                    }
+                    remaining = remaining.saturating_sub(1);
                     continue;
                 }
-                if let Some(state) = OpState::new(&op, self.len)? {
+                if let Some(state) =
+                    OpState::new(&op, self.len, self.clip.channel_count(), &self.clipboard)?
+                {
                     self.state = Some(state);
                 }
                 continue;
             }
 
             let mut state = self.state.take().expect("state was checked");
-            let progress = state.process(&mut self.clip, &mut self.len, remaining)?;
+            let progress = state.process(
+                &mut self.clip,
+                &mut self.len,
+                &mut self.clipboard,
+                remaining,
+            )?;
             remaining = remaining.saturating_sub(progress.used);
             if progress.done {
                 self.state = None;
@@ -192,141 +197,21 @@ fn clean_sample(sample: f32) -> f32 {
     if sample.is_finite() { sample } else { 0.0 }
 }
 
-fn is_fast_structural(op: &EditOp) -> bool {
-    matches!(
-        op,
-        EditOp::Trim { .. }
-            | EditOp::Delete { .. }
-            | EditOp::InsertSilence { .. }
-            | EditOp::InsertCopy { .. }
-            | EditOp::Copy { .. }
-            | EditOp::Paste { .. }
-            | EditOp::SwapChannels
-    )
-}
-
-fn apply_fast_structural(
-    op: &EditOp,
-    clip: &mut AudioClip,
-    len: &mut usize,
-    clipboard: &mut Vec<Vec<f32>>,
-) -> Result<usize, AudioError> {
-    let channels = clip.channel_count();
-    let cost = |frames: usize| frames.saturating_mul(channels).max(1);
-    match *op {
-        EditOp::Trim { start, end } => {
-            if start >= end || start >= *len {
-                return Ok(1);
-            }
-            let end = end.min(*len);
-            let kept = end - start;
-            for channel in clip.channels_mut() {
-                channel.truncate(end);
-                if start > 0 {
-                    channel.drain(..start);
-                }
-            }
-            *len = kept;
-            Ok(cost(kept))
-        }
-        EditOp::Delete { start, end } => {
-            let (start, end) = clamp_range(start, end, *len);
-            if start < end {
-                let moved = *len - end;
-                for channel in clip.channels_mut() {
-                    channel.drain(start..end);
-                }
-                *len -= end - start;
-                Ok(cost(moved))
-            } else {
-                Ok(1)
-            }
-        }
-        EditOp::InsertSilence { at, len: count } => {
-            if count == 0 {
-                return Ok(1);
-            }
-            let at = at.min(*len);
-            let new_len = checked_len((*len).checked_add(count).ok_or_else(|| {
-                AudioError::InvalidOperation("The edited sound is too long".to_owned())
-            })?)?;
-            let moved = *len - at + count;
-            for channel in clip.channels_mut() {
-                let old_len = channel.len();
-                channel.resize(new_len, 0.0);
-                if at < old_len {
-                    channel.copy_within(at..old_len, at + count);
-                }
-                for sample in &mut channel[at..at + count] {
-                    *sample = 0.0;
-                }
-            }
-            *len = new_len;
-            Ok(cost(moved))
-        }
-        EditOp::InsertCopy { start, end, at } => {
-            let (start, end) = clamp_range(start, end, *len);
-            let count = end - start;
-            if count == 0 {
-                return Ok(1);
-            }
-            let at = at.min(*len);
-            let new_len = checked_len((*len).checked_add(count).ok_or_else(|| {
-                AudioError::InvalidOperation("The edited sound is too long".to_owned())
-            })?)?;
-            let moved = count + (*len - at);
-            for channel in clip.channels_mut() {
-                let copied = channel[start..end].to_vec();
-                channel.splice(at..at, copied);
-            }
-            *len = new_len;
-            Ok(cost(moved))
-        }
-        EditOp::Copy { start, end } => {
-            let (start, end) = clamp_range(start, end, *len);
-            *clipboard = clip
-                .channels()
-                .iter()
-                .map(|channel| channel[start..end].to_vec())
-                .collect();
-            Ok(cost(end - start))
-        }
-        EditOp::Paste { at } => {
-            let count = clipboard.first().map_or(0, Vec::len);
-            if count == 0 || clipboard.len() != clip.channel_count() {
-                return Ok(1);
-            }
-            let at = at.min(*len);
-            let new_len = checked_len((*len).checked_add(count).ok_or_else(|| {
-                AudioError::InvalidOperation("The edited sound is too long".to_owned())
-            })?)?;
-            let moved = count + (*len - at);
-            for (channel, copied) in clip.channels_mut().iter_mut().zip(clipboard.iter()) {
-                channel.splice(at..at, copied.iter().copied());
-            }
-            *len = new_len;
-            Ok(cost(moved))
-        }
-        EditOp::SwapChannels => {
-            let channels = clip.channels_mut();
-            if channels.len() == 2 {
-                channels.swap(0, 1);
-            }
-            Ok(1)
-        }
-        _ => unreachable!(),
-    }
-}
-
 enum OpState {
     Process(ProcessState),
     Normalize(NormalizeState),
     Reverse(ReverseState),
     Speed(SpeedState),
+    Structural(StructuralState),
 }
 
 impl OpState {
-    fn new(op: &EditOp, len: usize) -> Result<Option<Self>, AudioError> {
+    fn new(
+        op: &EditOp,
+        len: usize,
+        channels: usize,
+        clipboard: &[Vec<f32>],
+    ) -> Result<Option<Self>, AudioError> {
         match *op {
             EditOp::Silence { start, end } => {
                 let (start, end) = clamp_range(start, end, len);
@@ -415,8 +300,10 @@ impl OpState {
             | EditOp::InsertSilence { .. }
             | EditOp::InsertCopy { .. }
             | EditOp::Copy { .. }
-            | EditOp::Paste { .. }
-            | EditOp::SwapChannels => unreachable!(),
+            | EditOp::Paste { .. } => {
+                Ok(StructuralState::new(op, len, channels, clipboard)?.map(Self::Structural))
+            }
+            EditOp::SwapChannels => unreachable!(),
         }
     }
 
@@ -426,6 +313,7 @@ impl OpState {
             Self::Normalize(state) => state.progress_ratio(channels),
             Self::Reverse(state) => state.progress_ratio(channels),
             Self::Speed(state) => state.progress_ratio(channels),
+            Self::Structural(state) => state.progress_ratio(),
         }
     }
 
@@ -433,6 +321,7 @@ impl OpState {
         &mut self,
         clip: &mut AudioClip,
         len: &mut usize,
+        clipboard: &mut Vec<Vec<f32>>,
         budget: usize,
     ) -> Result<Progress, AudioError> {
         match self {
@@ -440,7 +329,415 @@ impl OpState {
             Self::Normalize(state) => Ok(state.process(clip, budget)),
             Self::Reverse(state) => Ok(state.process(clip, budget)),
             Self::Speed(state) => Ok(state.process(clip, len, budget)),
+            Self::Structural(state) => state.process(clip, len, clipboard, budget),
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StructuralKind {
+    Trim { start: usize, end: usize },
+    Delete { start: usize, end: usize },
+    InsertSilence { at: usize, len: usize },
+    InsertCopy { start: usize, end: usize, at: usize },
+    Copy { start: usize, end: usize },
+    Paste { at: usize },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StructuralPhase {
+    Start,
+    Capture,
+    Resize,
+    Move,
+    Write,
+    Done,
+}
+
+/// 構造の入れ替えを、チャンネルとフレームの断片に分けて行う状態。
+struct StructuralState {
+    kind: StructuralKind,
+    channel: usize,
+    phase: StructuralPhase,
+    pos: usize,
+    payload: Vec<f32>,
+    old_len: usize,
+    new_len: usize,
+    work_done: usize,
+    work_total: usize,
+}
+
+impl StructuralState {
+    fn new(
+        op: &EditOp,
+        len: usize,
+        channels: usize,
+        clipboard: &[Vec<f32>],
+    ) -> Result<Option<Self>, AudioError> {
+        let (kind, new_len, per_channel_work) = match *op {
+            EditOp::Trim { start, end } => {
+                if start >= end || start >= len {
+                    return Ok(None);
+                }
+                let end = end.min(len);
+                let kept = end - start;
+                let moving = if start == 0 { 0 } else { kept };
+                (StructuralKind::Trim { start, end }, kept, moving)
+            }
+            EditOp::Delete { start, end } => {
+                let (start, end) = clamp_range(start, end, len);
+                if start >= end {
+                    return Ok(None);
+                }
+                let moving = len - end;
+                (
+                    StructuralKind::Delete { start, end },
+                    len - (end - start),
+                    moving,
+                )
+            }
+            EditOp::InsertSilence { at, len: count } => {
+                if count == 0 {
+                    return Ok(None);
+                }
+                let at = at.min(len);
+                let new_len = checked_len(len.checked_add(count).ok_or_else(|| {
+                    AudioError::InvalidOperation("The edited sound is too long".to_owned())
+                })?)?;
+                let tail = len - at;
+                (
+                    StructuralKind::InsertSilence { at, len: count },
+                    new_len,
+                    count.saturating_mul(2).saturating_add(tail),
+                )
+            }
+            EditOp::InsertCopy { start, end, at } => {
+                let (start, end) = clamp_range(start, end, len);
+                let count = end - start;
+                if count == 0 {
+                    return Ok(None);
+                }
+                let at = at.min(len);
+                let new_len = checked_len(len.checked_add(count).ok_or_else(|| {
+                    AudioError::InvalidOperation("The edited sound is too long".to_owned())
+                })?)?;
+                let tail = len - at;
+                (
+                    StructuralKind::InsertCopy { start, end, at },
+                    new_len,
+                    count.saturating_mul(3).saturating_add(tail),
+                )
+            }
+            EditOp::Copy { start, end } => {
+                let (start, end) = clamp_range(start, end, len);
+                let count = end - start;
+                if count == 0 {
+                    return Ok(None);
+                }
+                (StructuralKind::Copy { start, end }, len, count)
+            }
+            EditOp::Paste { at } => {
+                let count = clipboard.first().map_or(0, Vec::len);
+                if count == 0
+                    || clipboard.len() != channels
+                    || clipboard.iter().any(|channel| channel.len() != count)
+                {
+                    return Ok(None);
+                }
+                let at = at.min(len);
+                let new_len = checked_len(len.checked_add(count).ok_or_else(|| {
+                    AudioError::InvalidOperation("The edited sound is too long".to_owned())
+                })?)?;
+                let tail = len - at;
+                (
+                    StructuralKind::Paste { at },
+                    new_len,
+                    count.saturating_mul(2).saturating_add(tail),
+                )
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Self {
+            kind,
+            channel: 0,
+            phase: StructuralPhase::Start,
+            pos: 0,
+            payload: Vec::new(),
+            old_len: len,
+            new_len,
+            work_done: 0,
+            work_total: per_channel_work.saturating_mul(channels.max(1)).max(1),
+        }))
+    }
+
+    fn progress_ratio(&self) -> f32 {
+        (self.work_done as f32 / self.work_total.max(1) as f32).clamp(0.0, 1.0)
+    }
+
+    fn copy_count(&self) -> usize {
+        match self.kind {
+            StructuralKind::InsertSilence { len, .. } => len,
+            StructuralKind::InsertCopy { start, end, .. } | StructuralKind::Copy { start, end } => {
+                end - start
+            }
+            StructuralKind::Paste { .. } => self.new_len - self.old_len,
+            _ => 0,
+        }
+    }
+
+    fn prepare_channel(&mut self, clipboard: &mut Vec<Vec<f32>>, channels: usize) {
+        self.pos = 0;
+        self.payload.clear();
+        self.phase = match self.kind {
+            StructuralKind::Copy { .. } => {
+                if self.channel == 0 {
+                    *clipboard = (0..channels)
+                        .map(|_| Vec::with_capacity(self.copy_count()))
+                        .collect();
+                }
+                StructuralPhase::Capture
+            }
+            StructuralKind::InsertCopy { .. } => {
+                self.payload = Vec::with_capacity(self.copy_count());
+                StructuralPhase::Capture
+            }
+            StructuralKind::InsertSilence { .. } | StructuralKind::Paste { .. } => {
+                StructuralPhase::Resize
+            }
+            StructuralKind::Trim { .. } | StructuralKind::Delete { .. } => StructuralPhase::Move,
+        };
+    }
+
+    fn advance_channel(&mut self) {
+        self.channel += 1;
+        self.phase = StructuralPhase::Start;
+        self.pos = 0;
+    }
+
+    fn add_work(&mut self, frames: usize) {
+        self.work_done = self.work_done.saturating_add(frames);
+    }
+
+    fn process_resize(
+        &mut self,
+        clip: &mut AudioClip,
+        count: usize,
+        budget: usize,
+        used: &mut usize,
+    ) {
+        let channel = &mut clip.channels_mut()[self.channel];
+        if self.pos == 0 {
+            channel.reserve(count);
+        }
+        let amount = (count - self.pos).min(budget - *used);
+        let target_len = channel.len() + amount;
+        channel.resize(target_len, 0.0);
+        self.pos += amount;
+        self.add_work(amount);
+        *used += amount;
+        if self.pos >= count {
+            self.pos = 0;
+            self.phase = StructuralPhase::Move;
+        }
+    }
+
+    fn process_move_tail(
+        &mut self,
+        clip: &mut AudioClip,
+        at: usize,
+        count: usize,
+        budget: usize,
+        used: &mut usize,
+    ) {
+        let tail = self.old_len - at;
+        if self.pos >= tail {
+            self.pos = 0;
+            self.phase = StructuralPhase::Write;
+            return;
+        }
+        let amount = (tail - self.pos).min(budget - *used);
+        let source_end = self.old_len - self.pos;
+        let source_start = source_end - amount;
+        let dest = source_start + count;
+        clip.channels_mut()[self.channel].copy_within(source_start..source_end, dest);
+        self.pos += amount;
+        self.add_work(amount);
+        *used += amount;
+    }
+
+    fn process(
+        &mut self,
+        clip: &mut AudioClip,
+        len: &mut usize,
+        clipboard: &mut Vec<Vec<f32>>,
+        budget: usize,
+    ) -> Result<Progress, AudioError> {
+        let mut used = 0usize;
+        let channels = clip.channel_count();
+        while used < budget {
+            if self.channel >= channels {
+                *len = self.new_len;
+                return Progress { used, done: true };
+            }
+            if self.phase == StructuralPhase::Start {
+                self.prepare_channel(clipboard, channels);
+                continue;
+            }
+            if self.phase == StructuralPhase::Done {
+                self.advance_channel();
+                continue;
+            }
+
+            match self.kind {
+                StructuralKind::Trim { start, end } => {
+                    let move_len = end - start;
+                    let (source, dest, move_len) = if start == 0 {
+                        (0, 0, 0)
+                    } else {
+                        (start, 0, move_len)
+                    };
+                    if self.pos >= move_len {
+                        clip.channels_mut()[self.channel].truncate(self.new_len);
+                        self.phase = StructuralPhase::Done;
+                        continue;
+                    }
+                    let amount = (move_len - self.pos).min(budget - used);
+                    let source_start = source + self.pos;
+                    let dest_start = dest + self.pos;
+                    clip.channels_mut()[self.channel]
+                        .copy_within(source_start..source_start + amount, dest_start);
+                    self.pos += amount;
+                    self.add_work(amount);
+                    used += amount;
+                }
+                StructuralKind::Delete { start, end } => {
+                    let move_len = self.old_len - end;
+                    if self.pos >= move_len {
+                        clip.channels_mut()[self.channel].truncate(self.new_len);
+                        self.phase = StructuralPhase::Done;
+                        continue;
+                    }
+                    let amount = (move_len - self.pos).min(budget - used);
+                    let source_start = end + self.pos;
+                    let dest_start = start + self.pos;
+                    clip.channels_mut()[self.channel]
+                        .copy_within(source_start..source_start + amount, dest_start);
+                    self.pos += amount;
+                    self.add_work(amount);
+                    used += amount;
+                }
+                StructuralKind::Copy { start, .. } => {
+                    let count = self.copy_count();
+                    if self.pos >= count {
+                        self.phase = StructuralPhase::Done;
+                        continue;
+                    }
+                    let amount = (count - self.pos).min(budget - used);
+                    let from = start + self.pos;
+                    clipboard[self.channel]
+                        .extend_from_slice(&clip.channels()[self.channel][from..from + amount]);
+                    self.pos += amount;
+                    self.add_work(amount);
+                    used += amount;
+                }
+                StructuralKind::InsertSilence { at, len: count } => match self.phase {
+                    StructuralPhase::Resize => {
+                        self.process_resize(clip, count, budget, &mut used);
+                    }
+                    StructuralPhase::Move => {
+                        self.process_move_tail(clip, at, count, budget, &mut used);
+                    }
+                    StructuralPhase::Write => {
+                        if self.pos >= count {
+                            self.phase = StructuralPhase::Done;
+                            continue;
+                        }
+                        let amount = (count - self.pos).min(budget - used);
+                        let from = at + self.pos;
+                        clip.channels_mut()[self.channel][from..from + amount].fill(0.0);
+                        self.pos += amount;
+                        self.add_work(amount);
+                        used += amount;
+                    }
+                    _ => {
+                        return Err(AudioError::InvalidOperation(
+                            "Invalid structural state".to_owned(),
+                        ));
+                    }
+                },
+                StructuralKind::InsertCopy { start, end, at } => match self.phase {
+                    StructuralPhase::Capture => {
+                        let count = end - start;
+                        if self.pos >= count {
+                            self.pos = 0;
+                            self.phase = StructuralPhase::Resize;
+                            continue;
+                        }
+                        let amount = (count - self.pos).min(budget - used);
+                        let from = start + self.pos;
+                        self.payload
+                            .extend_from_slice(&clip.channels()[self.channel][from..from + amount]);
+                        self.pos += amount;
+                        self.add_work(amount);
+                        used += amount;
+                    }
+                    StructuralPhase::Resize => {
+                        self.process_resize(clip, end - start, budget, &mut used);
+                    }
+                    StructuralPhase::Move => {
+                        self.process_move_tail(clip, at, end - start, budget, &mut used);
+                    }
+                    StructuralPhase::Write => {
+                        let count = self.payload.len();
+                        if self.pos >= count {
+                            self.phase = StructuralPhase::Done;
+                            continue;
+                        }
+                        let amount = (count - self.pos).min(budget - used);
+                        let from = at + self.pos;
+                        clip.channels_mut()[self.channel][from..from + amount]
+                            .copy_from_slice(&self.payload[self.pos..self.pos + amount]);
+                        self.pos += amount;
+                        self.add_work(amount);
+                        used += amount;
+                    }
+                    _ => {
+                        return Err(AudioError::InvalidOperation(
+                            "Invalid structural state".to_owned(),
+                        ));
+                    }
+                },
+                StructuralKind::Paste { at } => match self.phase {
+                    StructuralPhase::Resize => {
+                        self.process_resize(clip, self.copy_count(), budget, &mut used);
+                    }
+                    StructuralPhase::Move => {
+                        self.process_move_tail(clip, at, self.copy_count(), budget, &mut used);
+                    }
+                    StructuralPhase::Write => {
+                        let count = self.copy_count();
+                        if self.pos >= count {
+                            self.phase = StructuralPhase::Done;
+                            continue;
+                        }
+                        let amount = (count - self.pos).min(budget - used);
+                        let from = at + self.pos;
+                        let source = &clipboard[self.channel][self.pos..self.pos + amount];
+                        clip.channels_mut()[self.channel][from..from + amount]
+                            .copy_from_slice(source);
+                        self.pos += amount;
+                        self.add_work(amount);
+                        used += amount;
+                    }
+                    _ => {
+                        return Err(AudioError::InvalidOperation(
+                            "Invalid structural state".to_owned(),
+                        ));
+                    }
+                },
+            }
+        }
+        Ok(Progress { used, done: false })
     }
 }
 
@@ -934,6 +1231,9 @@ mod tests {
         let out = render(&source, &edits).unwrap();
         assert_eq!(out.channel(0), Some(&[0.3, 0.4, 0.1, 0.2][..]));
         assert_eq!(out.channel(1), Some(&[-0.3, -0.4, -0.1, -0.2][..]));
+        let mut job = RenderJob::new(&source, &edits);
+        while !job.step(1).unwrap() {}
+        assert_eq!(job.finish().unwrap(), out);
     }
 
     #[test]
@@ -979,6 +1279,7 @@ mod tests {
         let mut job = RenderJob::new(&source, &edits);
         assert!(!job.step(20).unwrap());
         assert_eq!(job.operation_index(), 1);
+        assert!(!job.step(30).unwrap());
         assert!(job.step(30).unwrap());
         assert_eq!(job.finish().unwrap().frame_count(), 30);
     }

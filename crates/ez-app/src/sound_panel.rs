@@ -1,6 +1,8 @@
 //! 「音」タブ。原本を残したまま編集記録だけを文書へ積み、表示と試し聞きには適用結果を使う。
 
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use egui::{
@@ -769,6 +771,8 @@ struct SoundEntry {
     file: String,
     render_key: Option<EditList>,
     last_waveform: Option<Arc<WaveformPeaks>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    render_progress: Option<Arc<AtomicU8>>,
     snapshots: Vec<RenderSnapshot>,
     #[cfg(not(target_arch = "wasm32"))]
     source: SourceState,
@@ -787,6 +791,8 @@ impl SoundEntry {
             file,
             render_key: None,
             last_waveform: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            render_progress: None,
             snapshots: Vec::new(),
             source: Default::default(),
             render: Default::default(),
@@ -964,9 +970,15 @@ fn decode_ready(bytes: &[u8], extension: Option<&str>) -> Result<ReadySound, Str
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn render_ready(plan: RenderPlan) -> Result<ReadySound, String> {
-    let clip = ez_audio::render(&plan.base_clip, &plan.ops).map_err(|error| error.to_string())?;
+fn render_ready(plan: RenderPlan, progress: &AtomicU8) -> Result<ReadySound, String> {
+    let mut job = ez_audio::RenderJob::new(&plan.base_clip, &plan.ops);
+    while !job.step(65_536).map_err(|error| error.to_string())? {
+        progress.store((job.progress_ratio() * 70.0) as u8, Ordering::Relaxed);
+    }
+    let clip = job.finish().map_err(|error| error.to_string())?;
+    progress.store(80, Ordering::Relaxed);
     let peaks = peaks_after_render(&plan.base_peaks, &plan.ops, &clip);
+    progress.store(100, Ordering::Relaxed);
     Ok(ReadySound {
         clip: Arc::new(clip),
         peaks: Arc::new(peaks),
@@ -1101,6 +1113,7 @@ impl SoundPanel {
                     {
                         continue;
                     }
+                    entry.render_progress = None;
                     match result {
                         Ok(ready) => {
                             entry.last_waveform = Some(ready.peaks.clone());
@@ -1194,8 +1207,10 @@ impl SoundPanel {
             let file = sound.file.clone();
             let repaint = repaint.clone();
             entry.render = RenderState::Loading;
+            let progress = Arc::new(AtomicU8::new(0));
+            entry.render_progress = Some(progress.clone());
             std::thread::spawn(move || {
-                let result = render_ready(plan);
+                let result = render_ready(plan, &progress);
                 let _ = tx.send(SoundEvent::Render {
                     index,
                     generation,
@@ -1497,7 +1512,15 @@ impl SoundPanel {
         if !sound.edits.is_empty() {
             match &entry.render {
                 #[cfg(not(target_arch = "wasm32"))]
-                RenderState::Loading => return Some("Applying edits".to_owned()),
+                RenderState::Loading => {
+                    return Some(match &entry.render_progress {
+                        Some(progress) => format!(
+                            "Applying edits… {}%",
+                            progress.load(Ordering::Relaxed).min(99)
+                        ),
+                        None => "Applying edits".to_owned(),
+                    });
+                }
                 #[cfg(target_arch = "wasm32")]
                 render @ (WebRender::Copying { .. }
                 | WebRender::Rendering { .. }
@@ -2659,6 +2682,7 @@ impl SoundPanel {
         ui: &mut Ui,
         theme: &Theme,
         icon: SoundIcon,
+        label: &str,
         enabled: bool,
     ) -> bool {
         let (rect, response) = ui.allocate_exact_size(
@@ -2672,6 +2696,7 @@ impl SoundPanel {
         if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        response.clone().on_hover_text(label);
         ui.painter().rect(
             rect,
             4.0,
@@ -2706,6 +2731,9 @@ impl SoundPanel {
         if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        response
+            .clone()
+            .on_hover_text(if playing { "Stop" } else { "Play" });
         let center = rect.center();
         let color = if enabled {
             theme.looks_secondary
@@ -3467,10 +3495,22 @@ impl SoundPanel {
                     }
                 }
                 ui.add_space(8.0);
-                if self.small_icon_button(ui, ctx.theme, SoundIcon::Undo, ctx.document.can_undo()) {
+                if self.small_icon_button(
+                    ui,
+                    ctx.theme,
+                    SoundIcon::Undo,
+                    "Undo",
+                    ctx.document.can_undo(),
+                ) {
                     ctx.document.undo();
                 }
-                if self.small_icon_button(ui, ctx.theme, SoundIcon::Redo, ctx.document.can_redo()) {
+                if self.small_icon_button(
+                    ui,
+                    ctx.theme,
+                    SoundIcon::Redo,
+                    "Redo",
+                    ctx.document.can_redo(),
+                ) {
                     ctx.document.redo();
                 }
                 ui.add_space(8.0);
