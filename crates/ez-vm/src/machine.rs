@@ -6,7 +6,9 @@ use std::sync::Arc;
 use ez_core::{BlockId, DrawCommand, DrawKind};
 
 use crate::Value;
-use crate::easing::{self, DYN, EaseIn, element_offset, eval, unit_out};
+use crate::easing::{
+    self, DYN, EaseIn, EaseShape, element_offset, end_value, eval_with_shape, unit_out,
+};
 use crate::error::{Diagnostic, RuntimeError};
 use crate::geom::{
     Cubic, bezier_at, clamp_value, direction, distance, f32_finite, hsv_to_rgb, parse_points,
@@ -62,6 +64,14 @@ struct EaseKey {
 }
 
 type EaseCacheEntry = (EaseKey, (f64, f64, f64));
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EaseShapeKey {
+    kind: u8,
+    values: [u64; 6],
+}
+
+type EaseShapeCacheEntry = (EaseShapeKey, EaseShape);
 type DirectionCacheEntry = ([u64; 4], f64);
 
 struct LetterScan {
@@ -97,6 +107,7 @@ pub struct Machine {
     trig_cache_next: usize,
     ease_cache: [Option<EaseCacheEntry>; 4],
     ease_cache_next: usize,
+    ease_shape_cache: [Option<EaseShapeCacheEntry>; 64],
     direction_cache: [Option<DirectionCacheEntry>; 64],
     cam_cache: Option<Cam>,
     letter_cache: HashMap<u16, Arc<str>>,
@@ -309,6 +320,7 @@ impl Machine {
             trig_cache_next: 1,
             ease_cache: [None; 4],
             ease_cache_next: 0,
+            ease_shape_cache: [None; 64],
             direction_cache: [None; 64],
             cam_cache: None,
             letter_cache: HashMap::new(),
@@ -1082,11 +1094,43 @@ impl Machine {
                 return entry.1;
             }
         }
-        let value = eval(kind, input);
+        let value = if let Some(value) = end_value(kind, input) {
+            value
+        } else {
+            let shape = self.ease_shape(kind, input);
+            eval_with_shape(kind, input, shape)
+        };
         let at = self.ease_cache_next;
         self.ease_cache_next = (self.ease_cache_next + 1) % self.ease_cache.len();
         self.ease_cache[at] = Some((key, value));
         value
+    }
+
+    fn ease_shape(&mut self, kind: CurveKind, input: EaseIn) -> EaseShape {
+        let key = EaseShapeKey {
+            kind: kind as u8,
+            values: [
+                num(input.beat).to_bits(),
+                num(input.start).to_bits(),
+                num(input.length).to_bits(),
+                num(input.offset).to_bits(),
+                num(input.power).to_bits(),
+                num(input.speed).to_bits(),
+            ],
+        };
+        let mut mix = u64::from(key.kind);
+        for part in key.values {
+            mix = mix.rotate_left(17) ^ part;
+        }
+        let at = (mix as usize) & (self.ease_shape_cache.len() - 1);
+        if let Some((cached, shape)) = self.ease_shape_cache[at]
+            && cached == key
+        {
+            return shape;
+        }
+        let shape = easing::shape(kind, input);
+        self.ease_shape_cache[at] = Some((key, shape));
+        shape
     }
 
     fn exec_ease(&mut self, inst: crate::op::EaseInst) {
@@ -1136,7 +1180,7 @@ impl Machine {
                 self.nr(inst.step),
                 self.nr(inst.offset_power),
             );
-            let (value, inn, outn) = eval(
+            let (value, inn, outn) = self.eval_ease(
                 kind,
                 EaseIn {
                     beat: self.clock.beat,

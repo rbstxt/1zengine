@@ -59,6 +59,7 @@ pub(crate) fn order_from_u8(value: u8) -> Option<BatchOrder> {
     })
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct EaseIn {
     pub beat: f64,
     pub start: f64,
@@ -70,8 +71,54 @@ pub(crate) struct EaseIn {
     pub speed: f64,
 }
 
-/// 結果と、`InOut` を乗算するときの前半・後半。
-pub(crate) fn eval(kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
+/// 時間だけで決まる冪乗や三角関数。端点の計算には入れない。
+#[derive(Clone, Copy)]
+pub(crate) enum EaseShape {
+    Simple(f64),
+    InOut { first: f64, second: f64 },
+    Elastic { k: f64, cos: f64 },
+}
+
+pub(crate) fn shape(kind: CurveKind, input: EaseIn) -> EaseShape {
+    let beat = num(input.beat);
+    let start = num(input.start);
+    let length = num(input.length);
+    let offset = num(input.offset);
+    let power = num(input.power);
+    let speed = num(input.speed);
+
+    if kind == CurveKind::InOut {
+        let half_length = length * 0.5;
+        let first_t = clamp_scratch((beat - offset - start) / half_length);
+        let second_t = clamp_scratch((beat - offset - (start + half_length)) / half_length);
+        return EaseShape::InOut {
+            first: scratch_pow(first_t, power),
+            second: scratch_pow(1.0 - second_t, power),
+        };
+    }
+
+    let t = clamp_scratch((beat - offset - start) / length);
+    if kind == CurveKind::Elastic {
+        let k = scratch_pow(1.0 - t, power);
+        let phase = ((beat - offset - start) * 360.0 * speed).max(0.0);
+        return EaseShape::Elastic {
+            k,
+            cos: phase.to_radians().cos(),
+        };
+    }
+
+    let value = match kind {
+        CurveKind::In => scratch_pow(t, power),
+        CurveKind::Out => 1.0 - scratch_pow(1.0 - t, power),
+        CurveKind::CircIn => 1.0 - (1.0 - scratch_pow(t, power)).sqrt(),
+        CurveKind::CircOut => (1.0 - scratch_pow(1.0 - t, power)).sqrt(),
+        CurveKind::InOut | CurveKind::Elastic => unreachable!(),
+    };
+    EaseShape::Simple(value)
+}
+
+/// 端点で確定するときだけ、その値を返す。
+pub(crate) fn end_value(kind: CurveKind, input: EaseIn) -> Option<(f64, f64, f64)> {
     let beat = num(input.beat);
     let start = num(input.start);
     let length = num(input.length);
@@ -79,9 +126,8 @@ pub(crate) fn eval(kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
     let to = num(input.to);
     let offset = num(input.offset);
     let power = num(input.power);
-    let speed = num(input.speed);
-
     let fast_end = power.is_finite() && power > 0.0;
+
     if kind == CurveKind::InOut {
         let half_length = length * 0.5;
         let first_t = clamp_scratch((beat - offset - start) / half_length);
@@ -90,34 +136,56 @@ pub(crate) fn eval(kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
         let width = middle - from;
         let end_is_exact = fast_end && middle.is_finite() && width.is_finite();
         if end_is_exact && first_t == 0.0 && second_t == 0.0 {
-            return (from, from, 0.0);
+            return Some((from, from, 0.0));
         }
         if end_is_exact && first_t == 1.0 && second_t == 1.0 {
-            return (middle + width, middle, width);
+            return Some((middle + width, middle, width));
         }
-        let first = scratch_pow(first_t, power) * width + from;
-        let second = (1.0 - scratch_pow(1.0 - second_t, power)) * width;
-        return (first + second, first, second);
+        return None;
     }
 
     let t = clamp_scratch((beat - offset - start) / length);
     if fast_end && kind != CurveKind::Elastic && (t == 0.0 || t == 1.0) {
         let value = t * (to - from) + from;
-        return (value, value, 0.0);
+        return Some((value, value, 0.0));
+    }
+    None
+}
+
+/// 結果と、`InOut` を乗算するときの前半・後半。
+pub(crate) fn eval(kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
+    if let Some(value) = end_value(kind, input) {
+        return value;
+    }
+    let shape = shape(kind, input);
+    eval_with_shape(kind, input, shape)
+}
+
+/// 端点ではない入力へ、済んでいる時間側の計算を当てる。
+pub(crate) fn eval_with_shape(kind: CurveKind, input: EaseIn, shape: EaseShape) -> (f64, f64, f64) {
+    let from = num(input.from);
+    let to = num(input.to);
+
+    if kind == CurveKind::InOut {
+        let middle = (from + to) * 0.5;
+        let width = middle - from;
+        let EaseShape::InOut { first, second } = shape else {
+            unreachable!();
+        };
+        let first = first * width + from;
+        let second = (1.0 - second) * width;
+        return (first + second, first, second);
     }
     if kind == CurveKind::Elastic {
-        let k = scratch_pow(1.0 - t, power);
-        let phase = ((beat - offset - start) * 360.0 * speed).max(0.0);
-        let value = phase.to_radians().cos() * (from - to) * k + to;
+        let EaseShape::Elastic { k, cos } = shape else {
+            unreachable!();
+        };
+        let value = cos * (from - to) * k + to;
         return (value, value, 0.0);
     }
 
-    let e = match kind {
-        CurveKind::In => scratch_pow(t, power),
-        CurveKind::Out => 1.0 - scratch_pow(1.0 - t, power),
-        CurveKind::CircIn => 1.0 - (1.0 - scratch_pow(t, power)).sqrt(),
-        CurveKind::CircOut => (1.0 - scratch_pow(1.0 - t, power)).sqrt(),
-        CurveKind::InOut | CurveKind::Elastic => unreachable!(),
+    let EaseShape::Simple(e) = shape else {
+        unreachable!();
     };
     let value = e * (to - from) + from;
     (value, value, 0.0)
