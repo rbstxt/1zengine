@@ -422,7 +422,11 @@ impl Machine {
         self.dirty_lists.clear();
     }
 
-    fn run<const TRACK: bool>(&mut self, start: u32, out: &mut Vec<DrawCommand>) -> Result<(), RuntimeError> {
+    fn run<const TRACK: bool>(
+        &mut self,
+        start: u32,
+        out: &mut Vec<DrawCommand>,
+    ) -> Result<(), RuntimeError> {
         let mut pc = start;
         // `exec` は残り回数を見ないので、メモリではなくレジスタで数える。
         let mut steps = self.steps;
