@@ -8,6 +8,7 @@ use rw_theme::{Mode, Theme};
 
 use crate::{
     archive::{ArchiveFormat, EzFileFormat},
+    costumes_panel::{CostumesPanel, LeftTab, install_paint_fonts, is_costume_file_name},
     document::Document,
     files::{FileEvent, Files, Loaded, Saved, is_project_name},
     layout::{self, Layout},
@@ -33,6 +34,9 @@ pub struct EditorApp {
     files: Files,
     archive: Box<dyn ArchiveFormat>,
     blocks_panel: Box<dyn Panel>,
+    costumes_panel: CostumesPanel,
+    left_tab: LeftTab,
+    costume_drops: Vec<egui::DroppedFileHandle>,
     stage_panel: Box<dyn Panel>,
     curve_panel: Box<dyn Panel>,
     timeline_panel: Box<dyn Panel>,
@@ -49,6 +53,7 @@ pub struct EditorApp {
 
 impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_paint_fonts();
         let layout: Layout = cc
             .storage
             .and_then(|storage| eframe::get_value::<Layout>(storage, LAYOUT_KEY))
@@ -86,6 +91,9 @@ impl EditorApp {
                     .as_ref()
                     .map(|state| state.target_format),
             )),
+            costumes_panel: CostumesPanel::default(),
+            left_tab: LeftTab::Code,
+            costume_drops: Vec::new(),
             stage_panel: Box::new(StagePanel::new(
                 cc.wgpu_render_state
                     .as_ref()
@@ -129,6 +137,7 @@ impl EditorApp {
     }
 
     fn load_project(&mut self, loaded: Loaded) {
+        self.costumes_panel.leave(&mut self.document);
         match self.archive.read(&loaded.bytes) {
             Ok(archive) => {
                 self.document = Document::new(archive.project, archive.assets, loaded.path);
@@ -164,7 +173,40 @@ impl EditorApp {
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-        if !dropped.is_empty() {
+        if dropped.is_empty() {
+            return;
+        }
+        let project = dropped.iter().position(|file| {
+            file.path()
+                .file_name()
+                .is_some_and(|name| is_project_name(&name.to_string_lossy()))
+        });
+        if let Some(index) = project {
+            let file = dropped
+                .into_iter()
+                .nth(index)
+                .expect("index は調べた範囲内");
+            self.files.drop_open(vec![file], ctx);
+            return;
+        }
+        if self.left_tab == LeftTab::Costumes {
+            let mut rejected = false;
+            for file in dropped {
+                let name = file
+                    .path()
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if is_costume_file_name(&name) {
+                    self.costume_drops.push(file);
+                } else {
+                    rejected = true;
+                }
+            }
+            if rejected {
+                self.status = Some("コスチュームに追加できるのは SVG、PNG、JPEGだけです".into());
+            }
+        } else {
             self.files.drop_open(dropped, ctx);
         }
     }
@@ -226,9 +268,11 @@ impl EditorApp {
         }
         if undo {
             self.document.undo();
+            self.costumes_panel.reload_paint();
         }
         if redo {
             self.document.redo();
+            self.costumes_panel.reload_paint();
         }
         if save || save_as {
             self.save_document(save_as);
@@ -360,9 +404,11 @@ impl EditorApp {
         }
         if undo {
             self.document.undo();
+            self.costumes_panel.reload_paint();
         }
         if redo {
             self.document.redo();
+            self.costumes_panel.reload_paint();
         }
         if toggle_play {
             self.transport.toggle(self.end_seconds());
@@ -454,6 +500,85 @@ impl EditorApp {
         } else if open_clicked && let Some(loaded) = self.pending_open.take() {
             self.load_project(loaded);
         }
+    }
+
+    fn left_tab_button(
+        ui: &mut Ui,
+        rect: Rect,
+        label: &str,
+        selected: bool,
+        theme: &Theme,
+    ) -> bool {
+        let response = ui.allocate_rect(rect, Sense::click());
+        if selected || response.hovered() {
+            ui.painter().rect_filled(
+                rect.shrink2(vec2(2.0, 2.0)),
+                4.0,
+                if selected {
+                    theme.ui_white
+                } else {
+                    theme.ui_black_transparent
+                },
+            );
+        }
+        text::paint(
+            ui.painter(),
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            text::NORMAL,
+            selected,
+            theme.text_primary,
+        );
+        response.clicked()
+    }
+
+    /// 左上の切り替えを描き、本文に使う残りの領域を返す。
+    fn left_tab_ui(&mut self, ui: &mut Ui, rect: Rect) -> Rect {
+        const TAB_H: f32 = 29.0;
+        let strip = Rect::from_min_size(rect.min, vec2(rect.width(), TAB_H.min(rect.height())));
+        ui.painter()
+            .rect_filled(strip, 0.0, self.theme.ui_secondary);
+        ui.painter().line_segment(
+            [strip.left_bottom(), strip.right_bottom()],
+            Stroke::new(1.0, self.theme.ui_black_transparent),
+        );
+        let width = 76.0_f32.min(strip.width() / 2.0);
+        let mut chosen = self.left_tab;
+        let code_rect = Rect::from_min_size(
+            pos2(strip.left() + 4.0, strip.top()),
+            vec2(width, strip.height()),
+        );
+        let costume_rect = Rect::from_min_size(
+            pos2(code_rect.right() + 2.0, strip.top()),
+            vec2(width, strip.height()),
+        );
+        if Self::left_tab_button(
+            ui,
+            code_rect,
+            "コード",
+            chosen == LeftTab::Code,
+            &self.theme,
+        ) {
+            chosen = LeftTab::Code;
+        }
+        if Self::left_tab_button(
+            ui,
+            costume_rect,
+            "コスチューム",
+            chosen == LeftTab::Costumes,
+            &self.theme,
+        ) {
+            chosen = LeftTab::Costumes;
+        }
+        if chosen != self.left_tab {
+            if self.left_tab == LeftTab::Costumes {
+                self.costumes_panel.leave(&mut self.document);
+            }
+            self.costume_drops.clear();
+            self.left_tab = chosen;
+        }
+        Rect::from_min_max(pos2(rect.left(), strip.bottom()), rect.max)
     }
 
     fn splitter_ui(&mut self, ui: &mut Ui, areas: &layout::Areas) {
@@ -548,6 +673,7 @@ impl eframe::App for EditorApp {
         let areas = layout::compute(full, &self.layout);
         self.menu_ui(ui, areas.menu);
 
+        let left_rect = self.left_tab_ui(ui, areas.blocks);
         {
             let mut panel_ctx = PanelContext {
                 document: &mut self.document,
@@ -556,15 +682,25 @@ impl eframe::App for EditorApp {
                 selected_time_arg: &mut self.selected_time_arg,
                 timeline_reveal: &mut self.timeline_reveal,
                 document_generation: self.document_generation,
+                costume_drops: &mut self.costume_drops,
                 theme: &self.theme,
             };
-            Self::show_panel(
-                self.blocks_panel.as_mut(),
-                ui,
-                areas.blocks,
-                "blocks",
-                &mut panel_ctx,
-            );
+            match self.left_tab {
+                LeftTab::Code => Self::show_panel(
+                    self.blocks_panel.as_mut(),
+                    ui,
+                    left_rect,
+                    "blocks",
+                    &mut panel_ctx,
+                ),
+                LeftTab::Costumes => Self::show_panel(
+                    &mut self.costumes_panel,
+                    ui,
+                    left_rect,
+                    "costumes",
+                    &mut panel_ctx,
+                ),
+            }
             Self::show_panel(
                 self.stage_panel.as_mut(),
                 ui,

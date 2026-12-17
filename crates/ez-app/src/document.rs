@@ -14,6 +14,10 @@ const MAX_HISTORY: usize = 500;
 pub trait Edit {
     fn apply(&mut self, project: &mut Project);
     fn revert(&mut self, project: &mut Project);
+
+    /// 素材も変える変更だけ実装する。原本は `Arc` なので、履歴が増えても画素は複製されない。
+    fn apply_assets(&mut self, _assets: &mut Assets) {}
+    fn revert_assets(&mut self, _assets: &mut Assets) {}
 }
 
 /// `Project` の1か所を、別の値と入れ替える差分。入れ替えは `apply` でも `revert` でも同じ操作になる。
@@ -149,6 +153,7 @@ impl Document {
         };
         for edit in entry.iter_mut().rev() {
             edit.revert(&mut self.project);
+            edit.revert_assets(&mut self.assets);
         }
         self.revision = self.revision.wrapping_add(1);
         true
@@ -156,6 +161,7 @@ impl Document {
 
     fn push(&mut self, group: Option<u64>, mut edit: Box<dyn Edit>) {
         edit.apply(&mut self.project);
+        edit.apply_assets(&mut self.assets);
         self.revision = self.revision.wrapping_add(1);
         self.redo.clear();
         if self.saved_at.is_some_and(|saved| saved > self.undo.len()) {
@@ -185,6 +191,7 @@ impl Document {
         };
         for edit in entry.iter_mut().rev() {
             edit.revert(&mut self.project);
+            edit.revert_assets(&mut self.assets);
         }
         self.redo.push(entry);
         self.revision = self.revision.wrapping_add(1);
@@ -198,6 +205,7 @@ impl Document {
         };
         for edit in entry.iter_mut() {
             edit.apply(&mut self.project);
+            edit.apply_assets(&mut self.assets);
         }
         self.undo.push(entry);
         self.revision = self.revision.wrapping_add(1);

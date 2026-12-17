@@ -3,6 +3,7 @@
 pub mod app;
 pub mod archive;
 pub mod blocks_panel;
+pub mod costumes_panel;
 pub mod document;
 pub mod files;
 pub mod layout;

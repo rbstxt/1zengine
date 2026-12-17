@@ -100,7 +100,7 @@ impl Renderer {
                 if cmd.is_transparent() || cmd.a[2] == 0. {
                     continue;
                 }
-                c.open(&self.fonts);
+                c.open(&self.svg_options);
                 let Some((mut rect, scale, level)) = selection(c, &cmd, pixel) else {
                     continue;
                 };

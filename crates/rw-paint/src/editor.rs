@@ -483,6 +483,12 @@ pub struct Editor {
     active: Option<ActiveCostume>,
     undo: VecDeque<Arc<Document>>,
     redo: VecDeque<Arc<Document>>,
+    /// アプリ側の履歴を使うときは、編集器の中では戻さず要求だけを返す。
+    pub(crate) external_history: bool,
+    pub(crate) external_can_undo: bool,
+    pub(crate) external_can_redo: bool,
+    /// `false` が戻す、`true` がやり直す。
+    history_request: Option<bool>,
     clipboard: Option<Clipboard>,
     paste_offset_count: usize,
     /// Addon presence for `disable-paste-offset`, used to run its CLEAR/INCREMENT transitions
@@ -567,6 +573,10 @@ impl Default for Editor {
             active: None,
             undo: VecDeque::new(),
             redo: VecDeque::new(),
+            external_history: false,
+            external_can_undo: false,
+            external_can_redo: false,
+            history_request: None,
             clipboard: None,
             paste_offset_count: 0,
             paste_offset_addon: None,
@@ -1221,6 +1231,24 @@ impl Editor {
                 self.stroke_width = width;
             }
         }
+    }
+
+    /// アプリ側で戻す/やり直しをしたあと、編集途中の内容を捨てて素材を読み直す。
+    pub(crate) fn reload_active(&mut self) {
+        self.active = None;
+        self.awaiting_asset = None;
+        self.reset_active_document(None);
+    }
+
+    pub(crate) fn set_external_history(&mut self, can_undo: bool, can_redo: bool) {
+        self.external_history = true;
+        self.external_can_undo = can_undo;
+        self.external_can_redo = can_redo;
+    }
+
+    /// 外部履歴へ渡す戻す/やり直しの要求。`false` が戻す、`true` がやり直す。
+    pub(crate) fn take_history_request(&mut self) -> Option<bool> {
+        self.history_request.take()
     }
 
     pub(crate) fn ready(&self) -> bool {
@@ -2165,8 +2193,20 @@ impl Editor {
 
     pub(crate) fn can(&self, action: Action) -> bool {
         match action {
-            Action::Undo => !self.undo.is_empty(),
-            Action::Redo => !self.redo.is_empty(),
+            Action::Undo => {
+                if self.external_history {
+                    self.external_can_undo
+                } else {
+                    !self.undo.is_empty()
+                }
+            }
+            Action::Redo => {
+                if self.external_history {
+                    self.external_can_redo
+                } else {
+                    !self.redo.is_empty()
+                }
+            }
             Action::Group => self.selection.items().len() > 1,
             Action::Ungroup => match &self.document {
                 Document::Vector(vector) => {
@@ -2214,6 +2254,10 @@ impl Editor {
         self.commit_style();
         self.clear_fill_preview();
         if !self.can(action) {
+            return;
+        }
+        if matches!(action, Action::Undo | Action::Redo) && self.external_history {
+            self.history_request = Some(matches!(action, Action::Redo));
             return;
         }
         let before = self.document.clone();

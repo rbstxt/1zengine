@@ -27,6 +27,9 @@ ez-file.workspace = true
 ez-render.workspace = true
 ez-timeline.workspace = true
 ez-vm = { path = "../ez-vm" }
+log.workspace = true
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+rw-paint.workspace = true
 rw-theme.workspace = true
 serde.workspace = true
 
