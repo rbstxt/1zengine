@@ -489,15 +489,6 @@ impl<'a> Timeline<'a> {
         let drag_cancelled = state.drag.is_some()
             && !released
             && (!down || response.drag_stopped() || ui.ctx().dragged_id() != Some(response.id));
-        if pressed || state.drag.is_some() {
-            eprintln!(
-                "DBG pressed={pressed} own={own_press} escape={escape} down={down} released={released} drag={:?} cancelled={drag_cancelled} dragged_id_eq={} stopped={} down_on={}",
-                state.drag.map(|d| (d.current_start, d.current_end)),
-                ui.ctx().dragged_id() == Some(response.id),
-                response.drag_stopped(),
-                response.is_pointer_button_down_on(),
-            );
-        }
         if escape || drag_cancelled {
             cancel_interactions(state, &mut events);
         }
@@ -1942,6 +1933,7 @@ mod tests {
         let timeline_input = input(&tracks);
         let mut state = TimelineState::default();
         let end_x = DEFAULT_LABEL_WIDTH + 3.0 * DEFAULT_PIXELS_PER_BEAT as f32;
+        run_frame(&ctx, &theme, &mut state, &timeline_input, vec![]);
         run_frame(
             &ctx,
             &theme,
