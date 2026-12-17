@@ -185,6 +185,8 @@ pub struct BlocksEditor {
     display_seconds: f64,
     report_machine: Option<(Project, ez_vm::Machine)>,
     report_evaluator: Option<ReportEvaluator>,
+    temporary_section: Option<usize>,
+    hooks_openable: Arc<std::sync::Mutex<BTreeMap<usize, bool>>>,
 }
 
 /// 値ブロックの結果表示で式を計算する側。ステージの VM を使い回すためにある。
@@ -193,7 +195,11 @@ pub type ReportEvaluator = Arc<dyn Fn(&ez_core::Expr, f64) -> Option<ez_vm::Valu
 impl BlocksEditor {
     pub fn new(project: Project, format: Option<wgpu::TextureFormat>) -> Self {
         let mut editor = Editor::new(format);
-        editor.set_hooks(Some(Arc::new(EzHooks)));
+        let hooks_openable: Arc<std::sync::Mutex<BTreeMap<usize, bool>>> =
+            Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        editor.set_hooks(Some(Arc::new(EzHooks {
+            openable: hooks_openable.clone(),
+        })));
         editor.set_external_history(true);
         editor.set_procedure_outputs_enabled(true);
         editor.enable_local_edits();
@@ -225,6 +231,8 @@ impl BlocksEditor {
             display_seconds: 0.0,
             report_machine: None,
             report_evaluator: None,
+            temporary_section: None,
+            hooks_openable,
         };
         this.reload();
         this
@@ -253,6 +261,7 @@ impl BlocksEditor {
     /// 外側で読み直した `Project` に差し替える。エディター内の undo 履歴は捨てる。
     pub fn replace_project(&mut self, project: Project) {
         self.project = project;
+        self.temporary_section = None;
         self.section = BlockSection::Frame;
         self.reload_needed = true;
         self.reset_viewport = true;
@@ -262,6 +271,7 @@ impl BlocksEditor {
     /// タイムラインなどから来た変更に合わせる。見える位置は保つ。
     pub fn update_project(&mut self, project: Project) {
         self.project = project;
+        self.temporary_section = None;
         self.reload_needed = true;
     }
 
@@ -352,8 +362,15 @@ impl BlocksEditor {
         self.section
     }
 
-    /// タブに出す編集場所。System と Library の関数は出さない。
+    /// タブに出す編集場所。補助関数は一時的に開いたときだけ右端に出す。
     pub fn section_labels(&self) -> impl Iterator<Item = (BlockSection, &str)> {
+        let temporary = self.temporary_section.and_then(|index| {
+            self.project
+                .functions
+                .get(index)
+                .filter(|function| is_openable_function(function))
+                .map(|function| (BlockSection::Function(index), function.name.as_str()))
+        });
         [(BlockSection::Init, "init"), (BlockSection::Frame, "frame")]
             .into_iter()
             .chain(
@@ -364,6 +381,18 @@ impl BlocksEditor {
                     .filter(|(_, function)| function.role == FunctionRole::User)
                     .map(|(i, function)| (BlockSection::Function(i), function.name.as_str())),
             )
+            .chain(temporary)
+    }
+
+    fn refresh_hooks_openable(&self) {
+        let mut openable = self
+            .hooks_openable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        openable.clear();
+        for (index, function) in self.project.functions.iter().enumerate() {
+            openable.insert(index, is_openable_function(function));
+        }
     }
 
     pub fn sections(&self) -> Vec<(BlockSection, String)> {
@@ -384,16 +413,49 @@ impl BlocksEditor {
                     )
                 }),
         );
+        if let Some(index) = self.temporary_section
+            && let Some(function) = self.project.functions.get(index)
+            && is_openable_function(function)
+            && function.role != FunctionRole::User
+        {
+            sections.push((
+                BlockSection::Function(index),
+                function_display_name(function),
+            ));
+        }
         sections
     }
 
     /// 編集場所を切り替える。ワークスペースは rw-blocks の対象キャッシュに任せる。
     pub fn set_section(&mut self, section: BlockSection) -> bool {
-        if !section_valid(&self.project, section) {
+        if !section_valid(&self.project, section, self.temporary_section) {
             return false;
         }
         if self.section == section {
             return true;
+        }
+        // 一時タブは、別の場所へ移ったら消える。
+        if self
+            .temporary_section
+            .is_some_and(|index| section != BlockSection::Function(index))
+        {
+            self.temporary_section = None;
+        }
+        if let BlockSection::Function(index) = section
+            && self.temporary_section == Some(index)
+            && !self
+                .state
+                .targets
+                .iter()
+                .any(|target| target.id == section.target_id())
+            && let Some(function) = self.project.functions.get(index)
+        {
+            self.state.targets.push(Target {
+                id: section.target_id(),
+                name: function.name.clone(),
+                is_stage: true,
+                ..Target::default()
+            });
         }
         self.section = section;
         self.section_switch_pending = true;
@@ -465,6 +527,7 @@ impl BlocksEditor {
                 delete_variable_references(&mut self.project, &name);
             }
             self.apply_workspace();
+            self.refresh_hooks_openable();
             let signatures_changed = signatures_before != user_function_signatures(&self.project);
             self.body_only = events.is_empty() && !signatures_changed && vars == self.project.vars;
             // 貼り付けなどで今まで無かった形のブロックが来たら、その定義も送る。
@@ -597,11 +660,19 @@ impl BlocksEditor {
         self.project
             .functions
             .get(index)
-            .filter(|function| function.role == FunctionRole::User)
+            .filter(|function| is_openable_function(function))
             .map(|_| index)
     }
 
     fn open_function(&mut self, index: usize, edit: bool) {
+        if self
+            .project
+            .functions
+            .get(index)
+            .is_some_and(|function| function.role != FunctionRole::User)
+        {
+            self.temporary_section = Some(index);
+        }
         if !self.set_section(BlockSection::Function(index)) {
             return;
         }
@@ -848,9 +919,19 @@ impl BlocksEditor {
         if let Some((pan, zoom)) = viewport {
             self.editor.set_pan_zoom(pan, zoom);
         }
-        if !section_valid(&self.project, self.section) {
+        if self.temporary_section.is_some_and(|index| {
+            !self
+                .project
+                .functions
+                .get(index)
+                .is_some_and(is_openable_function)
+        }) {
+            self.temporary_section = None;
+        }
+        if !section_valid(&self.project, self.section, self.temporary_section) {
             self.section = BlockSection::Init;
         }
+        self.refresh_hooks_openable();
         self.state = target_state(&self.project, self.section);
         self.loaded_sections.clear();
         self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
@@ -936,14 +1017,19 @@ fn section_targets(project: &Project) -> Vec<Target> {
     targets
 }
 
-fn section_valid(project: &Project, section: BlockSection) -> bool {
+fn section_valid(project: &Project, section: BlockSection, temporary: Option<usize>) -> bool {
     match section {
         BlockSection::Init | BlockSection::Frame => true,
-        BlockSection::Function(index) => project
-            .functions
-            .get(index)
-            .is_some_and(|function| function.role == FunctionRole::User),
+        BlockSection::Function(index) => project.functions.get(index).is_some_and(|function| {
+            function.role == FunctionRole::User
+                || (temporary == Some(index) && is_openable_function(function))
+        }),
     }
+}
+
+/// 編集してよい関数か。本体がない固定のものは開けない。
+fn is_openable_function(function: &ez_core::Function) -> bool {
+    function.role == FunctionRole::User || !function.body.is_empty()
 }
 
 #[derive(Default)]
@@ -1042,7 +1128,9 @@ impl Runtime for CaptureRuntime {
     fn set_stage_rect(&mut self, _rect: Option<[f32; 4]>) {}
 }
 
-struct EzHooks;
+struct EzHooks {
+    openable: Arc<std::sync::Mutex<BTreeMap<usize, bool>>>,
+}
 
 impl Hooks for EzHooks {
     fn context_menu(&self, block: Option<BlockView<'_>>, items: &mut Vec<MenuItem>) {
@@ -1088,7 +1176,17 @@ impl Hooks for EzHooks {
                 }
             }
         }
-        if block.is_some_and(|block| parse_call_opcode(block.opcode).is_some()) {
+        let call_openable = block.and_then(|block| {
+            let index = parse_call_opcode(block.opcode)?;
+            self.openable
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&index)
+                .copied()
+                .unwrap_or(false)
+                .then_some(index)
+        });
+        if call_openable.is_some() {
             items.push(MenuItem {
                 id: "ez_edit_function".to_owned(),
                 label: "Edit".to_owned(),

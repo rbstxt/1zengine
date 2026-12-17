@@ -57,6 +57,7 @@ pub(crate) fn workspace_xml(project: &Project, positions: &Positions) -> String 
             project,
             index,
             position(positions, &id, fallback),
+            false,
         );
     }
     writer.out.push_str("</xml>");
@@ -93,6 +94,7 @@ pub(crate) fn section_workspace_xml(
                 project,
                 index,
                 position(positions, &id, (40.0, 40.0)),
+                true,
             );
         }
     }
@@ -134,12 +136,11 @@ fn write_function_section(
     project: &Project,
     index: usize,
     position: (f32, f32),
+    allow_auxiliary: bool,
 ) {
-    let Some(function) = project
-        .functions
-        .get(index)
-        .filter(|function| function.role == FunctionRole::User)
-    else {
+    let Some(function) = project.functions.get(index).filter(|function| {
+        function.role == FunctionRole::User || (allow_auxiliary && !function.body.is_empty())
+    }) else {
         return;
     };
     let root = root_function(index);
