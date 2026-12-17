@@ -50,6 +50,10 @@ pub struct BlocksPanel {
     selection_from_editor: Option<BlockId>,
     pending_positions: PendingPositions,
     group_was_open: bool,
+    section_menu_open: bool,
+    section_search: String,
+    section_focus_pending: bool,
+    section_highlight: usize,
 }
 
 impl BlocksPanel {
@@ -61,6 +65,10 @@ impl BlocksPanel {
             selection_from_editor: None,
             pending_positions: Rc::new(RefCell::new(None)),
             group_was_open: false,
+            section_menu_open: false,
+            section_search: String::new(),
+            section_focus_pending: false,
+            section_highlight: 0,
         }
     }
 
@@ -126,25 +134,33 @@ impl Panel for BlocksPanel {
 
         let sections = self.editor.sections();
         let current = self.editor.section();
+        let current_label = sections
+            .iter()
+            .find(|(section, _)| *section == current)
+            .map(|(_, label)| label.clone())
+            .unwrap_or_default();
         let mut chosen = None;
         ui.scope_builder(
             UiBuilder::new()
-                .id_salt("block-section-tabs")
+                .id_salt("block-section-select")
                 .max_rect(header.shrink2(vec2(4.0, 3.0))),
             |ui| {
-                egui::ScrollArea::horizontal()
-                    .id_salt("block-section-scroll")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for (section, label) in sections {
-                                if ui.selectable_label(section == current, label).clicked() {
-                                    chosen = Some(section);
-                                }
-                            }
-                        });
-                    });
+                let button = ui.add(
+                    egui::Button::new(current_label).min_size(vec2(header.width() - 8.0, 0.0)),
+                );
+                if button.clicked() {
+                    self.section_menu_open = !self.section_menu_open;
+                    if self.section_menu_open {
+                        self.section_search.clear();
+                        self.section_highlight = 0;
+                        self.section_focus_pending = true;
+                    }
+                }
             },
         );
+        if self.section_menu_open {
+            chosen = self.show_section_menu(ui.ctx(), header, &sections, current);
+        }
         if let Some(section) = chosen {
             self.editor.set_section(section);
         }
@@ -172,6 +188,80 @@ impl Panel for BlocksPanel {
 }
 
 impl BlocksPanel {
+    fn show_section_menu(
+        &mut self,
+        ctx: &egui::Context,
+        header: Rect,
+        sections: &[(ez_blocks::BlockSection, String)],
+        current: ez_blocks::BlockSection,
+    ) -> Option<ez_blocks::BlockSection> {
+        let query = self.section_search.to_lowercase();
+        let filtered: Vec<(ez_blocks::BlockSection, String)> = sections
+            .iter()
+            .filter(|(_, label)| query.is_empty() || label.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        if self.section_highlight >= filtered.len() {
+            self.section_highlight = filtered.len().saturating_sub(1);
+        }
+        let mut chosen = None;
+        let mut close = false;
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::ArrowDown)) {
+            self.section_highlight =
+                (self.section_highlight + 1).min(filtered.len().saturating_sub(1));
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::ArrowUp)) {
+            self.section_highlight = self.section_highlight.saturating_sub(1);
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::Enter)) && !filtered.is_empty() {
+            chosen = Some(filtered[self.section_highlight].0);
+            close = true;
+        }
+        let area = egui::Area::new(egui::Id::new("block-section-menu"))
+            .fixed_pos(header.left_bottom() + vec2(4.0, 2.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(240.0);
+                    let search = ui.add(
+                        egui::TextEdit::singleline(&mut self.section_search)
+                            .hint_text("Search")
+                            .desired_width(232.0),
+                    );
+                    if self.section_focus_pending {
+                        search.request_focus();
+                        self.section_focus_pending = false;
+                    }
+                    if search.changed() {
+                        self.section_highlight = 0;
+                    }
+                    for (index, (section, label)) in filtered.iter().enumerate() {
+                        let selected = *section == current || index == self.section_highlight;
+                        if ui.selectable_label(selected, label).clicked() {
+                            chosen = Some(*section);
+                            close = true;
+                        }
+                    }
+                });
+            });
+        if ctx.input(|input| {
+            input.pointer.primary_pressed()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|pos| !area.response.rect.contains(pos) && !header.contains(pos))
+        }) {
+            close = true;
+        }
+        if close {
+            self.section_menu_open = false;
+        }
+        chosen
+    }
+
     fn handle_events(
         &mut self,
         events: Vec<BlocksEvent>,
