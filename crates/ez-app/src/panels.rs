@@ -450,6 +450,51 @@ mod tests {
         easing_args(document.project(), id).unwrap().1.length
     }
 
+    struct TestApp {
+        panel: TimelinePanel,
+        document: Document,
+        transport: Transport,
+        selected_block: Option<BlockId>,
+        selected_time_arg: Option<(BlockId, usize)>,
+        reveal: Option<TrackId>,
+        drops: Vec<egui::DroppedFileHandle>,
+        scrubbing: bool,
+    }
+
+    impl TestApp {
+        fn frame(&mut self, egui_ctx: &egui::Context, theme: &Theme, events: Vec<Event>) {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 240.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = egui_ctx.run_pass(raw, |ctx| {
+                ctx.root_ui(|ui| {
+                    ui.scope_builder(
+                        UiBuilder::new()
+                            .max_rect(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 240.0))),
+                        |ui| {
+                            let mut panel_ctx = PanelContext {
+                                document: &mut self.document,
+                                transport: &mut self.transport,
+                                selected_block: &mut self.selected_block,
+                                selected_time_arg: &mut self.selected_time_arg,
+                                timeline_reveal: &mut self.reveal,
+                                document_generation: 0,
+                                costume_drops: &mut self.drops,
+                                waveform: None,
+                                timeline_scrubbing: &mut self.scrubbing,
+                                theme,
+                            };
+                            self.panel.ui(ui, &mut panel_ctx);
+                        },
+                    );
+                });
+            });
+            output.textures_delta.clear();
+        }
+    }
+
     #[test]
     fn dragging_the_band_end_updates_the_document() {
         let mut project = empty_project();
@@ -471,23 +516,19 @@ mod tests {
                 }],
             },
         });
-        let mut document = Document::new(project, Assets::default(), None);
-        let mut panel = TimelinePanel::default();
+        let mut app = TestApp {
+            panel: TimelinePanel::default(),
+            document: Document::new(project, Assets::default(), None),
+            transport: Transport::default(),
+            selected_block: Some(BlockId(7)),
+            selected_time_arg: Some((BlockId(7), 1)),
+            reveal: None,
+            drops: Vec::new(),
+            scrubbing: false,
+        };
         let theme = Theme::default();
         let egui_ctx = egui::Context::default();
         theme.install(&egui_ctx);
-        let mut transport = Transport::default();
-        let mut selected_block = Some(BlockId(7));
-        let mut selected_time_arg = Some((BlockId(7), 1usize));
-        let mut reveal = None;
-        let mut drops = Vec::new();
-        let mut scrubbing = false;
-
-        let raw = |events: Vec<Event>| egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 240.0))),
-            events,
-            ..Default::default()
-        };
         let button = |pos: Pos2, pressed: bool| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
@@ -499,40 +540,13 @@ mod tests {
         let small_move = Pos2::new(236.0, 36.0);
         let big_move = Pos2::new(284.0, 36.0);
 
-        let mut frame = |events: Vec<Event>| {
-            let mut output = egui_ctx.run_pass(raw(events), |ctx| {
-                ctx.root_ui(|ui| {
-                    ui.scope_builder(
-                        UiBuilder::new()
-                            .max_rect(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 240.0))),
-                        |ui| {
-                            let mut panel_ctx = PanelContext {
-                                document: &mut document,
-                                transport: &mut transport,
-                                selected_block: &mut selected_block,
-                                selected_time_arg: &mut selected_time_arg,
-                                timeline_reveal: &mut reveal,
-                                document_generation: 0,
-                                costume_drops: &mut drops,
-                                waveform: None,
-                                timeline_scrubbing: &mut scrubbing,
-                                theme: &theme,
-                            };
-                            panel.ui(ui, &mut panel_ctx);
-                        },
-                    );
-                });
-            });
-            output.textures_delta.clear();
-        };
-
-        frame(vec![]);
-        frame(vec![button(end, true)]);
+        app.frame(&egui_ctx, &theme, vec![]);
+        app.frame(&egui_ctx, &theme, vec![button(end, true)]);
         // 小さな移動でも取り消されず、値がその場で進む。
-        frame(vec![Event::PointerMoved(small_move)]);
-        assert!((easing_length(&document) - 2.25).abs() < 1e-9);
-        frame(vec![Event::PointerMoved(big_move)]);
-        frame(vec![button(big_move, false)]);
-        assert!((easing_length(&document) - 3.25).abs() < 1e-9);
+        app.frame(&egui_ctx, &theme, vec![Event::PointerMoved(small_move)]);
+        assert!((easing_length(&app.document) - 2.25).abs() < 1e-9);
+        app.frame(&egui_ctx, &theme, vec![Event::PointerMoved(big_move)]);
+        app.frame(&egui_ctx, &theme, vec![button(big_move, false)]);
+        assert!((easing_length(&app.document) - 3.25).abs() < 1e-9);
     }
 }
