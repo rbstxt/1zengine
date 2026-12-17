@@ -447,15 +447,12 @@ impl BlocksEditor {
         }
 
         for action in extension_actions {
-            match action.as_str() {
-                "EZ_TOGGLE_TMP_VARIABLES" => {
-                    self.show_tmp_variables = !self.show_tmp_variables;
-                    self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
-                        &self.project,
-                        self.show_tmp_variables,
-                    )));
-                }
-                _ => {}
+            if action.as_str() == "EZ_TOGGLE_TMP_VARIABLES" {
+                self.show_tmp_variables = !self.show_tmp_variables;
+                self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
+                    &self.project,
+                    self.show_tmp_variables,
+                )));
             }
         }
         for AddonAction { id, block_id, .. } in self.editor.take_addon_actions() {
@@ -953,59 +950,56 @@ fn delete_variable_references(project: &mut Project, name: &str) {
 }
 
 fn delete_variable_in_blocks(blocks: &mut Vec<ProjectBlock>, name: &str, shadowed: bool) {
-    blocks.retain_mut(|block| {
-        let keep = match &mut block.stmt {
-            Stmt::Assign { to, value, .. } => {
-                scrub_deleted_variable(value, name, shadowed);
-                scrub_place_index(&mut to.index, name, shadowed);
-                shadowed || to.var.as_str() != name
+    blocks.retain_mut(|block| match &mut block.stmt {
+        Stmt::Assign { to, value, .. } => {
+            scrub_deleted_variable(value, name, shadowed);
+            scrub_place_index(&mut to.index, name, shadowed);
+            shadowed || to.var.as_str() != name
+        }
+        Stmt::Push { list, value } => {
+            scrub_deleted_variable(value, name, shadowed);
+            shadowed || list.as_str() != name
+        }
+        Stmt::Clear { list } => shadowed || list.as_str() != name,
+        Stmt::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            scrub_deleted_variable(cond, name, shadowed);
+            delete_variable_in_blocks(then, name, shadowed);
+            delete_variable_in_blocks(otherwise, name, shadowed);
+            true
+        }
+        Stmt::Repeat { times, body } => {
+            scrub_deleted_variable(times, name, shadowed);
+            delete_variable_in_blocks(body, name, shadowed);
+            true
+        }
+        Stmt::RepeatUntil { cond, body } => {
+            scrub_deleted_variable(cond, name, shadowed);
+            delete_variable_in_blocks(body, name, shadowed);
+            true
+        }
+        Stmt::Call { args, outputs, .. } => {
+            for arg in args {
+                scrub_deleted_variable(arg, name, shadowed);
             }
-            Stmt::Push { list, value } => {
-                scrub_deleted_variable(value, name, shadowed);
-                shadowed || list.as_str() != name
+            for output in &mut *outputs {
+                scrub_place_index(&mut output.to.index, name, shadowed);
             }
-            Stmt::Clear { list } => shadowed || list.as_str() != name,
-            Stmt::If {
-                cond,
-                then,
-                otherwise,
-            } => {
-                scrub_deleted_variable(cond, name, shadowed);
-                delete_variable_in_blocks(then, name, shadowed);
-                delete_variable_in_blocks(otherwise, name, shadowed);
-                true
+            shadowed || outputs.iter().all(|output| output.to.var.as_str() != name)
+        }
+        Stmt::Builtin { args, outputs, .. } => {
+            for arg in args.iter_mut().flatten() {
+                scrub_deleted_variable(arg, name, shadowed);
             }
-            Stmt::Repeat { times, body } => {
-                scrub_deleted_variable(times, name, shadowed);
-                delete_variable_in_blocks(body, name, shadowed);
-                true
+            for output in &mut *outputs {
+                scrub_place_index(&mut output.to.index, name, shadowed);
             }
-            Stmt::RepeatUntil { cond, body } => {
-                scrub_deleted_variable(cond, name, shadowed);
-                delete_variable_in_blocks(body, name, shadowed);
-                true
-            }
-            Stmt::Call { args, outputs, .. } => {
-                for arg in args {
-                    scrub_deleted_variable(arg, name, shadowed);
-                }
-                for output in &mut *outputs {
-                    scrub_place_index(&mut output.to.index, name, shadowed);
-                }
-                shadowed || outputs.iter().all(|output| output.to.var.as_str() != name)
-            }
-            Stmt::Builtin { args, outputs, .. } => {
-                for arg in args.iter_mut().flatten() {
-                    scrub_deleted_variable(arg, name, shadowed);
-                }
-                for output in &mut *outputs {
-                    scrub_place_index(&mut output.to.index, name, shadowed);
-                }
-                shadowed || outputs.iter().all(|output| output.to.var.as_str() != name)
-            }
-            Stmt::Return | Stmt::Comment { .. } => true,
-        };
-        keep
+            shadowed || outputs.iter().all(|output| output.to.var.as_str() != name)
+        }
+        Stmt::Return | Stmt::Comment { .. } => true,
     });
 }
 

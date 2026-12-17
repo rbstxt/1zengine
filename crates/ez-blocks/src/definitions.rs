@@ -875,9 +875,9 @@ fn call_rows(
             }
         }
         // 古いデータや不正な template で足りない引数は、これまでどおり後ろへ並べる。
-        for index in input_index..function.params.len() {
+        for (index, param) in function.params.iter().enumerate().skip(input_index) {
             message.push(' ');
-            message.push_str(&escape_message(&function.params[index]));
+            message.push_str(&escape_message(param));
             message.push_str(&format!(" %{}", index + 1));
             args.push(input(format!("ARG{index}")));
         }
