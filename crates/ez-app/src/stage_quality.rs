@@ -111,6 +111,7 @@ pub struct QualityControl {
     auto_tier: usize,
     viewport_seen: Option<[u32; 2]>,
     viewport_changed_at: f64,
+    was_resizing: bool,
 }
 
 impl QualityControl {
@@ -133,7 +134,9 @@ impl QualityControl {
                 self.auto_tier = first_covering_tier(stage, viewport, 1.0);
             }
         }
-        if !resizing && now - self.viewport_changed_at >= RESIZE_QUIET_SECONDS {
+        let released = self.was_resizing && !resizing;
+        self.was_resizing = resizing;
+        if !resizing && (released || now - self.viewport_changed_at >= RESIZE_QUIET_SECONDS) {
             self.auto_tier = auto_tier_after(self.auto_tier, stage, viewport);
         }
         tier_size(stage, self.auto_tier)
@@ -452,8 +455,8 @@ mod tests {
         assert_eq!(first, [480, 360]);
         let dragging = control.desired_size(Quality::Auto, [480, 360], [960, 720], true, 1.05);
         assert_eq!(dragging, [480, 360]);
-        let released = control.desired_size(Quality::Auto, [480, 360], [960, 720], false, 1.2);
-        assert_eq!(released, [960, 720]);
+        let released = control.desired_size(Quality::Auto, [480, 360], [960, 720], false, 1.08);
+        assert_eq!(released, [960, 720], "離したフレームで待たずに上げる");
     }
 
     #[test]

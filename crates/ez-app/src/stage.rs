@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(during, before);
 
         let released_texture =
-            quality.desired_size(Quality::Auto, [480, 360], [960, 720], false, 1.2);
+            quality.desired_size(Quality::Auto, [480, 360], [960, 720], false, 1.08);
         let released = PlanKey {
             texture: released_texture,
             ..before
