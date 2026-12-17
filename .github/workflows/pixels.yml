@@ -1,0 +1,68 @@
+name: 画素一致
+on:
+  pull_request:
+    paths: ["crates/ez-render/**", "crates/ez-workloads/**", ".github/workflows/pixels.yml"]
+  workflow_dispatch:
+concurrency:
+  group: pixels-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  WGPU_BACKEND: vulkan
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libfontconfig-dev mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: pixels
+      - name: base を描画
+        run: |
+          set -euo pipefail
+          BASE_REF="origin/${GITHUB_BASE_REF:-main}"
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
+          mkdir -p "$RUNNER_TEMP/base" "$RUNNER_TEMP/pixels/base"
+          git archive "$BASE_REF" | tar -x -C "$RUNNER_TEMP/base"
+          mkdir -p "$RUNNER_TEMP/base/crates/ez-render/examples"
+          cp crates/ez-render/examples/pixel_check.rs "$RUNNER_TEMP/base/crates/ez-render/examples/pixel_check.rs"
+          cp crates/ez-render/Cargo.toml "$RUNNER_TEMP/base/crates/ez-render/Cargo.toml"
+          cargo run --manifest-path "$RUNNER_TEMP/base/Cargo.toml" -p ez-render --example pixel_check -- --out "$RUNNER_TEMP/pixels/base"
+      - name: head を描画
+        run: |
+          set -euo pipefail
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
+          mkdir -p "$RUNNER_TEMP/pixels/head"
+          cargo run -p ez-render --example pixel_check -- --out "$RUNNER_TEMP/pixels/head"
+      - name: 画素差を比較
+        run: |
+          set -euo pipefail
+          cargo run -p ez-render --example pixel_check -- \
+            --compare "$RUNNER_TEMP/pixels/base" "$RUNNER_TEMP/pixels/head" \
+            --diff-out "$RUNNER_TEMP/pixels/diff" \
+            --max-diff 2
+      - name: Summary を出力
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/pixels/diff/summary.md" ]; then
+            cat "$RUNNER_TEMP/pixels/diff/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "画素比較の結果（summary.md）が生成されませんでした。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pixel-diff
+          path: ${{ runner.temp }}/pixels
+          if-no-files-found: warn
