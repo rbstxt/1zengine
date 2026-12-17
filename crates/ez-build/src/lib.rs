@@ -1091,7 +1091,7 @@ mod tests {
     }
 
     /// 変数を横の位置に使う Render Queue。読まれない変数は書き出しで消えるので、読む側を作る。
-    fn queue_at(id: u64, place: Place) -> Block {
+    fn queue_at(id: u32, place: Place) -> Block {
         let mut args: Vec<Option<Expr>> = vec![None; 7];
         args[0] = Some(Expr::Read { place });
         args[1] = Some(Expr::Num { value: 10.0 });
