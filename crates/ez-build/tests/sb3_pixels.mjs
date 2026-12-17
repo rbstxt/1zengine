@@ -112,6 +112,16 @@ for (const frame of frames) {
     }
   }
   const ratio = over / (w * h);
+  // 原因を追いやすいよう、平均の色と数か所の画素をログに出す。
+  const meanOf = data => [0, 1, 2].map(c => {
+    let t = 0;
+    for (let i = c; i < data.length; i += 4) t += data[i];
+    return Math.round(t / (w * h));
+  });
+  const at = (data, x, y) => Array.from(data.subarray((y * w + x) * 4, (y * w + x) * 4 + 4)).join(',');
+  const spots = [[5, 5], [w >> 1, h >> 1], [w - 5, h - 5], [w >> 2, h >> 2]];
+  console.log(`t=${frame.label} TurboWarp 平均=${meanOf(tw.data)} 点=${spots.map(([x, y]) => at(tw.data, x, y)).join(' / ')}`);
+  console.log(`t=${frame.label} ez        平均=${meanOf(ez.data)} 点=${spots.map(([x, y]) => at(ez.data, x, y)).join(' / ')}`);
   const ok = ratio <= maxRatio;
   failed ||= !ok;
   const name = `t${frame.label}`;
