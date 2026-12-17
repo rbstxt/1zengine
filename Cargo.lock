@@ -1067,6 +1067,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "ez-core",
+ "ez-file",
  "ez-vm",
  "ez-workloads",
  "image",

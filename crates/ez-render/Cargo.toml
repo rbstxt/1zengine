@@ -16,6 +16,7 @@ wgpu.workspace = true
 measure-fill = []
 
 [dev-dependencies]
+ez-file.workspace = true
 ez-vm = { path = "../ez-vm" }
 ez-workloads = { path = "../ez-workloads" }
 serde_json.workspace = true

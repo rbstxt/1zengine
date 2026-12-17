@@ -1,0 +1,66 @@
+name: sb3 の絵の一致
+on:
+  pull_request:
+    paths:
+      - "crates/ez-build/**"
+      - "crates/ez-core/**"
+      - "crates/ez-vm/**"
+      - "crates/ez-render/**"
+      - "crates/ez-app/assets/sample.1z"
+      - ".github/workflows/sb3-pixels.yml"
+  workflow_dispatch:
+concurrency:
+  group: sb3-pixels-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  WGPU_BACKEND: vulkan
+  # サンプルの区間ごとに1つずつ選んだ時刻（秒）。
+  TIMES: "1.02,2.52,4.27,5.52,7.52,9.02"
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libfontconfig-dev mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: sb3-pixels
+      - name: サンプルを sb3 にする
+        run: |
+          mkdir -p "$RUNNER_TEMP/px"
+          cargo run -p ez-build --example build -- crates/ez-app/assets/sample.1z "$RUNNER_TEMP/px/sample.sb3"
+      - name: ez-render で描く
+        run: |
+          set -euo pipefail
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
+          cargo run -p ez-render --example render_1z -- crates/ez-app/assets/sample.1z "$RUNNER_TEMP/px/ez" ${TIMES//,/ }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: TurboWarp のレンダラーを入れる
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pxtool" @turbowarp/packager@3.14.0 playwright@1 pngjs@7
+          "$RUNNER_TEMP/pxtool/node_modules/.bin/playwright" install --with-deps chromium
+      - name: 比べる
+        run: |
+          status=0
+          for limits in on off; do
+            NODE_PATH="$RUNNER_TEMP/pxtool/node_modules" node crates/ez-build/tests/sb3_pixels.mjs \
+              --sb3 "$RUNNER_TEMP/px/sample.sb3" --ez "$RUNNER_TEMP/px/ez" \
+              --out "$RUNNER_TEMP/px/limits-$limits" --times "$TIMES" --limits "$limits" || status=1
+            cat "$RUNNER_TEMP/px/limits-$limits/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+          done
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sb3-pixels
+          path: ${{ runner.temp }}/px
+          if-no-files-found: warn
