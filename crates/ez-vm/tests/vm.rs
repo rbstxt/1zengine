@@ -239,6 +239,77 @@ fn cleared_lists_are_restored_before_each_frame() {
 }
 
 #[test]
+fn chunked_init_matches_uninterrupted_init_inside_calls() {
+    let fill = func(
+        "fill",
+        &[],
+        &["out"],
+        &[],
+        vec![
+            block(1, set("out", num(0.0))),
+            block(
+                6,
+                Stmt::Repeat {
+                    times: num(1_000.0),
+                    body: vec![block(2, add("out", num(1.0)))],
+                },
+            ),
+        ],
+    );
+    let init = vec![block(
+        3,
+        Stmt::Call {
+            function: "fill".into(),
+            args: vec![],
+            outputs: vec![out("x")],
+        },
+    )];
+    let frame = vec![
+        block(4, add("x", num(1.0))),
+        builtin(
+            5,
+            Builtin::Queue,
+            vec![
+                some(read("x")),
+                some(num(0.0)),
+                some(num(90.0)),
+                some(num(100.0)),
+                some(text("a")),
+            ],
+            vec![],
+        ),
+    ];
+    let project = bare(
+        vec![var("x", VarKind::Scalar)],
+        vec![fill],
+        init,
+        frame,
+        vec![costume("a")],
+        Timeline::default_for_test(),
+    );
+    let program = Arc::new(Program::compile(&project).unwrap());
+    let mut whole = Machine::new(Arc::clone(&program)).unwrap();
+    let mut chunked = Machine::start_init(program);
+
+    let mut chunks = 0;
+    while !chunked.run_init_chunk(1).unwrap() {
+        chunks += 1;
+        assert!(chunks < 10_000, "initが終わりません");
+    }
+    assert!(chunks > 1_000, "呼び出しの中で止まっていません");
+
+    assert_eq!(num_of(&whole, "x"), 1_000.0);
+    assert_eq!(num_of(&chunked, "x"), num_of(&whole, "x"));
+    let mut chunked_out = Vec::new();
+    let mut whole_out = Vec::new();
+    chunked.frame(0.0, &mut chunked_out).unwrap();
+    whole.frame(0.0, &mut whole_out).unwrap();
+    assert_eq!(chunked_out, whole_out);
+    assert!(!chunked_out.is_empty());
+    assert_eq!(num_of(&chunked, "x"), num_of(&whole, "x"));
+}
+
+#[test]
 fn with_program_reuses_init_only_when_input_is_same() {
     let vars = vec![var("x", VarKind::Scalar), var("xs", VarKind::List)];
     let init = vec![

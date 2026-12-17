@@ -107,6 +107,7 @@ pub struct Machine {
     miss_prefix: HashSet<(u32, i64)>,
     init_miss_names: HashSet<String>,
     init_miss_prefix: HashSet<(u32, i64)>,
+    init_pc: Option<u32>,
     reused_init: bool,
     #[cfg(feature = "op-counts")]
     op_counts: std::collections::BTreeMap<&'static str, u64>,
@@ -121,17 +122,68 @@ pub struct Machine {
 impl Machine {
     /// `init` を 1 回実行し、その時点の変数を基準にする。
     pub fn new(program: Arc<Program>) -> Result<Self, RuntimeError> {
+        let mut machine = Self::start_init(program);
+        while !machine.run_init_chunk(u32::MAX)? {}
+        Ok(machine)
+    }
+
+    /// `init` をまだ実行しない機械を作る。編集中の長い初期化を画面へ分けて入れる入口。
+    pub fn start_init(program: Arc<Program>) -> Self {
         let mut machine = Self::blank(program);
         machine.steps = INIT_STEP_LIMIT;
-        machine.run::<false>(machine.program.code.init_ip, &mut Vec::new())?;
-        machine.snapshot();
-        Ok(machine)
+        machine.step_kind = "初期化";
+        let init_ip = machine.program.code.init_ip;
+        machine.init_pc = Some(init_ip);
+        machine
+    }
+
+    /// 中断した `init` を `budget` 個まで進める。終わったら true を返す。
+    pub fn run_init_chunk(&mut self, budget: u32) -> Result<bool, RuntimeError> {
+        let Some(mut pc) = self.init_pc else {
+            return Ok(true);
+        };
+        if budget == 0 {
+            return Ok(false);
+        }
+        let mut out = Vec::new();
+        let mut steps = self.steps;
+        let mut remaining = budget;
+        loop {
+            if remaining == 0 {
+                self.init_pc = Some(pc);
+                self.steps = steps;
+                return Ok(false);
+            }
+            let ip = pc;
+            if steps == 0 {
+                return Err(self.step_error(ip));
+            }
+            steps -= 1;
+            remaining -= 1;
+            let Some(op) = self.program.code.ops.get(pc as usize).copied() else {
+                return Err(self.internal(ip));
+            };
+            #[cfg(feature = "op-counts")]
+            {
+                *self.op_counts.entry(crate::op::op_name(op)).or_insert(0) += 1;
+                *self.ip_counts.entry(ip).or_insert(0) += 1;
+            }
+            pc += 1;
+            steps = self.exec::<false>(op, &mut pc, &mut out, ip, steps)?;
+            out.clear();
+            if matches!(op, Op::Stop) {
+                self.init_pc = None;
+                self.steps = steps;
+                self.snapshot();
+                return Ok(true);
+            }
+        }
     }
 
     /// `init` の入力と変数の並びが同じなら、前の機械の `init` 直後の状態を使い回す。
     /// 少しでも違えば `init` を実行し直す。
     pub fn with_program(previous: Machine, program: Arc<Program>) -> Result<Self, RuntimeError> {
-        if !previous.program.same_init(&program) {
+        if previous.init_pc.is_some() || !previous.program.same_init(&program) {
             return Self::new(program);
         }
         let mut machine = previous;
@@ -339,6 +391,7 @@ impl Machine {
             miss_prefix: HashSet::new(),
             init_miss_names: HashSet::new(),
             init_miss_prefix: HashSet::new(),
+            init_pc: None,
             reused_init: false,
             #[cfg(feature = "op-counts")]
             op_counts: std::collections::BTreeMap::new(),

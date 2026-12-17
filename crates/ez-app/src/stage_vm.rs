@@ -7,10 +7,12 @@ use ez_core::{BlockId, DrawCommand, Project};
 use ez_vm::WasmFrame;
 use ez_vm::{Machine, Program, RuntimeError};
 
-use crate::stage::{FrameSource, StageRenderState, perf};
+use crate::stage::{FrameSource, StageRenderState, clock_seconds, perf};
 
 const PLAN_QUIET_SECONDS: f64 = 0.4;
 const INIT_QUIET_SECONDS: f64 = 0.15;
+const INIT_CHUNK_SECONDS: f64 = 0.006;
+const INIT_CHUNK_OPS: u32 = 500;
 const MAX_PLAN_FRAMES: usize = 100_000;
 
 /// 実行する VM と、描画側の準備状況。UI と描画コールバックで共有する。
@@ -125,10 +127,18 @@ pub struct VmFrameSource {
     plan_error: Option<String>,
     program_input: Option<Project>,
     pending_program: Option<(Arc<Program>, Project)>,
+    building_init: Option<InitBuild>,
+}
+
+struct InitBuild {
+    machine: Machine,
+    program: Arc<Program>,
+    input: Project,
 }
 
 enum CompileOutcome {
     Applied,
+    Building,
     Deferred,
     Failed,
 }
@@ -154,7 +164,51 @@ impl VmFrameSource {
             plan_error: None,
             program_input: None,
             pending_program: None,
+            building_init: None,
         }
+    }
+
+    fn install_completed_machine(
+        &mut self,
+        input: Project,
+        program: Arc<Program>,
+        machine: Machine,
+    ) {
+        let mut end_seconds = input.timeline.beat_to_seconds(input.timeline.end);
+        if !end_seconds.is_finite() {
+            end_seconds = 0.0;
+        }
+        let mut shared = lock_vm(&self.shared);
+        shared.machine = Some(machine);
+        shared.program = Some(program);
+        shared.machine_version = shared.machine_version.wrapping_add(1);
+        shared.program_current = true;
+        shared.end_seconds = end_seconds.max(0.0);
+        shared.fps = input.stage.fps;
+        shared.plan_error = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            shared.wasm = None;
+            shared.wasm_version = 0;
+            shared.wasm_compiling = None;
+            shared.wasm_failed = None;
+        }
+        drop(shared);
+        self.compile_error = None;
+        self.runtime_error = None;
+        self.program_input = Some(input);
+        self.version = self.version.wrapping_add(1);
+        self.wakeups = 2;
+    }
+
+    fn fail_init(&mut self, error: RuntimeError) {
+        self.compile_error = Some(problem_text(error.block, &error.message));
+        let mut shared = lock_vm(&self.shared);
+        shared.machine = None;
+        shared.program_current = false;
+        drop(shared);
+        self.version = self.version.wrapping_add(1);
+        self.wakeups = 2;
     }
 
     fn install_machine(&mut self, input: Project, program: Arc<Program>) -> bool {
@@ -170,39 +224,54 @@ impl VmFrameSource {
         drop(init_measure);
         match machine {
             Ok(machine) => {
-                let mut end_seconds = input.timeline.beat_to_seconds(input.timeline.end);
-                if !end_seconds.is_finite() {
-                    end_seconds = 0.0;
-                }
-                let mut shared = lock_vm(&self.shared);
-                shared.machine = Some(machine);
-                shared.program = Some(program);
-                shared.machine_version = shared.machine_version.wrapping_add(1);
-                shared.program_current = true;
-                shared.end_seconds = end_seconds.max(0.0);
-                shared.fps = input.stage.fps;
-                shared.plan_error = None;
-                #[cfg(target_arch = "wasm32")]
-                {
-                    shared.wasm = None;
-                    shared.wasm_version = 0;
-                    shared.wasm_compiling = None;
-                    shared.wasm_failed = None;
-                }
-                drop(shared);
-                self.compile_error = None;
-                self.runtime_error = None;
-                self.program_input = Some(input);
+                self.install_completed_machine(input, program, machine);
+                true
             }
             Err(error) => {
-                self.compile_error = Some(problem_text(error.block, &error.message));
-                let mut shared = lock_vm(&self.shared);
-                shared.program_current = false;
+                self.fail_init(error);
+                false
             }
         }
-        self.version = self.version.wrapping_add(1);
+    }
+
+    fn start_init_build(&mut self, input: Project, program: Arc<Program>) {
+        self.building_init = Some(InitBuild {
+            machine: Machine::start_init(Arc::clone(&program)),
+            program,
+            input,
+        });
+        self.compile_error = None;
         self.wakeups = 2;
-        self.compile_error.is_none()
+    }
+
+    fn advance_init_build(&mut self) {
+        if self.building_init.is_none() {
+            return;
+        }
+        let deadline = clock_seconds() + INIT_CHUNK_SECONDS;
+        let _measure = perf::measure("1z:vm-init");
+        for _ in 0..512 {
+            let Some(build) = self.building_init.as_mut() else {
+                break;
+            };
+            match build.machine.run_init_chunk(INIT_CHUNK_OPS) {
+                Ok(true) => {
+                    let build = self.building_init.take().expect("init build");
+                    self.install_completed_machine(build.input, build.program, build.machine);
+                    break;
+                }
+                Ok(false) => {
+                    if clock_seconds() >= deadline {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    self.building_init = None;
+                    self.fail_init(error);
+                    break;
+                }
+            }
+        }
     }
 
     fn compile(&mut self, input: &Project) -> CompileOutcome {
@@ -218,6 +287,7 @@ impl VmFrameSource {
             Ok(program) => Arc::new(program),
             Err(error) => {
                 self.pending_program = None;
+                self.building_init = None;
                 self.compile_error = Some(error);
                 self.version = self.version.wrapping_add(1);
                 self.wakeups = 2;
@@ -236,16 +306,23 @@ impl VmFrameSource {
             )
         };
         if has_machine && !same_init {
+            self.building_init = None;
             self.pending_program = Some((program, input.clone()));
             self.compile_error = None;
             self.wakeups = 2;
             return CompileOutcome::Deferred;
         }
         self.pending_program = None;
-        if self.install_machine(input.clone(), program) {
-            CompileOutcome::Applied
+        self.building_init = None;
+        if has_machine {
+            if self.install_machine(input.clone(), program) {
+                CompileOutcome::Applied
+            } else {
+                CompileOutcome::Failed
+            }
         } else {
-            CompileOutcome::Failed
+            self.start_init_build(input.clone(), program);
+            CompileOutcome::Building
         }
     }
 
@@ -256,7 +333,7 @@ impl VmFrameSource {
         let Some((program, input)) = self.pending_program.take() else {
             return;
         };
-        self.install_machine(input, program);
+        self.start_init_build(input, program);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -273,7 +350,7 @@ impl VmFrameSource {
             let ready = shared.wasm_version == version;
             let compiling = shared.wasm_compiling == Some(version);
             let failed = shared.wasm_failed == Some(version);
-            if ready || compiling || failed {
+            if !shared.program_current || ready || compiling || failed {
                 None
             } else {
                 let program = shared.program.clone();
@@ -363,6 +440,7 @@ impl FrameSource for VmFrameSource {
                 && lock_vm(&self.shared).machine.is_some();
             if reuse_current {
                 self.pending_program = None;
+                self.building_init = None;
                 self.compile_error = None;
                 let mut shared = lock_vm(&self.shared);
                 shared.program_current = true;
@@ -377,6 +455,7 @@ impl FrameSource for VmFrameSource {
             }
         }
         self.apply_pending_init(now);
+        self.advance_init_build();
         self.schedule_wasm_compile(now);
         let wake = if self.wakeups == 0 {
             false
@@ -384,10 +463,11 @@ impl FrameSource for VmFrameSource {
             self.wakeups -= 1;
             true
         };
+        let building_init = self.building_init.is_some();
         let mut shared = lock_vm(&self.shared);
         shared.plan_settled = now - self.last_change >= PLAN_QUIET_SECONDS;
         self.plan_error = shared.plan_error.clone();
-        wake || !shared.plan_settled || shared.preparing
+        wake || building_init || !shared.plan_settled || shared.preparing
     }
 
     fn error(&self) -> Option<&str> {
@@ -486,6 +566,26 @@ mod tests {
         }
     }
 
+    fn block_repeat(id: u32, times: f64) -> Block {
+        Block {
+            id: BlockId(id),
+            stmt: Stmt::Repeat {
+                times: Expr::Num { value: times },
+                body: vec![Block {
+                    id: BlockId(id + 1),
+                    stmt: Stmt::Assign {
+                        to: ez_core::Place {
+                            var: "x".to_owned(),
+                            index: None,
+                        },
+                        how: Assign::Add,
+                        value: Expr::Num { value: 1.0 },
+                    },
+                }],
+            },
+        }
+    }
+
     #[test]
     fn init_change_waits_for_quiet_input() {
         let (mut source, _) = source();
@@ -512,6 +612,39 @@ mod tests {
         assert!(matches!(
             machine.value("x", None),
             Some(ez_vm::Value::Num(value)) if value == 2.0
+        ));
+    }
+
+    #[test]
+    fn long_init_keeps_the_previous_machine_while_building() {
+        let (mut source, _) = source();
+        let mut project = empty_project();
+        project.vars.push(Var {
+            name: "x".to_owned(),
+            kind: VarKind::Scalar,
+        });
+        project.init.push(set_number(1, "x", 1.0));
+        source.update_document(&project, 0, 0, 0.0);
+        assert!(matches!(
+            lock_vm(&source.shared)
+                .machine
+                .as_ref()
+                .and_then(|machine| machine.value("x", None)),
+            Some(ez_vm::Value::Num(value)) if value == 1.0
+        ));
+
+        project.init[0] = set_number(1, "x", 2.0);
+        project.init.push(block_repeat(2, 50_000_000.0));
+        source.update_document(&project, 0, 1, 0.1);
+        source.update_document(&project, 0, 1, 0.26);
+
+        assert!(source.building_init.is_some());
+        assert!(matches!(
+            lock_vm(&source.shared)
+                .machine
+                .as_ref()
+                .and_then(|machine| machine.value("x", None)),
+            Some(ez_vm::Value::Num(value)) if value == 1.0
         ));
     }
 
