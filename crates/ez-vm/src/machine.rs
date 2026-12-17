@@ -387,6 +387,10 @@ impl Machine {
             Op::NCopy { dst, src } => self.nw(dst, self.nr(src)),
             Op::NLoad { dst, slot } => self.nw(dst, self.get_num(slot)),
             Op::NStore { slot, src } => self.set_num(slot, self.nr(src)),
+            Op::NStoreFixed { slot, reg, src } => {
+                let value = self.nr(src);
+                self.set_fixed_num(slot, reg, value);
+            }
             Op::NMove { dst, src } => {
                 let value = self.get_num(src);
                 self.set_num(dst, value);
@@ -395,13 +399,31 @@ impl Machine {
                 let value = bin_num(kind, self.nr(a), self.nr(b));
                 self.set_num(slot, value);
             }
+            Op::NBinStoreFixed {
+                kind,
+                slot,
+                reg,
+                a,
+                b,
+            } => {
+                let value = bin_num(kind, self.nr(a), self.nr(b));
+                self.set_fixed_num(slot, reg, value);
+            }
             Op::NAddTo { slot, src } => {
                 let next = num(self.get_num(slot)) + num(self.nr(src));
                 self.set_num(slot, next);
             }
+            Op::NAddToFixed { slot, reg, src } => {
+                let next = num(self.nr(reg)) + num(self.nr(src));
+                self.set_fixed_num(slot, reg, next);
+            }
             Op::NMulTo { slot, src } => {
                 let next = num(self.get_num(slot)) * num(self.nr(src));
                 self.set_num(slot, next);
+            }
+            Op::NMulToFixed { slot, reg, src } => {
+                let next = num(self.nr(reg)) * num(self.nr(src));
+                self.set_fixed_num(slot, reg, next);
             }
             Op::NLoadAt {
                 dst,
@@ -2009,13 +2031,24 @@ impl Machine {
         }
     }
 
-    fn set_num(&mut self, slot: u32, value: f64) {
+    fn touch_num(&mut self, slot: u32) {
         let index = slot as usize;
         debug_assert!(index < self.nums.len());
         if self.record && self.num_stamp[index] == 0 {
             self.num_stamp[index] = 1;
             self.dirty_nums.push(slot);
         }
+    }
+
+    fn set_fixed_num(&mut self, slot: u32, reg: u16, value: f64) {
+        self.touch_num(slot);
+        self.nw(reg, value);
+    }
+
+    fn set_num(&mut self, slot: u32, value: f64) {
+        let index = slot as usize;
+        debug_assert!(index < self.nums.len());
+        self.touch_num(slot);
         if let Some(reg) = self.num_reg(slot) {
             self.nw(reg, value);
             return;

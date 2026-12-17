@@ -32,6 +32,12 @@ pub(crate) enum Op {
         slot: u32,
         src: u16,
     },
+    /// 固定レジスタへ置いた数値変数へ書く。スロットはフレーム前の退避に使う。
+    NStoreFixed {
+        slot: u32,
+        reg: u16,
+        src: u16,
+    },
     NMove {
         dst: u32,
         src: u32,
@@ -43,12 +49,30 @@ pub(crate) enum Op {
         a: u16,
         b: u16,
     },
+    /// 数値の二項計算を、固定レジスタへ置いた変数へ書く。
+    NBinStoreFixed {
+        kind: u8,
+        slot: u32,
+        reg: u16,
+        a: u16,
+        b: u16,
+    },
     NAddTo {
         slot: u32,
         src: u16,
     },
+    NAddToFixed {
+        slot: u32,
+        reg: u16,
+        src: u16,
+    },
     NMulTo {
         slot: u32,
+        src: u16,
+    },
+    NMulToFixed {
+        slot: u32,
+        reg: u16,
         src: u16,
     },
     NLoadAt {
@@ -563,10 +587,14 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::NCopy { .. } => "NCopy",
         Op::NLoad { .. } => "NLoad",
         Op::NStore { .. } => "NStore",
+        Op::NStoreFixed { .. } => "NStoreFixed",
         Op::NMove { .. } => "NMove",
         Op::NBinStore { .. } => "NBinStore",
+        Op::NBinStoreFixed { .. } => "NBinStoreFixed",
         Op::NAddTo { .. } => "NAddTo",
+        Op::NAddToFixed { .. } => "NAddToFixed",
         Op::NMulTo { .. } => "NMulTo",
+        Op::NMulToFixed { .. } => "NMulToFixed",
         Op::NLoadAt { .. } => "NLoadAt",
         Op::NLoadAtBin { .. } => "NLoadAtBin",
         Op::NStoreAt { .. } => "NStoreAt",

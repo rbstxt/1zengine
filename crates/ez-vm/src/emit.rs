@@ -1268,12 +1268,22 @@ impl<'a> Emit<'a> {
                     {
                         let a = self.emit_num(a);
                         let b = self.emit_num(b);
-                        self.op(Op::NBinStore {
-                            kind,
-                            slot: num_slot,
-                            a,
-                            b,
-                        });
+                        if let Some(reg) = self.scalar_reg(num_slot) {
+                            self.op(Op::NBinStoreFixed {
+                                kind,
+                                slot: num_slot,
+                                reg,
+                                a,
+                                b,
+                            });
+                        } else {
+                            self.op(Op::NBinStore {
+                                kind,
+                                slot: num_slot,
+                                a,
+                                b,
+                            });
+                        }
                         return;
                     }
                     let src = self.emit_num(expr);
@@ -1312,6 +1322,17 @@ impl<'a> Emit<'a> {
     }
 
     fn num_store(&mut self, slot: Slot, idx: u16, indexed: bool, src: u16, how: Assign) {
+        if let Slot::Num(slot) = slot
+            && let Some(reg) = self.scalar_reg(slot)
+        {
+            match how {
+                Assign::Set => self.op(Op::NStoreFixed { slot, reg, src }),
+                Assign::Add => self.op(Op::NAddToFixed { slot, reg, src }),
+                Assign::Mul => self.op(Op::NMulToFixed { slot, reg, src }),
+                Assign::Join => {}
+            }
+            return;
+        }
         match (slot, indexed, how) {
             (Slot::Num(slot), _, Assign::Set) => self.op(Op::NStore { slot, src }),
             (Slot::Num(slot), _, Assign::Add) => self.op(Op::NAddTo { slot, src }),
