@@ -1169,6 +1169,27 @@ fn costume_case() -> Project {
     project
 }
 
+fn costume_internal_case() -> Project {
+    let mut project = base_project("costumeinternal", vec![scalar("i")]);
+    project.init = vec![assign(1, "i", Assign::Set, num(0.0))];
+    // size//0 は作者のコスチュームではないため、近道で描いてはいけない。
+    project.frame = vec![queue(
+        1,
+        num(0.0),
+        num(0.0),
+        num(90.0),
+        num(60.0),
+        bin(
+            BinaryOp::Join,
+            txt("size//"),
+            bin(BinaryOp::Mod, read("i"), num(3.0)),
+        ),
+        true,
+        false,
+    )];
+    project
+}
+
 fn cast_clock_case() -> Project {
     let mut project = base_project(
         "castclock",
@@ -1493,6 +1514,38 @@ fn hsva_state_case() -> Project {
     };
     // 黄緑では v167 を負に置き、赤紫では置かない道に入る。赤紫の色が前の値を引き継ぐことを確かめる。
     project.init = vec![hsva(1, -40.0, 20.0), hsva(2, 40.0, 90.0)];
+    project
+}
+
+fn hsva_alpha_text_case() -> Project {
+    let mut project = base_project("hsvaalpha", vec![]);
+    let hsva = |id: u32, x: f64, alpha: Expr| {
+        builtin(
+            id,
+            Builtin::HsvaQueue,
+            vec![
+                Some(num(x)),
+                Some(num(0.0)),
+                Some(num(90.0)),
+                Some(num(40.0)),
+                Some(txt("Red")),
+                Some(boolean(true)),
+                Some(boolean(false)),
+                Some(num(20.0)),
+                Some(num(100.0)),
+                Some(num(100.0)),
+                Some(alpha),
+            ],
+            Vec::new(),
+        )
+    };
+    // 数値に読める文字列の100も、数値の100と同じく透明にする。
+    project.init = vec![
+        hsva(1, -120.0, txt("100")),
+        hsva(2, -40.0, txt("1e2")),
+        hsva(3, 40.0, txt(" 100 ")),
+        hsva(4, 120.0, txt("0")),
+    ];
     project
 }
 
@@ -3549,6 +3602,7 @@ fn main() {
         shock_case(),
         reset_case(),
         costume_case(),
+        costume_internal_case(),
         cast_clock_case(),
         shapes_parity_case(),
         flag_lines_case(),
@@ -3556,6 +3610,7 @@ fn main() {
         draw_edges_case(),
         camera_cache_case(),
         hsva_state_case(),
+        hsva_alpha_text_case(),
     ];
     for project in &cases {
         let name = project.name.clone();

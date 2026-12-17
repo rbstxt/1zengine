@@ -64,9 +64,6 @@ impl<'a> Gen<'a> {
 
     fn known_costume(&self, name: &str) -> bool {
         self.project().costumes.iter().any(|c| c.name == name)
-            || name == "Tools//Shadow"
-            || name.starts_with("Shapes//")
-            || name.starts_with("size//")
     }
 
     /// 定数コスチューム名の検査。描かない場合は `Some(())` を返す。
@@ -1388,7 +1385,7 @@ impl<'a> Gen<'a> {
             v172 = 0.39215686274509803 * v163;
         }
         let mut v171;
-        if alpha == 0.0 || alpha >= 1.0 || alpha.is_nan() {
+        if alpha >= 1.0 || alpha.is_nan() {
             v171 = 0.0;
         } else if alpha > 0.0 {
             v171 = 100.0 - 100.0 * ((alpha * v172) / (100.0 - alpha * (100.0 - v172)));
@@ -1655,7 +1652,11 @@ impl<'a> Gen<'a> {
         no_hue: &FlagSpec,
         fisheye_override: Option<SExpr>,
     ) -> Vec<SStmt> {
-        if matches!(hp.a.const_val(), Some(ConstVal::Num(n)) if n >= 100.0) {
+        if hp
+            .a
+            .const_val()
+            .is_some_and(|value| value.to_number() >= 100.0)
+        {
             return Vec::new();
         }
         if let Some(effects) = self.const_hsva_effects(hp, no_hue) {
