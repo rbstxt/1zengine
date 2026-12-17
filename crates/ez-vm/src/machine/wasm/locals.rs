@@ -1,5 +1,5 @@
 //! 本体の関数と受け渡さない数値レジスタだけを wasm の局所変数にする。
-use crate::op::{Compiled, CostumeSrc, Dest, Op};
+use crate::op::{Compiled, Dest, Op};
 use std::collections::BTreeSet;
 
 pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
@@ -8,6 +8,8 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
     for &op in ops {
         match op {
             Op::NImm { dst, .. }
+            | Op::NLoad { dst, .. }
+            | Op::NLoadAt { dst, .. }
             | Op::NCopy { dst, .. }
             | Op::NBin { dst, .. }
             | Op::NUn { dst, .. }
@@ -16,17 +18,7 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
             | Op::Clock { dst, .. } => {
                 candidates.insert(dst);
             }
-            Op::NLoad { dst, .. } => {
-                shared.insert(dst);
-            }
-            Op::NStore { src, .. } | Op::NAddTo { src, .. } | Op::NMulTo { src, .. } => {
-                shared.insert(src);
-            }
-            Op::NLoadAt { dst, idx, .. } => shared.extend([idx, dst]),
-            Op::NStoreAt { idx, src, .. }
-            | Op::NAddAt { idx, src, .. }
-            | Op::NMulAt { idx, src, .. }
-            | Op::VAddAt { idx, src, .. }
+            Op::VAddAt { idx, src, .. }
             | Op::VMulAt { idx, src, .. }
             | Op::LAdd { idx, src, .. }
             | Op::LMul { idx, src, .. } => shared.extend([idx, src]),
@@ -49,17 +41,13 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
             | Op::LStore { idx, .. }
             | Op::LJoin { idx, .. } => shared.extend([idx]),
             Op::Effect { r, .. } => shared.extend(r),
-            Op::Draw(i) => {
-                let d = code.draws[i as usize];
-                shared.extend(d.r);
-                if let CostumeSrc::Prefix { num, .. } = d.costume {
-                    shared.insert(num);
-                }
-            }
+            Op::Draw(_) => {}
             Op::Ease(i) => {
                 let e = code.eases[i as usize];
-                shared.extend([e.start, e.length, e.from, e.to, e.offset, e.power, e.speed]);
-                shared.extend(index(e.dest));
+                if !matches!(e.dest, Dest::Num(_) | Dest::Val(_)) {
+                    shared.extend([e.start, e.length, e.from, e.to, e.offset, e.power, e.speed]);
+                    shared.extend(index(e.dest));
+                }
             }
             Op::Batch(i) => {
                 let b = code.batches[i as usize];
@@ -141,7 +129,13 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
                     }
                 }
             }
-            Op::Stop
+            Op::NStore { .. }
+            | Op::NAddTo { .. }
+            | Op::NMulTo { .. }
+            | Op::NStoreAt { .. }
+            | Op::NAddAt { .. }
+            | Op::NMulAt { .. }
+            | Op::Stop
             | Op::Jump(_)
             | Op::JumpIf { .. }
             | Op::JumpIfNot { .. }

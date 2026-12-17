@@ -49,9 +49,24 @@ jobs:
       - name: Nodeで解釈実行とwasmの描画命令を照合
         run: |
           cargo run --release -p ez-workloads --example write -- workloads 0.1
+          cargo run --release -p ez-workloads --example write -- workloads-full 1.0
           cp out/ez_bench.js out/ez_bench.mjs
           node tools/bench/compare-vm.mjs
-          rm out/ez_bench.mjs
+      - name: faa0049c のベンチを作る
+        run: |
+          mkdir -p "$RUNNER_TEMP/vm-base-src"
+          git archive faa0049c | tar -x -C "$RUNNER_TEMP/vm-base-src"
+          patch -p1 -d "$RUNNER_TEMP/vm-base-src" < tools/bench/vm-speed-faa.patch
+          cargo build --manifest-path "$RUNNER_TEMP/vm-base-src/Cargo.toml" -p ez-bench --release --target wasm32-unknown-unknown --features vm
+          mkdir -p "$RUNNER_TEMP/out-basevm"
+          wasm-bindgen --target web --out-dir "$RUNNER_TEMP/out-basevm" "$RUNNER_TEMP/vm-base-src/target/wasm32-unknown-unknown/release/ez_bench.wasm"
+          "$RUNNER_TEMP/binaryen-version_133/bin/wasm-opt" -O3 --enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-simd "$RUNNER_TEMP/out-basevm/ez_bench_bg.wasm" -o "$RUNNER_TEMP/out-basevm/ez_bench_bg.wasm"
+          cp "$RUNNER_TEMP/out-basevm/ez_bench.js" "$RUNNER_TEMP/out-basevm/ez_bench.mjs"
+      - name: NodeでVM時間を測る
+        run: |
+          node tools/bench/vm-speed.mjs "$RUNNER_TEMP/out-basevm" faa0049c workloads-full | tee "$RUNNER_TEMP/vm-speed-base.txt"
+          node tools/bench/vm-speed.mjs out current workloads-full | tee "$RUNNER_TEMP/vm-speed-current.txt"
+          node tools/bench/vm-speed-report.mjs "$RUNNER_TEMP/vm-speed-base.txt" "$RUNNER_TEMP/vm-speed-current.txt" out/vm-speed.md
       - uses: actions/upload-artifact@v4
         with:
           name: bench

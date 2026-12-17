@@ -570,6 +570,26 @@ impl Editor {
             Some(&self.script_glows),
             grouped_glows,
         );
+        if let Some((id, name, value)) = &self.field_preview
+            && let Some(block) = self.layout.block(id)
+            && let Some(field) = block.measure.fields.iter().find(|field| field.arg.name == *name)
+        {
+            let rect = view.rect(field.rect.translate(block.at.to_vec2()));
+            if wp.clip_rect().intersects(rect) {
+                let mut style = layout::block_text_style(self.addon_settings.as_deref(), geometry::FIELD_TEXT_FONT_SIZE);
+                style.size *= view.zoom;
+                let width = rw_theme::text::measure_width(wp.ctx(), value, style);
+                let available = (rect.width() - 4.0 * view.zoom).max(1.0);
+                if width > available {
+                    style.size *= available / width;
+                }
+                let color = self.layout.text.runs[block.run_range.clone()].iter()
+                    .find(|run| rect.contains(view.point(run.world_pos)))
+                    .map_or(Color32::WHITE, |run| run.color);
+                wp.rect_filled(rect, 0.0, block.measure.colors[0]);
+                render::paint_text(&wp, rect.center(), Align2::CENTER_CENTER, value, style, color);
+            }
+        }
         // editor-stepping/highlighter.js:56–94,116–120 filters each active block's SVG
         // path. Its glow can cover earlier paths, while its own path and later paths cover it.
         if let Some(color) = self
@@ -4742,7 +4762,12 @@ impl Editor {
             self.flyout_dirty = true;
             return;
         }
-        let previous = self.workspace.clone();
+        let local = self.local_edit.is_some() && !variable
+            && self.workspace.blocks.get(&edit.block).is_some_and(|b| b.opcode != "control_stop");
+        if local && self.workspace.blocks[&edit.block].fields.get(&name) == Some(&field) {
+            return;
+        }
+        let previous = (!local).then(|| self.workspace.clone());
         let optional_shadow = self
             .workspace
             .blocks
@@ -4799,30 +4824,27 @@ impl Editor {
         {
             self.activate_edited_optional_shadow(&edit.block, shadow);
         }
-        let target_root = {
-            let parents = self.workspace.parents();
-            let mut cur = edit.block.as_str();
-            while let Some(parent) = parents.get(cur) {
-                cur = parent.parent().as_str();
-            }
-            cur.to_owned()
-        };
-        let layout = Layout::build(
-            ctx,
-            &self.workspace,
-            &self.definitions,
-            palette,
-            None,
-            |b, a| toolbox::menu_options(&self.workspace, state, b, a),
-        );
-        if !self
-            .addon_settings
-            .as_deref()
-            .is_some_and(|s| s.enabled("no-script-bumping"))
+        let mut layout = self.layout_after_edit(ctx, state, palette, [Some(&edit.block), None]);
+        if !self.addon_settings.as_deref().is_some_and(|s| s.enabled("no-script-bumping"))
+            && let Some(index) = layout.script_index_of(&edit.block)
         {
-            connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
+            let bumps = connect::bump_neighbours(
+                &mut self.workspace, &layout, &self.definitions, &layout.scripts[index].root,
+            );
+            if !bumps.is_empty() {
+                for (index, delta) in bumps {
+                    layout.translate_script(index, delta);
+                }
+                layout.rebuild_spatial_index();
+            }
         }
-        self.finish(previous, rt);
+        if let Some(previous) = previous {
+            self.finish(previous, rt);
+        } else {
+            self.local_edit = Some(true);
+            self.binary_hash = None;
+        }
+        self.adopt_layout(layout);
     }
 
     pub(super) fn show_dialog(

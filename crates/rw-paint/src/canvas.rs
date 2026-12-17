@@ -1786,6 +1786,73 @@ fn color_over(foreground: Color32, background: Color32) -> Color32 {
     )
 }
 
+pub(crate) struct DragTexture {
+    handle: TextureHandle,
+    origin: Point,
+    scale: f64,
+    visible: Rect,
+}
+
+// 背面、選択部分、前面を元の順で合成する。移動中に画面へ入る部分もあるので、
+// 選択部分だけは表示範囲で切り取らない。
+fn paint_drag_layers(
+    drag: &mut DragScene,
+    ui: &Ui,
+    painter: &egui::Painter,
+    map: Mapping,
+) -> bool {
+    if !drag.supports_partial || drag.layers.len() > 3 {
+        return false;
+    }
+    let dpr = ui.ctx().pixels_per_point();
+    let scale = map.view.zoom * f64::from(dpr);
+    let visible = map.visible();
+    let max_side = ui.input(|input| input.max_texture_side) as f64;
+    let mut draws = Vec::with_capacity(drag.layers.len());
+    for (layer, slot) in drag.layers.iter().zip(&mut drag.textures) {
+        let (tree, delta, moving) = match layer {
+            DragLayer::Static(tree) => (tree, Vec2::ZERO, false),
+            DragLayer::Active { tree, delta } => (tree, *delta, true),
+        };
+        if slot.as_ref().is_none_or(|tex| tex.scale != scale || tex.visible != visible) {
+            let Some(bounds) = vector::artwork_bounds(tree) else {
+                continue;
+            };
+            let bounds = if moving { bounds } else { bounds.intersect(visible) };
+            if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+                continue;
+            }
+            let rect = map.rect(bounds);
+            let min = (rect.min * dpr).floor() - vec2(2.0, 2.0);
+            let max = (rect.max * dpr).ceil() + vec2(2.0, 2.0);
+            let size = max - min;
+            // 巨大な絵では従来の表示範囲だけの描画に戻す。
+            if f64::from(size.max_elem()) > max_side || size.x * size.y > 4_194_304.0 {
+                return false;
+            }
+            let origin = map.to_world(min / dpr);
+            let Some(pixels) = vector::render(tree, size.x as u32, size.y as u32, scale as f32,
+                (-origin.x * scale) as f32, (-origin.y * scale) as f32) else {
+                return false;
+            };
+            let image = ColorImage::from_rgba_premultiplied(
+                [pixels.width() as usize, pixels.height() as usize], pixels.data());
+            *slot = Some(DragTexture {
+                handle: ui.ctx().load_texture("paint-drag", image, TextureOptions::LINEAR),
+                origin, scale, visible,
+            });
+        }
+        if let Some(tex) = slot {
+            let dest = egui::Rect::from_min_size(map.to_screen(tex.origin + delta), tex.handle.size_vec2() / dpr);
+            draws.push((tex.handle.id(), dest));
+        }
+    }
+    for (id, dest) in draws {
+        painter.image(id, dest, egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    true
+}
+
 fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
     let dpr = ui.ctx().pixels_per_point();
     match &editor.document {
@@ -1861,6 +1928,12 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
             if vector.items.is_empty() && editor.shape_preview.is_none() {
                 editor.texture = None;
                 editor.vector_damage = None;
+                return;
+            }
+            if editor.shape_preview.is_none()
+                && let Some(drag) = &mut editor.drag_scene
+                && paint_drag_layers(drag, ui, &painter.with_clip_rect(map.rect(workspace(editor.board))), map)
+            {
                 return;
             }
             let visible = map.visible();

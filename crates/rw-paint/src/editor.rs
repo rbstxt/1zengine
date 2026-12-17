@@ -344,6 +344,7 @@ pub(crate) enum DragLayer {
 
 pub(crate) struct DragScene {
     pub(crate) layers: Vec<DragLayer>,
+    pub(crate) textures: Vec<Option<canvas::DragTexture>>,
     active_layer_indices: Vec<usize>,
     active_item_groups: Vec<Vec<usize>>,
     active_bounds: Option<Rect>,
@@ -1468,6 +1469,7 @@ impl Editor {
             vector::union_bounds(orig_item_visual.iter().filter_map(|(_, rect)| *rect));
         let static_bounds = vector::union_bounds(static_bounds.into_iter());
         self.drag_scene = Some(DragScene {
+            textures: (0..layers.len()).map(|_| None).collect(),
             layers,
             active_layer_indices,
             active_item_groups,
@@ -1541,6 +1543,7 @@ impl Editor {
                     *slot = partial.geometry.get(idx).copied().flatten();
                 }
             }
+            drag.textures[layer_idx] = None;
             drag.layers[layer_idx] = DragLayer::Active {
                 tree: Arc::new(tree),
                 delta: Vec2::ZERO,
