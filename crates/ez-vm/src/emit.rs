@@ -485,7 +485,7 @@ impl<'a> Emit<'a> {
     }
 
     fn join_numish(&self, expr: &Expr) -> bool {
-        matches!(self.ty(expr), Ty::Num | Ty::Any | Ty::Unknown)
+        self.ty(expr) == Ty::Num
     }
 
     fn emit_num(&mut self, expr: &Expr) -> u16 {
@@ -818,8 +818,22 @@ impl<'a> Emit<'a> {
                     b: b_slot.or(b_reg).unwrap_or(0),
                     slots,
                 });
+            } else if a_val.is_some() || b_val.is_some() {
+                let mut vals = 0;
+                if a_val.is_some() {
+                    vals |= 1;
+                }
+                if b_val.is_some() {
+                    vals |= 2;
+                }
+                self.op(Op::NCmpVal {
+                    kind,
+                    dst,
+                    a: a_val.or(a_reg).unwrap_or(0),
+                    b: b_val.or(b_reg).unwrap_or(0),
+                    vals,
+                });
             } else {
-                let _ = (a_val, b_val);
                 self.op(Op::NCmp {
                     kind,
                     dst,
