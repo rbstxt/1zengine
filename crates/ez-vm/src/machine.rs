@@ -429,6 +429,23 @@ impl Machine {
                 }
             }
             Op::NBin { kind, dst, a, b } => self.nw(dst, bin_num(kind, self.nr(a), self.nr(b))),
+            Op::NBin3 {
+                outer,
+                inner,
+                inner_left,
+                dst,
+                a,
+                b,
+                c,
+            } => {
+                let inner = bin_num(inner, self.nr(a), self.nr(b));
+                let value = if inner_left != 0 {
+                    bin_num(outer, inner, self.nr(c))
+                } else {
+                    bin_num(outer, self.nr(c), inner)
+                };
+                self.nw(dst, value);
+            }
             Op::NBinVar {
                 kind,
                 dst,

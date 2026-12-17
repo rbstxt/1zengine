@@ -538,6 +538,9 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_bin_num(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
+        if let Some(dst) = self.emit_bin3(kind, a, b) {
+            return dst;
+        }
         match kind {
             BinaryOp::Add => self.bin(BIN_ADD, a, b),
             BinaryOp::Sub => self.bin(BIN_SUB, a, b),
@@ -562,6 +565,63 @@ impl<'a> Emit<'a> {
                 dst
             }
         }
+    }
+
+    fn emit_bin3(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> Option<u16> {
+        let outer = arithmetic_kind(kind)?;
+        if let Expr::Binary {
+            kind: inner_kind,
+            a: inner_a,
+            b: inner_b,
+        } = a
+        {
+            let Some(inner) = arithmetic_kind(*inner_kind) else {
+                return None;
+            };
+            if self.const_num(a).is_none() {
+                let x = self.emit_num(inner_a);
+                let y = self.emit_num(inner_b);
+                let z = self.emit_num(b);
+                let dst = self.alloc_n();
+                self.op(Op::NBin3 {
+                    outer,
+                    inner,
+                    inner_left: 1,
+                    dst,
+                    a: x,
+                    b: y,
+                    c: z,
+                });
+                return Some(dst);
+            }
+        }
+        if let Expr::Binary {
+            kind: inner_kind,
+            a: inner_a,
+            b: inner_b,
+        } = b
+        {
+            let Some(inner) = arithmetic_kind(*inner_kind) else {
+                return None;
+            };
+            if self.const_num(b).is_none() {
+                let z = self.emit_num(a);
+                let x = self.emit_num(inner_a);
+                let y = self.emit_num(inner_b);
+                let dst = self.alloc_n();
+                self.op(Op::NBin3 {
+                    outer,
+                    inner,
+                    inner_left: 0,
+                    dst,
+                    a: x,
+                    b: y,
+                    c: z,
+                });
+                return Some(dst);
+            }
+        }
+        None
     }
 
     fn emit_cond_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
