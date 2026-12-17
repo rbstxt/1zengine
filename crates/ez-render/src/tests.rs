@@ -901,3 +901,37 @@ fn opaque_center_hides_only_when_it_covers_the_stage() {
         assert_eq!(renderer.drawn.len(), expected);
     }
 }
+
+#[test]
+fn partial_arc_wraps_and_preserves_thin_edges() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let arc = DrawCommand {
+        kind: DrawKind::Arc as u32,
+        a: [0.5, 0.5, 30.25, 29.75],
+        b: [315., 45., 0., 0.],
+        c: [1.; 4],
+        ..Default::default()
+    };
+    let draw = |renderer: &mut Renderer, cmd| {
+        renderer
+            .render_to_rgba(&device, &queue, [480, 360], &[cmd])
+            .unwrap()
+    };
+    let short = draw(&mut renderer, arc);
+    assert!(at(&short, 0.5, 30.5)[3].abs_diff(128) <= 2);
+    assert_eq!(at(&short, 0.5, -29.5)[3], 0);
+    assert_eq!(at(&short, 0.5, 29.5)[3], 0);
+    let long = draw(
+        &mut renderer,
+        DrawCommand {
+            b: [45., 315., 0., 0.],
+            ..arc
+        },
+    );
+    assert_eq!(at(&long, 0.5, 30.5)[3], 0);
+    for (x, y) in [(30.5, 0.5), (-29.5, 0.5), (0.5, -29.5)] {
+        assert!(at(&long, x, y)[3].abs_diff(128) <= 2);
+    }
+}
