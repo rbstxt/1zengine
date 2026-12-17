@@ -1269,6 +1269,21 @@ mod tests {
     }
 
     #[test]
+    fn copy_delete_paste_replaces_a_selection() {
+        let source = stereo();
+        let edits = EditList {
+            ops: vec![
+                EditOp::Copy { start: 0, end: 2 },
+                EditOp::Delete { start: 1, end: 3 },
+                EditOp::Paste { at: 1 },
+            ],
+        };
+        let out = render(&source, &edits).unwrap();
+        assert_eq!(out.channel(0), Some(&[0.1, 0.1, 0.2, 0.4][..]));
+        assert_eq!(out.channel(1), Some(&[-0.1, -0.1, -0.2, -0.4][..]));
+    }
+
+    #[test]
     fn empty_or_reversed_trim_is_a_noop() {
         let source = stereo();
         for range in [(2, 1), (4, 99), (2, 2)] {

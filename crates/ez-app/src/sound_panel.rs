@@ -2359,17 +2359,17 @@ impl SoundPanel {
                     return;
                 };
                 let len = ready.clip.frame_count();
-                let Some((start, end)) = self.normalized_selection(len) else {
-                    return;
-                };
-                self.clipboard = Some(Clipboard {
-                    sound: index,
-                    file: sound.file.clone(),
-                    start,
-                    end,
-                    op_index: sound.edits.ops.len(),
-                    edits: sound.edits.clone(),
-                });
+                let (start, end) = self.normalized_selection(len).unwrap_or((0, len));
+                if start < end {
+                    self.clipboard = Some(Clipboard {
+                        sound: index,
+                        file: sound.file.clone(),
+                        start,
+                        end,
+                        op_index: sound.edits.ops.len(),
+                        edits: sound.edits.clone(),
+                    });
+                }
             }
             SoundAction::CopyToNew => {
                 let Some(index) = self.selected else { return };
@@ -2438,9 +2438,7 @@ impl SoundPanel {
                     return;
                 };
                 let len = ready.clip.frame_count();
-                let at = self
-                    .normalized_selection(len)
-                    .map_or(self.cursor.min(len), |(start, _)| start);
+                let selection = self.normalized_selection(len);
                 let mut edits = sound.edits.clone();
                 let copy_at = clipboard.op_index.min(edits.ops.len());
                 edits.ops.insert(
@@ -2450,7 +2448,16 @@ impl SoundPanel {
                         end: clipboard.end,
                     },
                 );
-                edits.push(EditOp::Paste { at });
+                if let Some((start, end)) = selection {
+                    edits.push(EditOp::Delete { start, end });
+                    edits.push(EditOp::Paste { at: start });
+                    self.selection = Some((start, start + (clipboard.end - clipboard.start)));
+                    self.cursor = start;
+                } else {
+                    edits.push(EditOp::Paste { at: len });
+                    self.selection = None;
+                    self.cursor = len + (clipboard.end - clipboard.start);
+                }
                 self.push_edit_list(ctx.document, index, edits);
             }
             SoundAction::DeleteRange
@@ -2576,6 +2583,41 @@ fn format_duration(seconds: f64) -> String {
         format!("{}:{:04.1}", seconds as usize / 60, seconds % 60.0)
     } else {
         format!("{seconds:.2} s")
+    }
+}
+
+fn format_time_reference(seconds: f64) -> String {
+    let minutes = (seconds / 60.0).floor();
+    format!("{:02}:{:05.2}", minutes as i64, seconds - minutes * 60.0)
+}
+
+fn format_duration_reference(
+    playhead: Option<f64>,
+    trim_start: Option<f64>,
+    trim_end: Option<f64>,
+    duration: f64,
+) -> String {
+    let trim_start = trim_start.unwrap_or(0.0);
+    let trim_end = trim_end.unwrap_or(1.0);
+    let playhead = playhead.unwrap_or(trim_start);
+    let size = {
+        let size = trim_end - trim_start;
+        if size == 0.0 { 1.0 } else { size }
+    };
+    let trim_duration = size * duration;
+    let current = (playhead - trim_start) / size * trim_duration;
+    format!(
+        "{} / {}",
+        format_time_reference(current),
+        format_time_reference(trim_duration)
+    )
+}
+
+fn format_sound_size(bytes: usize) -> String {
+    if bytes > 1_000_000 {
+        format!("{:.2}MB", bytes as f64 / 1_000_000.0)
+    } else {
+        format!("{:.2}KB", bytes as f64 / 1_000.0)
     }
 }
 
@@ -3532,7 +3574,12 @@ impl SoundPanel {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     for (icon, label, action, enabled) in [
-                        (SoundIcon::Copy, "Copy", SoundAction::Copy, has_selection),
+                        (
+                            SoundIcon::Copy,
+                            "Copy",
+                            SoundAction::Copy,
+                            current_ready.is_some(),
+                        ),
                         (
                             SoundIcon::Paste,
                             "Paste",
@@ -3630,20 +3677,40 @@ impl SoundPanel {
             });
         });
 
-        let info = message.clone().unwrap_or_else(|| {
-            ready.as_ref().map_or(String::new(), |ready| {
-                format!(
-                    "{}  {}Hz  {}",
-                    format_duration(ready.duration_seconds()),
-                    ready.sample_rate(),
-                    if ready.channel_count() == 2 {
+        let (info_left, info_right) = if let Some(message) = message.clone() {
+            (message, String::new())
+        } else {
+            ready
+                .as_ref()
+                .map_or((String::new(), String::new()), |ready| {
+                    let len = ready.frame_count();
+                    let duration = ready.duration_seconds();
+                    let (trim_start, trim_end) =
+                        self.normalized_selection(len)
+                            .map_or((None, None), |(start, end)| {
+                                (
+                                    Some(start as f64 / len.max(1) as f64),
+                                    Some(end as f64 / len.max(1) as f64),
+                                )
+                            });
+                    let left = format_duration_reference(
+                        self.preview.position(),
+                        trim_start,
+                        trim_end,
+                        duration,
+                    );
+                    let channels = if ready.channel_count() == 2 {
                         "Stereo"
                     } else {
                         "Mono"
-                    }
-                )
-            })
-        });
+                    };
+                    let right = ctx.document.assets().get(&file).map_or_else(
+                        || channels.to_owned(),
+                        |bytes| format!("{} ({})", channels, format_sound_size(bytes.len())),
+                    );
+                    (left, right)
+                })
+        };
 
         let mut top = toolbar.bottom();
         let time_ruler = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), RULER_H));
@@ -3826,13 +3893,26 @@ impl SoundPanel {
         );
         ui.painter()
             .rect_filled(info_rect, 0.0, ctx.theme.assets_background);
-        if !info.is_empty() {
+        let info_clip = ui
+            .painter()
+            .with_clip_rect(info_rect.shrink2(vec2(10.0, 0.0)));
+        if !info_left.is_empty() {
             text::paint(
-                &ui.painter()
-                    .with_clip_rect(info_rect.shrink2(vec2(10.0, 0.0))),
+                &info_clip,
                 pos2(info_rect.left() + 10.0, info_rect.center().y),
                 Align2::LEFT_CENTER,
-                &info,
+                &info_left,
+                text::SMALL,
+                false,
+                ctx.theme.text_primary_transparent,
+            );
+        }
+        if !info_right.is_empty() {
+            text::paint(
+                &info_clip,
+                pos2(info_rect.right() - 10.0, info_rect.center().y),
+                Align2::RIGHT_CENTER,
+                &info_right,
                 text::SMALL,
                 false,
                 ctx.theme.text_primary_transparent,

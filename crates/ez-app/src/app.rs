@@ -914,13 +914,7 @@ impl EditorApp {
         ) {
             chosen = LeftTab::Costumes;
         }
-        if Self::left_tab_button(
-            ui,
-            sound_rect,
-            "Sound",
-            chosen == LeftTab::Sounds,
-            &self.theme,
-        ) {
+        if Self::left_tab_button(ui, sound_rect, "音", chosen == LeftTab::Sounds, &self.theme) {
             chosen = LeftTab::Sounds;
         }
         if chosen != self.left_tab {
