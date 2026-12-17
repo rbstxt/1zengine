@@ -156,8 +156,9 @@ pub fn compute(full: Rect, layout: &Layout) -> Areas {
     }
 }
 
-/// `slot` に収まる最大の4:3を、中央に置く。
-pub fn fit_4_3(slot: Rect) -> Rect {
-    let width = slot.width().min(slot.height() * 4.0 / 3.0).max(0.0);
-    Rect::from_center_size(slot.center(), vec2(width, width * 3.0 / 4.0))
+/// `slot` に収まる最大のステージ比を、中央に置く。
+pub fn fit_stage(slot: Rect, stage_width: u32, stage_height: u32) -> Rect {
+    let aspect = stage_width.max(1) as f32 / stage_height.max(1) as f32;
+    let width = slot.width().min(slot.height() * aspect).max(0.0);
+    Rect::from_center_size(slot.center(), vec2(width, width / aspect))
 }
