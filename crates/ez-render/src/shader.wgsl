@@ -568,6 +568,27 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
         }
         return color;
     }
+    if (kind == KIND_SHAPE) {
+        let cover = aa(sd_shape(input_data.stage, input_data.a, input_data.b), pixel)
+            * stripes(local_of(input_data.stage, input_data.a.xy, input_data.b.x), input_data.b.z, pixel);
+        return premul(input_data.c.rgb, input_data.c.a * cover);
+    }
+    return line_or_arc(input_data);
+}
+
+@fragment
+fn fs_tint(v: VsOut) -> @location(0) vec4<f32> {
+    return textureSampleLevel(atlas_tex, atlas_samp, v.uv, i32(v.info.y), 0.0).a * v.c;
+}
+
+@fragment
+fn fs_line_arc(input_data: VsOut) -> @location(0) vec4<f32> {
+    return line_or_arc(input_data);
+}
+
+fn line_or_arc(input_data: VsOut) -> vec4<f32> {
+    let kind = input_data.info.x;
+    let pixel = px();
     if (kind == KIND_LINE) {
         let width = abs(input_data.b.x);
         let half_span = max(width, pixel) * 0.5;
@@ -607,11 +628,6 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
         let sd = sd_arc(p, inn_d, out_d, input_data.b.x, input_data.b.y, inside);
         let cover = aa(sd, pixel) * min(thick / max(pixel, 1e-4), 1.0)
             * stripes(local_of(input_data.stage, input_data.a.xy, input_data.b.w), input_data.b.z, pixel);
-        return premul(input_data.c.rgb, input_data.c.a * cover);
-    }
-    if (kind == KIND_SHAPE) {
-        let cover = aa(sd_shape(input_data.stage, input_data.a, input_data.b), pixel)
-            * stripes(local_of(input_data.stage, input_data.a.xy, input_data.b.x), input_data.b.z, pixel);
         return premul(input_data.c.rgb, input_data.c.a * cover);
     }
     return vec4<f32>(0.0);

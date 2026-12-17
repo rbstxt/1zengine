@@ -775,28 +775,33 @@ fn planned_image_edges_match_clamped_sampling() {
         DrawCommand::costume(0, -30., 0., 5000., 90.),
         DrawCommand::costume(1, 30., 0., 5000., 109.),
     ];
-    let mut draw = |mode| {
+    let mut draw = |mode, commands: &[DrawCommand]| {
         renderer.set_fill_mode(mode);
-        renderer
-            .plan(&device, [480, 360], [commands.as_slice()])
-            .unwrap();
+        renderer.plan(&device, [480, 360], [commands]).unwrap();
         renderer.prepare_pending(&device, &queue, || true).unwrap();
-        renderer.prepare_frame(&device, &queue, &commands).unwrap();
+        renderer.prepare_frame(&device, &queue, commands).unwrap();
         let encoder = device.create_command_encoder(&Default::default());
         renderer
             .read_frame(&device, &queue, encoder, 480, 360)
             .unwrap()
     };
-    let before = draw(crate::FillMode::Original);
-    let after = draw(crate::FillMode::Full);
+    let tinted = commands.map(|mut cmd| {
+        cmd.kind = DrawKind::Tint as u32;
+        cmd.c = [0.2, 0.8, 0.5, 0.7];
+        cmd
+    });
+    for pair in [commands, tinted] {
+        let before = draw(crate::FillMode::Original, &pair);
+        let after = draw(crate::FillMode::Full, &pair);
+        assert!(
+            before
+                .pixels
+                .iter()
+                .zip(after.pixels)
+                .all(|(a, b)| a.abs_diff(b) <= 2)
+        );
+    }
     assert!(renderer.atlas.bordered);
-    assert!(
-        before
-            .pixels
-            .iter()
-            .zip(after.pixels)
-            .all(|(a, b)| a.abs_diff(b) <= 2)
-    );
 }
 
 #[test]
@@ -899,6 +904,40 @@ fn opaque_center_hides_only_when_it_covers_the_stage() {
             .render_to_rgba(&device, &queue, [480, 360], &[back, front])
             .unwrap();
         assert_eq!(renderer.drawn.len(), expected);
+    }
+}
+
+#[test]
+fn partial_arc_wraps_and_preserves_thin_edges() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let arc = DrawCommand {
+        kind: DrawKind::Arc as u32,
+        a: [0.5, 0.5, 30.25, 29.75],
+        b: [315., 45., 0., 0.],
+        c: [1.; 4],
+        ..Default::default()
+    };
+    let draw = |renderer: &mut Renderer, cmd| {
+        renderer
+            .render_to_rgba(&device, &queue, [480, 360], &[cmd])
+            .unwrap()
+    };
+    let short = draw(&mut renderer, arc);
+    assert!(at(&short, 0.5, 30.5)[3].abs_diff(128) <= 2);
+    assert_eq!(at(&short, 0.5, -29.5)[3], 0);
+    assert_eq!(at(&short, 0.5, 29.5)[3], 0);
+    let long = draw(
+        &mut renderer,
+        DrawCommand {
+            b: [45., 315., 0., 0.],
+            ..arc
+        },
+    );
+    assert_eq!(at(&long, 0.5, 30.5)[3], 0);
+    for (x, y) in [(30.5, 0.5), (-29.5, 0.5), (0.5, -29.5)] {
+        assert!(at(&long, x, y)[3].abs_diff(128) <= 2);
     }
 }
 
