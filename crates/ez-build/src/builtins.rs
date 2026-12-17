@@ -133,12 +133,14 @@ impl<'a> Gen<'a> {
             proc_args: true,
         };
         let mut proc_track = Track::frame_reset();
+        self.suppress_shape_needs += 1;
         let mut body = match builtin {
             Builtin::Line => self.gen_line(&body_args, &ctx, &mut proc_track),
             Builtin::Arc => self.gen_arc_builtin(&body_args, &ctx, &mut proc_track),
             Builtin::Shape => self.gen_shape(&body_args, &ctx, &mut proc_track),
             _ => Vec::new(),
         };
+        self.suppress_shape_needs -= 1;
         for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
             body.push(SStmt::SetEffect {
                 effect,
@@ -147,6 +149,66 @@ impl<'a> Gen<'a> {
         }
         self.extra_defs[def_pos].body = body;
         def_index
+    }
+
+    fn record_shared_builtin_need(&mut self, builtin: Builtin, args: &[Expr], ctx: &Ctx) {
+        match builtin {
+            Builtin::Line => {
+                let weighted = crate::generate::const_eval(&args[9]).map(|v| v.to_bool());
+                let shadow = crate::generate::const_eval(&args[10]).map(|v| v.to_bool());
+                let weighted_possible = weighted != Some(false);
+                let shadow_possible = weighted != Some(true) && shadow != Some(false);
+                let normal_possible = weighted != Some(true) && shadow != Some(true);
+                if weighted_possible {
+                    self.needs.arc = true;
+                    if self.suppress_shape_needs == 0 {
+                        self.needs.arc_a_all = true;
+                    }
+                }
+                if shadow_possible {
+                    self.needs.shadow = true;
+                }
+                if normal_possible {
+                    self.needs.line = true;
+                    if self.suppress_shape_needs == 0 {
+                        match Self::line_level(&args[..5]) {
+                            Some(Some(level)) => {
+                                self.needs.line_levels.insert(level);
+                            }
+                            Some(None) => {}
+                            None => self.needs.line_all = true,
+                        }
+                    }
+                }
+            }
+            Builtin::Arc => {
+                self.needs.arc = true;
+                let start = self.lower_ez(&args[2], ctx);
+                let end = self.lower_ez(&args[3], ctx);
+                let inn = self.lower_ez(&args[4], ctx);
+                let out_s = self.lower_ez(&args[5], ctx);
+                self.record_arc_need(&start, &end, &inn, &out_s);
+            }
+            Builtin::Shape => {
+                let shape_const =
+                    crate::generate::const_eval(&args[0]).map(|v| v.to_scratch_string());
+                if let Some(name) = shape_const.as_deref()
+                    && !["Rect", "Hex", "StarA", "StarB", "Arrow"].contains(&name)
+                {
+                    return;
+                }
+                self.needs.shape = true;
+                if let Some(name) = shape_const.as_deref()
+                    && !self.needs.shape_kinds.contains(&name.to_owned())
+                {
+                    self.needs.shape_kinds.push(name.to_owned());
+                }
+                let inn = self.lower_ez(&args[3], ctx);
+                let out_s = self.lower_ez(&args[4], ctx);
+                self.record_shape_need(shape_const.as_deref(), &inn, &out_s);
+            }
+            _ => {}
+        }
     }
 
     fn try_shared_builtin(
@@ -167,6 +229,7 @@ impl<'a> Gen<'a> {
             return None;
         }
         let positions = crate::generate::Gen::shared_builtin_positions(builtin);
+        self.record_shared_builtin_need(builtin, args, ctx);
         let def = self.shared_builtin_def(builtin, &key, args);
         let mut call_args = Vec::new();
         for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
@@ -1647,6 +1710,9 @@ impl<'a> Gen<'a> {
     }
 
     fn record_arc_need(&mut self, start: &SExpr, end: &SExpr, inn: &SExpr, out_s: &SExpr) {
+        if self.suppress_shape_needs > 0 {
+            return;
+        }
         let inner_const = Self::const_num(inn);
         let outer_const = Self::const_num(out_s);
         if let (Some(mut inner), Some(mut outer)) = (inner_const, outer_const) {
@@ -1729,6 +1795,9 @@ impl<'a> Gen<'a> {
     }
 
     fn record_shape_need(&mut self, shape_const: Option<&str>, inn: &SExpr, out_s: &SExpr) {
+        if self.suppress_shape_needs > 0 {
+            return;
+        }
         let Some(kind) = shape_const else {
             // 形は5種に絞れる。大きさが読めないので、各形の全段を残す。
             for kind in ["Rect", "Hex", "StarA", "StarB", "Arrow"] {
@@ -2969,12 +3038,14 @@ impl<'a> Gen<'a> {
         };
         let build_normal = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
             g.needs.line = true;
-            match static_line_level {
-                Some(Some(level)) => {
-                    g.needs.line_levels.insert(level);
+            if g.suppress_shape_needs == 0 {
+                match static_line_level {
+                    Some(Some(level)) => {
+                        g.needs.line_levels.insert(level);
+                    }
+                    Some(None) => {}
+                    None => g.needs.line_all = true,
                 }
-                Some(None) => {}
-                None => g.needs.line_all = true,
             }
             let mut stmts: Vec<SStmt> = vec![g.set_temp_pub(
                 &n_t,
