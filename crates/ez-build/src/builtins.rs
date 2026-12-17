@@ -3111,7 +3111,7 @@ impl<'a> Gen<'a> {
                 let mut end_tracks: Vec<Track> = Vec::new();
                 for kind in KINDS {
                     let mut t = entry.clone();
-                    let mut branch = prelude_for(self, None);
+                    let mut branch = prelude_for(self, Some(kind));
                     branch.extend(build_kind(self, kind, &mut t));
                     branches.push((kind.to_owned(), branch));
                     end_tracks.push(t);
