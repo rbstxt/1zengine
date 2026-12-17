@@ -1373,7 +1373,7 @@ impl<'a> Gen<'a> {
             return None;
         }
 
-        let (mut v169, v170, mut v172, v168);
+        let (v169, v170, mut v172, v168);
         if v163 < 128.0 {
             v170 = 100.0;
             let raw = 255.0 * (v163 - v165) / (255.0 - v165);
@@ -1397,7 +1397,7 @@ impl<'a> Gen<'a> {
             v171 = 100.0;
             v172 = 100.0;
         }
-        if !(v172 > 0.0) {
+        if v172.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             v171 = 100.0;
         }
         Some([v168, v169, v170, v171, v172, v167])
