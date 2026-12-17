@@ -108,7 +108,7 @@ fn first_state_diff(machine: &Machine, oracle: &Oracle, project: &Project) -> Op
                 }
             }
             VarKind::Array { len } => {
-                for index in 1..=len as usize {
+                for index in 1..=len {
                     let got = machine.value(&var.name, Some(index));
                     let want = oracle.value(&var.name, Some(index));
                     if values_differ(got.clone(), want.clone()) {
