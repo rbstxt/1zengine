@@ -890,6 +890,107 @@ impl EditorApp {
         }
     }
 
+    fn stage_control_button(
+        ui: &mut Ui,
+        id: &'static str,
+        rect: Rect,
+        active: bool,
+        theme: &Theme,
+    ) -> egui::Response {
+        let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if active {
+            ui.painter().rect_filled(rect, 4.0, theme.looks_transparent);
+        } else if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, 4.0, theme.looks_light_transparent);
+        }
+        response
+    }
+
+    fn stage_header_ui(&mut self, ui: &mut Ui, rect: Rect) {
+        if !rect.is_positive() {
+            return;
+        }
+        let theme = self.theme.clone();
+        ui.painter().rect_filled(rect, 0.0, theme.ui_primary);
+
+        // green-flag.css / stop-all.css: 2rem = 32px、padding 0.375rem = 6px。
+        let size = 32.0_f32.min(rect.height() - 8.0).max(20.0);
+        let y = rect.center().y - size * 0.5;
+        let mut x = rect.left() + chrome::SPACE;
+        let flag = Rect::from_min_size(pos2(x, y), vec2(size, size));
+        x += size;
+        let stop = Rect::from_min_size(pos2(x, y), vec2(size, size));
+        x += size;
+        let pause = Rect::from_min_size(pos2(x, y), vec2(size, size));
+        x += size + chrome::SPACE;
+
+        let playing = self.transport.is_playing();
+        let flag_response =
+            Self::stage_control_button(ui, "stage-green-flag", flag, playing, &theme);
+        chrome::paint_stage_icon(ui, chrome::StageIcon::GreenFlag, flag.shrink(6.0), None);
+        let stop_response = Self::stage_control_button(ui, "stage-stop-all", stop, playing, &theme);
+        let stop_tint = (!playing).then(|| Color32::from_white_alpha(128));
+        chrome::paint_stage_icon(ui, chrome::StageIcon::StopAll, stop.shrink(6.0), stop_tint);
+        let pause_response = Self::stage_control_button(ui, "stage-pause", pause, false, &theme);
+        chrome::paint_stage_icon(
+            ui,
+            if playing {
+                chrome::StageIcon::Pause
+            } else {
+                chrome::StageIcon::Play
+            },
+            pause.shrink(6.0),
+            None,
+        );
+
+        if rect.width() > x - rect.left() + 118.0 {
+            let time_rect = Rect::from_min_size(pos2(x, rect.center().y - 12.0), vec2(110.0, 24.0));
+            ui.painter().rect(
+                time_rect,
+                4.0,
+                theme.input_background,
+                Stroke::new(1.0, theme.ui_black_transparent),
+                egui::StrokeKind::Inside,
+            );
+            let timeline = &self.document.project().timeline;
+            let label = format!(
+                "{:.2}拍 {:.2}秒",
+                self.transport.beat(timeline),
+                self.transport.seconds()
+            );
+            text::paint(
+                ui.painter(),
+                time_rect.center(),
+                Align2::CENTER_CENTER,
+                &label,
+                text::SMALL,
+                false,
+                theme.text_primary,
+            );
+        }
+
+        if flag_response.clicked() {
+            self.transport.seek(0.0);
+            self.transport.play();
+            self.audio.resume();
+        }
+        if stop_response.clicked() {
+            self.transport.stop();
+        }
+        if pause_response.clicked() {
+            if playing {
+                self.transport.pause();
+            } else {
+                self.transport.play();
+                self.audio.resume();
+            }
+        }
+    }
+
     fn left_tab_button(
         ui: &mut Ui,
         rect: Rect,
@@ -1171,6 +1272,16 @@ impl eframe::App for EditorApp {
         self.timeline_scrubbing = false;
         let waveform = self.audio.waveform();
         let left_rect = self.left_tab_ui(ui, areas.blocks);
+        let stage_header_h = chrome::STAGE_HEADER_HEIGHT.min(areas.stage_slot.height());
+        let stage_header = Rect::from_min_size(
+            areas.stage_slot.min,
+            vec2(areas.stage_slot.width(), stage_header_h),
+        );
+        let stage_body = Rect::from_min_max(
+            pos2(areas.stage_slot.left(), stage_header.bottom()),
+            areas.stage_slot.max,
+        );
+        self.stage_header_ui(ui, stage_header);
         {
             let mut panel_ctx = PanelContext {
                 document: &mut self.document,
@@ -1203,7 +1314,7 @@ impl eframe::App for EditorApp {
             Self::show_panel(
                 self.stage_panel.as_mut(),
                 ui,
-                areas.stage_slot,
+                stage_body,
                 "stage",
                 &mut panel_ctx,
             );

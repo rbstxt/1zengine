@@ -152,6 +152,50 @@ pub fn paint_bar_item(
     );
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageIcon {
+    GreenFlag,
+    StopAll,
+    Pause,
+    Play,
+}
+
+fn bytes_icon(uri: &'static str, bytes: &'static [u8]) -> egui::ImageSource<'static> {
+    egui::ImageSource::Bytes {
+        uri: uri.into(),
+        bytes: egui::load::Bytes::Static(bytes),
+    }
+}
+
+pub fn paint_stage_icon(ui: &Ui, icon: StageIcon, rect: Rect, tint: Option<Color32>) {
+    let mut image = match icon {
+        StageIcon::GreenFlag => egui::Image::new(rw_theme::gui_asset!(
+            "components/green-flag/icon--green-flag.svg"
+        )),
+        StageIcon::StopAll => egui::Image::new(rw_theme::gui_asset!(
+            "components/stop-all/icon--stop-all.svg"
+        )),
+        StageIcon::Pause => egui::Image::new(bytes_icon(
+            "bytes://ez/stage/pause.svg",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../rw-addons/assets/stage/pause.svg"
+            )),
+        )),
+        StageIcon::Play => egui::Image::new(bytes_icon(
+            "bytes://ez/stage/play.svg",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../rw-addons/assets/stage/play.svg"
+            )),
+        )),
+    };
+    if let Some(tint) = tint {
+        image = image.tint(tint);
+    }
+    image.paint_at(ui, rect);
+}
+
 pub struct DropdownResult {
     pub clicked: Option<MenuAction>,
     pub rect: Rect,
