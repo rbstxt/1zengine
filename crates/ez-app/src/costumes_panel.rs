@@ -387,6 +387,17 @@ impl CostumesEdit {
 }
 
 impl Edit for CostumesEdit {
+    /// グループだけの変更ではステージを作り直さない。
+    fn affects_stage(&self) -> bool {
+        self.before.len() != self.after.len()
+            || self.before.iter().zip(&self.after).any(|(before, after)| {
+                before.name != after.name
+                    || before.file != after.file
+                    || before.center != after.center
+                    || before.size != after.size
+            })
+    }
+
     fn apply(&mut self, project: &mut Project) {
         project.costumes.clone_from(&self.after);
     }
@@ -535,7 +546,7 @@ fn costumes_signature(project: &Project) -> u64 {
     for costume in &project.costumes {
         costume.name.hash(&mut hasher);
         costume.file.hash(&mut hasher);
-        costume.group.hash(&mut hasher);
+        // グループはペイント欄の絵に関係しないため、署名には入れない。
         for value in costume.center.iter().chain(costume.size.iter()) {
             value.to_bits().hash(&mut hasher);
         }

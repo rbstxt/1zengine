@@ -26,6 +26,9 @@ const NARROW_TILE_WIDTH: f32 = 64.0;
 const TILE_MARGIN_Y: f32 = 8.0;
 const TILE_STRIDE: f32 = TILE_SIZE + TILE_MARGIN_Y * 2.0;
 const THUMBNAIL_SIDE: u32 = 64;
+/// これより大きい SVG は wasm では先に小さい絵を作る（1枚でフレームを止めないため）。
+const HEAVY_SVG_BYTES: usize = 256 * 1024;
+const SMALL_THUMBNAIL_SIDE: u32 = 16;
 const THUMBNAIL_BUDGET_SECONDS: f64 = 0.004;
 const MAX_THUMBNAILS: usize = 512;
 const MAX_THUMB_THREADS: usize = 2;
@@ -252,7 +255,13 @@ impl CostumeThumbnails {
             if now_seconds() > deadline {
                 return None;
             }
-            let decoded = ez_render::costume_preview(bytes, format, THUMBNAIL_SIDE, options);
+            // 重い SVG は低い解像度で先に作り、タイルが空のまま止まらないようにする。
+            let side = if format == CostumeFormat::Svg && bytes.len() > HEAVY_SVG_BYTES {
+                SMALL_THUMBNAIL_SIDE
+            } else {
+                THUMBNAIL_SIDE
+            };
+            let decoded = ez_render::costume_preview(bytes, format, side, options);
             self.intern(ctx, file, decoded)
         } else {
             if self.pending.contains(file) || self.pending.len() >= MAX_THUMBNAILS {
