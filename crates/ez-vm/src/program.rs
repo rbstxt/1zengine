@@ -16,6 +16,8 @@ use crate::value::finite_i64;
 /// `Project` を実行できる形にしたもの。
 pub struct Program {
     pub(crate) code: Compiled,
+    #[cfg(feature = "wasm")]
+    pub(crate) wasm_code: Option<Compiled>,
     pub(crate) init_key: u128,
     pub(crate) layout_key: u128,
     pub(crate) num_init: Vec<f64>,
@@ -142,6 +144,24 @@ pub(crate) fn layout_key(sem: &Sem) -> u128 {
 }
 
 impl Program {
+    pub(crate) fn nreg_len(&self) -> usize {
+        let mut len = self.code.nregs;
+        #[cfg(feature = "wasm")]
+        if let Some(code) = &self.wasm_code {
+            len = len.max(code.nregs);
+        }
+        usize::from(len)
+    }
+
+    pub(crate) fn vreg_len(&self) -> usize {
+        let mut len = self.code.vregs;
+        #[cfg(feature = "wasm")]
+        if let Some(code) = &self.wasm_code {
+            len = len.max(code.vregs);
+        }
+        usize::from(len)
+    }
+
     pub fn compile(project: &Project) -> Result<Self, Vec<Diagnostic>> {
         Self::compile_inner(project, u16::MAX)
     }
@@ -290,6 +310,8 @@ impl Program {
     pub(crate) fn from_parts(sem: &Sem, code: Compiled, camera: CameraSlots) -> Self {
         Self {
             code,
+            #[cfg(feature = "wasm")]
+            wasm_code: None,
             init_key: 0,
             layout_key: 0,
             num_init: sem.num_init.clone(),

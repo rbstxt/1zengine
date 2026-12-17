@@ -137,12 +137,10 @@ impl Machine {
         let mut machine = previous;
         machine.restore();
         machine.program = program;
-        machine
-            .nreg
-            .resize(machine.program.code.nregs as usize, 0.0);
-        machine
-            .vreg
-            .resize(machine.program.code.vregs as usize, Cell::num(0.0));
+        let nregs = machine.program.nreg_len();
+        let vregs = machine.program.vreg_len();
+        machine.nreg.resize(nregs, 0.0);
+        machine.vreg.resize(vregs, Cell::num(0.0));
         machine.ret.resize(machine.program.code.func_entry.len(), 0);
         let const_count = machine.program.code.const_count as usize;
         let consts = machine.program.code.consts[..const_count].to_vec();
@@ -286,8 +284,8 @@ impl Machine {
             })
             .collect::<Vec<_>>();
         let lists = vec![Vec::new(); program.list_count as usize];
-        let nregs = program.code.nregs as usize;
-        let vregs = program.code.vregs as usize;
+        let nregs = program.nreg_len();
+        let vregs = program.vreg_len();
         let mut machine = Self {
             ret: vec![0; program.code.func_entry.len()],
             num_base: nums.clone(),
