@@ -579,8 +579,9 @@ fn process_curve_input(
     });
 
     // Escはeguiのドラッグ取り消しとして消費されることがある。そのときはドラッグIDの消失で気づく。
-    let drag_cancelled =
-        state.drag.is_some() && down && !released && ui.ctx().dragged_id() != Some(response.id);
+    let drag_cancelled = state.drag.is_some()
+        && !released
+        && (!down || response.drag_stopped() || ui.ctx().dragged_id() != Some(response.id));
     if (escape || drag_cancelled)
         && let Some(drag) = state.drag.take()
     {
