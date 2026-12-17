@@ -508,7 +508,7 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_queue(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-        self.record_costume(&args[4], ctx);
+        self.record_costume_for(&args[4], ctx, false);
         if self.costume_const_skip(&args[4]).is_some() {
             return Vec::new();
         }
@@ -540,7 +540,7 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_hsva_queue(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-        self.record_costume(&args[4], ctx);
+        self.record_costume_for(&args[4], ctx, true);
         if self.costume_const_skip(&args[4]).is_some() {
             return Vec::new();
         }

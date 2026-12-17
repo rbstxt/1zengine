@@ -44,6 +44,8 @@ pub struct BuiltProgram {
     pub costume_exact: HashSet<String>,
     pub costume_prefixes: Vec<String>,
     pub costume_unknown: bool,
+    pub queue_costumes: CostumeUse,
+    pub hsva_costumes: CostumeUse,
     pub function_block_counts: BTreeMap<String, usize>,
     pub builtin_block_counts: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
@@ -78,6 +80,22 @@ impl Ctx {
             in_loop: self.in_loop + 1,
             proc_args: self.proc_args,
         }
+    }
+}
+
+/// ある種類のブロックが使うコスチュームの名前。
+#[derive(Clone, Debug, Default)]
+pub struct CostumeUse {
+    exact: HashSet<String>,
+    prefixes: Vec<String>,
+    unknown: bool,
+}
+
+impl CostumeUse {
+    pub fn contains(&self, name: &str) -> bool {
+        self.unknown
+            || self.exact.contains(name)
+            || self.prefixes.iter().any(|prefix| name.starts_with(prefix))
     }
 }
 
@@ -291,6 +309,8 @@ pub struct Gen<'a> {
     costume_exact: HashSet<String>,
     costume_prefixes: Vec<String>,
     costume_unknown: bool,
+    queue_costumes: CostumeUse,
+    hsva_costumes: CostumeUse,
     integer_vars: HashSet<String>,
     function_block_counts: BTreeMap<String, usize>,
     pub(crate) builtin_block_counts: BTreeMap<String, usize>,
@@ -792,6 +812,8 @@ impl<'a> Gen<'a> {
             costume_exact: HashSet::new(),
             costume_prefixes: Vec::new(),
             costume_unknown: false,
+            queue_costumes: CostumeUse::default(),
+            hsva_costumes: CostumeUse::default(),
             integer_vars: HashSet::new(),
             function_block_counts: BTreeMap::new(),
             builtin_block_counts: BTreeMap::new(),
@@ -2006,6 +2028,8 @@ impl<'a> Gen<'a> {
             costume_exact: std::mem::take(&mut self.costume_exact),
             costume_prefixes: std::mem::take(&mut self.costume_prefixes),
             costume_unknown: self.costume_unknown,
+            queue_costumes: std::mem::take(&mut self.queue_costumes),
+            hsva_costumes: std::mem::take(&mut self.hsva_costumes),
             function_block_counts: std::mem::take(&mut self.function_block_counts),
             builtin_block_counts: std::mem::take(&mut self.builtin_block_counts),
             warnings: std::mem::take(&mut self.warnings),
@@ -3844,8 +3868,27 @@ impl<'a> Gen<'a> {
         )
     }
 
+    /// `Queue` と `HSVA Queue` のどちらが使ったかも分けて記録する。
+    pub fn record_costume_for(&mut self, expr: &Expr, ctx: &Ctx, hsva: bool) {
+        let exact = std::mem::take(&mut self.costume_exact);
+        let prefixes = std::mem::take(&mut self.costume_prefixes);
+        let unknown = std::mem::replace(&mut self.costume_unknown, false);
+        self.record_costume(expr, ctx);
+        let used = if hsva {
+            &mut self.hsva_costumes
+        } else {
+            &mut self.queue_costumes
+        };
+        used.exact.extend(self.costume_exact.iter().cloned());
+        used.prefixes.extend(self.costume_prefixes.iter().cloned());
+        used.unknown |= self.costume_unknown;
+        self.costume_exact.extend(exact);
+        self.costume_prefixes.extend(prefixes);
+        self.costume_unknown |= unknown;
+    }
+
     /// コスチューム名の使い方を記録する。
-    pub fn record_costume(&mut self, expr: &Expr, ctx: &Ctx) {
+    fn record_costume(&mut self, expr: &Expr, ctx: &Ctx) {
         match expr {
             Expr::Text { value } => {
                 if !value.is_empty() {
@@ -4083,44 +4126,37 @@ impl<'a> Gen<'a> {
             targets[EFF_FISHEYE] = Some(v.clone());
         }
 
-        let trick = matches!(size.const_val(), Some(ConstVal::Num(n)) if n > 1000.0);
-        if trick {
-            self.needs.size_trick = true;
-        }
-        let mut out: Vec<SStmt> = Vec::new();
-        if trick {
-            out.push(SStmt::SwitchCostume {
-                costume: SExpr::Text("size//0".to_owned()),
-            });
-            out.push(SStmt::SetSize {
+        // Scratch は、動かす先と大きさを、そのときのコスチュームで決めた範囲に収める。
+        // 大きさのない絵を無限大にすると位置の制限が外れ、大きさに合った絵へ替えると
+        // 大きさの制限が外れる。
+        self.needs.size_trick = true;
+        let helper = |name: &str| SStmt::SwitchCostume {
+            costume: SExpr::Text(name.to_owned()),
+        };
+        let mut out: Vec<SStmt> = vec![
+            helper("size//0"),
+            SStmt::SetSize {
                 size: SExpr::Num(f64::INFINITY),
-            });
-            out.push(SStmt::Goto {
-                x: x.clone(),
-                y: y.clone(),
-            });
-            out.push(SStmt::If {
-                cond: s_lt(size.clone(), SExpr::Num(10.0)),
-                then: vec![SStmt::SwitchCostume {
-                    costume: SExpr::Text("size//2".to_owned()),
+            },
+            SStmt::Goto { x, y },
+            SStmt::PointDir { dir },
+        ];
+        // size//1 は 1.4〜150%、size//2 はそれより小さい範囲で使える。
+        match size.const_val().map(|value| value.to_number()) {
+            Some(value) if value >= 125.0 => {}
+            Some(value) if value < 2.0 => out.push(helper("size//2")),
+            Some(_) => out.push(helper("size//1")),
+            None => out.push(SStmt::If {
+                cond: s_lt(size.clone(), SExpr::Num(125.0)),
+                then: vec![SStmt::If {
+                    cond: s_lt(size.clone(), SExpr::Num(2.0)),
+                    then: vec![helper("size//2")],
+                    els: vec![helper("size//1")],
                 }],
-                els: vec![SStmt::If {
-                    cond: s_gt(size.clone(), SExpr::Num(125.0)),
-                    then: vec![SStmt::SwitchCostume {
-                        costume: SExpr::Text("size//0".to_owned()),
-                    }],
-                    els: vec![SStmt::SwitchCostume {
-                        costume: SExpr::Text("size//1".to_owned()),
-                    }],
-                }],
-            });
-            out.push(SStmt::SetSize { size: size.clone() });
-            out.push(SStmt::PointDir { dir: dir.clone() });
-        } else {
-            out.push(SStmt::Goto { x, y });
-            out.push(SStmt::PointDir { dir });
-            out.push(SStmt::SetSize { size });
+                els: Vec::new(),
+            }),
         }
+        out.push(SStmt::SetSize { size });
         for i in 0..7 {
             let Some(target) = targets[i].clone() else {
                 continue;
