@@ -483,6 +483,21 @@ fn sample_project() -> Project {
     }
 }
 
+fn single_builtin_project(builtin: Builtin, args: Vec<Option<Expr>>) -> Project {
+    let mut project = sample_project();
+    project.init.clear();
+    project.functions.clear();
+    project.frame = vec![Block {
+        id: BlockId(1),
+        stmt: Stmt::Builtin {
+            builtin,
+            args,
+            outputs: Vec::new(),
+        },
+    }];
+    project
+}
+
 fn roundtrip(project: &Project) -> (Project, BTreeMap<String, BlockId>, Workspace) {
     let document = document_for_project(project, &BTreeMap::new());
     let workspace = Workspace::parse(&document.workspace_xml).expect("ワークスペース XML が読める");
@@ -523,6 +538,35 @@ fn project_roundtrip_is_exact() {
     assert!(document.definitions_json.contains("1/2 SW"));
     assert!(document.definitions_json.contains("Curve In"));
     assert!(!document.toolbox_xml.contains(r#"<block type="ez_bool""#));
+}
+
+#[test]
+fn every_standard_block_roundtrips_with_omitted_and_explicit_arguments() {
+    for builtin in Builtin::ALL {
+        let omitted = single_builtin_project(builtin, vec![None; builtin.params().len()]);
+        let (roundtrip, _, _) = roundtrip(&omitted);
+        assert_eq!(roundtrip, omitted, "{} の省略引数が変わる", builtin.label());
+
+        let args = builtin
+            .params()
+            .iter()
+            .map(|param| {
+                Some(match param.default {
+                    ez_core::builtin::DefaultValue::Num(value) => num(value),
+                    ez_core::builtin::DefaultValue::Text(value) => text(value),
+                    ez_core::builtin::DefaultValue::Flag(value) => bool_expr(value),
+                })
+            })
+            .collect();
+        let explicit = single_builtin_project(builtin, args);
+        let (roundtrip, _, _) = roundtrip(&explicit);
+        assert_eq!(
+            roundtrip,
+            explicit,
+            "{} の明示引数が変わる",
+            builtin.label()
+        );
+    }
 }
 
 #[test]
