@@ -324,7 +324,7 @@ impl Panel for TimelinePanel {
 
         let events = {
             let project = ctx.document.project();
-            let mut input = TimelineInput::new(project.timeline.end.max(1.0), &tracks);
+            let mut input = TimelineInput::new(project.timeline.end.max(1.0), tracks);
             input.sections = &project.timeline.sections;
             input.lyrics = &project.timeline.lyrics;
             input.sync = &project.timeline.sync;
