@@ -5,7 +5,7 @@ const CONTROL_HEIGHT: f32 = 24.0;
 const INPUT_HEIGHT: f32 = 22.0;
 const CONTROL_GAP: f32 = 4.0;
 const GRAPH_MIN_HEIGHT: f32 = 20.0;
-const MODE_BUTTON_WIDTH: f32 = 34.0;
+const MODE_BUTTON_WIDTH: f32 = 54.0;
 const ENDPOINT_HIT_RADIUS: f32 = 10.0;
 const CURVE_HIT_DISTANCE: f32 = 9.0;
 const MIN_LENGTH: f64 = 1.0 / 64.0;
@@ -345,9 +345,9 @@ impl<'a> CurveEditor<'a> {
             }
             ui.add_space(5.0);
             for (mode, label) in [
-                (GraphMode::Position, "位置"),
-                (GraphMode::Velocity, "速度"),
-                (GraphMode::Both, "両方"),
+                (GraphMode::Position, "Position"),
+                (GraphMode::Velocity, "Velocity"),
+                (GraphMode::Both, "Both"),
             ] {
                 if mode_button(ui, label, state.mode == mode, self.theme) {
                     state.mode = mode;
@@ -358,9 +358,21 @@ impl<'a> CurveEditor<'a> {
 
         let graph_height = (height - CONTROL_HEIGHT - INPUT_HEIGHT - CONTROL_GAP * 2.0)
             .max(GRAPH_MIN_HEIGHT.min(height));
-        let (graph_rect, _) = ui.allocate_exact_size(vec2(width, graph_height), Sense::hover());
+        // ドラッグ部品の割り当てでEscが消費される前に読み切っておく。
+        let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        let (graph_rect, response) =
+            ui.allocate_exact_size(vec2(width, graph_height), Sense::click_and_drag());
 
-        process_curve_input(ui, state, graph_rect, self.args, self.math, &mut events);
+        process_curve_input(
+            ui,
+            state,
+            graph_rect,
+            &response,
+            escape,
+            self.args,
+            self.math,
+            &mut events,
+        );
 
         let displayed = state.drag.map_or(self.args, |drag| drag.current);
         let scale = if let Some(drag) = state.drag {
@@ -386,15 +398,15 @@ impl<'a> CurveEditor<'a> {
 
         ui.add_space(CONTROL_GAP);
         let mut fields = vec![
-            ("開始", displayed.start, CurveField::Start),
-            ("長さ", displayed.length, CurveField::Length),
-            ("始値", displayed.from, CurveField::From),
-            ("終値", displayed.to, CurveField::To),
-            ("ずらし", displayed.offset, CurveField::Offset),
-            ("強さ", displayed.power, CurveField::Power),
+            ("Start", displayed.start, CurveField::Start),
+            ("Length", displayed.length, CurveField::Length),
+            ("From", displayed.from, CurveField::From),
+            ("To", displayed.to, CurveField::To),
+            ("Offset", displayed.offset, CurveField::Offset),
+            ("Power", displayed.power, CurveField::Power),
         ];
         if displayed.kind == EasingKind::Elastic {
-            fields.push(("速さ", displayed.speed, CurveField::Speed));
+            fields.push(("Speed", displayed.speed, CurveField::Speed));
         }
         let input_width =
             ((width - 3.0 * (fields.len() as f32 - 1.0)) / fields.len() as f32).clamp(28.0, 72.0);
@@ -546,25 +558,32 @@ fn number_input(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn process_curve_input(
     ui: &Ui,
     state: &mut CurveEditorState,
     rect: Rect,
+    response: &egui::Response,
+    escape: bool,
     args: EasingArgs,
     math: &dyn CurveMath,
     events: &mut Vec<CurveEvent>,
 ) {
-    let (pointer, pressed, released, down, escape) = ui.input(|i| {
+    let (pointer, pressed, released, down) = ui.input(|i| {
         (
             i.pointer.interact_pos(),
             i.pointer.button_pressed(PointerButton::Primary),
             i.pointer.button_released(PointerButton::Primary),
             i.pointer.button_down(PointerButton::Primary),
-            i.key_pressed(Key::Escape),
         )
     });
 
-    if escape && let Some(drag) = state.drag.take() {
+    // Escはeguiのドラッグ取り消しとして消費されることがある。押下の消失やドラッグの停止で気づく。
+    // ドラッグIDの不一致は、eguiのドラッグ開始前にも起きるため取り消しにはしない。
+    let drag_cancelled = state.drag.is_some() && !released && (!down || response.drag_stopped());
+    if (escape || drag_cancelled)
+        && let Some(drag) = state.drag.take()
+    {
         for field in drag_fields(drag.target) {
             let before = field_value(&drag.original, *field);
             let now = field_value(&drag.current, *field);
@@ -577,7 +596,12 @@ fn process_curve_input(
         }
     }
 
-    if pressed
+    // 自分が押されたときだけ始める。外へ出たドラッグは state.drag が続ける。
+    let own_press = pressed
+        && (ui.ctx().dragged_id() == Some(response.id)
+            || response.drag_started()
+            || response.is_pointer_button_down_on());
+    if own_press
         && state.drag.is_none()
         && let Some(pos) = pointer
         && rect.contains(pos)

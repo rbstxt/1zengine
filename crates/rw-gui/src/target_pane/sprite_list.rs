@@ -401,6 +401,7 @@ pub fn show(
                     background_tint: Some(folders::folder_color(name)),
                     collage,
                     thumbnail_backdrop: None,
+                    thumbnail_checkerboard: false,
                     hover_fill: None,
                     pane_background,
                 };
@@ -615,6 +616,7 @@ pub fn show(
                     },
                     collage: None,
                     thumbnail_backdrop: None,
+                    thumbnail_checkerboard: false,
                     hover_fill: raised_hovered.then_some(theme.drop_highlight),
                     pane_background,
                 };

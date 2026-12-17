@@ -284,6 +284,7 @@ mod tests {
             init: Vec::new(),
             frame: Vec::new(),
             costumes: vec![Costume {
+                group: None,
                 name: "コスチューム1".to_owned(),
                 file: "a.png".to_owned(),
                 center: [0.0, 0.0],
@@ -343,6 +344,20 @@ mod tests {
         assert_eq!(&*read.assets["a.png"], &[1u8, 2, 3][..]);
         assert_eq!(&*read.assets["b.svg"], &b"<svg/>"[..]);
         assert!(!read.assets.contains_key("unused.txt"));
+    }
+
+    #[test]
+    fn costume_group_is_optional_and_roundtrips() {
+        let mut project = sample_project();
+        let json = project.to_json().unwrap();
+        assert!(!json.contains("\"group\""));
+        let read = Project::from_json(&json).unwrap();
+        assert_eq!(read.costumes[0].group.as_deref(), None);
+
+        project.costumes[0].group = Some("Group".into());
+        let json = project.to_json().unwrap();
+        let read = Project::from_json(&json).unwrap();
+        assert_eq!(read.costumes[0].group.as_deref(), Some("Group"));
     }
 
     #[test]

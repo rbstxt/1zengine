@@ -311,6 +311,9 @@ pub struct Costume {
     pub center: [f64; 2],
     /// 等倍での大きさ。ステージ座標の長さ。
     pub size: [f64; 2],
+    /// 一覧だけで使うグループ名。再生と `.sb3` へは影響しない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

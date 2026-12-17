@@ -666,6 +666,7 @@ mod tests {
             init: Vec::new(),
             frame,
             costumes: vec![Costume {
+                group: None,
                 name: "Red".to_owned(),
                 file: "red.svg".to_owned(),
                 center: [50.0, 50.0],
@@ -1109,6 +1110,7 @@ mod tests {
         )];
         file.project.costumes = (0..5)
             .map(|n| Costume {
+                group: None,
                 name: format!("c{n}"),
                 file: format!("c{n}.svg"),
                 center: [50.0, 50.0],
