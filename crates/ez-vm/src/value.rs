@@ -449,12 +449,16 @@ pub(crate) fn utf16_len(value: &str) -> f64 {
     value.encode_utf16().count() as f64
 }
 
-pub(crate) fn letter_unit(index: f64, value: &str) -> Option<u16> {
+pub(crate) fn letter_index(index: f64) -> Option<usize> {
     let index = num(index) - 1.0;
     if index < 0.0 {
         return None;
     }
-    let at = index as usize;
+    Some(index as usize)
+}
+
+pub(crate) fn letter_unit(index: f64, value: &str) -> Option<u16> {
+    let at = letter_index(index)?;
     if value.is_ascii() {
         return value.as_bytes().get(at).copied().map(u16::from);
     }

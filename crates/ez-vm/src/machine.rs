@@ -41,6 +41,11 @@ struct Effects {
     mosaic: f64,
 }
 
+struct LetterScan {
+    _owner: Arc<str>,
+    units: Vec<u16>,
+}
+
 /// 変換済みプログラムを、時刻を変えて繰り返し実行する。
 pub struct Machine {
     program: Arc<Program>,
@@ -66,6 +71,7 @@ pub struct Machine {
     bezier_cache: Option<(String, Arc<[Cubic]>)>,
     cam_cache: Option<Cam>,
     letter_cache: HashMap<u16, Arc<str>>,
+    letter_scan: HashMap<usize, LetterScan>,
     diags: Vec<Diagnostic>,
     init_diags: Vec<Diagnostic>,
     miss_names: HashSet<String>,
@@ -245,6 +251,7 @@ impl Machine {
             bezier_cache: None,
             cam_cache: None,
             letter_cache: HashMap::new(),
+            letter_scan: HashMap::new(),
             diags: Vec::new(),
             init_diags: Vec::new(),
             miss_names: HashSet::new(),
@@ -566,9 +573,16 @@ impl Machine {
                 self.nw(dst, len);
             }
             Op::VLetter { dst, s, i } => {
-                let unit = with_cell_str(self.vref(s), |text| {
-                    crate::value::letter_unit(self.nr(i), text)
-                });
+                let index = self.nr(i);
+                let text = match self.vref(s) {
+                    Cell::Text(text) => Some(Arc::clone(text)),
+                    _ => None,
+                };
+                let unit = if let Some(text) = text {
+                    self.letter_unit_cached(index, text)
+                } else {
+                    with_cell_str(self.vref(s), |text| crate::value::letter_unit(index, text))
+                };
                 let letter = match unit {
                     Some(unit) => self.letter_cell(unit),
                     None => Cell::Text(Arc::clone(&self.empty)),
@@ -1834,6 +1848,28 @@ impl Machine {
         if let Some(slot) = self.vreg.get_mut(reg as usize) {
             *slot = cell;
         }
+    }
+
+    fn letter_unit_cached(&mut self, index: f64, text: Arc<str>) -> Option<u16> {
+        let at = crate::value::letter_index(index)?;
+        if text.len() < 16 {
+            return crate::value::letter_unit(index, &text);
+        }
+        let key = Arc::as_ptr(&text) as usize;
+        if !self.letter_scan.contains_key(&key) {
+            if self.letter_scan.len() >= 128 {
+                self.letter_scan.clear();
+            }
+            let units = text.encode_utf16().collect();
+            self.letter_scan.insert(
+                key,
+                LetterScan {
+                    _owner: text,
+                    units,
+                },
+            );
+        }
+        self.letter_scan.get(&key)?.units.get(at).copied()
     }
 
     fn letter_cell(&mut self, unit: u16) -> Cell {
