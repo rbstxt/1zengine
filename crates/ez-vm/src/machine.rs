@@ -1017,10 +1017,10 @@ impl Machine {
         let count = count.min(len as f64);
         let start = num(self.nr(inst.start_index)).floor();
         let Some(kind) = self.ease_kind(inst.kind, inst.kind_reg) else {
-            return Ok(());
+            return Ok(steps);
         };
         let Some(order) = self.batch_order(inst.order, inst.order_reg) else {
-            return Ok(());
+            return Ok(steps);
         };
         let mut n = 0.0;
         while n < count {
