@@ -72,10 +72,9 @@ impl Transport {
         self.last_now = None;
     }
 
-    /// 止めて、先頭へ戻る。
+    /// その場で止める。先頭へ戻すかどうかは呼び出し側が決める。
     pub fn stop(&mut self) {
         self.pause();
-        self.seek(0.0);
     }
 
     /// 再生中なら止め、止まっていれば再生する。終わりの位置なら先頭から始める。
@@ -260,6 +259,17 @@ mod tests {
         transport.toggle(2.0);
         assert!(transport.is_playing());
         assert_close(transport.seconds(), 0.0);
+    }
+
+    #[test]
+    fn stop_stays_at_the_current_position() {
+        let mut transport = Transport::default();
+        transport.seek(3.0);
+        transport.take_seek_request();
+        transport.play();
+        transport.stop();
+        assert!(!transport.is_playing());
+        assert_close(transport.seconds(), 3.0);
     }
 
     #[test]

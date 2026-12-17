@@ -204,8 +204,8 @@ enum Press {
         pan: Vec2,
     },
     FlyoutScroll {
-        start: f32,
-        scroll: f32,
+        start: Pos2,
+        scroll: Vec2,
     },
     Scrollbar {
         horizontal: bool,
@@ -393,6 +393,7 @@ pub struct Editor {
     flyout_flatten: geometry::Flatten,
     positions: BTreeMap<Id, (Vec2, f32)>,
     flyout_scroll: f32,
+    flyout_scroll_x: f32,
     flyout_scroll_target: Option<f32>,
     flyout_scroll_start: Option<(f64, f32)>,
     /// アプリ固有のカテゴリクリック操作で畳んだ状態。
@@ -569,6 +570,7 @@ impl Editor {
             flyout_flatten: geometry::Flatten::CANONICAL,
             positions: BTreeMap::new(),
             flyout_scroll: 0.0,
+            flyout_scroll_x: 0.0,
             flyout_scroll_target: None,
             flyout_scroll_start: None,
             palette_collapsed: false,
@@ -1919,7 +1921,7 @@ impl Editor {
         View {
             origin: flyout.min
                 + vec2(
-                    0.0,
+                    -js_round(self.flyout_scroll_x),
                     js_round(toolbox::FLYOUT_SCROLLBAR_PADDING - self.flyout_scroll),
                 ),
             zoom: START_SCALE,

@@ -8,6 +8,7 @@ mod fill;
 pub use fill::FillMode;
 mod geom;
 mod plan;
+pub use plan::PlanSession;
 mod raster;
 
 use std::sync::Arc;
@@ -352,22 +353,74 @@ impl Renderer {
         self.mode = mode;
     }
 
-    pub fn set_costumes(&mut self, costumes: Vec<CostumeSource>) {
-        self.costumes = costumes
-            .into_iter()
-            .map(|source| Costume {
-                bounds: [0., 0., source.size[0], source.size[1]],
-                radius: geom::costume_radius(source.center, source.size),
-                source,
-                image: None,
-                ready: false,
-                max_scale: f32::INFINITY,
-                center_inside: false,
+    /// 返り値は、今ある計画の座標系を保てるか。false なら計画を作り直す。
+    pub fn set_costumes(&mut self, costumes: Vec<CostumeSource>) -> bool {
+        let make = |source: CostumeSource| Costume {
+            bounds: [0., 0., source.size[0], source.size[1]],
+            radius: geom::costume_radius(source.center, source.size),
+            source,
+            image: None,
+            ready: false,
+            max_scale: f32::INFINITY,
+            center_inside: false,
+        };
+        if self.costumes.len() != costumes.len() {
+            self.costumes = costumes.into_iter().map(make).collect();
+            self.preload.clear();
+            self.plan = None;
+            self.atlas.reset(self.costumes.len());
+            return false;
+        }
+        let changed = self
+            .costumes
+            .iter()
+            .zip(&costumes)
+            .enumerate()
+            .filter_map(|(index, (old, new))| {
+                (!same_costume_source(&old.source, new)).then_some(index)
             })
+            .collect::<Vec<_>>();
+        if changed.is_empty() {
+            return true;
+        }
+        let mut replacements: Vec<Option<Costume>> = std::iter::repeat_with(|| None)
+            .take(costumes.len())
             .collect();
-        self.preload.clear();
-        self.plan = None;
-        self.atlas.reset(self.costumes.len());
+        let mut same_geometry = vec![false; costumes.len()];
+        for &index in &changed {
+            let mut costume = make(costumes[index].clone());
+            costume.open(&self.svg_options);
+            self.costumes[index].open(&self.svg_options);
+            same_geometry[index] = same_plan_geometry(&self.costumes[index], &costume);
+            replacements[index] = Some(costume);
+        }
+
+        let old_costumes = std::mem::take(&mut self.costumes);
+        self.costumes = old_costumes
+            .into_iter()
+            .zip(costumes)
+            .enumerate()
+            .map(|(index, (old, _source))| replacements[index].take().unwrap_or(old))
+            .collect();
+
+        let mut geometry_kept = true;
+        for index in changed {
+            self.atlas.reset_costume(index as u32);
+            self.preload.retain(|&item| item != index as u32);
+            if same_geometry[index] {
+                if let Some(plan) = self.plan.as_mut() {
+                    let costume = &self.costumes[index];
+                    plan.update_costume(index, costume);
+                }
+            } else {
+                geometry_kept = false;
+            }
+        }
+        if !geometry_kept {
+            self.plan = None;
+            self.atlas.reset(self.costumes.len());
+        }
+        geometry_kept
     }
 
     /// SVG の文字に使う書体。書体の選び方は今の `svg_options` を保つ。
@@ -743,7 +796,7 @@ impl Renderer {
         self.prepare(device, queue, &mut encoder, [width, height], commands);
         self.export = false;
         if self.incomplete {
-            return Err("拡大した SVG がアトラスの上限を超えました".into());
+            return Err("The scaled SVG exceeds the atlas limit".into());
         }
         self.read_frame(device, queue, encoder, width, height)
     }
@@ -969,6 +1022,24 @@ pub fn costume_preview(
         height: decoded.height,
         pixels: decoded.premul,
     })
+}
+
+fn same_costume_source(a: &CostumeSource, b: &CostumeSource) -> bool {
+    a.format == b.format
+        && a.center == b.center
+        && a.size == b.size
+        && Arc::ptr_eq(&a.bytes, &b.bytes)
+}
+
+/// 計画済みの切り抜きと倍率を保てるか。絵の中身だけの違いなら true。
+fn same_plan_geometry(old: &Costume, new: &Costume) -> bool {
+    old.source.center == new.source.center
+        && old.source.size == new.source.size
+        && old.bounds == new.bounds
+        && old.radius == new.radius
+        && old.ready == new.ready
+        && old.max_scale == new.max_scale
+        && old.center_inside == new.center_inside
 }
 
 impl Costume {

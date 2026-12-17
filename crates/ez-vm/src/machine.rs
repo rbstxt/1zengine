@@ -107,6 +107,7 @@ pub struct Machine {
     miss_prefix: HashSet<(u32, i64)>,
     init_miss_names: HashSet<String>,
     init_miss_prefix: HashSet<(u32, i64)>,
+    init_pc: Option<u32>,
     reused_init: bool,
     #[cfg(feature = "op-counts")]
     op_counts: std::collections::BTreeMap<&'static str, u64>,
@@ -121,19 +122,68 @@ pub struct Machine {
 impl Machine {
     /// `init` を 1 回実行し、その時点の変数を基準にする。
     pub fn new(program: Arc<Program>) -> Result<Self, RuntimeError> {
+        let mut machine = Self::start_init(program);
+        while !machine.run_init_chunk(u32::MAX)? {}
+        Ok(machine)
+    }
+
+    /// `init` をまだ実行しない機械を作る。編集中の長い初期化を画面へ分けて入れる入口。
+    pub fn start_init(program: Arc<Program>) -> Self {
         let mut machine = Self::blank(program);
         machine.steps = INIT_STEP_LIMIT;
-        machine.run::<false>(machine.program.code.init_ip, &mut Vec::new())?;
-        machine.snapshot();
-        Ok(machine)
+        machine.step_kind = "初期化";
+        let init_ip = machine.program.code.init_ip;
+        machine.init_pc = Some(init_ip);
+        machine
+    }
+
+    /// 中断した `init` を `budget` 個まで進める。終わったら true を返す。
+    pub fn run_init_chunk(&mut self, budget: u32) -> Result<bool, RuntimeError> {
+        let Some(mut pc) = self.init_pc else {
+            return Ok(true);
+        };
+        if budget == 0 {
+            return Ok(false);
+        }
+        let mut out = Vec::new();
+        let mut steps = self.steps;
+        let mut remaining = budget;
+        loop {
+            if remaining == 0 {
+                self.init_pc = Some(pc);
+                self.steps = steps;
+                return Ok(false);
+            }
+            let ip = pc;
+            if steps == 0 {
+                return Err(self.step_error(ip));
+            }
+            steps -= 1;
+            remaining -= 1;
+            let Some(op) = self.program.code.ops.get(pc as usize).copied() else {
+                return Err(self.internal(ip));
+            };
+            #[cfg(feature = "op-counts")]
+            {
+                *self.op_counts.entry(crate::op::op_name(op)).or_insert(0) += 1;
+                *self.ip_counts.entry(ip).or_insert(0) += 1;
+            }
+            pc += 1;
+            steps = self.exec::<false>(op, &mut pc, &mut out, ip, steps)?;
+            out.clear();
+            if matches!(op, Op::Stop) {
+                self.init_pc = None;
+                self.steps = steps;
+                self.snapshot();
+                return Ok(true);
+            }
+        }
     }
 
     /// `init` の入力と変数の並びが同じなら、前の機械の `init` 直後の状態を使い回す。
     /// 少しでも違えば `init` を実行し直す。
     pub fn with_program(previous: Machine, program: Arc<Program>) -> Result<Self, RuntimeError> {
-        if previous.program.init_key != program.init_key
-            || previous.program.layout_key != program.layout_key
-        {
+        if previous.init_pc.is_some() || !previous.program.same_init(&program) {
             return Self::new(program);
         }
         let mut machine = previous;
@@ -174,6 +224,11 @@ impl Machine {
     /// 直前の `with_program` で `init` を使い回したか。
     pub fn reused_init(&self) -> bool {
         self.reused_init
+    }
+
+    /// 描画命令を取り出したあと、次の編集で引き継げるよう変数を `init` 直後へ戻す。
+    pub fn restore_after_frame(&mut self) {
+        self.restore();
     }
 
     #[cfg(feature = "op-counts")]
@@ -221,7 +276,7 @@ impl Machine {
         self.effects = Effects::default();
         self.clock = self.program.clock.at(seconds);
         self.steps = self.frame_step_limit;
-        self.step_kind = "フレーム";
+        self.step_kind = "frame";
     }
 
     /// 直前のフレーム（まだフレームが無ければ `init` の直後）の値。添字は 1 から。
@@ -319,7 +374,7 @@ impl Machine {
             },
             steps: FRAME_STEP_LIMIT,
             frame_step_limit: FRAME_STEP_LIMIT,
-            step_kind: "初期化",
+            step_kind: "initialization",
             bezier_cache: None,
             trig_cache: [(0.0f64.to_bits(), 1.0, 0.0); 8],
             trig_cache_len: 1,
@@ -336,6 +391,7 @@ impl Machine {
             miss_prefix: HashSet::new(),
             init_miss_names: HashSet::new(),
             init_miss_prefix: HashSet::new(),
+            init_pc: None,
             reused_init: false,
             #[cfg(feature = "op-counts")]
             op_counts: std::collections::BTreeMap::new(),
@@ -1997,7 +2053,7 @@ impl Machine {
         }
         self.diags.push(Diagnostic::new(
             Some(BlockId(block)),
-            format!("コスチューム「{name}」が見つかりません"),
+            format!("Costume '{name}' not found"),
         ));
     }
 
@@ -2254,14 +2310,14 @@ impl Machine {
     fn step_error(&self, ip: u32) -> RuntimeError {
         RuntimeError {
             block: self.block_at(ip),
-            message: format!("{}の実行回数の上限を超えました", self.step_kind),
+            message: format!("Exceeded the {} execution limit", self.step_kind),
         }
     }
 
     fn internal(&self, ip: u32) -> RuntimeError {
         RuntimeError {
             block: self.block_at(ip),
-            message: "内部エラーです".into(),
+            message: "Internal error".into(),
         }
     }
 

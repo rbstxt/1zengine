@@ -73,7 +73,7 @@ impl Files {
             platform::drop_open(&self.inbox, file, ctx);
         } else if had_files {
             self.inbox
-                .push(FileEvent::Failed("開けるのは `.1z` だけです".into()));
+                .push(FileEvent::Failed("Only .1z files can be opened".into()));
         }
     }
 
@@ -92,7 +92,7 @@ impl Files {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn download_bytes(name: &str, bytes: &[u8]) -> Result<(), String> {
     platform::download(name, bytes)
-        .map_err(|error| format!("ダウンロードを始められませんでした: {error:?}"))
+        .map_err(|error| format!("Could not start the download: {error:?}"))
 }
 
 /// 拡張子が `.1z` か。大文字小文字は区別しない。
@@ -104,7 +104,7 @@ pub fn is_project_name(name: &str) -> bool {
 mod platform {
     use super::*;
 
-    const FILTER_NAME: &str = "1zengine プロジェクト";
+    const FILTER_NAME: &str = "1zengine project";
 
     pub(super) fn open(inbox: &Inbox, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
@@ -124,7 +124,7 @@ mod platform {
                 bytes,
             })),
             Err(error) => inbox.push(FileEvent::Failed(format!(
-                "ファイルを読み込めませんでした: {error}"
+                "Could not read the file: {error}"
             ))),
         }
         ctx.request_repaint();
@@ -143,7 +143,7 @@ mod platform {
                 bytes,
             })),
             Err(error) => inbox.push(FileEvent::Failed(format!(
-                "ファイルを読み込めませんでした: {error}"
+                "Could not read the file: {error}"
             ))),
         }
         ctx.request_repaint();
@@ -177,7 +177,7 @@ mod platform {
             }
         };
         std::fs::write(&target, bytes)
-            .map_err(|error| format!("ファイルを保存できませんでした: {error}"))?;
+            .map_err(|error| format!("Could not save the file: {error}"))?;
         Ok(Saved::Path(target))
     }
 }
@@ -191,7 +191,7 @@ mod platform {
     pub(super) fn open(inbox: &Inbox, ctx: &egui::Context) {
         if let Err(error) = try_open(inbox.clone(), ctx.clone()) {
             inbox.push(FileEvent::Failed(format!(
-                "ファイル選択を開けませんでした: {error:?}"
+                "Could not open the file picker: {error:?}"
             )));
         }
     }
@@ -199,10 +199,10 @@ mod platform {
     fn try_open(inbox: Inbox, ctx: egui::Context) -> Result<(), JsValue> {
         let document = web_sys::window()
             .and_then(|window| window.document())
-            .ok_or_else(|| JsValue::from_str("documentがありません"))?;
+            .ok_or_else(|| JsValue::from_str("document is unavailable"))?;
         let body = document
             .body()
-            .ok_or_else(|| JsValue::from_str("bodyがありません"))?;
+            .ok_or_else(|| JsValue::from_str("body is unavailable"))?;
         let input: web_sys::HtmlInputElement = document.create_element("input")?.dyn_into()?;
         input.set_type("file");
         input.set_accept(".1z");
@@ -230,7 +230,7 @@ mod platform {
                         bytes: js_sys::Uint8Array::new(&buffer).to_vec(),
                     })),
                     Err(error) => inbox.push(FileEvent::Failed(format!(
-                        "ファイルを読み込めませんでした: {error:?}"
+                        "Could not read the file: {error:?}"
                     ))),
                 }
                 ctx.request_repaint();
@@ -258,7 +258,7 @@ mod platform {
                     bytes,
                 })),
                 Err(error) => inbox.push(FileEvent::Failed(format!(
-                    "ファイルを読み込めませんでした: {error}"
+                    "Could not read the file: {error}"
                 ))),
             }
             ctx.request_repaint();
@@ -273,13 +273,13 @@ mod platform {
     ) -> Result<Saved, String> {
         download(name, bytes)
             .map(|()| Saved::Downloaded)
-            .map_err(|error| format!("ダウンロードを始められませんでした: {error:?}"))
+            .map_err(|error| format!("Could not start the download: {error:?}"))
     }
 
     pub(crate) fn download(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
         let document = web_sys::window()
             .and_then(|window| window.document())
-            .ok_or_else(|| JsValue::from_str("documentがありません"))?;
+            .ok_or_else(|| JsValue::from_str("document is unavailable"))?;
         let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
         let options = web_sys::BlobPropertyBag::new();
         options.set_type("application/octet-stream");

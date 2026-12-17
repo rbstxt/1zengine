@@ -71,6 +71,7 @@ fn var(name: &str, kind: VarKind) -> Var {
 
 fn costume(name: &str) -> Costume {
     Costume {
+        group: None,
         name: name.into(),
         file: format!("{name}.svg"),
         center: [0.0, 0.0],
@@ -240,6 +241,77 @@ fn cleared_lists_are_restored_before_each_frame() {
 }
 
 #[test]
+fn chunked_init_matches_uninterrupted_init_inside_calls() {
+    let fill = func(
+        "fill",
+        &[],
+        &["out"],
+        &[],
+        vec![
+            block(1, set("out", num(0.0))),
+            block(
+                6,
+                Stmt::Repeat {
+                    times: num(1_000.0),
+                    body: vec![block(2, add("out", num(1.0)))],
+                },
+            ),
+        ],
+    );
+    let init = vec![block(
+        3,
+        Stmt::Call {
+            function: "fill".into(),
+            args: vec![],
+            outputs: vec![out("x")],
+        },
+    )];
+    let frame = vec![
+        block(4, add("x", num(1.0))),
+        builtin(
+            5,
+            Builtin::Queue,
+            vec![
+                some(read("x")),
+                some(num(0.0)),
+                some(num(90.0)),
+                some(num(100.0)),
+                some(text("a")),
+            ],
+            vec![],
+        ),
+    ];
+    let project = bare(
+        vec![var("x", VarKind::Scalar)],
+        vec![fill],
+        init,
+        frame,
+        vec![costume("a")],
+        Timeline::default_for_test(),
+    );
+    let program = Arc::new(Program::compile(&project).unwrap());
+    let mut whole = Machine::new(Arc::clone(&program)).unwrap();
+    let mut chunked = Machine::start_init(program);
+
+    let mut chunks = 0;
+    while !chunked.run_init_chunk(1).unwrap() {
+        chunks += 1;
+        assert!(chunks < 10_000, "initが終わりません");
+    }
+    assert!(chunks > 1_000, "呼び出しの中で止まっていません");
+
+    assert_eq!(num_of(&whole, "x"), 1_000.0);
+    assert_eq!(num_of(&chunked, "x"), num_of(&whole, "x"));
+    let mut chunked_out = Vec::new();
+    let mut whole_out = Vec::new();
+    chunked.frame(0.0, &mut chunked_out).unwrap();
+    whole.frame(0.0, &mut whole_out).unwrap();
+    assert_eq!(chunked_out, whole_out);
+    assert!(!chunked_out.is_empty());
+    assert_eq!(num_of(&chunked, "x"), num_of(&whole, "x"));
+}
+
+#[test]
 fn with_program_reuses_init_only_when_input_is_same() {
     let vars = vec![var("x", VarKind::Scalar), var("xs", VarKind::List)];
     let init = vec![
@@ -275,6 +347,158 @@ fn with_program_reuses_init_only_when_input_is_same() {
         Machine::with_program(reused, Arc::new(Program::compile(&changed_init).unwrap())).unwrap();
     assert!(!fresh.reused_init());
     assert_eq!(num_of(&fresh, "x"), 9.0);
+}
+
+fn reuse_init(before: &Project, after: &Project) -> bool {
+    let first = Machine::new(Arc::new(Program::compile(before).unwrap())).unwrap();
+    Machine::with_program(first, Arc::new(Program::compile(after).unwrap()))
+        .unwrap()
+        .reused_init()
+}
+
+fn paint_function(y: f64, extra: Option<f64>) -> Function {
+    let y = extra.map_or_else(|| num(y), |extra| bin(BinaryOp::Add, num(y), num(extra)));
+    func(
+        "paint",
+        &[],
+        &[],
+        &[],
+        vec![builtin(
+            20,
+            Builtin::Queue,
+            vec![
+                some(bin(
+                    BinaryOp::Add,
+                    read("x"),
+                    Expr::Clock { clock: Clock::Beat },
+                )),
+                some(y),
+                some(num(90.0)),
+                some(num(100.0)),
+                some(text("a")),
+            ],
+            vec![],
+        )],
+    )
+}
+
+fn paint_project_with_extra(y: f64, extra: Option<f64>) -> Project {
+    bare(
+        vec![var("x", VarKind::Scalar)],
+        vec![paint_function(y, extra)],
+        vec![block(1, set("x", num(5.0)))],
+        vec![block(
+            2,
+            Stmt::Call {
+                function: "paint".into(),
+                args: vec![],
+                outputs: vec![],
+            },
+        )],
+        vec![costume("a")],
+        Timeline::default_for_test(),
+    )
+}
+
+fn paint_project(y: f64) -> Project {
+    paint_project_with_extra(y, None)
+}
+
+fn assert_reused_matches_fresh(before: Project, after: Project) {
+    let first = Machine::new(Arc::new(Program::compile(&before).unwrap())).unwrap();
+    let program = Arc::new(Program::compile(&after).unwrap());
+    let mut reused = Machine::with_program(first, Arc::clone(&program)).unwrap();
+    assert!(reused.reused_init());
+    let mut fresh = Machine::new(program).unwrap();
+
+    for seconds in [0.0, 0.5, 1.25] {
+        let mut reused_out = Vec::new();
+        let mut fresh_out = Vec::new();
+        reused.frame(seconds, &mut reused_out).unwrap();
+        fresh.frame(seconds, &mut fresh_out).unwrap();
+        assert_eq!(reused_out, fresh_out);
+        assert!(!reused_out.is_empty());
+    }
+}
+
+#[test]
+fn frame_side_function_edit_reuses_init_and_matches_fresh_frames() {
+    assert_reused_matches_fresh(paint_project(23.25), paint_project(24.5));
+}
+
+#[test]
+fn frame_constant_count_increase_and_decrease_reuse_init() {
+    assert_reused_matches_fresh(
+        paint_project_with_extra(2.0, None),
+        paint_project_with_extra(2.0, Some(0.5)),
+    );
+    assert_reused_matches_fresh(
+        paint_project_with_extra(3.0, Some(0.5)),
+        paint_project_with_extra(3.0, None),
+    );
+}
+
+#[test]
+fn init_function_layout_and_costume_inputs_stop_init_reuse() {
+    let setup_project = |value: f64| {
+        bare(
+            vec![var("x", VarKind::Scalar)],
+            vec![func(
+                "setup",
+                &[],
+                &["out"],
+                &[],
+                vec![block(1, set("out", num(value)))],
+            )],
+            vec![block(
+                2,
+                Stmt::Call {
+                    function: "setup".into(),
+                    args: vec![],
+                    outputs: vec![out("x")],
+                },
+            )],
+            vec![],
+            vec![],
+            Timeline::default_for_test(),
+        )
+    };
+    assert!(!reuse_init(&setup_project(1.0), &setup_project(2.0)));
+
+    let typed_project = |value: Expr| {
+        project(
+            vec![var("x", VarKind::Scalar)],
+            vec![],
+            vec![block(3, set("x", value))],
+        )
+    };
+    assert!(!reuse_init(
+        &typed_project(num(1.0)),
+        &typed_project(text("1"))
+    ));
+
+    let mut costumed = bare(
+        vec![],
+        vec![],
+        vec![builtin(
+            4,
+            Builtin::Queue,
+            vec![
+                some(num(0.0)),
+                some(num(0.0)),
+                some(num(90.0)),
+                some(num(100.0)),
+                some(text("a")),
+            ],
+            vec![],
+        )],
+        vec![],
+        vec![costume("a")],
+        Timeline::default_for_test(),
+    );
+    let before = costumed.clone();
+    costumed.costumes[0].size = [11.0, 10.0];
+    assert!(!reuse_init(&before, &costumed));
 }
 
 #[test]
@@ -1298,7 +1522,7 @@ fn flow_reads_compound_assignments_and_stops_after_return() {
     );
     assert!(has(
         &messages(&compound),
-        "変数「x」は代入される前に読まれています"
+        "Variable 'x' is read before it is assigned"
     ));
 
     let after_return = bare(
@@ -1327,7 +1551,7 @@ fn flow_reads_compound_assignments_and_stops_after_return() {
     );
     assert!(has(
         &messages(&after_return),
-        "変数「x」は代入される前に読まれています"
+        "Variable 'x' is read before it is assigned"
     ));
 
     let branch_return = bare(
@@ -1366,7 +1590,7 @@ fn flow_reads_compound_assignments_and_stops_after_return() {
     );
     assert!(has(
         &messages(&branch_return),
-        "変数「x」は代入される前に読まれています"
+        "Variable 'x' is read before it is assigned"
     ));
 }
 
@@ -1383,7 +1607,7 @@ fn step_limit_reports_the_block() {
     let mut machine = Machine::new(Arc::new(Program::compile(&project).unwrap())).unwrap();
     let err = machine.frame(0.0, &mut Vec::new()).unwrap_err();
     assert_eq!(err.block, Some(BlockId(9)));
-    assert!(err.message.contains("上限"));
+    assert!(err.message.contains("execution limit"));
 }
 
 #[test]
@@ -1461,23 +1685,32 @@ fn diagnostics_cover_names_calls_and_types() {
         Timeline::default_for_test(),
     );
     let diags = messages(&bad);
-    assert!(has(&diags, "名前「x」が重複しています"));
-    assert!(has(&diags, "関数「f」は再帰しています"));
-    assert!(has(&diags, "関数「g」は再帰しています"));
-    assert!(has(&diags, "名前「a」が重複しています"));
-    assert!(has(&diags, "変数「missing」は定義されていません"));
-    assert!(has(&diags, "「s」は配列ではないので添字を使えません"));
-    assert!(has(&diags, "関数「nope」は定義されていません"));
-    assert!(has(&diags, "関数「f」の引数の数が違います"));
-    assert!(has(&diags, "関数「f」の出力の数が違います"));
-    assert!(has(&diags, "変数「fresh」は代入される前に読まれています"));
+    assert!(has(&diags, "Duplicate name: x"));
+    assert!(has(&diags, "Function 'f' is recursive"));
+    assert!(has(&diags, "Function 'g' is recursive"));
+    assert!(has(&diags, "Duplicate name: a"));
+    assert!(has(&diags, "Variable 'missing' is not defined"));
     assert!(has(
         &diags,
-        "標準ブロック Easing の種類「Nope」は使えません"
+        "'s' is not an array, so it cannot use an index"
     ));
-    assert!(has(&diags, "標準ブロック Easing の出力の数が違います"));
-    assert!(has(&diags, "配列かリスト"));
-    assert!(has(&diags, "「camera.x」は数値の変数である必要があります"));
+    assert!(has(&diags, "Function 'nope' is not defined"));
+    assert!(has(
+        &diags,
+        "Function 'f' has the wrong number of arguments"
+    ));
+    assert!(has(&diags, "Function 'f' has the wrong number of outputs"));
+    assert!(has(
+        &diags,
+        "Variable 'fresh' is read before it is assigned"
+    ));
+    assert!(has(&diags, "Builtin block Easing cannot use kind 'Nope'"));
+    assert!(has(
+        &diags,
+        "Builtin block Easing has the wrong number of outputs"
+    ));
+    assert!(has(&diags, "must be an array or a list"));
+    assert!(has(&diags, "'camera.x' must be a numeric variable"));
     let list = project(
         vec![var("s", VarKind::Scalar)],
         vec![],
@@ -1489,11 +1722,11 @@ fn diagnostics_cover_names_calls_and_types() {
             },
         )],
     );
-    assert!(has(&messages(&list), "「s」はリストではありません"));
+    assert!(has(&messages(&list), "'s' is not a list"));
     let hole = project(
         vec![var("a", VarKind::Array { len: 2 })],
         vec![],
         vec![block(1, set("a", num(1.0)))],
     );
-    assert!(has(&messages(&hole), "配列「a」の添字がありません"));
+    assert!(has(&messages(&hole), "Array 'a' requires an index"));
 }

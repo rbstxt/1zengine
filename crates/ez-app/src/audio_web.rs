@@ -88,7 +88,7 @@ impl DecodeSuccess {
         };
         let complete = builder
             .poll(&self.buffer, performance_now())
-            .map_err(|error| format!("波形を読めませんでした: {error:?}"))?;
+            .map_err(|error| format!("Could not read the waveform: {error:?}"))?;
         if complete {
             self.waveform = Some(builder.inner.finish());
         } else {
@@ -179,11 +179,11 @@ impl AppAudio {
         self.clear_project();
         self.key = Some(key);
         let Some(sound) = project.sounds.get(index) else {
-            self.error = Some("タイムラインの曲の番号が範囲外です".into());
+            self.error = Some("The timeline music index is out of range".into());
             return;
         };
         let Some(bytes) = assets.get(&sound.file).cloned() else {
-            self.error = Some(format!("曲の素材がありません: {}", sound.file));
+            self.error = Some(format!("Missing music asset: {}", sound.file));
             return;
         };
         let Some(context) = self.context() else {
@@ -193,7 +193,7 @@ impl AppAudio {
         let promise = match context.decode_audio_data(&array.buffer()) {
             Ok(promise) => promise,
             Err(error) => {
-                self.error = Some(format!("曲の復号を始められませんでした: {error:?}"));
+                self.error = Some(format!("Could not start music decoding: {error:?}"));
                 return;
             }
         };
@@ -204,9 +204,9 @@ impl AppAudio {
             let decoded = match JsFuture::from(promise).await {
                 Ok(value) => value
                     .dyn_into::<web_sys::AudioBuffer>()
-                    .map_err(|value| format!("曲の復号結果が不正です: {value:?}"))
+                    .map_err(|value| format!("Invalid music decoding result: {value:?}"))
                     .map(make_decoded),
-                Err(error) => Err(format!("曲を復号できませんでした: {error:?}")),
+                Err(error) => Err(format!("Could not decode the music: {error:?}")),
             };
             *pending_outcome.borrow_mut() = Some(decoded);
             repaint.request_repaint();
@@ -221,19 +221,19 @@ impl AppAudio {
         let context = match web_sys::AudioContext::new() {
             Ok(context) => context,
             Err(error) => {
-                self.error = Some(format!("音を出す環境を作れませんでした: {error:?}"));
+                self.error = Some(format!("Could not create the audio output: {error:?}"));
                 return None;
             }
         };
         let gain = match context.create_gain() {
             Ok(gain) => gain,
             Err(error) => {
-                self.error = Some(format!("音量の調整を作れませんでした: {error:?}"));
+                self.error = Some(format!("Could not create volume control: {error:?}"));
                 return None;
             }
         };
         if let Err(error) = gain.connect_with_audio_node(&context.destination()) {
-            self.error = Some(format!("音の出力へつなげませんでした: {error:?}"));
+            self.error = Some(format!("Could not connect the audio output: {error:?}"));
             return None;
         }
         let interrupted = Rc::clone(&self.context_interrupted);
@@ -436,7 +436,7 @@ impl AppAudio {
             }
             Err(error) => {
                 self.start_blocked = true;
-                self.error = Some(format!("曲を再生できませんでした: {error:?}"));
+                self.error = Some(format!("Could not play the music: {error:?}"));
             }
         }
     }

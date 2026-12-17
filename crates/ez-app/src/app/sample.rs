@@ -8,7 +8,7 @@ use crate::archive::Assets;
 const SAMPLE: &[u8] = include_bytes!("../../assets/sample.1z");
 
 pub fn project_assets() -> (Project, Assets) {
-    let file = ez_file::EzFile::read(SAMPLE).expect("sample.1z を読めません");
+    let file = ez_file::EzFile::read(SAMPLE).expect("failed to read sample.1z");
     let mut assets = Assets::default();
     for (name, bytes) in file.assets {
         assets.insert(name, bytes);
@@ -46,7 +46,7 @@ mod tests {
     fn sb3_builds() {
         let file = sample_file();
         let built = ez_build::build(&file, &ez_build::BuildOptions::default())
-            .unwrap_or_else(|errors| panic!("sb3をビルドできません: {errors:?}"));
+            .unwrap_or_else(|errors| panic!("failed to build sb3: {errors:?}"));
         assert!(!built.sb3.is_empty());
     }
 }

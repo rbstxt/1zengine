@@ -147,22 +147,22 @@ impl Exporter {
                 report,
                 destination,
             } => {
-                let mut lines = vec![format!("保存先: {destination}"), report.summary_line()];
+                let mut lines = vec![format!("Destination: {destination}"), report.summary_line()];
                 lines.extend(
                     report
                         .warnings
                         .iter()
-                        .map(|warning| format!("警告: {warning}")),
+                        .map(|warning| format!("Warning: {warning}")),
                 );
                 ExportNotice {
                     error: false,
-                    title: "sb3に書き出しました".to_owned(),
+                    title: "Exported .sb3".to_owned(),
                     lines,
                 }
             }
             Completion::Failed { messages } => ExportNotice {
                 error: true,
-                title: "sb3に書き出せませんでした".to_owned(),
+                title: "Could not export .sb3".to_owned(),
                 lines: messages,
             },
         });
@@ -176,7 +176,7 @@ fn complete(job: ExportJob) -> Completion {
             return Completion::Failed {
                 messages: errors
                     .iter()
-                    .map(|error| format!("エラー: {}", error.message))
+                    .map(|error| format!("Error: {}", error.message))
                     .collect(),
             };
         }
@@ -187,7 +187,7 @@ fn complete(job: ExportJob) -> Completion {
             destination,
         },
         Err(error) => Completion::Failed {
-            messages: vec![format!("エラー: {error}")],
+            messages: vec![format!("Error: {error}")],
         },
     }
 }
@@ -195,7 +195,7 @@ fn complete(job: ExportJob) -> Completion {
 #[cfg(not(target_arch = "wasm32"))]
 fn pick_save_path(file_name: &str) -> Option<PathBuf> {
     let mut chosen = rfd::FileDialog::new()
-        .add_filter("Scratch プロジェクト", &["sb3"])
+        .add_filter("Scratch project", &["sb3"])
         .set_file_name(file_name)
         .save_file()?;
     if !chosen
@@ -212,8 +212,7 @@ fn pick_save_path(file_name: &str) -> Option<PathBuf> {
 #[cfg(not(target_arch = "wasm32"))]
 fn save_target(target: Target, bytes: &[u8]) -> Result<String, String> {
     let Target::Path(path) = target;
-    std::fs::write(&path, bytes)
-        .map_err(|error| format!("ファイルを保存できませんでした: {error}"))?;
+    std::fs::write(&path, bytes).map_err(|error| format!("Could not save the file: {error}"))?;
     Ok(path.display().to_string())
 }
 

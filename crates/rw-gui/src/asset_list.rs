@@ -546,6 +546,7 @@ pub fn show_kind(
                     background_tint: Some(folders::folder_color(name)),
                     collage,
                     thumbnail_backdrop: None,
+                    thumbnail_checkerboard: false,
                     hover_fill: None,
                     pane_background: None,
                 };
@@ -662,6 +663,7 @@ pub fn show_kind(
                     background_tint: in_folder.as_deref().map(folders::folder_color),
                     collage: None,
                     thumbnail_backdrop: None,
+                    thumbnail_checkerboard: false,
                     hover_fill: None,
                     pane_background: None,
                 };

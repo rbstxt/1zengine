@@ -477,6 +477,7 @@ fn sample_project() -> Project {
         init,
         frame,
         costumes: vec![ez_core::Costume {
+            group: None,
             name: "dot".to_owned(),
             file: "dot.svg".to_owned(),
             center: [0.0, 0.0],

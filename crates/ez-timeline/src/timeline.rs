@@ -50,6 +50,8 @@ pub struct Track {
     pub expression_range: bool,
     pub editable: bool,
     pub selected: bool,
+    /// 選んだ行に薄く重ねるだけの行。自分の行は持たず、押すと選ばれる。
+    pub faint: bool,
 }
 
 /// 拍と画面横位置の変換。
@@ -105,6 +107,8 @@ pub struct TimelineInput<'a> {
     pub playing: bool,
     /// 表示用の曲の速さ。拍と秒の換算はアプリ側で行う。
     pub bpm: f64,
+    /// 0拍の秒。目盛りの秒はこの値から数える。
+    pub offset: f64,
     /// 範囲を作成中の引数。`Some` の間は 2 回クリックで範囲を作る。
     pub pending: Option<TrackId>,
     /// このフレームだけ、行と範囲が見える位置まで移動する引数。
@@ -126,6 +130,7 @@ impl<'a> TimelineInput<'a> {
             playback_beat: 0.0,
             playing: false,
             bpm: 120.0,
+            offset: 0.0,
             pending: None,
             reveal: None,
         }
@@ -223,6 +228,10 @@ fn layout_rows(tracks: &[Track], collapsed: &HashSet<String>) -> Vec<RowEntry> {
     let mut rows = Vec::new();
     let mut index = 0;
     while index < tracks.len() {
+        if tracks[index].faint {
+            index += 1;
+            continue;
+        }
         let Some(group) = tracks[index].group.as_deref() else {
             rows.push(RowEntry::Track {
                 index,
@@ -238,7 +247,10 @@ fn layout_rows(tracks: &[Track], collapsed: &HashSet<String>) -> Vec<RowEntry> {
         }
         rows.push(RowEntry::Group { start });
         if !collapsed.contains(group) {
-            for track_index in start..end {
+            for (track_index, track) in tracks.iter().enumerate().take(end).skip(start) {
+                if track.faint {
+                    continue;
+                }
                 rows.push(RowEntry::Track {
                     index: track_index,
                     indented: true,
@@ -373,7 +385,22 @@ impl<'a> Timeline<'a> {
         let available = ui.available_size();
         let width = available.x.max(240.0);
         let height = self.height.unwrap_or(220.0).min(available.y).max(120.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+        // ドラッグ部品の割り当てでEscが消費される前に、入力を読み切っておく。
+        let (pointer, pressed, released, down, zoom_delta, wheel, modifiers, escape) =
+            ui.input(|i| {
+                (
+                    i.pointer.interact_pos(),
+                    i.pointer.button_pressed(PointerButton::Primary),
+                    i.pointer.button_released(PointerButton::Primary),
+                    i.pointer.button_down(PointerButton::Primary),
+                    i.zoom_delta(),
+                    i.smooth_scroll_delta(),
+                    i.modifiers,
+                    i.key_pressed(Key::Escape),
+                )
+            });
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(width, height), egui::Sense::click_and_drag());
         if rect.width() < state.label_width + SCROLLBAR_WIDTH + 40.0 {
             return events;
         }
@@ -449,28 +476,23 @@ impl<'a> Timeline<'a> {
             state.creation_press = None;
         }
 
-        let (pointer, pressed, released, down, zoom_delta, wheel, modifiers, escape) =
-            ui.input(|i| {
-                (
-                    i.pointer.interact_pos(),
-                    i.pointer.button_pressed(PointerButton::Primary),
-                    i.pointer.button_released(PointerButton::Primary),
-                    i.pointer.button_down(PointerButton::Primary),
-                    i.zoom_delta(),
-                    i.smooth_scroll_delta(),
-                    i.modifiers,
-                    i.key_pressed(Key::Escape),
-                )
-            });
-        let inside =
-            pointer.is_some_and(|pos| rect.contains(pos)) && ui.rect_contains_pointer(rect);
+        // 自分が押されたときだけ操作を始める。ほかの部品のドラッグや上に重なった窓・メニューでは始めない。
+        let own_press = pressed
+            && (ui.ctx().dragged_id() == Some(response.id)
+                || response.drag_started()
+                || response.is_pointer_button_down_on());
+        let inside = response.hovered();
         let over_label_splitter = pointer
             .is_some_and(|pos| inside && (pos.x - time_left).abs() <= LABEL_SPLITTER_WIDTH / 2.0);
         if over_label_splitter || state.label_width_drag {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
-        if escape {
+        // Escはeguiのドラッグ取り消しとして消費されることがある。押下の消失やドラッグの停止で気づく。
+        // ドラッグIDの不一致は、eguiのドラッグ開始前にも起きるため取り消しにはしない。
+        let drag_cancelled =
+            state.drag.is_some() && !released && (!down || response.drag_stopped());
+        if escape || drag_cancelled {
             cancel_interactions(state, &mut events);
         }
 
@@ -506,7 +528,7 @@ impl<'a> Timeline<'a> {
             pixels_per_beat: state.pixels_per_beat,
         };
 
-        if pressed
+        if own_press
             && inside
             && let Some(pos) = pointer
         {
@@ -537,33 +559,62 @@ impl<'a> Timeline<'a> {
                         index: track_index, ..
                     }) => {
                         let row_track = input.tracks.get(track_index);
-                        if let Some(track) = row_track {
-                            events.push(TimelineEvent::TrackSelected { id: track.id });
-                        }
-                        let creation_track = row_track.filter(|track| {
-                            Some(track.id) == input.pending
-                                || (input.pending.is_none() && !track.has_range && track.editable)
+                        let main_hit = row_track.is_some_and(|track| {
+                            track.has_range
+                                && hit_range(
+                                    pos.x,
+                                    transform.beat_to_x(track.start),
+                                    transform.beat_to_x(track.end),
+                                )
+                                .is_some()
                         });
-                        if let Some(track) = creation_track {
-                            state.creation_press = Some(CreationPress { pos, id: track.id });
-                        } else if let Some((track, target, grab_offset)) = hit_track(
-                            input.tracks,
-                            &rows,
-                            pos,
-                            transform,
-                            body_rect.top(),
-                            state.row_scroll,
-                        ) && track.editable
-                        {
-                            state.drag = Some(TrackDrag {
-                                id: track.id,
-                                target,
-                                grab_offset,
-                                original_start: track.start,
-                                original_end: track.end,
-                                current_start: track.start,
-                                current_end: track.end,
+                        let faint_hit = if main_hit {
+                            None
+                        } else {
+                            input.tracks.iter().find(|track| {
+                                track.faint
+                                    && track.has_range
+                                    && hit_range(
+                                        pos.x,
+                                        transform.beat_to_x(track.start),
+                                        transform.beat_to_x(track.end),
+                                    )
+                                    .is_some()
+                            })
+                        };
+                        if let Some(track) = faint_hit {
+                            events.push(TimelineEvent::TrackSelected { id: track.id });
+                        } else {
+                            if let Some(track) = row_track {
+                                events.push(TimelineEvent::TrackSelected { id: track.id });
+                            }
+                            let creation_track = row_track.filter(|track| {
+                                Some(track.id) == input.pending
+                                    || (input.pending.is_none()
+                                        && !track.has_range
+                                        && track.editable)
                             });
+                            if let Some(track) = creation_track {
+                                state.creation_press = Some(CreationPress { pos, id: track.id });
+                            } else if let Some((track, target, grab_offset)) = hit_track(
+                                input.tracks,
+                                &rows,
+                                pos,
+                                transform,
+                                body_rect.top(),
+                                state.row_scroll,
+                            ) && track.editable
+                            {
+                                state.drag = Some(TrackDrag {
+                                    id: track.id,
+                                    target,
+                                    grab_offset,
+                                    original_start: track.start,
+                                    original_end: track.end,
+                                    current_start: track.start,
+                                    current_end: track.end,
+                                });
+                            }
                         }
                     }
                     None => {}
@@ -971,7 +1022,42 @@ fn paint_timeline(
 
     paint_sections(&painter, section_rect, transform, input.sections, theme);
     paint_waveform(&painter, wave_rect, transform, input, state, theme);
-    paint_ruler(&painter, ruler_rect, transform, input.end, theme);
+    paint_ruler(
+        &painter,
+        ruler_rect,
+        transform,
+        input.end,
+        input.bpm,
+        input.offset,
+        theme,
+    );
+    let header_font = FontId::proportional(10.0);
+    painter.text(
+        pos2(rect.left() + 6.0, ruler_rect.center().y),
+        Align2::LEFT_CENTER,
+        "beats",
+        header_font.clone(),
+        theme.text_primary_transparent,
+    );
+    if show_section_strip(input) {
+        painter.text(
+            pos2(rect.left() + 6.0, section_rect.center().y),
+            Align2::LEFT_CENTER,
+            "Section",
+            header_font,
+            theme.text_primary_transparent,
+        );
+    }
+    paint_body_grid(
+        &painter,
+        Rect::from_min_max(
+            pos2(time_left, body_rect.top()),
+            pos2(time_right, body_rect.bottom()),
+        ),
+        transform,
+        input.end,
+        theme,
+    );
     let bpm_label = format!("{} BPM", input.bpm);
     let bpm_width =
         rw_text::measure_width(painter.ctx(), &bpm_label, rw_text::TextStyle::gui(10.0)) + 12.0;
@@ -1037,11 +1123,38 @@ fn paint_timeline(
     );
 }
 
+fn paint_body_grid(
+    painter: &egui::Painter,
+    rect: Rect,
+    transform: BeatTransform,
+    end: f64,
+    theme: &Theme,
+) {
+    let step = label_step(transform.pixels_per_beat);
+    let first = (transform.view_start / step).floor() as i64 - 1;
+    let visible_beats = f64::from(rect.width()) / transform.pixels_per_beat;
+    let last = ((transform.view_start + visible_beats) / step).ceil() as i64 + 1;
+    let grid_painter = painter.with_clip_rect(rect);
+    for index in first..=last {
+        let beat = index as f64 * step;
+        if beat < -step || beat > end + step * 2.0 {
+            continue;
+        }
+        let x = transform.beat_to_x(beat);
+        grid_painter.line_segment(
+            [pos2(x, rect.top()), pos2(x, rect.bottom())],
+            Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(0.5)),
+        );
+    }
+}
+
 fn paint_ruler(
     painter: &egui::Painter,
     rect: Rect,
     transform: BeatTransform,
     end: f64,
+    bpm: f64,
+    offset: f64,
     theme: &Theme,
 ) {
     painter.rect_filled(rect, 0.0, theme.ui_secondary);
@@ -1071,12 +1184,21 @@ fn paint_ruler(
         let label_measure = (beat / label_step).round() * label_step;
         if (label_measure - beat).abs() < step * 0.49 {
             painter.text(
-                pos2(x + 3.0, rect.top() + 8.0),
+                pos2(x + 3.0, rect.top() + 6.0),
                 Align2::LEFT_CENTER,
                 format_beat(beat),
                 font.clone(),
                 theme.text_primary,
             );
+            if bpm.is_finite() && bpm > 0.0 {
+                painter.text(
+                    pos2(x + 3.0, rect.top() + 17.0),
+                    Align2::LEFT_CENTER,
+                    format_seconds(offset + beat * 60.0 / bpm),
+                    FontId::proportional(9.0),
+                    theme.text_primary_transparent,
+                );
+            }
         }
     }
 }
@@ -1097,6 +1219,14 @@ fn label_step(pixels_per_beat: f64) -> f64 {
         }
     }
     256.0
+}
+
+fn format_seconds(seconds: f64) -> String {
+    if (seconds.fract()).abs() < 1e-8 || (1.0 - seconds.fract()).abs() < 1e-8 {
+        format!("{}s", seconds.round() as i64)
+    } else {
+        format!("{seconds:.1}s")
+    }
 }
 
 fn format_beat(beat: f64) -> String {
@@ -1423,12 +1553,33 @@ fn paint_rows(
                         theme.text_primary_transparent
                     },
                 );
+                // 同じ出力先のほかの範囲は、この行に薄く重ねる。
+                for other in tracks.iter().filter(|item| item.faint && item.has_range) {
+                    let x0 = transform.beat_to_x(other.start);
+                    let x1 = transform.beat_to_x(other.end);
+                    let left = x0.min(x1).max(time_left);
+                    let right = x0.max(x1).min(time_right);
+                    if right <= left {
+                        continue;
+                    }
+                    let bar = Rect::from_min_max(
+                        pos2(left, row.center().y - 3.0),
+                        pos2(right.max(left + 1.5), row.center().y + 3.0),
+                    );
+                    row_painter.rect_filled(bar, 3.0, other.color.gamma_multiply(0.16));
+                    row_painter.rect_stroke(
+                        bar,
+                        3.0,
+                        Stroke::new(1.0, other.color.gamma_multiply(0.45)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 if !track.has_range {
                     if track.expression_range {
                         row_painter.text(
                             pos2(time_right - 6.0, row.center().y),
                             Align2::RIGHT_CENTER,
-                            "式で決まる範囲",
+                            "Expression range",
                             font.clone(),
                             theme.text_primary_transparent,
                         );
@@ -1629,6 +1780,7 @@ mod tests {
             expression_range: false,
             editable: true,
             selected: true,
+            faint: false,
         }
     }
 
@@ -1677,6 +1829,7 @@ mod tests {
                         playback_beat: timeline_input.playback_beat,
                         playing: timeline_input.playing,
                         bpm: timeline_input.bpm,
+                        offset: timeline_input.offset,
                         pending: timeline_input.pending,
                         reveal: timeline_input.reveal,
                     },
@@ -1793,6 +1946,7 @@ mod tests {
         let timeline_input = input(&tracks);
         let mut state = TimelineState::default();
         let end_x = DEFAULT_LABEL_WIDTH + 3.0 * DEFAULT_PIXELS_PER_BEAT as f32;
+        run_frame(&ctx, &theme, &mut state, &timeline_input, vec![]);
         run_frame(
             &ctx,
             &theme,
