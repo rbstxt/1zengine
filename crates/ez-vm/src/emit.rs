@@ -40,6 +40,11 @@ struct WriteSet {
     all: bool,
 }
 
+struct ArrayCacheEntry {
+    reg: u16,
+    deps: Vec<CacheDep>,
+}
+
 struct Emit<'a> {
     project: &'a Project,
     sem: &'a Sem,
@@ -61,6 +66,8 @@ struct Emit<'a> {
     fixed_n_count: u16,
     n_floor: u16,
     hoisted_nums: Vec<Vec<(String, u16)>>,
+    array_cache: HashMap<String, ArrayCacheEntry>,
+    cache_barrier: u16,
 }
 
 pub(crate) fn emit(project: &Project, sem: Sem) -> Result<Program, Vec<Diagnostic>> {
@@ -172,6 +179,8 @@ impl<'a> Emit<'a> {
             fixed_n_count: const_count + scalar_count as u16,
             n_floor: 0,
             hoisted_nums: Vec::new(),
+            array_cache: HashMap::new(),
+            cache_barrier: 0,
         }
     }
 
@@ -241,6 +250,8 @@ impl<'a> Emit<'a> {
         self.v_max = 0;
         self.n_floor = 0;
         self.hoisted_nums.clear();
+        self.array_cache.clear();
+        self.cache_barrier = 0;
     }
 
     fn end_frame(&mut self) {
@@ -358,6 +369,7 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_blocks(&mut self, blocks: &[Block]) {
+        let outer_cache = std::mem::take(&mut self.array_cache);
         let mut index = 0;
         while index < blocks.len() {
             let n = self.n_top;
@@ -365,14 +377,18 @@ impl<'a> Emit<'a> {
             let block = &blocks[index];
             self.mark_block(block.id.0);
             if index + 1 < blocks.len() && self.emit_const_add_pair(block, &blocks[index + 1]) {
+                self.invalidate_after_stmt(&block.stmt);
+                self.invalidate_after_stmt(&blocks[index + 1].stmt);
                 index += 2;
             } else {
                 self.emit_stmt(block.id, &block.stmt);
+                self.invalidate_after_stmt(&block.stmt);
                 index += 1;
             }
             self.n_top = n.max(self.n_floor);
             self.v_top = v;
         }
+        self.array_cache = outer_cache;
     }
 
     fn write_set(&self, blocks: &[Block]) -> WriteSet {
@@ -423,6 +439,66 @@ impl<'a> Emit<'a> {
         if let Some(dep) = cache_dep(slot) {
             add_dep(&mut writes.deps, dep);
         }
+    }
+
+    fn invalidate_after_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Assign { to, .. } => self.invalidate_place(to),
+            Stmt::Push { list, .. } | Stmt::Clear { list } => {
+                if let Some(slot) = global_list_slot(self.sem, list) {
+                    self.invalidate_dep(CacheDep::List(slot));
+                } else {
+                    self.array_cache.clear();
+                }
+            }
+            Stmt::Builtin { outputs, .. } => {
+                for output in outputs {
+                    self.invalidate_place(&output.to);
+                }
+            }
+            Stmt::If { .. }
+            | Stmt::Repeat { .. }
+            | Stmt::RepeatUntil { .. }
+            | Stmt::Call { .. } => self.array_cache.clear(),
+            Stmt::Return | Stmt::Comment { .. } => {}
+        }
+    }
+
+    fn invalidate_place(&mut self, place: &Place) {
+        let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
+            self.array_cache.clear();
+            return;
+        };
+        if let Some(dep) = cache_dep(slot) {
+            self.invalidate_dep(dep);
+        }
+    }
+
+    fn invalidate_dep(&mut self, dep: CacheDep) {
+        self.array_cache
+            .retain(|_, entry| !entry.deps.contains(&dep));
+    }
+
+    fn is_array_read(expr: &Expr) -> bool {
+        matches!(expr, Expr::Read { place } if place.index.is_some())
+    }
+
+    fn array_cached(&self, expr: &Expr) -> bool {
+        Self::is_array_read(expr) && self.array_cache.contains_key(&format!("{expr:?}"))
+    }
+
+    fn remember_array(&mut self, key: String, expr: &Expr, reg: u16) {
+        if self.cache_barrier != 0
+            || !Self::is_array_read(expr)
+            || reg == u16::MAX
+            || reg < self.n_base
+        {
+            return;
+        }
+        let deps = self.expr_deps(expr);
+        self.array_cache.insert(key, ArrayCacheEntry { reg, deps });
+        let rel = reg - self.n_base;
+        self.n_floor = self.n_floor.max(rel.saturating_add(1));
     }
 
     fn emit_const_add_pair(&mut self, first: &Block, second: &Block) -> bool {
@@ -767,7 +843,12 @@ impl<'a> Emit<'a> {
         if let Some(reg) = self.hoisted_num_key(&key) {
             return reg;
         }
-        self.emit_num_uncached(expr)
+        if let Some(entry) = self.array_cache.get(&key) {
+            return entry.reg;
+        }
+        let reg = self.emit_num_uncached(expr);
+        self.remember_array(key, expr, reg);
+        reg
     }
 
     fn expr_deps(&self, expr: &Expr) -> Vec<CacheDep> {
@@ -953,8 +1034,10 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_cond_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
+        self.cache_barrier += 1;
         let left_src = self.emit_cond(a);
-        let left = if self.is_fixed_reg(left_src) {
+        let cached = self.array_cache.values().any(|entry| entry.reg == left_src);
+        let left = if self.is_fixed_reg(left_src) || cached {
             let copy = self.alloc_n();
             self.op(Op::NCopy {
                 dst: copy,
@@ -975,6 +1058,7 @@ impl<'a> Emit<'a> {
             src: right,
         });
         self.patch(skip);
+        self.cache_barrier -= 1;
         left
     }
 
@@ -1018,15 +1102,19 @@ impl<'a> Emit<'a> {
     }
 
     fn bin(&mut self, kind: u8, a: &Expr, b: &Expr) -> u16 {
-        if let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a) {
+        if !self.array_cached(a)
+            && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a)
+        {
             let index_a = self.emit_num(index_a);
             let index_b = self.emit_num(index_b);
             let other = self.emit_num(b);
+            let value = self.alloc_n();
             let dst = self.alloc_n();
             self.op(Op::NBinLoadAt {
                 kind,
                 index_kind,
                 dst,
+                value,
                 base,
                 len,
                 a: index_a,
@@ -1034,17 +1122,22 @@ impl<'a> Emit<'a> {
                 other,
                 array_first: 1,
             });
+            self.remember_array(format!("{a:?}"), a, value);
             return dst;
         }
-        if let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b) {
+        if !self.array_cached(b)
+            && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b)
+        {
             let other = self.emit_num(a);
             let index_a = self.emit_num(index_a);
             let index_b = self.emit_num(index_b);
+            let value = self.alloc_n();
             let dst = self.alloc_n();
             self.op(Op::NBinLoadAt {
                 kind,
                 index_kind,
                 dst,
+                value,
                 base,
                 len,
                 a: index_a,
@@ -1052,6 +1145,7 @@ impl<'a> Emit<'a> {
                 other,
                 array_first: 0,
             });
+            self.remember_array(format!("{b:?}"), b, value);
             return dst;
         }
         let a_slot = self.direct_num_slot(a);
@@ -1230,6 +1324,13 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_false_jumps(&mut self, expr: &Expr) -> Vec<usize> {
+        self.cache_barrier += 1;
+        let out = self.emit_false_jumps_inner(expr);
+        self.cache_barrier -= 1;
+        out
+    }
+
+    fn emit_false_jumps_inner(&mut self, expr: &Expr) -> Vec<usize> {
         if let Some(value) = self.const_cond(expr) {
             if value {
                 return Vec::new();
@@ -1265,6 +1366,13 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_true_jumps(&mut self, expr: &Expr) -> Vec<usize> {
+        self.cache_barrier += 1;
+        let out = self.emit_true_jumps_inner(expr);
+        self.cache_barrier -= 1;
+        out
+    }
+
+    fn emit_true_jumps_inner(&mut self, expr: &Expr) -> Vec<usize> {
         if let Some(value) = self.const_cond(expr) {
             if value {
                 return vec![self.jump()];
@@ -1382,6 +1490,7 @@ impl<'a> Emit<'a> {
         }
         if self.ty(a) == Ty::Num
             && !self.numish(b)
+            && !self.array_cached(b)
             && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b)
         {
             let num = self.emit_num(a);
@@ -1401,6 +1510,7 @@ impl<'a> Emit<'a> {
         }
         if self.ty(b) == Ty::Num
             && !self.numish(a)
+            && !self.array_cached(a)
             && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a)
         {
             let index_a = self.emit_num(index_a);

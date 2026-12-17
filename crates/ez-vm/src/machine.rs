@@ -626,6 +626,7 @@ impl Machine {
                 kind,
                 index_kind,
                 dst,
+                value: value_dst,
                 base,
                 len,
                 a,
@@ -638,6 +639,7 @@ impl Machine {
                     .elem_raw(base, len, index)
                     .map(|slot| self.raw_num(slot))
                     .unwrap_or(0.0);
+                self.nw(value_dst, value);
                 let other = self.nr(other);
                 let (left, right) = if array_first != 0 {
                     (value, other)

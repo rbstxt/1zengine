@@ -164,6 +164,7 @@ pub(crate) enum Op {
         kind: u8,
         index_kind: u8,
         dst: u16,
+        value: u16,
         base: u32,
         len: u32,
         a: u16,
