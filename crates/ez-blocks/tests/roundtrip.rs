@@ -498,7 +498,7 @@ fn project_roundtrip_is_exact() {
     assert!(
         document
             .definitions_json
-            .contains("%1 の %2 番目 を %3 にする")
+            .contains("set item %2 of %1 to %3")
     );
 }
 

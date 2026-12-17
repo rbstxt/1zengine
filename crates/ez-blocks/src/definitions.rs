@@ -57,21 +57,21 @@ fn primitive_definitions() -> Vec<Value> {
 fn add_section_definitions(definitions: &mut Vec<Value>) {
     definitions.push(definition(
         OP_INIT,
-        rows1("初期化", Vec::new()),
+        rows1("init", Vec::new()),
         "control",
         Shape::Hat,
     ));
     definitions.push(definition(
         OP_FRAME,
-        rows1("毎フレーム", Vec::new()),
+        rows1("every frame", Vec::new()),
         "control",
         Shape::Hat,
     ));
     definitions.push(definition(
         OP_FUNCTION,
         rows1(
-            "関数 %1 %2",
-            vec![field_input("NAME", "名前"), field_label("PARAMS", "")],
+            "function %1 %2",
+            vec![field_input("NAME", "name"), field_label("PARAMS", "")],
         ),
         "more",
         Shape::Hat,
@@ -80,31 +80,38 @@ fn add_section_definitions(definitions: &mut Vec<Value>) {
 
 fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
     let vars = variable_options(project, false);
-    for (key, verb) in [
-        ("set", "を %2 にする"),
-        ("add", "を %2 だけ増やす"),
-        ("mul", "を %2 倍にする"),
-        ("join", "に %2 をつなぐ"),
+    for (how, message, indexed_message) in [
+        (
+            ez_core::Assign::Set,
+            "set %1 to %2",
+            "set item %2 of %1 to %3",
+        ),
+        (
+            ez_core::Assign::Add,
+            "change %1 by %2",
+            "change item %2 of %1 by %3",
+        ),
+        (
+            ez_core::Assign::Mul,
+            "multiply %1 by %2",
+            "multiply item %2 of %1 by %3",
+        ),
+        (
+            ez_core::Assign::Join,
+            "append %2 to %1",
+            "append %3 to item %2 of %1",
+        ),
     ] {
-        let how = match key {
-            "set" => ez_core::Assign::Set,
-            "add" => ez_core::Assign::Add,
-            "mul" => ez_core::Assign::Mul,
-            _ => ez_core::Assign::Join,
-        };
         definitions.push(definition(
             assign_opcode(how, false),
-            rows1(
-                format!("%1 {verb}"),
-                vec![dropdown("VAR", vars.clone()), input("VALUE")],
-            ),
+            rows1(message, vec![dropdown("VAR", vars.clone()), input("VALUE")]),
             "data",
             Shape::Stack,
         ));
         definitions.push(definition(
             assign_opcode(how, true),
             rows1(
-                format!("%1 の %2 番目 {}", verb.replacen("%2", "%3", 1)),
+                indexed_message,
                 vec![
                     dropdown("VAR", vars.clone()),
                     input("INDEX"),
@@ -118,7 +125,7 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
     definitions.push(definition(
         "ez_push",
         rows1(
-            "%1 に %2 を追加する",
+            "add %2 to %1",
             vec![dropdown("LIST", vars.clone()), input("VALUE")],
         ),
         "data",
@@ -126,49 +133,57 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
     ));
     definitions.push(definition(
         "ez_clear",
-        rows1("%1 を空にする", vec![dropdown("LIST", vars)]),
+        rows1("delete all of %1", vec![dropdown("LIST", vars)]),
         "data",
         Shape::Stack,
     ));
     definitions.push(definition(
         "ez_if",
         vec![
-            (
-                "もし %1 なら %2".to_owned(),
-                vec![boolean_input("COND"), statement_input("THEN")],
-            ),
-            ("でなければ %1".to_owned(), vec![statement_input("ELSE")]),
+            ("if %1 then".to_owned(), vec![boolean_input("COND")]),
+            ("%1".to_owned(), vec![statement_input("THEN")]),
+        ],
+        "control",
+        Shape::Stack,
+    ));
+    definitions.push(definition(
+        "ez_if_else",
+        vec![
+            ("if %1 then".to_owned(), vec![boolean_input("COND")]),
+            ("%1".to_owned(), vec![statement_input("THEN")]),
+            ("else".to_owned(), Vec::new()),
+            ("%1".to_owned(), vec![statement_input("ELSE")]),
         ],
         "control",
         Shape::Stack,
     ));
     definitions.push(definition(
         "ez_repeat",
-        rows1(
-            "%1 回くりかえす %2",
-            vec![input("TIMES"), statement_input("BODY")],
-        ),
+        vec![
+            ("repeat %1".to_owned(), vec![input("TIMES")]),
+            ("%1".to_owned(), vec![statement_input("BODY")]),
+        ],
         "control",
         Shape::Stack,
     ));
     definitions.push(definition(
         "ez_repeat_until",
-        rows1(
-            "%1 になるまでくりかえす %2",
-            vec![boolean_input("COND"), statement_input("BODY")],
-        ),
+        vec![
+            ("repeat until %1".to_owned(), vec![boolean_input("COND")]),
+            ("%1".to_owned(), vec![statement_input("BODY")]),
+        ],
         "control",
         Shape::Stack,
     ));
     definitions.push(definition(
         "ez_return",
-        rows1("戻る", Vec::new()),
+        rows1("stop this script", Vec::new()),
         "control",
         Shape::Cap,
     ));
     definitions.push(definition(
         "ez_comment",
-        rows1("コメント %1", vec![field_input("TEXT", "")]),
+        rows1("// %1", vec![field_input("TEXT", "")]),
         "control",
         Shape::Stack,
     ));
@@ -208,7 +223,7 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     definitions.push(definition(
         "ez_var_at",
         rows1(
-            "%1 の %2 番目",
+            "item %2 of %1",
             vec![dropdown("VAR", vars.clone()), input("INDEX")],
         ),
         "data",
@@ -242,15 +257,15 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
         (BinaryOp::Sub, "%1 - %2", false),
         (BinaryOp::Mul, "%1 * %2", false),
         (BinaryOp::Div, "%1 / %2", false),
-        (BinaryOp::Mod, "%1 を %2 で割った余り", false),
+        (BinaryOp::Mod, "%1 mod %2", false),
         (BinaryOp::Lt, "%1 < %2", true),
         (BinaryOp::Gt, "%1 > %2", true),
         (BinaryOp::Eq, "%1 = %2", true),
-        (BinaryOp::And, "%1 かつ %2", true),
-        (BinaryOp::Or, "%1 または %2", true),
-        (BinaryOp::Join, "%1 と %2 をつなぐ", false),
-        (BinaryOp::Contains, "%1 に %2 が含まれる", true),
-        (BinaryOp::LetterOf, "%2 の %1 番目の文字", false),
+        (BinaryOp::And, "%1 and %2", true),
+        (BinaryOp::Or, "%1 or %2", true),
+        (BinaryOp::Join, "join %1 %2", false),
+        (BinaryOp::Contains, "%1 contains %2?", true),
+        (BinaryOp::LetterOf, "letter %1 of %2", false),
     ] {
         definitions.push(definition(
             binary_opcode(kind),
@@ -272,23 +287,28 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     }
     definitions.push(definition(
         "ez_not",
-        rows1("%1 ではない", vec![boolean_input("A")]),
+        rows1("not %1", vec![boolean_input("A")]),
         "operators",
         Shape::Boolean,
     ));
     definitions.push(definition(
+        "ez_round",
+        rows1("round %1", vec![input("A")]),
+        "operators",
+        Shape::Round,
+    ));
+    definitions.push(definition(
         "ez_math",
         rows1(
-            "%1 の %2",
+            "%1 of %2",
             vec![
                 dropdown(
                     "KIND",
                     vec![
-                        ("絶対値".to_owned(), "abs".to_owned()),
-                        ("切り下げ".to_owned(), "floor".to_owned()),
-                        ("切り上げ".to_owned(), "ceiling".to_owned()),
-                        ("四捨五入".to_owned(), "round".to_owned()),
-                        ("平方根".to_owned(), "sqrt".to_owned()),
+                        ("abs".to_owned(), "abs".to_owned()),
+                        ("floor".to_owned(), "floor".to_owned()),
+                        ("ceiling".to_owned(), "ceiling".to_owned()),
+                        ("sqrt".to_owned(), "sqrt".to_owned()),
                         ("sin".to_owned(), "sin".to_owned()),
                         ("cos".to_owned(), "cos".to_owned()),
                         ("tan".to_owned(), "tan".to_owned()),
@@ -297,8 +317,8 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
                         ("atan".to_owned(), "atan".to_owned()),
                         ("ln".to_owned(), "ln".to_owned()),
                         ("log".to_owned(), "log".to_owned()),
-                        ("e^x".to_owned(), "exp".to_owned()),
-                        ("10^x".to_owned(), "exp10".to_owned()),
+                        ("e ^".to_owned(), "exp".to_owned()),
+                        ("10 ^".to_owned(), "exp10".to_owned()),
                     ],
                 ),
                 input("A"),
@@ -309,13 +329,13 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     ));
     definitions.push(definition(
         "ez_length",
-        rows1("%1 の長さ", vec![input("A")]),
+        rows1("length of %1", vec![input("A")]),
         "operators",
         Shape::Round,
     ));
     definitions.push(definition(
         "ez_list_length",
-        rows1("%1 の長さ", vec![dropdown("LIST", vars)]),
+        rows1("length of %1", vec![dropdown("LIST", vars)]),
         "data",
         Shape::Round,
     ));

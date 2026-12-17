@@ -482,7 +482,7 @@ fn parse_stmt(
         "ez_clear" => Some(Stmt::Clear {
             list: field(block, "LIST").unwrap_or_default(),
         }),
-        "ez_if" => Some(Stmt::If {
+        "ez_if" | "ez_if_else" => Some(Stmt::If {
             cond: input_expr(workspace, block, "COND", Expr::Bool { value: false }),
             then: statement_chain(workspace, block, "THEN", renames, ids),
             otherwise: statement_chain(workspace, block, "ELSE", renames, ids),
@@ -754,6 +754,7 @@ fn is_statement_opcode(opcode: &str) -> bool {
             "ez_push"
                 | "ez_clear"
                 | "ez_if"
+                | "ez_if_else"
                 | "ez_repeat"
                 | "ez_repeat_until"
                 | "ez_return"
@@ -840,6 +841,10 @@ fn parse_expr(workspace: &Workspace, block: &WorkspaceBlock) -> Expr {
                 "A",
                 Expr::Bool { value: false },
             )),
+        },
+        "ez_round" => Expr::Math {
+            kind: ez_core::MathOp::Round,
+            a: Box::new(input_expr(workspace, block, "A", Expr::Num { value: 0.0 })),
         },
         "ez_math" => Expr::Math {
             kind: field(block, "KIND")

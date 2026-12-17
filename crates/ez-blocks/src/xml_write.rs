@@ -477,7 +477,14 @@ fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(S
         Stmt::Assign { how, to, .. } => (assign_opcode(*how, to.index.is_some()), Vec::new()),
         Stmt::Push { .. } => ("ez_push".to_owned(), Vec::new()),
         Stmt::Clear { .. } => ("ez_clear".to_owned(), Vec::new()),
-        Stmt::If { .. } => ("ez_if".to_owned(), Vec::new()),
+        Stmt::If { otherwise, .. } => (
+            if otherwise.is_empty() {
+                "ez_if".to_owned()
+            } else {
+                "ez_if_else".to_owned()
+            },
+            Vec::new(),
+        ),
         Stmt::Repeat { .. } => ("ez_repeat".to_owned(), Vec::new()),
         Stmt::RepeatUntil { .. } => ("ez_repeat_until".to_owned(), Vec::new()),
         Stmt::Return => ("ez_return".to_owned(), Vec::new()),
@@ -591,6 +598,10 @@ fn expr_opcode(expr: &Expr) -> String {
         Expr::Clock { .. } => "ez_clock".to_owned(),
         Expr::Binary { kind, .. } => binary_opcode(*kind),
         Expr::Not { .. } => "ez_not".to_owned(),
+        Expr::Math {
+            kind: MathOp::Round,
+            ..
+        } => "ez_round".to_owned(),
         Expr::Math { .. } => "ez_math".to_owned(),
         Expr::Length { .. } => "ez_length".to_owned(),
         Expr::ListLength { .. } => "ez_list_length".to_owned(),
@@ -937,24 +948,24 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
     }
 
     let mut xml = String::from("<xml>");
-    push_category(&mut xml, "looks", "イージング", &easing, &[]);
-    push_category(&mut xml, "pen", "描画", &drawing, &[]);
-    push_category(&mut xml, "motion", "動き（座標の計算）", &motion, &[]);
-    push_category(&mut xml, "control", "制御", &control, &[]);
-    push_category(&mut xml, "operators", "演算", &operators, &[]);
+    push_category(&mut xml, "looks", "Easing", &easing, &[]);
+    push_category(&mut xml, "pen", "Drawing", &drawing, &[]);
+    push_category(&mut xml, "motion", "Motion", &motion, &[]);
+    push_category(&mut xml, "control", "Control", &control, &[]);
+    push_category(&mut xml, "operators", "Operators", &operators, &[]);
     push_category(
         &mut xml,
         "data",
-        "変数",
+        "Variables",
         &variables,
-        &[("変数の管理", "EZ_MANAGE_VARIABLES")],
+        &[("Manage variables", "EZ_MANAGE_VARIABLES")],
     );
     push_category(
         &mut xml,
         "more",
-        "関数",
+        "Functions",
         &functions,
-        &[("関数の管理", "EZ_MANAGE_FUNCTIONS")],
+        &[("Manage functions", "EZ_MANAGE_FUNCTIONS")],
     );
     xml.push_str("</xml>");
     xml
