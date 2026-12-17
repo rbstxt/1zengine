@@ -3306,6 +3306,20 @@ impl SoundPanel {
 
         let list_rect = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max);
         ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
+            if ctx.document.project().sounds.is_empty() {
+                // 音が無いときはスクロールバー自体を出さない。
+                ui.add_space(12.0);
+                text::paint(
+                    ui.painter(),
+                    pos2(list_rect.left() + 12.0, list_rect.top() + 22.0),
+                    Align2::LEFT_CENTER,
+                    "Add a WAV or MP3 file",
+                    text::SMALL,
+                    false,
+                    ctx.theme.text_primary_transparent,
+                );
+                return;
+            }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let width = (list_rect.width() - 10.0).max(40.0);
                 for (index, sound) in ctx.document.project().sounds.iter().enumerate() {
@@ -3432,18 +3446,6 @@ impl SoundPanel {
                             ctx.theme.text_primary_transparent,
                         );
                     }
-                }
-                if ctx.document.project().sounds.is_empty() {
-                    ui.add_space(12.0);
-                    text::paint(
-                        ui.painter(),
-                        pos2(list_rect.left() + 12.0, list_rect.top() + 22.0),
-                        Align2::LEFT_CENTER,
-                        "Add a WAV or MP3 file",
-                        text::SMALL,
-                        false,
-                        ctx.theme.text_primary_transparent,
-                    );
                 }
             });
         });

@@ -1262,7 +1262,8 @@ impl Editor {
             .find(|f| f.rect.contains(offset))
         {
             if field.arg.kind == "field_checkbox" && !from_flyout {
-                let before = self.workspace.clone();
+                // ローカル編集では全体の複製と全面再配置を避け、変わったブロックだけ測り直す。
+                let before = (self.local_edit.is_none()).then(|| self.workspace.clone());
                 if let Some(model_block) = self.workspace.blocks.get_mut(&block.id) {
                     let checked = model_block
                         .fields
@@ -1276,7 +1277,17 @@ impl Editor {
                         },
                     );
                 }
-                self.finish(before, rt);
+                if let Some(before) = before {
+                    self.finish(before, rt);
+                } else {
+                    if let Some(edited) = &mut self.local_edit {
+                        *edited = true;
+                    }
+                    self.binary_hash = None;
+                    self.pending_changed_blocks.clear();
+                    self.pending_changed_blocks.push(block.id.clone());
+                    self.layout_dirty = true;
+                }
                 return;
             }
             let value = model

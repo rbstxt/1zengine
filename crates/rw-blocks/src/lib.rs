@@ -399,6 +399,8 @@ pub struct Editor {
     debugger_blocks: bool,
     target_cache: Vec<CachedTarget>,
     layout_dirty: bool,
+    /// フィールド値だけが変わったブロック。次の再配置でそのスクリプトだけ測り直す。
+    pending_changed_blocks: Vec<Id>,
     flyout_dirty: bool,
     monitor_specs: BTreeMap<Id, Id>,
     monitors: BTreeSet<Id>,
@@ -581,6 +583,7 @@ impl Editor {
             debugger_blocks: false,
             target_cache: Vec::new(),
             layout_dirty: true,
+            pending_changed_blocks: Vec::new(),
             flyout_dirty: true,
             monitor_specs: BTreeMap::new(),
             monitors: BTreeSet::new(),
@@ -1182,8 +1185,9 @@ impl Editor {
     fn layout_after_edit(
         &self, ctx: &Context, state: &AppState, palette: Palette, changed: [Option<&str>; 2],
     ) -> Layout {
-        let previous = (self.local_edit.is_some() && !self.layout_dirty)
-            .then(|| (&self.layout, changed.map(|id| id.and_then(|id| self.layout.script_index_of(id)))));
+        let previous = (self.local_edit.is_some()
+            && (!self.layout_dirty || !self.pending_changed_blocks.is_empty()))
+        .then(|| (&self.layout, changed.map(|id| id.and_then(|id| self.layout.script_index_of(id)))));
         Layout::build_reusing(
             ctx, &self.workspace, &self.definitions, palette, None,
             |b, a| toolbox::menu_options(&self.workspace, state, b, a),
@@ -1208,6 +1212,7 @@ impl Editor {
             None,
             self.flatten,
         );
+        self.pending_changed_blocks.clear();
         self.layout_dirty = false;
         self.search_generation = self.search_generation.wrapping_add(1);
     }
@@ -1216,6 +1221,7 @@ impl Editor {
     /// the GPU fast path), still invalidating the Find Bar memo.
     fn adopt_layout(&mut self, layout: Layout) {
         self.layout = layout;
+        self.pending_changed_blocks.clear();
         self.layout_dirty = false;
         self.search_generation = self.search_generation.wrapping_add(1);
     }
@@ -1297,7 +1303,19 @@ impl Editor {
             .flatten()
             .map(|t| (t.x.round() as i32, t.y.round() as i32));
         if self.layout_dirty {
-            self.rebuild_layout(ctx, state, palette);
+            if !self.pending_changed_blocks.is_empty() && self.pending_changed_blocks.len() <= 2 {
+                let changed = self.pending_changed_blocks.clone();
+                let layout = self.layout_after_edit(
+                    ctx,
+                    state,
+                    palette,
+                    [changed.first().map(String::as_str), changed.get(1).map(String::as_str)],
+                );
+                self.adopt_layout(layout);
+            } else {
+                self.pending_changed_blocks.clear();
+                self.rebuild_layout(ctx, state, palette);
+            }
             if let Some(drag) = &mut self.drag {
                 // The rebuilt layout omits the dragged stack. A temporary marker produced
                 // against the previous layout also needs new script indices.
@@ -1974,6 +1992,41 @@ impl Editor {
             || procedures_changed(&before, &self.workspace)
         {
             self.flyout_dirty = true;
+        }
+        // フィールド値だけの変更なら、変わったブロックのスクリプトだけ測り直せる。
+        if self.local_edit.is_some() && before.roots == self.workspace.roots {
+            let mut changed = Vec::new();
+            let mut field_only = before.blocks.len() == self.workspace.blocks.len();
+            if field_only {
+                for (id, block) in &self.workspace.blocks {
+                    match before.blocks.get(id) {
+                        Some(old) if old != block => {
+                            if old.opcode != block.opcode
+                                || old.at != block.at
+                                || old.shadow != block.shadow
+                                || old.inputs != block.inputs
+                                || old.next != block.next
+                                || old.mutation != block.mutation
+                                || old.attrs != block.attrs
+                            {
+                                field_only = false;
+                                break;
+                            }
+                            changed.push(id.clone());
+                            if changed.len() > 2 {
+                                field_only = false;
+                                break;
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            field_only = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            self.pending_changed_blocks = if field_only { changed } else { Vec::new() };
         }
         if !self.external_history {
             self.history.record(before);
