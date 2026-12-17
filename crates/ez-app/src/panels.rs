@@ -58,6 +58,7 @@ pub struct StagePanel {
     commands: Vec<DrawCommand>,
     frame_key: Option<(u64, u64)>,
     costume_signatures: Vec<u64>,
+    quality_viewport: Option<[u32; 2]>,
     error: Option<String>,
 }
 
@@ -85,6 +86,7 @@ impl StagePanel {
             commands: Vec::new(),
             frame_key: None,
             costume_signatures: Vec::new(),
+            quality_viewport: None,
             error: None,
         }
     }
@@ -148,6 +150,12 @@ impl Panel for StagePanel {
         ];
         let quality = crate::stage_quality::selected_quality(ui.ctx());
         let resizing = ui.input(|input| input.pointer.any_down());
+        if quality == crate::stage_quality::Quality::Auto && self.quality_viewport != Some(viewport)
+        {
+            self.quality_viewport = Some(viewport);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(120));
+        }
         ui.painter().add(stage_paint_callback(
             stage,
             Arc::clone(&self.render_state),
