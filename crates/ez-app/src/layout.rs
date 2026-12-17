@@ -209,8 +209,10 @@ mod tests {
     fn easing_curve_minimum_survives_stage_growth() {
         for size in [vec2(1280.0, 800.0), vec2(1440.0, 900.0)] {
             let full = Rect::from_min_size(pos2(0.0, 0.0), size);
-            let mut layout = Layout::default();
-            layout.curve_min_h = MIN_CURVE_H_EASING;
+            let layout = Layout {
+                curve_min_h: MIN_CURVE_H_EASING,
+                ..Default::default()
+            };
             let areas = compute(full, &layout);
             assert!(
                 areas.curve.height() >= MIN_CURVE_H_EASING - 0.01,
@@ -218,7 +220,11 @@ mod tests {
                 areas.curve.height()
             );
             // ステージを最大まで広げても曲線欄はつぶれない。
-            layout.stage_h = 0.95;
+            let layout = Layout {
+                stage_h: 0.95,
+                curve_min_h: MIN_CURVE_H_EASING,
+                ..Default::default()
+            };
             let areas = compute(full, &layout);
             assert!(
                 areas.curve.height() >= MIN_CURVE_H_EASING - 0.01,
