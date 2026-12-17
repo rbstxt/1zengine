@@ -175,6 +175,7 @@ type PaletteSignature = (
 struct CachedTarget {
     target: Id,
     palette: PaletteSignature,
+    flatten: geometry::Flatten,
     binary_hash: Option<u64>,
     workspace: Workspace,
     layout: Layout,
@@ -332,7 +333,7 @@ pub struct Editor {
     hide_flyout_open_rect: Rect,
     hide_flyout_active: bool,
     hide_flyout_origin_offset: Vec2,
-    zoom_speed_multiplier: f32,
+    zoom_settle_at: f64,
     zoom_controls_alpha: f32,
     pending_copy_report: Option<Id>,
     pending_clipboard_text: Option<String>,
@@ -519,7 +520,7 @@ impl Editor {
             hide_flyout_open_rect: Rect::NOTHING,
             hide_flyout_active: false,
             hide_flyout_origin_offset: Vec2::ZERO,
-            zoom_speed_multiplier: 1.0,
+            zoom_settle_at: 0.0,
             zoom_controls_alpha: 1.0,
             pending_copy_report: None,
             pending_clipboard_text: None,
@@ -1002,6 +1003,7 @@ impl Editor {
                     self.target_cache.push(CachedTarget {
                         target: old,
                         palette,
+                        flatten: self.flatten,
                         binary_hash,
                         workspace,
                         layout,
@@ -1010,6 +1012,7 @@ impl Editor {
                 }
             }
             self.target.clone_from(&state.editing_target);
+            self.zoom_settle_at = 0.0;
             self.history = History::default();
             self.pending
                 .retain(|id, _| self.target.as_ref() == Some(id));
@@ -1039,6 +1042,7 @@ impl Editor {
             if let Some(cached) = restored {
                 self.workspace = cached.workspace;
                 self.layout = cached.layout;
+                self.flatten = cached.flatten;
                 self.binary_hash = cached.binary_hash;
                 self.layout_dirty = false;
                 self.search_generation = self.search_generation.wrapping_add(1);
@@ -1205,14 +1209,17 @@ impl Editor {
             self.layout_dirty = true;
             self.flyout_dirty = true;
         }
-        // Re-bake the outlines when the on-screen scale leaves its quantization bucket, so a
-        // corner or input cap keeps the authored arc's shape at every zoom (bug #1208). The
-        // flyout always renders at `BLOCKS_DEFAULT_SCALE` and is rebuilt only when its content
-        // changes, so it keeps its own flatten scale.
+        // 操作中は既存の頂点を拡大し、字形を更新する時刻に輪郭の精度も合わせる。
         let flatten = geometry::Flatten::new(self.zoom, ctx.pixels_per_point());
         if flatten != self.flatten {
-            self.flatten = flatten;
-            self.layout_dirty = true;
+            if !self.layout_dirty && self.last_time < self.zoom_settle_at {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                    self.zoom_settle_at - self.last_time,
+                ));
+            } else {
+                self.flatten = flatten;
+                self.layout_dirty = true;
+            }
         }
         let flyout_flatten = geometry::Flatten::new(START_SCALE, ctx.pixels_per_point());
         if flyout_flatten != self.flyout_flatten {
@@ -1905,6 +1912,7 @@ impl Editor {
 
     fn zoom_to(&mut self, point: Pos2, workspace: Rect, zoom: f32) {
         let world = self.exact_view(workspace).world(point);
+        self.zoom_settle_at = self.last_time + render::ATLAS_ZOOM_DEBOUNCE_SECS;
         self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
         self.pan = point
             - workspace.min
@@ -2624,6 +2632,21 @@ mod tests {
         let (layouts, _, visibility, _) = take_counts();
         assert_eq!(layouts, 0);
         assert_eq!(visibility, 1, "panning only invalidates workspace culling");
+
+        let before = editor.layout.solid.clone();
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let anchor = pos2(515.0, 270.0);
+        let pivot = editor.exact_view(viewport).world(anchor);
+        editor.zoom_to(anchor, viewport, 1.4);
+        frame(&mut editor, &[]);
+        assert!(Arc::ptr_eq(&before, &editor.layout.solid));
+        assert!(editor.exact_view(viewport).point(pivot).distance(anchor) < 0.001);
+        editor.zoom_settle_at = 0.0;
+        editor.zoom = DEFAULT_START_ZOOM;
+        frame(&mut editor, &[]);
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&before.vertices),
+                   bytemuck::cast_slice::<_, u8>(&editor.layout.solid.vertices));
+        take_counts();
 
         // 0.8 is a `Flatten` bucket edge (1.25⁻¹), so 0.675 → 0.81 crosses it and 0.85 does not.
         editor.zoom = 0.81;

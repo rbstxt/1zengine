@@ -575,7 +575,7 @@ impl Editor {
             && let Some(field) = block.measure.fields.iter().find(|field| field.arg.name == *name)
         {
             let rect = view.rect(field.rect.translate(block.at.to_vec2()));
-            if wp.is_rect_visible(rect) {
+            if wp.clip_rect().intersects(rect) {
                 let mut style = layout::block_text_style(self.addon_settings.as_deref(), geometry::FIELD_TEXT_FONT_SIZE);
                 style.size *= view.zoom;
                 let width = rw_theme::text::measure_width(wp.ctx(), value, style);

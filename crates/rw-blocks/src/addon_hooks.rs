@@ -187,7 +187,6 @@ impl Editor {
             self.options.max_zoom = zoom.max;
             self.options.start_zoom = zoom.start;
             self.options.zoom_step = 1.0 + (DEFAULT_ZOOM_STEP - 1.0) * zoom.speed_multiplier;
-            self.zoom_speed_multiplier = zoom.speed_multiplier;
             // `custom-zoom/style.css:1-14`: a 60×148 hit rectangle pinned to the injection div's
             // bottom-right, and each zoom control translates +80px when hidden. There is no alpha
             // animation; `--sa-custom-zoom-speed` only sets the transform transition duration, so
@@ -219,13 +218,11 @@ impl Editor {
             // (not removed) group; only the initial autohide state hides them.
             self.options.show_zoom_controls &= !zoom.autohide || self.zoom_controls_alpha > 0.01;
         } else {
-            self.zoom_speed_multiplier = 1.0;
             self.zoom_controls_alpha = 1.0;
         }
         self.zoom = self.zoom.clamp(self.min_zoom(), self.max_zoom());
 
         let Some(settings) = settings else {
-            self.zoom_speed_multiplier = 1.0;
             self.zoom_controls_alpha = 1.0;
             self.reset_hide_flyout();
             self.publish_debug_flyout();
