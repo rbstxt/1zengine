@@ -1,0 +1,795 @@
+#![cfg(feature = "oracle")]
+
+use std::sync::Arc;
+
+use ez_core::{
+    Assign, BinaryOp, Block, BlockId, Builtin, Clock, Costume, DrawCommand, Expr, FORMAT, Function,
+    FunctionRole, MathOp, Output, Place, Project, Section, Stage, Stmt, Timeline, Var, VarKind,
+};
+use ez_vm::{Machine, Oracle, Program};
+use ez_workloads::Workload;
+
+const FIXTURE_JSON: &str = include_str!("data/project.json");
+
+fn bits(command: &DrawCommand) -> ([u32; 12], [u32; 4]) {
+    let mut floats = [0; 12];
+    for (index, value) in command
+        .a
+        .iter()
+        .chain(&command.b)
+        .chain(&command.c)
+        .enumerate()
+    {
+        floats[index] = value.to_bits();
+    }
+    (
+        floats,
+        [
+            command.kind,
+            command.costume,
+            command.block,
+            command.reserved,
+        ],
+    )
+}
+
+fn first_diff(got: &[DrawCommand], want: &[DrawCommand]) -> Option<String> {
+    if got.len() != want.len() {
+        return Some(format!("命令数 got={} want={want}", got.len()));
+    }
+    for (index, (got, want)) in got.iter().zip(want).enumerate() {
+        if bits(got) != bits(want) {
+            return Some(format!("{index} 番目 got={got:?} want={want:?}"));
+        }
+    }
+    None
+}
+
+fn compare_frames(project: &Project, times: &[f64]) -> Result<(), String> {
+    let program = Program::compile(project).map_err(|err| format!("compile: {err:?}"))?;
+    let mut machine = Machine::new(Arc::new(program)).map_err(|err| format!("init vm: {err:?}"))?;
+    let mut oracle = Oracle::new(project).map_err(|err| format!("init oracle: {err:?}"))?;
+    for &seconds in times {
+        for repeat in 0..2 {
+            let mut got = Vec::new();
+            let mut want = Vec::new();
+            machine
+                .frame(seconds, &mut got)
+                .map_err(|err| format!("frame vm {seconds}: {err:?}"))?;
+            oracle
+                .frame(seconds, &mut want)
+                .map_err(|err| format!("frame oracle {seconds}: {err:?}"))?;
+            if let Some(diff) = first_diff(&got, &want) {
+                return Err(format!(
+                    "時刻 {seconds}、{repeat} 回目の繰り返しで差: {diff}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn shuffled_times() -> Vec<f64> {
+    let mut times = vec![
+        0.0, 0.013, 0.117, 0.251, 0.379, 0.5, 0.733, 1.0, 1.19, 1.51, 2.0, 2.37, 3.01, 3.49, 3.97,
+        4.23, 5.0, 5.61, 6.29, 6.91, 7.03, 7.51, 8.17, 9.63,
+    ];
+    let mut state = zengine_seed_u64();
+    for index in (1..times.len()).rev() {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let swap = (state >> 32) as usize % (index + 1);
+        times.swap(index, swap);
+    }
+    times
+}
+
+#[allow(non_snake_case)]
+fn zengine_seed_u64() -> u64 {
+    0x1ce6_191e_5eed_u64
+}
+
+#[test]
+fn workloads_match_oracle_bit_exactly() {
+    let times = shuffled_times();
+    for workload in Workload::ALL {
+        let file = workload.build(1.0);
+        if let Err(err) = compare_frames(&file.project, &times) {
+            panic!("{}: {err}", workload.name());
+        }
+    }
+}
+
+#[test]
+fn fixture_matches_oracle_bit_exactly() {
+    let project = Project::from_json(FIXTURE_JSON).expect("fixture");
+    if let Err(err) = compare_frames(&project, &shuffled_times()) {
+        panic!("fixture: {err}");
+    }
+}
+
+#[derive(Clone)]
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, upper: usize) -> usize {
+        (self.next() % upper as u64) as usize
+    }
+
+    fn pick<'a, T>(&mut self, values: &'a [T]) -> &'a T {
+        &values[self.below(values.len())]
+    }
+
+    fn small(&mut self) -> f64 {
+        self.below(7) as f64 - 3.0
+    }
+}
+
+fn bid(id: u32) -> BlockId {
+    BlockId(id)
+}
+
+fn num_expr(value: f64) -> Expr {
+    Expr::Num { value }
+}
+
+fn text_expr(value: &str) -> Expr {
+    Expr::Text {
+        value: value.to_owned(),
+    }
+}
+
+fn bool_expr(value: bool) -> Expr {
+    Expr::Bool { value }
+}
+
+fn place_expr(name: &str, index: Option<Expr>) -> Place {
+    Place {
+        var: name.to_owned(),
+        index: index.map(Box::new),
+    }
+}
+
+fn read_expr(name: &str) -> Expr {
+    Expr::Read {
+        place: place_expr(name, None),
+    }
+}
+
+fn read_at_expr(name: &str, index: Expr) -> Expr {
+    Expr::Read {
+        place: place_expr(name, Some(index)),
+    }
+}
+
+fn binary(kind: BinaryOp, a: Expr, b: Expr) -> Expr {
+    Expr::Binary {
+        kind,
+        a: Box::new(a),
+        b: Box::new(b),
+    }
+}
+
+fn math(kind: MathOp, a: Expr) -> Expr {
+    Expr::Math {
+        kind,
+        a: Box::new(a),
+    }
+}
+
+fn output(name: &str, how: Assign) -> Output {
+    Output {
+        to: place_expr(name, None),
+        how,
+    }
+}
+
+fn indexed_output(name: &str, index: Expr, how: Assign) -> Output {
+    Output {
+        to: place_expr(name, Some(index)),
+        how,
+    }
+}
+
+fn clock_expr(rng: &mut Rng) -> Expr {
+    let clock = match rng.below(4) {
+        0 => Clock::Beat,
+        1 => Clock::Seconds,
+        2 => Clock::Section,
+        _ => Clock::Lyric,
+    };
+    Expr::Clock { clock }
+}
+
+fn leaf_expr(rng: &mut Rng) -> Expr {
+    match rng.below(10) {
+        0 => num_expr(0.0),
+        1 => num_expr(rng.small() + rng.below(10) as f64 / 10.0),
+        2 => text_expr(rng.pick(&["", "0", "1", "x", "true", "あ"])),
+        3 => bool_expr(rng.below(2) == 0),
+        4 => read_expr(rng.pick(&["s0", "s1", "t0", "b0"])),
+        5 => read_at_expr("a0", num_expr(rng.below(8) as f64)),
+        6 => read_at_expr("l0", num_expr(rng.below(6) as f64)),
+        7 => clock_expr(rng),
+        8 => Expr::ListLength {
+            list: "l0".to_owned(),
+        },
+        _ => num_expr(rng.below(5) as f64 + 1.0),
+    }
+}
+
+fn gen_expr(rng: &mut Rng, depth: usize) -> Expr {
+    if depth == 0 {
+        return leaf_expr(rng);
+    }
+    match rng.below(20) {
+        0 | 1 | 2 | 3 | 4 => leaf_expr(rng),
+        5 => binary(
+            *rng.pick(&[
+                BinaryOp::Add,
+                BinaryOp::Sub,
+                BinaryOp::Mul,
+                BinaryOp::Div,
+                BinaryOp::Mod,
+            ]),
+            gen_expr(rng, depth - 1),
+            gen_expr(rng, depth - 1),
+        ),
+        6 => binary(
+            BinaryOp::Div,
+            num_expr(0.0),
+            num_expr(if rng.below(2) == 0 { 0.0 } else { -0.0 }),
+        ),
+        7 => binary(BinaryOp::Mod, gen_expr(rng, depth - 1), num_expr(0.0)),
+        8 => binary(
+            *rng.pick(&[BinaryOp::Lt, BinaryOp::Gt, BinaryOp::Eq]),
+            gen_expr(rng, depth - 1),
+            gen_expr(rng, depth - 1),
+        ),
+        9 => binary(
+            *rng.pick(&[BinaryOp::And, BinaryOp::Or]),
+            gen_expr(rng, depth - 1),
+            gen_expr(rng, depth - 1),
+        ),
+        10 => binary(
+            BinaryOp::Join,
+            gen_expr(rng, depth - 1),
+            gen_expr(rng, depth - 1),
+        ),
+        11 => binary(
+            BinaryOp::Contains,
+            gen_expr(rng, depth - 1),
+            gen_expr(rng, depth - 1),
+        ),
+        12 => binary(
+            BinaryOp::LetterOf,
+            gen_expr(rng, depth - 1),
+            gen_expr(rng, depth - 1),
+        ),
+        13 => Expr::Not {
+            a: Box::new(gen_expr(rng, depth - 1)),
+        },
+        14 => math(
+            *rng.pick(&[
+                MathOp::Abs,
+                MathOp::Floor,
+                MathOp::Ceiling,
+                MathOp::Round,
+                MathOp::Sqrt,
+                MathOp::Sin,
+                MathOp::Cos,
+                MathOp::Tan,
+                MathOp::Asin,
+                MathOp::Acos,
+                MathOp::Atan,
+                MathOp::Ln,
+                MathOp::Log,
+                MathOp::Exp,
+                MathOp::Exp10,
+            ]),
+            gen_expr(rng, depth - 1),
+        ),
+        15 => Expr::Length {
+            a: Box::new(gen_expr(rng, depth - 1)),
+        },
+        16 => read_at_expr(
+            rng.pick(&["a0", "l0"]),
+            binary(BinaryOp::Mod, gen_expr(rng, depth - 1), num_expr(6.0)),
+        ),
+        _ => leaf_expr(rng),
+    }
+}
+
+fn gen_assign(rng: &mut Rng, id: u32) -> Block {
+    let how = *rng.pick(&[Assign::Set, Assign::Add, Assign::Mul, Assign::Join]);
+    let value = gen_expr(rng, 2);
+    let to = match rng.below(5) {
+        0 | 1 | 2 => place_expr(rng.pick(&["s0", "s1", "t0", "b0"]), None),
+        3 => place_expr("a0", Some(num_expr(rng.below(7) as f64))),
+        _ => place_expr("l0", Some(num_expr(rng.below(5) as f64))),
+    };
+    Block {
+        id: bid(id),
+        stmt: Stmt::Assign { to, how, value },
+    }
+}
+
+fn gen_easing(rng: &mut Rng, id: u32) -> Block {
+    let kind = *rng.pick(&["In", "Out", "InOut", "CircIn", "CircOut", "Elastic"]);
+    let time_input = if rng.below(2) == 0 {
+        clock_expr(rng)
+    } else {
+        num_expr(rng.small())
+    };
+    let args = vec![
+        Some(text_expr(kind)),
+        Some(binary(
+            BinaryOp::Sub,
+            time_input,
+            num_expr(rng.below(3) as f64),
+        )),
+        Some(num_expr([0.0, 0.5, 1.0, 2.0][rng.below(4)])),
+        Some(gen_expr(rng, 1)),
+        Some(gen_expr(rng, 1)),
+        Some(gen_expr(rng, 1)),
+        Some(num_expr([-1.0, 0.0, 1.0, 2.0, 3.0, 20.0][rng.below(6)])),
+        Some(num_expr([-1.0, 0.0, 1.0, 4.0][rng.below(4)])),
+    ];
+    Block {
+        id: bid(id),
+        stmt: Stmt::Builtin {
+            builtin: Builtin::Easing,
+            args,
+            outputs: vec![output(
+                rng.pick(&["s0", "s1", "t0", "b0"]),
+                *rng.pick(&[Assign::Set, Assign::Add, Assign::Mul, Assign::Join]),
+            )],
+        },
+    }
+}
+
+fn gen_batch(rng: &mut Rng, id: u32) -> Block {
+    let kind = *rng.pick(&["In", "Out", "InOut", "CircIn", "CircOut", "Elastic"]);
+    let order = *rng.pick(&["forward", "backward", "curve_in", "curve_out"]);
+    let args = vec![
+        Some(num_expr(rng.below(4) as f64 + 1.0)),
+        Some(text_expr(kind)),
+        Some(binary(
+            BinaryOp::Sub,
+            clock_expr(rng),
+            num_expr(rng.below(2) as f64),
+        )),
+        Some(num_expr(1.0)),
+        Some(gen_expr(rng, 1)),
+        Some(gen_expr(rng, 1)),
+        Some(num_expr(rng.small() / 4.0)),
+        Some(num_expr(rng.small() / 4.0)),
+        Some(num_expr([0.5, 1.0, 2.0, 3.0][rng.below(4)])),
+        Some(num_expr([0.0, 1.0, 2.0][rng.below(3)])),
+        Some(text_expr(order)),
+        Some(num_expr([0.5, 1.0, 2.0][rng.below(3)])),
+    ];
+    let output = if rng.below(2) == 0 {
+        indexed_output("a0", num_expr(1.0), Assign::Set)
+    } else {
+        indexed_output("l0", num_expr(1.0), Assign::Set)
+    };
+    Block {
+        id: bid(id),
+        stmt: Stmt::Builtin {
+            builtin: Builtin::BatchEasing,
+            args,
+            outputs: vec![output],
+        },
+    }
+}
+
+fn costume_expr(rng: &mut Rng) -> Expr {
+    binary(
+        BinaryOp::Join,
+        text_expr("c"),
+        math(
+            MathOp::Floor,
+            binary(
+                BinaryOp::Mod,
+                binary(BinaryOp::Add, read_expr("s0"), num_expr(10.0)),
+                num_expr(5.0),
+            ),
+        ),
+    )
+}
+
+fn gen_draw(rng: &mut Rng, id: u32) -> Block {
+    if rng.below(2) == 0 {
+        let shape = *rng.pick(&["Rect", "Hex", "StarA", "StarB", "Arrow", "bad"]);
+        let args = vec![
+            Some(text_expr(shape)),
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(bool_expr(rng.below(4) == 0)),
+        ];
+        Block {
+            id: bid(id),
+            stmt: Stmt::Builtin {
+                builtin: Builtin::Shape,
+                args,
+                outputs: vec![],
+            },
+        }
+    } else {
+        let args = vec![
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(gen_expr(rng, 1)),
+            Some(costume_expr(rng)),
+            Some(bool_expr(rng.below(4) == 0)),
+            Some(bool_expr(rng.below(4) == 0)),
+        ];
+        Block {
+            id: bid(id),
+            stmt: Stmt::Builtin {
+                builtin: Builtin::Queue,
+                args,
+                outputs: vec![],
+            },
+        }
+    }
+}
+
+fn gen_call(rng: &mut Rng, id: u32) -> Block {
+    Block {
+        id: bid(id),
+        stmt: Stmt::Call {
+            function: "f0".to_owned(),
+            args: vec![gen_expr(rng, 1), gen_expr(rng, 1)],
+            outputs: vec![output(
+                rng.pick(&["s0", "s1", "t0", "b0"]),
+                *rng.pick(&[Assign::Set, Assign::Add, Assign::Mul, Assign::Join]),
+            )],
+        },
+    }
+}
+
+fn gen_blocks(rng: &mut Rng, next_id: &mut u32, depth: usize, count: usize) -> Vec<Block> {
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let id = *next_id;
+        *next_id += 1;
+        let choice = rng.below(if depth == 0 { 8 } else { 11 });
+        let block = match choice {
+            0 | 1 => gen_assign(rng, id),
+            2 => Block {
+                id: bid(id),
+                stmt: Stmt::Push {
+                    list: "l0".to_owned(),
+                    value: gen_expr(rng, 1),
+                },
+            },
+            3 => Block {
+                id: bid(id),
+                stmt: Stmt::Clear {
+                    list: "l0".to_owned(),
+                },
+            },
+            4 if depth > 0 => Block {
+                id: bid(id),
+                stmt: Stmt::If {
+                    cond: gen_expr(rng, 1),
+                    then: gen_blocks(rng, next_id, depth - 1, 1 + rng.below(2)),
+                    otherwise: gen_blocks(rng, next_id, depth - 1, rng.below(2)),
+                },
+            },
+            5 if depth > 0 => Block {
+                id: bid(id),
+                stmt: Stmt::Repeat {
+                    times: num_expr(1.0 + rng.below(3) as f64),
+                    body: gen_blocks(rng, next_id, depth - 1, 1 + rng.below(3)),
+                },
+            },
+            6 if depth > 0 => {
+                let body_id = *next_id;
+                *next_id += 1;
+                let mut body = vec![Block {
+                    id: bid(body_id),
+                    stmt: Stmt::Assign {
+                        to: place_expr("loopv", None),
+                        how: Assign::Add,
+                        value: num_expr(1.0),
+                    },
+                }];
+                body.extend(gen_blocks(rng, next_id, depth - 1, rng.below(2)));
+                Block {
+                    id: bid(id),
+                    stmt: Stmt::RepeatUntil {
+                        cond: binary(BinaryOp::Gt, read_expr("loopv"), num_expr(0.0)),
+                        body,
+                    },
+                }
+            }
+            7 => gen_call(rng, id),
+            8 => gen_easing(rng, id),
+            9 => gen_batch(rng, id),
+            _ => gen_draw(rng, id),
+        };
+        out.push(block);
+    }
+    out
+}
+
+fn arg_expr(name: &str) -> Expr {
+    Expr::Arg {
+        name: name.to_owned(),
+    }
+}
+
+fn random_function(rng: &mut Rng) -> Function {
+    let shape_args = vec![
+        Some(text_expr("Rect")),
+        Some(arg_expr("p0")),
+        Some(arg_expr("p1")),
+        Some(num_expr(20.0)),
+        Some(num_expr(40.0)),
+        Some(num_expr(90.0)),
+        Some(num_expr(0.0)),
+        Some(num_expr(50.0)),
+        Some(num_expr(100.0)),
+        Some(num_expr(0.0)),
+        Some(bool_expr(false)),
+    ];
+    let mut body = vec![
+        Block {
+            id: bid(900),
+            stmt: Stmt::Assign {
+                to: place_expr("lc", None),
+                how: Assign::Set,
+                value: binary(BinaryOp::Add, arg_expr("p0"), arg_expr("p1")),
+            },
+        },
+        Block {
+            id: bid(901),
+            stmt: Stmt::Assign {
+                to: place_expr("o0", None),
+                how: Assign::Set,
+                value: binary(
+                    rng.pick(&[
+                        BinaryOp::Add,
+                        BinaryOp::Sub,
+                        BinaryOp::Mul,
+                        BinaryOp::Div,
+                        BinaryOp::Mod,
+                        BinaryOp::Join,
+                    ])
+                    .clone(),
+                    read_expr("lc"),
+                    arg_expr("p1"),
+                ),
+            },
+        },
+    ];
+    if rng.below(2) == 0 {
+        body.push(Block {
+            id: bid(902),
+            stmt: Stmt::If {
+                cond: binary(BinaryOp::Gt, arg_expr("p0"), num_expr(0.0)),
+                then: vec![Block {
+                    id: bid(903),
+                    stmt: Stmt::Return,
+                }],
+                otherwise: vec![],
+            },
+        });
+    }
+    body.push(Block {
+        id: bid(904),
+        stmt: Stmt::Builtin {
+            builtin: Builtin::Shape,
+            args: shape_args,
+            outputs: vec![],
+        },
+    });
+    body.push(Block {
+        id: bid(905),
+        stmt: Stmt::Assign {
+            to: place_expr("o0", None),
+            how: *rng.pick(&[Assign::Set, Assign::Add, Assign::Mul, Assign::Join]),
+            value: gen_expr(rng, 1),
+        },
+    });
+    Function {
+        name: "f0".to_owned(),
+        params: vec!["p0".to_owned(), "p1".to_owned()],
+        outputs: vec!["o0".to_owned()],
+        locals: vec!["lc".to_owned()],
+        body,
+        role: FunctionRole::User,
+    }
+}
+
+fn scalar(name: &str) -> Var {
+    Var {
+        name: name.to_owned(),
+        kind: VarKind::Scalar,
+    }
+}
+
+fn random_project(seed: u64) -> Project {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1));
+    let mut next_id = 1;
+    let vars = vec![
+        scalar("s0"),
+        scalar("s1"),
+        scalar("t0"),
+        scalar("b0"),
+        scalar("loopv"),
+        Var {
+            name: "a0".to_owned(),
+            kind: VarKind::Array { len: 5 },
+        },
+        Var {
+            name: "l0".to_owned(),
+            kind: VarKind::List,
+        },
+    ];
+    let init = vec![
+        Block {
+            id: bid(800),
+            stmt: Stmt::Assign {
+                to: place_expr("loopv", None),
+                how: Assign::Set,
+                value: num_expr(0.0),
+            },
+        },
+        Block {
+            id: bid(801),
+            stmt: Stmt::Push {
+                list: "l0".to_owned(),
+                value: text_expr("seed"),
+            },
+        },
+        Block {
+            id: bid(802),
+            stmt: Stmt::Push {
+                list: "l0".to_owned(),
+                value: num_expr(seed as f64 % 17.0),
+            },
+        },
+        Block {
+            id: bid(803),
+            stmt: Stmt::Push {
+                list: "l0".to_owned(),
+                value: bool_expr(seed % 2 == 0),
+            },
+        },
+        Block {
+            id: bid(804),
+            stmt: Stmt::Assign {
+                to: place_expr("a0", Some(num_expr(1.0))),
+                how: Assign::Set,
+                value: num_expr(seed as f64 % 7.0),
+            },
+        },
+        Block {
+            id: bid(805),
+            stmt: Stmt::Assign {
+                to: place_expr("a0", Some(num_expr(2.0))),
+                how: Assign::Set,
+                value: text_expr("mixed"),
+            },
+        },
+    ];
+    let frame = gen_blocks(&mut rng, &mut next_id, 2, 7);
+    Project {
+        format: FORMAT,
+        name: format!("random-{seed}"),
+        stage: Stage {
+            width: 480,
+            height: 360,
+            fps: 60.0,
+        },
+        timeline: Timeline {
+            bpm: 120.0,
+            offset: 0.0,
+            end: 20.0,
+            music: None,
+            sync: vec![],
+            sections: vec![
+                Section {
+                    name: "a".to_owned(),
+                    start: 0.0,
+                    end: 5.0,
+                    fps: Some(12.0),
+                },
+                Section {
+                    name: "b".to_owned(),
+                    start: 5.0,
+                    end: 20.0,
+                    fps: None,
+                },
+            ],
+            lyrics: vec![
+                ez_core::Lyric {
+                    beat: 0.0,
+                    costume: "c0".to_owned(),
+                },
+                ez_core::Lyric {
+                    beat: 4.0,
+                    costume: "c1".to_owned(),
+                },
+            ],
+        },
+        vars,
+        functions: vec![random_function(&mut rng)],
+        init,
+        frame,
+        costumes: (0..5)
+            .map(|index| Costume {
+                name: format!("c{index}"),
+                file: format!("c{index}.svg"),
+                center: [0.0, 0.0],
+                size: [10.0, 10.0],
+            })
+            .collect(),
+        sounds: vec![],
+    }
+}
+
+fn reduced_project(project: &Project, times: &[f64]) -> Project {
+    let mut best = project.clone();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for area in 0..2 {
+            let mut index = 0;
+            while index
+                < if area == 0 {
+                    best.frame.len()
+                } else {
+                    best.init.len()
+                }
+            {
+                let mut trial = best.clone();
+                if area == 0 {
+                    trial.frame.remove(index);
+                } else {
+                    trial.init.remove(index);
+                }
+                if compare_frames(&trial, times).is_err() {
+                    best = trial;
+                    changed = true;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+    }
+    best
+}
+
+#[test]
+fn random_projects_match_oracle_bit_exactly() {
+    let times = [0.13, 1.37, 3.11];
+    for seed in 0..300_u64 {
+        let project = random_project(seed);
+        if let Err(err) = compare_frames(&project, &times) {
+            let reduced = reduced_project(&project, &times);
+            let json = reduced.to_json().unwrap_or_else(|_| format!("{reduced:?}"));
+            panic!("seed {seed}: {err}\n最小化した project.json:\n{json}");
+        }
+    }
+}

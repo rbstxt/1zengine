@@ -7,6 +7,7 @@ description = "Project を時刻から描画命令の列へ実行する"
 
 [features]
 op-counts = []
+oracle = []
 
 [dependencies]
 ez-core.workspace = true
