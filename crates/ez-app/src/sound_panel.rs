@@ -68,25 +68,6 @@ fn unique_name(base: &str, used: impl Fn(&str) -> bool) -> String {
     format!("{base}_{}", usize::MAX)
 }
 
-fn asset_file_name(name: &str, assets: &Assets) -> String {
-    let (stem, extension) = name
-        .rsplit_once('.')
-        .map(|(stem, extension)| (stem, format!(".{extension}")))
-        .unwrap_or((name, String::new()));
-    let stem = if stem.is_empty() { "sound" } else { stem };
-    let mut candidate = format!("{stem}{extension}");
-    if assets.get(&candidate).is_none() {
-        return candidate;
-    }
-    for number in 2..10_000 {
-        candidate = format!("{stem}_{number}{extension}");
-        if assets.get(&candidate).is_none() {
-            return candidate;
-        }
-    }
-    format!("sound{}{extension}", usize::MAX)
-}
-
 fn sound_file_used(project: &Project, file: &str, except_sound: Option<usize>) -> bool {
     project
         .sounds
@@ -160,7 +141,7 @@ impl Edit for SoundMusicEdit {
 struct SoundInsertEdit {
     index: usize,
     sound: Sound,
-    asset: Option<(String, Arc<[u8]>)>,
+    asset: Option<(String, Arc<[u8]>, bool)>,
 }
 
 impl Edit for SoundInsertEdit {
@@ -187,13 +168,15 @@ impl Edit for SoundInsertEdit {
     }
 
     fn apply_assets(&mut self, assets: &mut Assets) {
-        if let Some((name, bytes)) = &self.asset {
+        if let Some((name, bytes, _)) = &self.asset {
             assets.insert(name.clone(), bytes.clone());
         }
     }
 
     fn revert_assets(&mut self, assets: &mut Assets) {
-        if let Some((name, _)) = &self.asset {
+        if let Some((name, _, remove_on_revert)) = &self.asset
+            && *remove_on_revert
+        {
             assets.remove(name);
         }
     }
@@ -1548,7 +1531,9 @@ impl SoundPanel {
             self.status = Some("追加できるのは WAVとMP3だけです".to_owned());
             return;
         }
-        let file = asset_file_name(&name, document.assets());
+        let extension = name.rsplit('.').next().unwrap_or("wav");
+        let file = ez_file::asset_file_name(&bytes, extension);
+        let remove_on_revert = document.assets().get(&file).is_none();
         let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
         let sound_name = unique_name(stem, |candidate| {
             document
@@ -1566,7 +1551,7 @@ impl SoundPanel {
         document.edit(SoundInsertEdit {
             index,
             sound,
-            asset: Some((file, Arc::from(bytes.into_boxed_slice()))),
+            asset: Some((file, Arc::from(bytes.into_boxed_slice()), remove_on_revert)),
         });
         self.selected = Some(index);
         self.cursor = 0;

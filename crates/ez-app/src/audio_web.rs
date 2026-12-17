@@ -517,12 +517,12 @@ fn make_decoded(
     let duration = frames as f64 / f64::from(buffer.sample_rate().max(1.0));
     let waveform_builder = (frames > 0)
         .then(|| WebWaveformBuilder::new(buffer.sample_rate() as u32, channel_count, frames));
-    DecodeSuccess {
+    Ok(DecodeSuccess {
         buffer,
         waveform: None,
         waveform_builder,
         duration,
-    }
+    })
 }
 
 fn performance_now() -> f64 {

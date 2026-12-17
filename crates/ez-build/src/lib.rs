@@ -850,7 +850,8 @@ mod tests {
 
     #[test]
     fn unedited_sound_is_written_byte_for_byte() {
-        let file = sample_file(Vec::new());
+        let mut file = sample_file(Vec::new());
+        file.project.timeline.music = Some(0);
         let output = build(&file, &BuildOptions::default()).unwrap();
         let project_text = unzip_project(&output.sb3);
         let project: Value = serde_json::from_str(&project_text).unwrap();
@@ -864,6 +865,7 @@ mod tests {
     #[test]
     fn edited_sound_is_stereo_wav() {
         let mut file = sample_file(Vec::new());
+        file.project.timeline.music = Some(0);
         file.project.sounds[0].file = "music.wav".to_owned();
         file.project.sounds[0]
             .edits
