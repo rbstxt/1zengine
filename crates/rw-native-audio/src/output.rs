@@ -1,6 +1,7 @@
 //! Hardware audio output stream wrapper (`cpal`) with automatic graceful
 //! headless/silent fallback when no physical audio device is present.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::decode::DEFAULT_SAMPLE_RATE;
@@ -10,6 +11,7 @@ use crate::mixer::{AudioMixer, CommandQueue};
 pub(crate) struct AudioOutput {
     sample_rate: u32,
     hardware_active: bool,
+    latency: Arc<AtomicU64>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "hardware-output"))]
     _stream: Option<cpal::Stream>,
 }
@@ -20,6 +22,7 @@ impl AudioOutput {
         Self {
             sample_rate: sample_rate.max(1),
             hardware_active: false,
+            latency: Arc::new(AtomicU64::new(0.0f64.to_bits())),
             #[cfg(all(not(target_arch = "wasm32"), feature = "hardware-output"))]
             _stream: None,
         }
@@ -34,10 +37,11 @@ impl AudioOutput {
         commands: Arc<CommandQueue>,
     ) -> (Self, Arc<Mutex<AudioMixer>>) {
         match try_open_cpal_stream(commands) {
-            Ok((stream, sample_rate, mixer)) => (
+            Ok((stream, sample_rate, mixer, latency)) => (
                 Self {
                     sample_rate,
                     hardware_active: true,
+                    latency,
                     _stream: Some(stream),
                 },
                 mixer,
@@ -72,12 +76,18 @@ impl AudioOutput {
     pub(crate) fn is_hardware_active(&self) -> bool {
         self.hardware_active
     }
+
+    /// 出力側の遅れ（秒）。タイムスタンプが取れない環境では 0。
+    #[inline]
+    pub(crate) fn latency_secs(&self) -> f64 {
+        f64::from_bits(self.latency.load(Ordering::Acquire)).max(0.0)
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "hardware-output"))]
 fn try_open_cpal_stream(
     commands: Arc<CommandQueue>,
-) -> Result<(cpal::Stream, u32, Arc<Mutex<AudioMixer>>), String> {
+) -> Result<(cpal::Stream, u32, Arc<Mutex<AudioMixer>>, Arc<AtomicU64>), String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
 
@@ -96,6 +106,7 @@ fn try_open_cpal_stream(
     let stream_config: cpal::StreamConfig = supported_config.into();
 
     let mixer = Arc::new(Mutex::new(AudioMixer::new(sample_rate)));
+    let latency = Arc::new(AtomicU64::new(0.0f64.to_bits()));
 
     fn build_typed<T>(
         device: &cpal::Device,
@@ -103,6 +114,7 @@ fn try_open_cpal_stream(
         channels: usize,
         commands: Arc<CommandQueue>,
         mixer: Arc<Mutex<AudioMixer>>,
+        latency: Arc<AtomicU64>,
     ) -> Result<cpal::Stream, String>
     where
         T: SizedSample + FromSample<f32>,
@@ -112,6 +124,7 @@ fn try_open_cpal_stream(
         const CHUNK_FRAMES: usize = 1024;
         let mut stereo_scratch = vec![0.0_f32; CHUNK_FRAMES * 2];
 
+        let output_sample_rate = config.sample_rate;
         let err_fn = |err| {
             log::error!("[rw-native-audio] cpal output stream error: {err}");
         };
@@ -119,7 +132,17 @@ fn try_open_cpal_stream(
         device
             .build_output_stream(
                 config,
-                move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+                move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
+                    let timestamp = info.timestamp();
+                    let total_frames = out.len() / channels;
+                    // voice の位置はバッファ末尾なので、先頭までの遅延にバッファ長を足す。
+                    let output_latency = timestamp
+                        .playback
+                        .saturating_duration_since(timestamp.callback)
+                        .as_secs_f64()
+                        + total_frames as f64 / f64::from(output_sample_rate.max(1));
+                    latency.store(output_latency.to_bits(), Ordering::Release);
+
                     let Ok(mut guard) = mixer.try_lock() else {
                         for sample in out.iter_mut() {
                             *sample = T::EQUILIBRIUM;
@@ -129,7 +152,6 @@ fn try_open_cpal_stream(
 
                     commands.try_drain_into(&mut guard);
 
-                    let total_frames = out.len() / channels;
                     let mut rendered = 0usize;
                     while rendered < total_frames {
                         let frames_now = (total_frames - rendered).min(CHUNK_FRAMES);
@@ -160,15 +182,30 @@ fn try_open_cpal_stream(
     }
 
     let stream = match sample_format {
-        SampleFormat::F32 => {
-            build_typed::<f32>(&device, stream_config, channels, commands, mixer.clone())?
-        }
-        SampleFormat::I16 => {
-            build_typed::<i16>(&device, stream_config, channels, commands, mixer.clone())?
-        }
-        SampleFormat::U16 => {
-            build_typed::<u16>(&device, stream_config, channels, commands, mixer.clone())?
-        }
+        SampleFormat::F32 => build_typed::<f32>(
+            &device,
+            stream_config,
+            channels,
+            commands,
+            mixer.clone(),
+            latency.clone(),
+        )?,
+        SampleFormat::I16 => build_typed::<i16>(
+            &device,
+            stream_config,
+            channels,
+            commands,
+            mixer.clone(),
+            latency.clone(),
+        )?,
+        SampleFormat::U16 => build_typed::<u16>(
+            &device,
+            stream_config,
+            channels,
+            commands,
+            mixer.clone(),
+            latency.clone(),
+        )?,
         other => {
             return Err(format!("unsupported cpal sample format: {other:?}"));
         }
@@ -178,5 +215,5 @@ fn try_open_cpal_stream(
         .play()
         .map_err(|e| format!("failed to start cpal output stream: {e}"))?;
 
-    Ok((stream, sample_rate, mixer))
+    Ok((stream, sample_rate, mixer, latency))
 }

@@ -2,6 +2,11 @@
 
 pub mod app;
 pub mod archive;
+pub mod audio;
+#[cfg(not(target_arch = "wasm32"))]
+mod audio_native;
+#[cfg(target_arch = "wasm32")]
+mod audio_web;
 pub mod blocks_panel;
 pub mod document;
 pub mod export;
