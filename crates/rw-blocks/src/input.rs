@@ -1328,11 +1328,20 @@ impl Editor {
             self.selected_block = Some(block.id.clone());
             // `doBlockClick_` fires the scratch-specific stack-click event on the clicked
             // stack's root so the VM toggles the whole script (`core/gesture.js:756-761`).
+            // 値ブロックが押されたときは、そのブロック自体を送って結果表示に使う。
             let root = self.layout.script_index_of(&block.id)
                 .map_or(&block.id, |index| &self.layout.scripts[index].root);
+            let clicked = if matches!(
+                block.measure.outline.shape,
+                definitions::Shape::Round | definitions::Shape::Boolean
+            ) {
+                &block.id
+            } else {
+                root
+            };
             send(
                 rt,
-                json!({"type":"ui","element":"stackclick","blockId":root}),
+                json!({"type":"ui","element":"stackclick","blockId":clicked}),
             );
         }
     }

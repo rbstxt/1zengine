@@ -1730,3 +1730,49 @@ fn diagnostics_cover_names_calls_and_types() {
     );
     assert!(has(&messages(&hole), "Array 'a' requires an index"));
 }
+
+#[test]
+fn eval_expr_uses_the_frame_state_and_clock() {
+    let project = project(
+        vec![var("score", VarKind::Scalar)],
+        vec![],
+        vec![block(
+            1,
+            set(
+                "score",
+                Expr::Binary {
+                    kind: BinaryOp::Add,
+                    a: Box::new(num(2.0)),
+                    b: Box::new(num(3.0)),
+                },
+            ),
+        )],
+    );
+    let program = Arc::new(Program::compile(&project).unwrap());
+    let mut machine = Machine::new(program).unwrap();
+    let mut out = Vec::new();
+    machine.frame(1.5, &mut out).unwrap();
+    let read_score = Expr::Read {
+        place: place("score"),
+    };
+    assert_eq!(
+        machine.eval_expr(&Expr::Binary {
+            kind: BinaryOp::Mul,
+            a: Box::new(read_score),
+            b: Box::new(num(2.0)),
+        }),
+        Some(Value::Num(10.0))
+    );
+    assert_eq!(
+        machine.eval_expr(&Expr::Clock {
+            clock: Clock::Seconds
+        }),
+        Some(Value::Num(1.5))
+    );
+    assert_eq!(
+        machine.eval_expr(&Expr::Arg {
+            name: "amount".into()
+        }),
+        None
+    );
+}

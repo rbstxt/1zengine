@@ -182,6 +182,8 @@ pub struct BlocksEditor {
     show_tmp_variables: bool,
     pending_function_focus: Option<usize>,
     pending_function_edit: Option<usize>,
+    display_seconds: f64,
+    report_machine: Option<(Project, ez_vm::Machine)>,
 }
 
 impl BlocksEditor {
@@ -216,9 +218,16 @@ impl BlocksEditor {
             show_tmp_variables: false,
             pending_function_focus: None,
             pending_function_edit: None,
+            display_seconds: 0.0,
+            report_machine: None,
         };
         this.reload();
         this
+    }
+
+    /// 今表示している時刻。値ブロックを押したときの結果表示に使う。
+    pub fn set_display_seconds(&mut self, seconds: f64) {
+        self.display_seconds = seconds;
     }
 
     /// 直前のフレームで、開いている本文だけを更新した場合の履歴用。
@@ -445,6 +454,17 @@ impl BlocksEditor {
             events.push(BlocksEvent::Edited);
         }
 
+        for (clicked, from_flyout) in self.runtime.take_stackclicks() {
+            let report = if from_flyout {
+                self.flyout_report(&clicked)
+            } else {
+                self.workspace_report(&clicked)
+            };
+            if let Some((id, value)) = report {
+                self.editor.on_event(&Event::VisualReport { id, value });
+            }
+        }
+
         for action in extension_actions {
             if action.as_str() == "EZ_TOGGLE_TMP_VARIABLES" {
                 self.show_tmp_variables = !self.show_tmp_variables;
@@ -549,6 +569,78 @@ impl BlocksEditor {
         } else {
             self.pending_function_focus = Some(index);
         }
+    }
+
+    fn workspace_report(&mut self, clicked: &str) -> Option<(String, String)> {
+        let (anchor, expr) = {
+            let workspace = self.editor.workspace();
+            let block = workspace.blocks.get(clicked)?;
+            if !is_reporter_opcode(&block.opcode) {
+                return None;
+            }
+            // 内側が押されたら、その塊の一番外の値ブロックを見る。
+            let mut anchor = clicked.to_owned();
+            while let Some(rw_blocks::blocks_model::Socket::Input(parent, _)) =
+                workspace.parent_of(&anchor)
+            {
+                if !workspace
+                    .blocks
+                    .get(&parent)
+                    .is_some_and(|block| is_reporter_opcode(&block.opcode))
+                {
+                    break;
+                }
+                anchor = parent;
+            }
+            let expr = xml_read::parse_expr(workspace, workspace.blocks.get(&anchor)?);
+            (anchor, expr)
+        };
+        let value = self.eval_report(&expr);
+        Some((anchor, value))
+    }
+
+    fn flyout_report(&mut self, vm_id: &str) -> Option<(String, String)> {
+        let xml = toolbox_xml_with_tmp(&self.project, self.show_tmp_variables);
+        let workspace = rw_blocks::blocks_model::Workspace::parse(&xml).ok()?;
+        let block = workspace
+            .roots
+            .iter()
+            .filter_map(|id| workspace.blocks.get(id))
+            .find(|block| flyout_template_matches(block, vm_id))?;
+        if !is_reporter_opcode(&block.opcode) {
+            return None;
+        }
+        let expr = xml_read::parse_expr(&workspace, block);
+        let value = self.eval_report(&expr);
+        Some((vm_id.to_owned(), value))
+    }
+
+    fn eval_report(&mut self, expr: &ez_core::Expr) -> String {
+        let machine = match self.report_machine() {
+            Some(machine) => machine,
+            None => return String::new(),
+        };
+        let mut out = Vec::new();
+        if machine.frame(self.display_seconds, &mut out).is_err() {
+            return String::new();
+        }
+        match machine.eval_expr(expr) {
+            Some(value) => format_report_value(value),
+            None => String::new(),
+        }
+    }
+
+    fn report_machine(&mut self) -> Option<&mut ez_vm::Machine> {
+        let stale = self
+            .report_machine
+            .as_ref()
+            .is_none_or(|(project, _)| *project != self.project);
+        if stale {
+            let program = ez_vm::Program::compile(&self.project).ok()?;
+            let machine = ez_vm::Machine::new(Arc::new(program)).ok()?;
+            self.report_machine = Some((self.project.clone(), machine));
+        }
+        self.report_machine.as_mut().map(|(_, machine)| machine)
     }
 
     fn finish_pending_function_action(&mut self) {
@@ -793,6 +885,7 @@ struct CaptureRuntime {
     extension_actions: Vec<String>,
     var_renames: Vec<(String, String)>,
     var_deletions: Vec<String>,
+    stackclicks: Vec<(String, bool)>,
 }
 
 impl CaptureRuntime {
@@ -801,6 +894,11 @@ impl CaptureRuntime {
         self.extension_actions.clear();
         self.var_renames.clear();
         self.var_deletions.clear();
+        self.stackclicks.clear();
+    }
+
+    fn take_stackclicks(&mut self) -> Vec<(String, bool)> {
+        std::mem::take(&mut self.stackclicks)
     }
 
     fn finish(&mut self) -> Vec<String> {
@@ -834,6 +932,14 @@ impl Runtime for CaptureRuntime {
                         && let Some(name) = event.get("varName").and_then(|name| name.as_str())
                     {
                         self.var_deletions.push(name.to_owned());
+                    }
+                    if kind == Some("ui")
+                        && event.get("element").and_then(|v| v.as_str()) == Some("stackclick")
+                        && let Some(block_id) = event.get("blockId").and_then(|v| v.as_str())
+                    {
+                        let from_flyout =
+                            event.get("listener").and_then(|v| v.as_str()) == Some("flyout");
+                        self.stackclicks.push((block_id.to_owned(), from_flyout));
                     }
                     if matches!(
                         kind,
@@ -937,6 +1043,71 @@ type FunctionSignature = (
     Vec<String>,
     Vec<String>,
 );
+
+fn is_reporter_opcode(opcode: &str) -> bool {
+    matches!(
+        opcode,
+        "math_number"
+            | "math_positive_number"
+            | "math_whole_number"
+            | "math_integer"
+            | "text"
+            | "ez_bool"
+            | "ez_var"
+            | "data_variable"
+            | "data_listcontents"
+            | "ez_var_at"
+            | "argument_reporter_string_number"
+            | "argument_reporter_boolean"
+            | "ez_arg"
+            | "ez_clock"
+            | "ez_clock_beat"
+            | "ez_clock_seconds"
+            | "ez_clock_section"
+            | "ez_clock_lyric"
+            | "ez_not"
+            | "ez_round"
+            | "ez_math"
+            | "ez_length"
+            | "ez_list_length"
+    ) || schema::parse_binary_opcode(opcode).is_some()
+}
+
+fn flyout_template_matches(block: &rw_blocks::blocks_model::Block, vm_id: &str) -> bool {
+    if block.id == vm_id || block.opcode == vm_id {
+        return true;
+    }
+    let field = match block.opcode.as_str() {
+        "data_variable" => "VARIABLE",
+        "data_listcontents" => "LIST",
+        _ => return false,
+    };
+    block
+        .fields
+        .get(field)
+        .and_then(|field| field.id.as_deref())
+        == Some(vm_id)
+}
+
+fn format_report_value(value: ez_vm::Value) -> String {
+    match value {
+        ez_vm::Value::Num(value) => {
+            if value.is_nan() {
+                "NaN".to_owned()
+            } else if value == f64::INFINITY {
+                "Infinity".to_owned()
+            } else if value == f64::NEG_INFINITY {
+                "-Infinity".to_owned()
+            } else if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+                format!("{}", value as i64)
+            } else {
+                format!("{value}")
+            }
+        }
+        ez_vm::Value::Text(value) => value,
+        ez_vm::Value::Bool(value) => value.to_string(),
+    }
+}
 
 fn delete_variable_references(project: &mut Project, name: &str) {
     delete_variable_in_blocks(&mut project.init, name, false);

@@ -887,7 +887,7 @@ fn input_expr(workspace: &Workspace, block: &WorkspaceBlock, name: &str, fallbac
         .unwrap_or(fallback)
 }
 
-fn parse_expr(workspace: &Workspace, block: &WorkspaceBlock) -> Expr {
+pub(crate) fn parse_expr(workspace: &Workspace, block: &WorkspaceBlock) -> Expr {
     match block.opcode.as_str() {
         "math_number" | "math_positive_number" | "math_whole_number" | "math_integer" => {
             Expr::Num {

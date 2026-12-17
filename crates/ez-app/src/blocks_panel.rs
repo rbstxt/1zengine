@@ -247,6 +247,7 @@ impl Panel for BlocksPanel {
             self.editor.set_section(section);
         }
 
+        self.editor.set_display_seconds(ctx.transport.seconds());
         let editor_rect = Rect::from_min_max(egui::pos2(rect.left(), header.bottom()), rect.max);
         if editor_rect.is_positive() {
             let events = ui
