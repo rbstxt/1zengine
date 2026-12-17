@@ -1255,7 +1255,7 @@ mod tests {
         project.frame.push(builtin_block_with_outputs(
             63,
             Builtin::BatchEasing,
-            vec![None, None, num(1.0), num(2.0)],
+            vec![None, None, num(3.0), num(2.0)],
             vec![output_var("camera.x")],
         ));
         // 出力先が無いものは、選んだもの以外に集めない。
