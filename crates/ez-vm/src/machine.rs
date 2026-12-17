@@ -62,6 +62,7 @@ struct EaseKey {
 }
 
 type EaseCacheEntry = (EaseKey, (f64, f64, f64));
+type DirectionCacheEntry = ([u64; 4], f64);
 
 struct LetterScan {
     _owner: Arc<str>,
@@ -96,6 +97,7 @@ pub struct Machine {
     trig_cache_next: usize,
     ease_cache: [Option<EaseCacheEntry>; 4],
     ease_cache_next: usize,
+    direction_cache: [Option<DirectionCacheEntry>; 64],
     cam_cache: Option<Cam>,
     letter_cache: HashMap<u16, Arc<str>>,
     letter_scan: HashMap<usize, LetterScan>,
@@ -307,6 +309,7 @@ impl Machine {
             trig_cache_next: 1,
             ease_cache: [None; 4],
             ease_cache_next: 0,
+            direction_cache: [None; 64],
             cam_cache: None,
             letter_cache: HashMap::new(),
             letter_scan: HashMap::new(),
@@ -1014,15 +1017,13 @@ impl Machine {
                 let Some(inst) = self.program.code.directions.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
-                self.exec_one(
-                    inst,
-                    direction(
-                        self.nr(inst.a),
-                        self.nr(inst.b),
-                        self.nr(inst.c),
-                        self.nr(inst.d),
-                    ),
+                let value = self.direction_cached(
+                    self.nr(inst.a),
+                    self.nr(inst.b),
+                    self.nr(inst.c),
+                    self.nr(inst.d),
                 );
+                self.exec_one(inst, value);
             }
             Op::ClampB(index) => {
                 let Some(inst) = self.program.code.clamps.get(index as usize).copied() else {
@@ -1236,6 +1237,28 @@ impl Machine {
         let segments: Arc<[Cubic]> = Arc::from(parse_points(text));
         self.bezier_cache = Some((text.to_owned(), Arc::clone(&segments)));
         segments
+    }
+
+    fn direction_cached(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+        let key = [
+            num(x1).to_bits(),
+            num(y1).to_bits(),
+            num(x2).to_bits(),
+            num(y2).to_bits(),
+        ];
+        let mut mix = key[0];
+        for part in &key[1..] {
+            mix = mix.rotate_left(17) ^ part;
+        }
+        let at = (mix as usize) & (self.direction_cache.len() - 1);
+        if let Some((cached, value)) = self.direction_cache[at]
+            && cached == key
+        {
+            return value;
+        }
+        let value = direction(x1, y1, x2, y2);
+        self.direction_cache[at] = Some((key, value));
+        value
     }
 
     fn trig(&mut self, angle: f64) -> (f64, f64) {
