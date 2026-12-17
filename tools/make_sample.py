@@ -624,6 +624,7 @@ def build():
                     BLUE,
                 ),
                 b.easing("札幅", "Out", 14, 1.25, 0, 150, 2),
+                # 両端の円はカメラに乗る。線の既定は乗らないので、1.08倍で約3pxずれる。
                 b.line(
                     b.mul(b.read("札幅"), -0.5),
                     -42,
@@ -631,6 +632,7 @@ def build():
                     -42,
                     36,
                     YELLOW,
+                    no_camera=False,
                 ),
                 b.arc(
                     b.mul(b.read("札幅"), -0.5),
