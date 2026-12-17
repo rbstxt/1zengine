@@ -431,6 +431,7 @@ impl BlocksEditor {
         if edited {
             let signatures_before = user_function_signatures(&self.project);
             let vars = self.project.vars.clone();
+            let functions_before = self.project.functions.len();
             let forms_before = definitions::builtin_forms(&self.project);
             for (old, new) in var_renames {
                 let _ = rename_variable(&mut self.project, &old, new);
@@ -450,6 +451,13 @@ impl BlocksEditor {
                     self.show_tmp_variables,
                 )));
                 self.send_definitions();
+            }
+            // 作られたばかりの関数があれば、その定義へ移る。
+            if signatures_changed && self.project.functions.len() > functions_before {
+                let index = self.project.functions.len() - 1;
+                if self.project.functions[index].role == FunctionRole::User {
+                    self.open_function(index, false);
+                }
             }
             events.push(BlocksEvent::Edited);
         }
