@@ -694,12 +694,14 @@ impl<'a> Emit<'a> {
     fn bin(&mut self, kind: u8, a: &Expr, b: &Expr) -> u16 {
         let a_slot = self.direct_num_slot(a);
         let b_slot = self.direct_num_slot(b);
-        let a_reg = if a_slot.is_none() {
+        let a_val = self.direct_val_reg(a);
+        let b_val = self.direct_val_reg(b);
+        let a_reg = if a_slot.is_none() && a_val.is_none() {
             Some(self.emit_num(a))
         } else {
             None
         };
-        let b_reg = if b_slot.is_none() {
+        let b_reg = if b_slot.is_none() && b_val.is_none() {
             Some(self.emit_num(b))
         } else {
             None
@@ -719,6 +721,21 @@ impl<'a> Emit<'a> {
                 a: a_slot.or(a_reg).unwrap_or(0),
                 b: b_slot.or(b_reg).unwrap_or(0),
                 slots,
+            });
+        } else if a_val.is_some() || b_val.is_some() {
+            let mut vals = 0;
+            if a_val.is_some() {
+                vals |= 1;
+            }
+            if b_val.is_some() {
+                vals |= 2;
+            }
+            self.op(Op::NBinVal {
+                kind,
+                dst,
+                a: a_val.or(a_reg).unwrap_or(0),
+                b: b_val.or(b_reg).unwrap_or(0),
+                vals,
             });
         } else {
             self.op(Op::NBin {
@@ -750,17 +767,38 @@ impl<'a> Emit<'a> {
         }
     }
 
+    fn direct_val_reg(&self, expr: &Expr) -> Option<u16> {
+        match expr {
+            Expr::Read { place } if place.index.is_none() => {
+                match slot_named(self.sem, self.func, &place.var)? {
+                    Slot::Val(slot) => self.scalar_val_reg(slot),
+                    _ => None,
+                }
+            }
+            Expr::Arg { name } => {
+                let func = self.func?;
+                match crate::analyze::param_slot(self.sem, func, name)? {
+                    Slot::Val(slot) => self.scalar_val_reg(slot),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn emit_cmp(&mut self, kind: u8, a: &Expr, b: &Expr) -> u16 {
         let dst = self.alloc_n();
         if self.numish(a) && self.numish(b) {
             let a_slot = self.direct_num_slot(a);
             let b_slot = self.direct_num_slot(b);
-            let a_reg = if a_slot.is_none() {
+            let a_val = self.direct_val_reg(a);
+            let b_val = self.direct_val_reg(b);
+            let a_reg = if a_slot.is_none() && a_val.is_none() {
                 Some(self.emit_num(a))
             } else {
                 None
             };
-            let b_reg = if b_slot.is_none() {
+            let b_reg = if b_slot.is_none() && b_val.is_none() {
                 Some(self.emit_num(b))
             } else {
                 None
@@ -779,6 +817,21 @@ impl<'a> Emit<'a> {
                     a: a_slot.or(a_reg).unwrap_or(0),
                     b: b_slot.or(b_reg).unwrap_or(0),
                     slots,
+                });
+            } else if a_val.is_some() || b_val.is_some() {
+                let mut vals = 0;
+                if a_val.is_some() {
+                    vals |= 1;
+                }
+                if b_val.is_some() {
+                    vals |= 2;
+                }
+                self.op(Op::NCmpVal {
+                    kind,
+                    dst,
+                    a: a_val.or(a_reg).unwrap_or(0),
+                    b: b_val.or(b_reg).unwrap_or(0),
+                    vals,
                 });
             } else {
                 self.op(Op::NCmp {

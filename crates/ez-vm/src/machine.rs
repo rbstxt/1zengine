@@ -402,7 +402,7 @@ impl Machine {
                 *self.ip_counts.entry(ip).or_insert(0) += 1;
             }
             pc += 1;
-            self.exec(op, &mut pc, out, ip)?;
+            steps = self.exec(op, &mut pc, out, ip, steps)?;
             if matches!(op, Op::Stop) {
                 break;
             }
@@ -416,7 +416,8 @@ impl Machine {
         pc: &mut u32,
         out: &mut Vec<DrawCommand>,
         ip: u32,
-    ) -> Result<(), RuntimeError> {
+        steps: u32,
+    ) -> Result<u32, RuntimeError> {
         match op {
             Op::Stop => {}
             Op::NImm { dst, c } => {
@@ -568,6 +569,25 @@ impl Machine {
                 };
                 self.nw(dst, bin_num(kind, a, b));
             }
+            Op::NBinVal {
+                kind,
+                dst,
+                a,
+                b,
+                vals,
+            } => {
+                let a = if vals & 1 != 0 {
+                    to_number(self.vref(a))
+                } else {
+                    self.nr(a)
+                };
+                let b = if vals & 2 != 0 {
+                    to_number(self.vref(b))
+                } else {
+                    self.nr(b)
+                };
+                self.nw(dst, bin_num(kind, a, b));
+            }
             Op::NUn { kind, dst, a } => self.nw(dst, un_num(kind, self.nr(a))),
             Op::NCmp { kind, dst, a, b } => {
                 self.nw(dst, cmp_flag(kind, compare_nums(self.nr(a), self.nr(b))))
@@ -586,6 +606,25 @@ impl Machine {
                 };
                 let b = if slots & 2 != 0 {
                     self.get_num(u32::from(b))
+                } else {
+                    self.nr(b)
+                };
+                self.nw(dst, cmp_flag(kind, compare_nums(a, b)));
+            }
+            Op::NCmpVal {
+                kind,
+                dst,
+                a,
+                b,
+                vals,
+            } => {
+                let a = if vals & 1 != 0 {
+                    to_number(self.vref(a))
+                } else {
+                    self.nr(a)
+                };
+                let b = if vals & 2 != 0 {
+                    to_number(self.vref(b))
                 } else {
                     self.nr(b)
                 };
@@ -872,7 +911,7 @@ impl Machine {
                 let Some(inst) = self.program.code.batches.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
-                self.exec_batch(inst, ip)?;
+                return self.exec_batch(inst, ip, steps);
             }
             Op::Bezier(index) => {
                 let Some(inst) = self.program.code.beziers.get(index as usize).copied() else {
@@ -947,7 +986,7 @@ impl Machine {
                 }
             }
         }
-        Ok(())
+        Ok(steps)
     }
 
     fn exec_ease(&mut self, inst: crate::op::EaseInst) {
@@ -964,7 +1003,12 @@ impl Machine {
         }
     }
 
-    fn exec_batch(&mut self, inst: crate::op::BatchInst, ip: u32) -> Result<(), RuntimeError> {
+    fn exec_batch(
+        &mut self,
+        inst: crate::op::BatchInst,
+        ip: u32,
+        mut steps: u32,
+    ) -> Result<u32, RuntimeError> {
         let count = un_num(UN_ROUND, self.nr(inst.count));
         let len = match inst.store {
             BatchStore::Num { len, .. } | BatchStore::Val { len, .. } => len as usize,
@@ -980,9 +1024,10 @@ impl Machine {
         };
         let mut n = 0.0;
         while n < count {
-            if !self.tick() {
+            if steps == 0 {
                 return Err(self.step_error(ip));
             }
+            steps -= 1;
             let offset = element_offset(
                 order,
                 n,
@@ -1007,7 +1052,7 @@ impl Machine {
             self.write_indexed(inst.store, start + n, inst.how, kind, (value, inn, outn));
             n += 1.0;
         }
-        Ok(())
+        Ok(steps)
     }
 
     fn write_indexed(

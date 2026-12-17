@@ -142,6 +142,14 @@ pub(crate) enum Op {
         b: u16,
         slots: u8,
     },
+    /// `NBin` の入力のうち、vals の bit に応じた側を値レジスタから数値へ直して読む。
+    NBinVal {
+        kind: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        vals: u8,
+    },
     NUn {
         kind: u8,
         dst: u16,
@@ -160,6 +168,14 @@ pub(crate) enum Op {
         a: u16,
         b: u16,
         slots: u8,
+    },
+    /// `NCmp` の入力のうち、vals の bit に応じた側を値レジスタから数値へ直して読む。
+    NCmpVal {
+        kind: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        vals: u8,
     },
     /// 繰り返しのカウンタを進め、まだ回るなら本体の先頭へ戻る。
     NRepeat {
@@ -615,9 +631,11 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::NBin3 { .. } => "NBin3",
         Op::NBin4 { .. } => "NBin4",
         Op::NBinVar { .. } => "NBinVar",
+        Op::NBinVal { .. } => "NBinVal",
         Op::NUn { .. } => "NUn",
         Op::NCmp { .. } => "NCmp",
         Op::NCmpVar { .. } => "NCmpVar",
+        Op::NCmpVal { .. } => "NCmpVal",
         Op::NRepeat { .. } => "NRepeat",
         Op::NTruth { .. } => "NTruth",
         Op::Jump(_) => "Jump",
