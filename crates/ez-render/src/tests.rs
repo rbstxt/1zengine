@@ -901,3 +901,315 @@ fn opaque_center_hides_only_when_it_covers_the_stage() {
         assert_eq!(renderer.drawn.len(), expected);
     }
 }
+
+#[test]
+fn prepare_frame_matches_fallback_byte_for_byte() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut fast = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut reference = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let view = [1920, 1440];
+
+    let c0 = png(32, 32, |x, y| {
+        if (x + y) % 2 == 0 {
+            [255, 100, 50, 255]
+        } else {
+            [50, 100, 255, 180]
+        }
+    });
+    let c1 = png(32, 32, |_, _| [200, 200, 200, 255]);
+    let c2 = png(64, 64, |x, y| {
+        if (x as f32 - 32.0).hypot(y as f32 - 32.0) < 28.0 {
+            [255, 255, 255, 255]
+        } else {
+            [0, 0, 0, 0]
+        }
+    });
+    let c3 = png(256, 256, |x, y| {
+        if x.abs_diff(y) < 12 {
+            [255, 30, 80, 170]
+        } else {
+            [0; 4]
+        }
+    });
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><rect x="4" y="4" width="56" height="56" fill="lime"/></svg>"#;
+    let costumes = vec![
+        CostumeSource {
+            bytes: c0,
+            format: CostumeFormat::Png,
+            center: [16.0, 16.0],
+            size: [32.0, 32.0],
+        },
+        CostumeSource {
+            bytes: c1,
+            format: CostumeFormat::Png,
+            center: [16.0, 16.0],
+            size: [32.0, 32.0],
+        },
+        CostumeSource {
+            bytes: c2,
+            format: CostumeFormat::Png,
+            center: [32.0, 32.0],
+            size: [64.0, 64.0],
+        },
+        CostumeSource {
+            bytes: c3,
+            format: CostumeFormat::Png,
+            center: [128.0, 128.0],
+            size: [256.0, 256.0],
+        },
+        CostumeSource {
+            bytes: Arc::from(&svg[..]),
+            format: CostumeFormat::Svg,
+            center: [32.0, 32.0],
+            size: [64.0, 64.0],
+        },
+    ];
+    fast.set_costumes(costumes.clone());
+    reference.set_costumes(costumes);
+
+    // 1. Tint + Costume (回転、明るさ、bordered の Bright 昇格、破棄、ピクセル化、SVG)
+    let mut mixed = Vec::new();
+    for i in 0..120 {
+        let fi = i as f32;
+        let x = ((fi * 37.3) % 520.0) - 260.0;
+        let y = ((fi * 29.1) % 400.0) - 200.0;
+        let dir = if i % 3 == 0 {
+            90.0
+        } else {
+            (fi * 17.0) % 360.0
+        };
+        let scale = 20.0 + (i % 90) as f32;
+        let mut cmd = DrawCommand::costume((i % 5) as u32, x, y, scale, dir);
+        if i % 7 == 0 {
+            cmd.kind = DrawKind::Tint as u32;
+            cmd.c = [0.2, 0.5, 0.8, 0.9];
+        } else if i % 11 == 0 {
+            cmd.c[1] = 30.0; // Bright
+        } else if i % 13 == 0 {
+            cmd.b[3] = 20.0; // pixelate (with_skin)
+        } else if i % 17 == 0 {
+            cmd.c[2] = 100.0; // 透明で破棄
+        }
+        mixed.push(cmd);
+    }
+    // [Bright, Image, discarded, Bright] の bordered 昇格とバッチ結合を確認
+    let mut bright = DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0);
+    bright.c[1] = 25.0;
+    let img = DrawCommand::costume(0, 10.0, 0.0, 100.0, 120.0);
+    let mut hidden = DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0);
+    hidden.c[2] = 100.0;
+    mixed.extend([bright, img, hidden, bright]);
+    // 画面外・NaN・0倍率のエッジケース
+    mixed.push(DrawCommand::costume(0, 2000.0, 0.0, 100.0, 90.0));
+    mixed.push(DrawCommand::costume(0, f32::NAN, 0.0, 100.0, 90.0));
+    mixed.push(DrawCommand::costume(0, 0.0, 0.0, 0.0, 90.0));
+    mixed.push(DrawCommand::costume(99, 0.0, 0.0, 100.0, 90.0));
+
+    // 2. 全面覆い (covers) を途中に含むフレーム
+    let mut covered = mixed.clone();
+    covered.push(DrawCommand::costume(1, 0.0, 0.0, 2000.0, 90.0));
+    covered.push(DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0));
+    covered.push(bright);
+
+    // 3. Shape / Line / SoftLine / Arc (全5形、境界跨ぎ、画面外、極小、部分円弧・全周円弧)
+    let mut prims = Vec::new();
+    for i in 0..80 {
+        let fi = i as f32;
+        let x = ((fi * 41.0) % 560.0) - 280.0;
+        let y = ((fi * 31.0) % 420.0) - 210.0;
+        match i % 5 {
+            0 => prims.push(line(x, y, x + 20.0, y + 10.0, 3.0, [1.0, 0.5, 0.2, 1.0])),
+            1 => prims.push(DrawCommand {
+                a: [x, y, x + 15.0, y - 12.0],
+                b: [2.0, 4.0, 0.0, 0.0],
+                c: [0.3, 0.6, 1.0, 0.8],
+                kind: DrawKind::SoftLine as u32,
+                ..DrawCommand::default()
+            }),
+            2 => prims.push(DrawCommand {
+                a: [x, y, 4.0, 16.0],
+                b: [0.0, if i % 10 == 2 { 360.0 } else { 180.0 }, 0.0, 0.0],
+                c: [0.2, 1.0, 0.4, 1.0],
+                kind: DrawKind::Arc as u32,
+                ..DrawCommand::default()
+            }),
+            _ => {
+                let mut s = shape((i % 5) as u32, x, y, 3.0, 18.0, [1.0, 1.0, 0.0, 1.0]);
+                s.b[0] = (fi * 19.0) % 360.0;
+                prims.push(s);
+            }
+        }
+    }
+    // 極小の線・図形
+    prims.push(line(0.0, 0.0, 0.0, 0.0, 0.0, [1.0; 4]));
+    prims.push(shape(0, 0.0, 0.0, 0.0, 0.001, [1.0; 4]));
+
+    // 4. strips と fish を含むフォールバック経路
+    let mut fish = DrawCommand::costume(2, 0.0, 0.0, 300.0, 90.0);
+    fish.b[1] = 200.0;
+    let with_special = vec![
+        DrawCommand::costume(3, 0.0, 0.0, 100.0, 90.0),
+        fish,
+        DrawCommand::costume(0, 10.0, 0.0, 100.0, 90.0),
+    ];
+
+    let frames: [&[DrawCommand]; 4] = [&mixed, &covered, &prims, &with_special];
+
+    for mode in [crate::FillMode::Full, crate::FillMode::Original] {
+        fast.set_fill_mode(mode);
+        reference.set_fill_mode(mode);
+        fast.plan(&device, view, frames).unwrap();
+        reference.plan(&device, view, frames).unwrap();
+        assert!(fast.prepare_pending(&device, &queue, || true).unwrap());
+        assert!(reference.prepare_pending(&device, &queue, || true).unwrap());
+
+        for (fi, frame) in frames.iter().enumerate() {
+            fast.prepare_frame(&device, &queue, frame).unwrap();
+            reference
+                .prepare_frame_fallback(&device, &queue, frame)
+                .unwrap();
+            let fast_bytes: &[u8] = bytemuck::cast_slice(&fast.drawn);
+            let ref_bytes: &[u8] = bytemuck::cast_slice(&reference.drawn);
+            assert_eq!(fast_bytes, ref_bytes, "drawn bytes mismatch at frame {fi}");
+            assert_eq!(
+                fast.batches, reference.batches,
+                "batches mismatch at frame {fi}"
+            );
+            assert_eq!(
+                fast.stats(),
+                reference.stats(),
+                "stats mismatch at frame {fi}"
+            );
+        }
+    }
+}
+
+#[test]
+fn prepare_frame_preserves_previous_on_error() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![
+        CostumeSource {
+            bytes: png(32, 32, |_, _| [200, 100, 50, 255]),
+            format: CostumeFormat::Png,
+            center: [16.0, 16.0],
+            size: [32.0, 32.0],
+        },
+        CostumeSource {
+            bytes: png(64, 64, |x, y| {
+                if (x as f32 - 32.0).hypot(y as f32 - 32.0) < 28.0 {
+                    [255, 255, 255, 255]
+                } else {
+                    [0, 0, 0, 0]
+                }
+            }),
+            format: CostumeFormat::Png,
+            center: [32.0, 32.0],
+            size: [64.0, 64.0],
+        },
+    ]);
+    let view = [480, 360];
+    let ok_frame = [
+        DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0),
+        DrawCommand::costume(1, 0.0, 0.0, 50.0, 90.0),
+        shape(0, 10.0, 10.0, 0.0, 20.0, [0.2, 0.8, 0.4, 1.0]),
+    ];
+    renderer.plan(&device, view, [ok_frame.as_slice()]).unwrap();
+    assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+    renderer.prepare_frame(&device, &queue, &ok_frame).unwrap();
+
+    let prev_drawn: Vec<u8> = bytemuck::cast_slice(&renderer.drawn).to_vec();
+    let prev_batches: Vec<_> = renderer
+        .batches
+        .iter()
+        .map(|b| (b.shader, b.instances.clone()))
+        .collect();
+    let prev_range = renderer.range.clone();
+    let prev_stats = renderer.stats();
+
+    // 先頭は有効な命令で batches を書き換えさせ、途中で計画にない絵を踏ませる。
+    let bad_frame = [
+        shape(0, 0.0, 0.0, 0.0, 30.0, [1.0, 0.0, 0.0, 1.0]),
+        DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0),
+        DrawCommand::costume(1, 0.0, 0.0, 100.0, 90.0),
+    ];
+    assert!(renderer.prepare_frame(&device, &queue, &bad_frame).is_err());
+
+    assert_eq!(
+        bytemuck::cast_slice::<_, u8>(&renderer.drawn),
+        prev_drawn.as_slice()
+    );
+    let cur_batches: Vec<_> = renderer
+        .batches
+        .iter()
+        .map(|b| (b.shader, b.instances.clone()))
+        .collect();
+    assert_eq!(cur_batches, prev_batches);
+    assert_eq!(renderer.range, prev_range);
+    assert_eq!(renderer.stats(), prev_stats);
+}
+
+#[test]
+fn prepare_frame_max_scale_boundary_matches_plan() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let view = [1920, 1440];
+    let pixel = crate::geom::pixel_stage(view);
+    let scale_div = 100.0 * pixel[0].min(pixel[1]);
+    // Bitmap の max_scale = (bmp / size) 付近の境界（1 ULP 前後）で
+    // plan / prepare_frame / fallback の段選択が一致することを確認する。
+    let bmp = 64u32;
+    let size = 64.0f32;
+    let max_scale = (bmp as f32) / size; // 1.0
+    let max_size = max_scale * scale_div;
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: png(bmp, bmp, |x, y| {
+            if (x + y) % 2 == 0 {
+                [240, 120, 60, 255]
+            } else {
+                [40, 140, 220, 255]
+            }
+        }),
+        format: CostumeFormat::Png,
+        center: [size * 0.5; 2],
+        size: [size; 2],
+    }]);
+
+    // 境界の前後とちょうどその値で plan / prepare_frame / fallback の段選択が一致することを確認。
+    let sizes = [
+        f32::from_bits(max_size.to_bits() - 1),
+        max_size,
+        f32::from_bits(max_size.to_bits() + 1),
+    ];
+    for s in sizes {
+        let cmd = DrawCommand::costume(0, 0.0, 0.0, s, 90.0);
+        let frame = [cmd];
+        renderer.plan(&device, view, [frame.as_slice()]).unwrap();
+        assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+        renderer
+            .prepare_frame(&device, &queue, &frame)
+            .expect("prepare_frame should pick the exact same level as plan");
+        let fast_bytes: Vec<u8> = bytemuck::cast_slice(&renderer.drawn).to_vec();
+        let fast_batches: Vec<_> = renderer
+            .batches
+            .iter()
+            .map(|b| (b.shader, b.instances.clone()))
+            .collect();
+        renderer
+            .prepare_frame_fallback(&device, &queue, &frame)
+            .unwrap();
+        assert_eq!(
+            fast_bytes.as_slice(),
+            bytemuck::cast_slice::<_, u8>(&renderer.drawn)
+        );
+        let ref_batches: Vec<_> = renderer
+            .batches
+            .iter()
+            .map(|b| (b.shader, b.instances.clone()))
+            .collect();
+        assert_eq!(fast_batches, ref_batches);
+    }
+}
