@@ -632,6 +632,57 @@ fn costume_image_change_recreates_only_that_image() {
 }
 
 #[test]
+fn discarded_plan_clears_planned_atlas_entries() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let red = png(16, 16, |_, _| [200, 0, 0, 255]);
+    let blue = png(16, 16, |_, _| [0, 0, 200, 255]);
+    let source = |bytes: Arc<[u8]>| CostumeSource {
+        bytes,
+        format: CostumeFormat::Png,
+        center: [8.0, 8.0],
+        size: [16.0, 16.0],
+    };
+    renderer.set_costumes(vec![source(red.clone()), source(blue.clone())]);
+    let commands = [
+        DrawCommand::costume(0, -20.0, 0.0, 100.0, 90.0),
+        DrawCommand::costume(1, 20.0, 0.0, 100.0, 90.0),
+    ];
+    renderer
+        .plan(&device, [480, 360], [commands.as_slice()])
+        .unwrap();
+    assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+    assert!(
+        (-6..=20).any(|level| renderer.atlas.find(0, level).is_some()),
+        "計画した絵がatlasにありません"
+    );
+
+    let mut changed = vec![source(red), source(blue)];
+    changed[1].size = [17.0, 20.0];
+    assert!(!renderer.set_costumes(changed));
+    assert!(
+        !(-6..=20).any(|level| renderer.atlas.find(0, level).is_some()),
+        "捨てた計画の絵がatlasに残っています"
+    );
+}
+
+#[test]
+fn single_costume_image_change_keeps_plan_geometry() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let source = |bytes: Arc<[u8]>| CostumeSource {
+        bytes,
+        format: CostumeFormat::Png,
+        center: [8.0, 8.0],
+        size: [16.0, 16.0],
+    };
+    renderer.set_costumes(vec![source(png(16, 16, |_, _| [200, 0, 0, 255]))]);
+    assert!(renderer.set_costumes(vec![source(png(16, 16, |_, _| [0, 200, 0, 255]))]));
+}
+
+#[test]
 fn fill_preserves_order_and_strip_edges() {
     let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let (device, queue) = gpu();

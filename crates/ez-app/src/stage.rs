@@ -125,32 +125,6 @@ fn renderer_with_paint_fonts(
     renderer
 }
 
-fn same_costume_source(a: &CostumeSource, b: &CostumeSource) -> bool {
-    a.format == b.format
-        && a.center == b.center
-        && a.size == b.size
-        && Arc::ptr_eq(&a.bytes, &b.bytes)
-}
-
-/// コスチュームの見え方の基準（添字、中心、大きさ）が変わる変更か。
-/// 画像の中身だけが1枚変わったときは、計画を作り直さずにその絵だけ入れ直す。
-fn structural_costume_change(old: &[CostumeSource], new: &[CostumeSource]) -> bool {
-    if old.len() != new.len() {
-        return true;
-    }
-    let changed = old
-        .iter()
-        .zip(new)
-        .enumerate()
-        .filter_map(|(index, (old, new))| (!same_costume_source(old, new)).then_some(index))
-        .collect::<Vec<_>>();
-    if changed.len() != 1 {
-        return !changed.is_empty();
-    }
-    let index = changed[0];
-    old[index].center != new[index].center || old[index].size != new[index].size
-}
-
 /// 計画を作り始めたあとの入力番号と、今必要な番号が離れたか。
 fn plan_key_outdated(planner: PlanKey, desired: Option<PlanKey>) -> bool {
     Some(planner) != desired
@@ -179,9 +153,6 @@ impl StageRenderState {
     }
 
     pub fn set_costumes(&mut self, costumes: Vec<CostumeSource>) {
-        if structural_costume_change(&self.costume_sources, &costumes) {
-            self.costumes_generation = self.costumes_generation.wrapping_add(1);
-        }
         self.costumes = Some(costumes);
     }
 
@@ -480,17 +451,23 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
         let commands = Arc::clone(&state.commands);
         let active_plan = state.active_plan;
         let mut plan_error = None;
+        let mut clear_active_plan = false;
         if let Some(renderer) = state.renderer.as_mut() {
             if desired.is_some() && active_plan == desired {
                 if let Err(error) = renderer.prepare_frame(device, queue, &commands) {
                     plan_error = Some(error.to_owned());
                     let _measure = perf::measure("1z:prepare");
                     renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
+                    clear_active_plan = true;
                 }
             } else {
                 let _measure = perf::measure("1z:prepare");
                 renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
+                clear_active_plan = true;
             }
+        }
+        if clear_active_plan {
+            state.active_plan = None;
         }
         if let Some(error) = plan_error {
             state.failed_plan = active_plan;
@@ -525,6 +502,11 @@ pub fn stage_paint_callback(
     eframe::egui_wgpu::Callback::new_paint_callback(rect, StageCallback { state, viewport })
 }
 
+fn empty_costume_bytes() -> Arc<[u8]> {
+    static EMPTY: std::sync::OnceLock<Arc<[u8]>> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(|| Arc::from(Vec::<u8>::new())).clone()
+}
+
 /// `.1z` の素材を、コスチュームの添字が変わらない順でレンダラーへ渡せる形にする。
 pub fn costume_sources(project: &Project, assets: &Assets) -> Vec<CostumeSource> {
     project
@@ -534,7 +516,7 @@ pub fn costume_sources(project: &Project, assets: &Assets) -> Vec<CostumeSource>
             let bytes = assets
                 .get(&costume.file)
                 .cloned()
-                .unwrap_or_else(|| Arc::from(Vec::<u8>::new()));
+                .unwrap_or_else(empty_costume_bytes);
             CostumeSource {
                 format: costume_format(&costume.file, &bytes),
                 bytes,
@@ -596,15 +578,6 @@ pub fn costume_signatures(project: &Project, assets: &Assets) -> Vec<u64> {
 mod tests {
     use super::*;
 
-    fn costume_source(byte: u8) -> CostumeSource {
-        CostumeSource {
-            format: CostumeFormat::Png,
-            bytes: Arc::from(vec![byte]),
-            center: [4.0, 5.0],
-            size: [10.0, 20.0],
-        }
-    }
-
     #[test]
     fn in_progress_plan_is_discarded_when_input_changes() {
         let key = PlanKey {
@@ -619,15 +592,95 @@ mod tests {
         assert!(plan_key_outdated(key, None));
     }
 
-    #[test]
-    fn costume_image_change_is_not_structural() {
-        let old = vec![costume_source(1)];
-        let mut new = vec![costume_source(2)];
-        new[0].center = old[0].center;
-        new[0].size = old[0].size;
-        assert!(!structural_costume_change(&old, &new));
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        use std::task::{Context, Poll, Waker};
 
-        new[0].center[0] += 1.0;
-        assert!(structural_costume_change(&old, &new));
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut future = std::pin::pin!(future);
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+                return value;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    fn gpu() -> (wgpu::Device, wgpu::Queue) {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        let backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
+        descriptor.backends = backends;
+        let instance = wgpu::Instance::new(descriptor);
+        let mut errors = Vec::new();
+        for adapter in block_on(instance.enumerate_adapters(backends)) {
+            let info = adapter.get_info();
+            match block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("ez-app/stage-test"),
+                ..Default::default()
+            })) {
+                Ok(device) => return device,
+                Err(err) => errors.push(format!("{}: {err}", info.name)),
+            }
+        }
+        panic!("wgpu のアダプタがありません ({})", errors.join("; "));
+    }
+
+    #[test]
+    fn fallback_prepare_clears_active_plan() {
+        static GPU_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let (device, queue) = gpu();
+        let state = Arc::new(Mutex::new(StageRenderState::new(Some(
+            wgpu::TextureFormat::Rgba8Unorm,
+        ))));
+        let key = PlanKey {
+            machine: 1,
+            costumes: 2,
+            viewport: [480, 360],
+        };
+        state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active_plan = Some(key);
+        let callback = StageCallback {
+            state: Arc::clone(&state),
+            viewport: [480, 360],
+        };
+        let screen = eframe::egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [480, 360],
+            pixels_per_point: 1.0,
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut resources = eframe::egui_wgpu::CallbackResources::default();
+        <StageCallback as eframe::egui_wgpu::CallbackTrait>::prepare(
+            &callback,
+            &device,
+            &queue,
+            &screen,
+            &mut encoder,
+            &mut resources,
+        );
+
+        assert_eq!(
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active_plan,
+            None
+        );
+    }
+
+    #[test]
+    fn missing_costume_bytes_are_shared() {
+        let mut project = crate::document::empty_project();
+        project.costumes.push(ez_core::Costume {
+            name: "missing".to_owned(),
+            file: "missing.png".to_owned(),
+            center: [8.0, 8.0],
+            size: [16.0, 16.0],
+        });
+        let assets = Assets::default();
+        let first = costume_sources(&project, &assets);
+        let second = costume_sources(&project, &assets);
+        assert!(Arc::ptr_eq(&first[0].bytes, &second[0].bytes));
     }
 }

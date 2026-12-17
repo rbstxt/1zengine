@@ -356,11 +356,13 @@ impl FrameSource for VmFrameSource {
             self.document_key = Some(key);
             self.last_change = now;
             let input = program_input(project);
-            if self.program_input.as_ref() == Some(&input) {
+            let reuse_current = self.program_input.as_ref() == Some(&input)
+                && lock_vm(&self.shared).machine.is_some();
+            if reuse_current {
                 self.pending_program = None;
                 self.compile_error = None;
                 let mut shared = lock_vm(&self.shared);
-                shared.program_current = shared.machine.is_some();
+                shared.program_current = true;
             } else {
                 {
                     let mut shared = lock_vm(&self.shared);
@@ -508,6 +510,27 @@ mod tests {
             machine.value("x", None),
             Some(ez_vm::Value::Num(value)) if value == 2.0
         ));
+    }
+
+    #[test]
+    fn same_input_compiles_again_when_machine_is_missing() {
+        let (mut source, _) = source();
+        let mut project = empty_project();
+        project.vars.push(Var {
+            name: "x".to_owned(),
+            kind: VarKind::Scalar,
+        });
+        project.init.push(set_number(1, "x", 1.0));
+        source.update_document(&project, 0, 0, 0.0);
+        assert!(lock_vm(&source.shared).machine.is_some());
+
+        lock_vm(&source.shared).machine = None;
+        source.update_document(&project, 0, 1, 0.01);
+
+        assert!(
+            lock_vm(&source.shared).machine.is_some(),
+            "initに失敗したあと同じ入力へ戻ってもVMが残りません"
+        );
     }
 
     #[test]

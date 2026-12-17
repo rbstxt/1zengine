@@ -383,14 +383,6 @@ impl Renderer {
         if changed.is_empty() {
             return true;
         }
-        if changed.len() == costumes.len() {
-            self.costumes = costumes.into_iter().map(make).collect();
-            self.preload.clear();
-            self.plan = None;
-            self.atlas.reset(self.costumes.len());
-            return false;
-        }
-
         let mut replacements: Vec<Option<Costume>> = std::iter::repeat_with(|| None)
             .take(costumes.len())
             .collect();
@@ -426,6 +418,7 @@ impl Renderer {
         }
         if !geometry_kept {
             self.plan = None;
+            self.atlas.reset(self.costumes.len());
         }
         geometry_kept
     }
