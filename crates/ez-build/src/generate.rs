@@ -201,6 +201,7 @@ struct RestoreList {
     dirty_value_name: String,
     len_id: String,
     len_name: String,
+    length_changes: bool,
 }
 
 #[derive(Clone, Default)]
@@ -2129,11 +2130,50 @@ impl<'a> Gen<'a> {
         flow.need
     }
 
+    /// frame とそこから呼ぶ関数で、長さが変わる可能性があるリスト。
+    fn frame_length_changes(&self) -> HashSet<String> {
+        fn collect(stmts: &[Block], out: &mut HashSet<String>, calls: &mut Vec<String>) {
+            for block in stmts {
+                match &block.stmt {
+                    Stmt::Push { list, .. } | Stmt::Clear { list } => {
+                        out.insert(list.clone());
+                    }
+                    Stmt::Call { function, .. } => calls.push(function.clone()),
+                    Stmt::If {
+                        then, otherwise, ..
+                    } => {
+                        collect(then, out, calls);
+                        collect(otherwise, out, calls);
+                    }
+                    Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                        collect(body, out, calls);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = HashSet::new();
+        let mut calls = Vec::new();
+        collect(&self.project().frame, &mut out, &mut calls);
+        let mut seen = HashSet::new();
+        while let Some(name) = calls.pop() {
+            let Some(&idx) = self.func_by_name.get(&name) else {
+                continue;
+            };
+            if !seen.insert(idx) {
+                continue;
+            }
+            collect(&self.project().functions[idx].body, &mut out, &mut calls);
+        }
+        out
+    }
+
     /// init 直後へ戻す変数を決め、控え用の変数とリストを作る。
     fn prepare_restore(&mut self) {
         let project = self.project().clone();
         let writes = self.writes_of_top(&project.frame.clone(), None);
         let reads = self.frame_reads_before_write();
+        let length_changes = self.frame_length_changes();
         let mut needed: HashSet<String> = writes.intersection(&reads).cloned().collect();
         // 描画が暗に読むので、frameで書くcamera、shake、hueは必ず戻す。
         for (name, _) in CAMERA_VARS {
@@ -2155,6 +2195,7 @@ impl<'a> Gen<'a> {
             let Some(plan) = self.plans.get(&name).cloned() else {
                 continue;
             };
+            let changes_length = length_changes.contains(&name);
             match plan {
                 GlobalPlan::Scalar { id, name } => {
                     let (backup_id, backup_name) = self.alloc_scalar(&format!("~init:{name}"));
@@ -2191,6 +2232,7 @@ impl<'a> Gen<'a> {
                         dirty_value_name,
                         len_id,
                         len_name,
+                        length_changes: changes_length,
                     });
                 }
             }
@@ -2204,13 +2246,8 @@ impl<'a> Gen<'a> {
             s_not(s_lt(index.clone(), SExpr::Num(1.0))),
             s_not(s_gt(index.clone(), len)),
         );
-        let already = SExpr::ListContains {
-            id: item.dirty_index_id.clone(),
-            name: item.dirty_index_name.clone(),
-            item: Box::new(index.clone()),
-        };
         vec![SStmt::If {
-            cond: s_and(in_range, s_not(already)),
+            cond: in_range,
             then: vec![
                 SStmt::AddToList {
                     id: item.dirty_index_id.clone(),
@@ -2239,11 +2276,6 @@ impl<'a> Gen<'a> {
             id: item.source_id.clone(),
             name: item.source_name.clone(),
         };
-        let already = SExpr::ListContains {
-            id: item.dirty_index_id.clone(),
-            name: item.dirty_index_name.clone(),
-            item: Box::new(index.clone()),
-        };
         vec![
             self.set_temp(&index, SExpr::Num(0.0)),
             SStmt::Repeat {
@@ -2251,7 +2283,7 @@ impl<'a> Gen<'a> {
                 body: vec![
                     self.set_temp(&index, s_add(index.clone(), SExpr::Num(1.0))),
                     SStmt::If {
-                        cond: s_and(s_not(s_gt(index.clone(), source_len)), s_not(already)),
+                        cond: s_not(s_gt(index.clone(), source_len)),
                         then: vec![
                             SStmt::AddToList {
                                 id: item.dirty_index_id.clone(),
@@ -2330,33 +2362,37 @@ impl<'a> Gen<'a> {
                 name: item.source_name.clone(),
             };
             // 増えた分を消し、足りない分を空で埋めて初期の長さにする。
-            out.push(SStmt::Repeat {
-                times: s_sub(source_len.clone(), len.clone()),
-                body: vec![SStmt::DeleteList {
-                    id: item.source_id.clone(),
-                    name: item.source_name.clone(),
-                    index: source_len.clone(),
-                }],
-            });
-            out.push(SStmt::Repeat {
-                times: s_sub(len, source_len.clone()),
-                body: vec![SStmt::AddToList {
-                    id: item.source_id.clone(),
-                    name: item.source_name.clone(),
-                    item: SExpr::Text(String::new()),
-                }],
-            });
+            if item.length_changes {
+                out.push(SStmt::Repeat {
+                    times: s_sub(source_len.clone(), len.clone()),
+                    body: vec![SStmt::DeleteList {
+                        id: item.source_id.clone(),
+                        name: item.source_name.clone(),
+                        index: source_len.clone(),
+                    }],
+                });
+                out.push(SStmt::Repeat {
+                    times: s_sub(len, source_len.clone()),
+                    body: vec![SStmt::AddToList {
+                        id: item.source_id.clone(),
+                        name: item.source_name.clone(),
+                        item: SExpr::Text(String::new()),
+                    }],
+                });
+            }
             let index = self.temp("restore_index", "~restorei", true);
             let at = self.temp("restore_at", "~restoreat", true);
             let value = self.temp("restore_value", "~restorev", false);
-            out.push(self.set_temp(&index, SExpr::Num(0.0)));
+            let dirty_len = SExpr::ListLen {
+                id: item.dirty_index_id.clone(),
+                name: item.dirty_index_name.clone(),
+            };
+            // 同じ添字を何度も書いたときは、先に控えた初期値が最後に戻るように逆順で読む。
+            out.push(self.set_temp(&index, s_add(dirty_len.clone(), SExpr::Num(1.0))));
             out.push(SStmt::Repeat {
-                times: SExpr::ListLen {
-                    id: item.dirty_index_id.clone(),
-                    name: item.dirty_index_name.clone(),
-                },
+                times: dirty_len,
                 body: vec![
-                    self.set_temp(&index, s_add(index.clone(), SExpr::Num(1.0))),
+                    self.set_temp(&index, s_sub(index.clone(), SExpr::Num(1.0))),
                     self.set_temp(
                         &at,
                         SExpr::ListItem {
@@ -2752,8 +2788,16 @@ impl<'a> Gen<'a> {
                         None => SExpr::Num(1.0),
                     },
                 };
-                let index = s_math(MathOp::Floor, index);
                 let mut out = Vec::new();
+                let simple_index =
+                    matches!(index, SExpr::Num(_) | SExpr::Var { .. } | SExpr::Arg { .. });
+                let index = if simple_index {
+                    s_math(MathOp::Floor, index)
+                } else {
+                    let held = self.temp("assign_list_index", "~assigni", true);
+                    out.push(self.set_temp(&held, s_math(MathOp::Floor, index)));
+                    held
+                };
                 if let Some(item) = self.restore_list_for_id(&id) {
                     out.extend(Self::backup_list_cell_stmts(&item, index.clone()));
                 }

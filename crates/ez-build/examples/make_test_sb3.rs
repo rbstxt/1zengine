@@ -1013,9 +1013,11 @@ fn reset_case() -> Project {
     project.frame = vec![
         assign(1, "n", Assign::Add, num(1.0)),
         assign_idx(2, "lst", num(1.0), Assign::Add, num(1.0)),
+        assign_idx(15, "lst", num(1.0), Assign::Add, num(1.0)),
         assign(3, "camera.x", Assign::Add, num(1.0)),
         assign(4, "hue", Assign::Add, num(1.0)),
         assign(5, "z", Assign::Set, num(7.0)),
+        assign_idx(16, "cls", num(1.0), Assign::Add, num(2.0)),
         blk(
             6,
             Stmt::Call {
