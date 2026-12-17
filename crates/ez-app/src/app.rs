@@ -18,7 +18,9 @@ use crate::{
     files::{FileEvent, Files, Loaded, Saved, is_project_name},
     layout::{self, Layout},
     panels::{BlocksPanel, CurvePanel, Panel, PanelContext, StagePanel, TimelinePanel},
-    shortcuts, text,
+    shortcuts,
+    sound_panel::SoundPanel,
+    text,
     transport::{Clock, Transport},
 };
 
@@ -63,8 +65,10 @@ pub struct EditorApp {
     archive: Box<dyn ArchiveFormat>,
     blocks_panel: Box<dyn Panel>,
     costumes_panel: CostumesPanel,
+    sound_panel: SoundPanel,
     left_tab: LeftTab,
     costume_drops: Vec<egui::DroppedFileHandle>,
+    sound_drops: Vec<egui::DroppedFileHandle>,
     stage_panel: Box<dyn Panel>,
     curve_panel: Box<dyn Panel>,
     timeline_panel: Box<dyn Panel>,
@@ -139,8 +143,10 @@ impl EditorApp {
                     .map(|state| state.target_format),
             )),
             costumes_panel: CostumesPanel::default(),
+            sound_panel: SoundPanel::default(),
             left_tab: LeftTab::Code,
             costume_drops: Vec::new(),
+            sound_drops: Vec::new(),
             stage_panel: Box::new(StagePanel::new(
                 cc.wgpu_render_state
                     .as_ref()
@@ -209,6 +215,7 @@ impl EditorApp {
 
     fn load_project(&mut self, loaded: Loaded) {
         self.costumes_panel.leave(&mut self.document);
+        self.sound_panel.stop_preview();
         match self.archive.read(&loaded.bytes) {
             Ok(archive) => {
                 self.document = Document::new(archive.project, archive.assets, loaded.path);
@@ -301,6 +308,24 @@ impl EditorApp {
             }
             if rejected {
                 self.status = Some("Only SVG, PNG, and JPEG files can be added to costumes".into());
+            }
+        } else if self.left_tab == LeftTab::Sounds {
+            let mut rejected = false;
+            for file in dropped {
+                let name = file
+                    .path()
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".wav") || lower.ends_with(".mp3") {
+                    self.sound_drops.push(file);
+                } else {
+                    rejected = true;
+                }
+            }
+            if rejected {
+                self.status = Some("音に追加できるのは WAVとMP3だけです".into());
             }
         } else {
             self.files.drop_open(dropped, ctx);
@@ -1195,7 +1220,11 @@ impl EditorApp {
             if self.left_tab == LeftTab::Costumes {
                 self.costumes_panel.leave(&mut self.document);
             }
+            if self.left_tab == LeftTab::Sounds {
+                self.sound_panel.stop_preview();
+            }
             self.costume_drops.clear();
+            self.sound_drops.clear();
             self.left_tab = chosen;
         }
         Rect::from_min_max(pos2(rect.left(), strip.bottom()), rect.max)
@@ -1422,8 +1451,11 @@ impl eframe::App for EditorApp {
                 timeline_reveal: &mut self.timeline_reveal,
                 document_generation: self.document_generation,
                 costume_drops: &mut self.costume_drops,
+                sound_drops: &mut self.sound_drops,
                 waveform,
                 timeline_scrubbing: &mut self.timeline_scrubbing,
+                output_volume: self.volume,
+                output_muted: self.muted,
                 theme: &self.theme,
             };
             match self.left_tab {
@@ -1441,26 +1473,13 @@ impl eframe::App for EditorApp {
                     "costumes",
                     &mut panel_ctx,
                 ),
-                LeftTab::Sounds => {
-                    ui.scope_builder(
-                        UiBuilder::new().id_salt("sounds").max_rect(left_rect),
-                        |sound_ui| {
-                            let rect = sound_ui.max_rect();
-                            sound_ui
-                                .painter()
-                                .rect_filled(rect, 0.0, panel_ctx.theme.ui_white);
-                            text::paint(
-                                sound_ui.painter(),
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                "Sound editing is not ready yet",
-                                text::NORMAL,
-                                false,
-                                panel_ctx.theme.text_primary_transparent,
-                            );
-                        },
-                    );
-                }
+                LeftTab::Sounds => Self::show_panel(
+                    &mut self.sound_panel,
+                    ui,
+                    left_rect,
+                    "sounds",
+                    &mut panel_ctx,
+                ),
             }
             Self::show_panel(
                 self.stage_panel.as_mut(),

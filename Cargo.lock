@@ -956,6 +956,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui_extras",
+ "ez-audio",
  "ez-blocks",
  "ez-build",
  "ez-core",
@@ -984,6 +985,7 @@ dependencies = [
 name = "ez-audio"
 version = "0.1.0"
 dependencies = [
+ "ez-core",
  "serde",
  "symphonia",
 ]
@@ -1024,10 +1026,12 @@ dependencies = [
 name = "ez-build"
 version = "0.1.0"
 dependencies = [
+ "ez-audio",
  "ez-core",
  "ez-file",
  "md5",
  "resvg",
+ "rw-native-audio",
  "serde",
  "serde_json",
  "zip",
