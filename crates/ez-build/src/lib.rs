@@ -525,12 +525,18 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     });
     let project_json_text = serde_json::to_string(&project_json)
         .map_err(|e| vec![BuildError::new(format!("project.json を作れません: {e}"))])?;
-    if project_json_text.len() > 5_000_000 {
+    if project_json_text.len() > 2_500_000 {
         warnings.push(format!(
-            "project.json が Scratch の上限 5MB を超えています（{}）。大きい関数: {}。大きい標準ブロック: {}",
+            "project.json が展開の上限 2.5MB を超えています（{}）。大きい関数: {}。大きい標準ブロック: {}",
             size_text(project_json_text.len()),
             top_counts_text(&program.function_block_counts),
             top_counts_text(&program.builtin_block_counts)
+        ));
+    }
+    if project_json_text.len() > 5_000_000 {
+        warnings.push(format!(
+            "project.json が Scratch の上限 5MB を超えています（{}）",
+            size_text(project_json_text.len())
         ));
     }
     let before = project
