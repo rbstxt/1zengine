@@ -3238,13 +3238,15 @@ impl SoundPanel {
                 let center = rect.top() + lane_h * (channel as f32 + 0.5);
                 let half = lane_h * 0.42;
                 if let Some(samples) = clip.channel(channel) {
+                    let end = end.min(samples.len());
                     let mut points = Vec::new();
-                    for (frame, sample) in samples
+                    for (offset, sample) in samples
+                        .get(start..end)
+                        .unwrap_or_default()
                         .iter()
                         .enumerate()
-                        .take(end.min(samples.len()))
-                        .skip(start)
                     {
+                        let frame = start + offset;
                         let x = rect.left()
                             + ((frame as f64 - self.view.start) / self.view.frames_per_pixel)
                                 as f32;
