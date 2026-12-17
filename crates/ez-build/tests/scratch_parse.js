@@ -26,6 +26,7 @@ parser(fs.readFileSync(file), false, (err, project) => {
     console.error(`${path.basename(file)}: ${err.message || err}`);
     process.exit(1);
   }
-  const targets = project && project.targets ? project.targets.length : 0;
+  const root = Array.isArray(project) ? project[0] : project;
+  const targets = root && root.targets ? root.targets.length : 0;
   console.log(`${path.basename(file)}: scratch-parser を通りました (${targets} targets)`);
 });
