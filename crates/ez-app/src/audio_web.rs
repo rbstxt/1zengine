@@ -20,12 +20,31 @@ struct MusicKey {
     edits: EditList,
 }
 
+struct BufferSnapshot {
+    edits: EditList,
+    buffer: web_sys::AudioBuffer,
+    waveform: Arc<WaveformPeaks>,
+    duration: f64,
+}
+
 struct DecodeSuccess {
+    source_buffer: web_sys::AudioBuffer,
+    source_duration: f64,
+    source_waveform: Option<Arc<WaveformPeaks>>,
+    source_waveform_builder: Option<WebWaveformBuilder>,
     buffer: web_sys::AudioBuffer,
     waveform: Option<Arc<WaveformPeaks>>,
-    waveform_builder: Option<WebWaveformBuilder>,
     duration: f64,
+    rendered_edits: EditList,
+    target_edits: EditList,
+    snapshots: Vec<BufferSnapshot>,
     edit_work: Option<EditWork>,
+}
+
+fn edit_prefix_len(prefix: &EditList, target: &EditList) -> Option<usize> {
+    (prefix.ops.len() <= target.ops.len()
+        && prefix.ops.iter().zip(&target.ops).all(|(a, b)| a == b))
+    .then_some(prefix.ops.len())
 }
 
 const WAVEFORM_COPY_FRAMES: usize = 8192;
@@ -275,21 +294,103 @@ impl EditWork {
 }
 
 impl DecodeSuccess {
-    /// 波形作成を進める。まだ残っているとき `true`。
+    fn remember_snapshot(
+        &mut self,
+        edits: EditList,
+        buffer: web_sys::AudioBuffer,
+        waveform: Arc<WaveformPeaks>,
+        duration: f64,
+    ) {
+        if edits.is_empty() {
+            return;
+        }
+        if let Some(snapshot) = self
+            .snapshots
+            .iter_mut()
+            .find(|snapshot| snapshot.edits == edits)
+        {
+            snapshot.buffer = buffer;
+            snapshot.waveform = waveform;
+            snapshot.duration = duration;
+        } else {
+            self.snapshots.push(BufferSnapshot {
+                edits,
+                buffer,
+                waveform,
+                duration,
+            });
+        }
+        while self.snapshots.len() > 2 {
+            self.snapshots.remove(0);
+        }
+    }
+
+    /// 同じ元の音のまま、編集後の状態だけを切り替える。
+    fn retarget(&mut self, target: EditList, context: &web_sys::AudioContext) {
+        self.edit_work = None;
+        if target == self.rendered_edits {
+            self.target_edits = target;
+            return;
+        }
+        if target.is_empty() {
+            self.buffer = self.source_buffer.clone();
+            self.duration = self.source_duration;
+            self.waveform = self.source_waveform.clone();
+            self.rendered_edits = EditList::new();
+            self.target_edits = target;
+            return;
+        }
+        if let Some(index) = self
+            .snapshots
+            .iter()
+            .position(|snapshot| snapshot.edits == target)
+        {
+            let snapshot = self.snapshots.remove(index);
+            self.buffer = snapshot.buffer.clone();
+            self.duration = snapshot.duration;
+            self.waveform = Some(snapshot.waveform.clone());
+            self.rendered_edits = snapshot.edits.clone();
+            self.target_edits = target;
+            self.snapshots.push(snapshot);
+            return;
+        }
+
+        let mut base_buffer = self.source_buffer.clone();
+        let mut base_edit_count = 0;
+        for snapshot in &self.snapshots {
+            let Some(len) = edit_prefix_len(&snapshot.edits, &target) else {
+                continue;
+            };
+            if len >= base_edit_count {
+                base_buffer = snapshot.buffer.clone();
+                base_edit_count = len;
+            }
+        }
+        let suffix = EditList {
+            ops: target.ops[base_edit_count..].to_vec(),
+        };
+        self.target_edits = target;
+        self.waveform = None;
+        self.edit_work = Some(EditWork::start(base_buffer, suffix, context.clone()));
+    }
+
+    /// 元の音の波形作成を進める。まだ残っているとき `true`。
     fn poll_waveform(&mut self) -> Result<bool, String> {
-        if self.waveform.is_some() {
+        if !self.rendered_edits.is_empty() || self.edit_work.is_some() || self.waveform.is_some() {
             return Ok(false);
         }
-        let Some(mut builder) = self.waveform_builder.take() else {
+        let Some(mut builder) = self.source_waveform_builder.take() else {
             return Ok(false);
         };
         let complete = builder
-            .poll(&self.buffer, performance_now())
+            .poll(&self.source_buffer, performance_now())
             .map_err(|error| format!("波形を読めませんでした: {error:?}"))?;
         if complete {
-            self.waveform = Some(builder.inner.finish());
+            let waveform = builder.inner.finish();
+            self.source_waveform = Some(waveform.clone());
+            self.waveform = Some(waveform);
         } else {
-            self.waveform_builder = Some(builder);
+            self.source_waveform_builder = Some(builder);
         }
         Ok(!complete)
     }
@@ -309,10 +410,12 @@ impl DecodeSuccess {
                 duration,
                 waveform,
             } => {
-                self.buffer = buffer;
+                let edits = self.target_edits.clone();
+                self.buffer = buffer.clone();
                 self.duration = duration;
-                self.waveform = Some(waveform);
-                self.waveform_builder = None;
+                self.waveform = Some(waveform.clone());
+                self.rendered_edits = edits.clone();
+                self.remember_snapshot(edits, buffer, waveform, duration);
                 Ok(false)
             }
         }
@@ -398,6 +501,18 @@ impl AppAudio {
         if self.key.as_ref() == Some(&key) {
             return;
         }
+        let same_sound = self.key.as_ref().is_some_and(|old| {
+            old.generation == generation && old.index == index && old.file == key.file
+        });
+        if same_sound {
+            self.stop();
+            self.key = Some(key);
+            let context = self.context().cloned();
+            if let (Some(decoded), Some(context)) = (self.decoded.as_mut(), context) {
+                decoded.retarget(edits, &context);
+            }
+            return;
+        }
         self.clear_project();
         self.key = Some(key);
         let Some(sound) = project.sounds.get(index) else {
@@ -434,7 +549,7 @@ impl AppAudio {
         wasm_bindgen_futures::spawn_local(async move {
             let decoded = match JsFuture::from(promise).await {
                 Ok(value) => match value.dyn_into::<web_sys::AudioBuffer>() {
-                    Ok(buffer) => make_decoded(buffer, &edits, &context),
+                    Ok(buffer) => make_decoded(buffer),
                     Err(value) => Err(format!("曲の復号結果が不正です: {value:?}")),
                 },
                 Err(error) => match crate::audio_fallback::decode_legacy_buffer(
@@ -442,7 +557,7 @@ impl AppAudio {
                     &fallback_bytes,
                     extension.as_deref(),
                 ) {
-                    Ok(buffer) => make_decoded(buffer, &edits, &context),
+                    Ok(buffer) => make_decoded(buffer),
                     Err(fallback) => {
                         Err(format!("曲を復号できませんでした: {error:?}。{fallback}"))
                     }
@@ -516,7 +631,12 @@ impl AppAudio {
         };
         self.pending = None;
         match result {
-            Ok(decoded) => self.decoded = Some(decoded),
+            Ok(mut decoded) => {
+                if let (Some(key), Some(context)) = (self.key.clone(), self.context.clone()) {
+                    decoded.retarget(key.edits, &context);
+                }
+                self.decoded = Some(decoded);
+            }
             Err(error) => self.error = Some(error),
         }
     }
@@ -733,24 +853,24 @@ impl Drop for AppAudio {
     }
 }
 
-fn make_decoded(
-    buffer: web_sys::AudioBuffer,
-    edits: &EditList,
-    context: &web_sys::AudioContext,
-) -> Result<DecodeSuccess, String> {
+fn make_decoded(buffer: web_sys::AudioBuffer) -> Result<DecodeSuccess, String> {
     let channel_count = buffer.number_of_channels().clamp(1, 2) as usize;
     let frames = buffer.length() as usize;
     let duration = frames as f64 / f64::from(buffer.sample_rate().max(1.0));
-    let edit_work = (!edits.is_empty())
-        .then(|| EditWork::start(buffer.clone(), edits.clone(), context.clone()));
-    let waveform_builder = (frames > 0 && edit_work.is_none())
+    let source_waveform_builder = (frames > 0)
         .then(|| WebWaveformBuilder::new(buffer.sample_rate() as u32, channel_count, frames));
     Ok(DecodeSuccess {
+        source_buffer: buffer.clone(),
+        source_duration: duration,
+        source_waveform: None,
+        source_waveform_builder,
         buffer,
         waveform: None,
-        waveform_builder,
         duration,
-        edit_work,
+        rendered_edits: EditList::new(),
+        target_edits: EditList::new(),
+        snapshots: Vec::new(),
+        edit_work: None,
     })
 }
 

@@ -664,7 +664,8 @@ impl ClipCopy {
     }
 
     fn finish(self) -> Result<AudioClip, String> {
-        AudioClip::new(self.sample_rate, self.channels).map_err(|error| error.to_string())
+        AudioClip::new_presuming_finite(self.sample_rate, self.channels)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -3822,6 +3823,28 @@ impl Panel for SoundPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_plan_uses_the_longest_finished_prefix() {
+        let clip = AudioClip::new(48_000, vec![vec![0.0; 8]]).unwrap();
+        let peaks = WaveformPeaks::from_clip(&clip);
+        let source = ReadySound {
+            clip: Arc::new(clip.clone()),
+            peaks: Arc::new(peaks),
+        };
+        let first = EditList {
+            ops: vec![EditOp::Reverse { start: 0, end: 8 }],
+        };
+        let mut target = first.clone();
+        target.ops.push(EditOp::FadeIn { start: 0, end: 8 });
+        let snapshot = RenderSnapshot {
+            edits: first.clone(),
+            ready: source.clone(),
+        };
+        let plan = render_plan(&source, &[snapshot], &target);
+        assert_eq!(plan.base_edits, first);
+        assert_eq!(plan.ops.ops, vec![EditOp::FadeIn { start: 0, end: 8 }]);
+    }
 
     #[test]
     fn seconds_frames_and_beats_convert_back() {
