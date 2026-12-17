@@ -4,14 +4,16 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use egui::{Rect, Ui, UiBuilder, vec2};
+use egui::{Align2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use ez_blocks::{BlocksEditor, BlocksEvent};
 use ez_core::{BlockId, Builtin, Project, Stmt};
 use ez_timeline::TrackId;
+use rw_theme::Theme;
 
 use crate::{
     document::{Document, Edit, empty_project},
     panels::{Panel, PanelContext},
+    text,
     time_ranges::range_param,
 };
 
@@ -107,6 +109,39 @@ impl BlocksPanel {
     }
 }
 
+fn section_tab(ui: &mut Ui, label: &str, selected: bool, theme: &Theme) -> bool {
+    let width = text::width(ui.ctx(), label, text::NORMAL, false) + 18.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width.max(42.0), 22.0), Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if selected || response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            4.0,
+            if selected {
+                theme.looks_light_transparent
+            } else {
+                theme.ui_black_transparent
+            },
+        );
+    }
+    text::paint(
+        ui.painter(),
+        pos2(rect.center().x, rect.center().y),
+        Align2::CENTER_CENTER,
+        label,
+        text::NORMAL,
+        false,
+        if selected {
+            theme.looks_secondary
+        } else {
+            theme.text_primary
+        },
+    );
+    response.clicked()
+}
+
 impl Panel for BlocksPanel {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut PanelContext) {
         self.sync_document(ctx.document, ctx.document_generation);
@@ -126,6 +161,7 @@ impl Panel for BlocksPanel {
 
         let sections = self.editor.sections();
         let current = self.editor.section();
+        let theme = ctx.theme;
         let mut chosen = None;
         ui.scope_builder(
             UiBuilder::new()
@@ -137,7 +173,7 @@ impl Panel for BlocksPanel {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for (section, label) in sections {
-                                if ui.selectable_label(section == current, label).clicked() {
+                                if section_tab(ui, &label, section == current, theme) {
                                     chosen = Some(section);
                                 }
                             }
