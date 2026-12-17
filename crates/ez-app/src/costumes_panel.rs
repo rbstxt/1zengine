@@ -2038,9 +2038,11 @@ impl Panel for CostumesPanel {
                             if ui.button("Cancel").clicked() {
                                 cancel = true;
                             }
+                            let input_ready =
+                                state.mode == BatchRenameMode::Numbered || !state.find.is_empty();
                             if ui
                                 .add_enabled(
-                                    !dynamic || state.confirm_dynamic,
+                                    input_ready && (!dynamic || state.confirm_dynamic),
                                     egui::Button::new("Rename"),
                                 )
                                 .clicked()

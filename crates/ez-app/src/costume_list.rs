@@ -209,8 +209,13 @@ pub fn display_rows(
     query: &str,
 ) -> Vec<DisplayRow> {
     let query = query.to_lowercase();
-    let matches =
-        |index: usize| query.is_empty() || costumes[index].name.to_lowercase().contains(&query);
+    let matches = |index: usize| {
+        query.is_empty()
+            || costumes[index].name.to_lowercase().contains(&query)
+            || costume_details(&costumes[index])
+                .to_lowercase()
+                .contains(&query)
+    };
     let mut rows = Vec::new();
     let mut emitted_groups = HashSet::new();
     for &index in visible {
@@ -401,6 +406,12 @@ pub fn replaced_batch_names(
     find: &str,
     replace: &str,
 ) -> Vec<(usize, String)> {
+    if find.is_empty() {
+        return selected
+            .iter()
+            .filter_map(|&index| names.get(index).map(|name| (index, name.clone())))
+            .collect();
+    }
     let mut used: HashSet<String> = names
         .iter()
         .enumerate()
@@ -1313,6 +1324,30 @@ mod tests {
         let closed = HashSet::from(["g".to_owned()]);
         let rows = display_rows(&costumes, &[0, 1, 2], &closed, "");
         assert_eq!(item_order(&rows), vec![0, 2, 1]);
+    }
+
+    #[test]
+    fn display_rows_search_matches_names_and_details() {
+        let costumes = vec![
+            Costume {
+                name: "hero".into(),
+                file: "hero.png".into(),
+                center: [0.0, 0.0],
+                size: [12.0, 8.0],
+                group: None,
+            },
+            Costume {
+                name: "plain".into(),
+                file: "plain.svg".into(),
+                center: [0.0, 0.0],
+                size: [1.0, 1.0],
+                group: None,
+            },
+        ];
+        let rows = display_rows(&costumes, &[0, 1], &HashSet::new(), "12 x 8");
+        assert_eq!(item_order(&rows), vec![0]);
+        let rows = display_rows(&costumes, &[0, 1], &HashSet::new(), "svg");
+        assert_eq!(item_order(&rows), vec![1]);
     }
 
     #[test]
