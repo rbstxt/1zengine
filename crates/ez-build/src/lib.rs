@@ -911,6 +911,46 @@ mod tests {
         )
     }
 
+    fn ima_adpcm_wav() -> Vec<u8> {
+        let sample_rate = 22_050u32;
+        let nibbles = [0x00, 0x12, 0x34, 0x88];
+        let block_size = 4 + nibbles.len();
+        let samples_per_block = (1 + nibbles.len() * 2) as u16;
+        let data_bytes = block_size as u32;
+        let fmt_size = 20u32;
+        let riff_size = 4 + (8 + fmt_size) + (8 + data_bytes);
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&riff_size.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&fmt_size.to_le_bytes());
+        out.extend_from_slice(&0x0011u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&(sample_rate / 2).to_le_bytes());
+        out.extend_from_slice(&(block_size as u16).to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&samples_per_block.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_bytes.to_le_bytes());
+        out.extend_from_slice(&16384i16.to_le_bytes());
+        out.push(10);
+        out.push(0);
+        out.extend_from_slice(&nibbles);
+        out
+    }
+
+    #[test]
+    fn ima_adpcm_wav_decodes_and_reports_real_length() {
+        let wav = ima_adpcm_wav();
+        let clip = decode_sound_for_render(&wav, "wav").unwrap();
+        assert_eq!(clip.sample_rate(), 22_050);
+        assert_eq!(clip.frame_count(), 9);
+        assert_eq!(wav_rate_and_count(&wav), Some((22_050, 9)));
+    }
+
     fn small_wav() -> Vec<u8> {
         let left = vec![0.0, 0.25, -0.25, 0.5, -0.5, 0.0];
         let right = vec![0.0, -0.25, 0.25, -0.5, 0.5, 0.0];
