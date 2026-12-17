@@ -30,7 +30,7 @@ struct DecodeSuccess {
 
 const WAVEFORM_COPY_FRAMES: usize = 8192;
 const EDIT_COPY_FRAMES: usize = 16_384;
-const EDIT_RENDER_FRAMES: usize = 32_768;
+const EDIT_RENDER_FRAMES: usize = 1_048_576;
 const WAVEFORM_MAX_CHUNKS_PER_FRAME: usize = 8;
 const WAVEFORM_BUDGET_MS: f64 = 3.0;
 

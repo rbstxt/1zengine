@@ -460,7 +460,7 @@ impl ExportSoundWork {
             }
             Self::Rendering { mut job, target } => {
                 if !job
-                    .step(32_768)
+                    .step(1_048_576)
                     .map_err(|error| format!("音の編集を適用できませんでした: {error}"))?
                 {
                     return Ok(ExportSoundStep::Working(Self::Rendering { job, target }));
@@ -485,7 +485,7 @@ impl ExportSoundWork {
                 mut encoder,
                 target,
             } => {
-                if !encoder.step(32_768).map_err(|error| error.to_string())? {
+                if !encoder.step(1_048_576).map_err(|error| error.to_string())? {
                     return Ok(ExportSoundStep::Working(Self::Encoding { encoder, target }));
                 }
                 let wav = encoder.finish().map_err(|error| error.to_string())?;
