@@ -3,7 +3,7 @@
 use egui::{Rect, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
-pub const MENU_HEIGHT: f32 = 36.0;
+pub const MENU_HEIGHT: f32 = rw_theme::metrics::MENU_BAR_HEIGHT;
 /// 領域の間の幅。ドラッグで動かせる境目になる。
 pub const GAP: f32 = 5.0;
 

@@ -4,13 +4,14 @@ use egui::{
     Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Rect, Sense, Shape, Stroke, Ui,
     UiBuilder, pos2, vec2,
 };
-use rw_theme::{Mode, Theme};
+use rw_theme::{Accent, Mode, TextInput, Theme, text::TextStyle};
 
 use crate::{
     archive::{ArchiveFormat, EzFileFormat},
     audio::AppAudio,
+    chrome::{self, BarIcon, EditorMenu, MenuAction, MenuRow},
     costumes_panel::{CostumesPanel, LeftTab, install_paint_fonts, is_costume_file_name},
-    document::Document,
+    document::{Document, Swap},
     export::Exporter,
     files::{FileEvent, Files, Loaded, Saved, is_project_name},
     layout::{self, Layout},
@@ -65,6 +66,7 @@ pub struct EditorApp {
     volume: f32,
     muted: bool,
     timeline_scrubbing: bool,
+    open_menu: Option<EditorMenu>,
 }
 
 fn install_editor_language() {
@@ -90,7 +92,6 @@ impl EditorApp {
             .sanitized();
         let detected = Theme::detect(&cc.egui_ctx);
         let detected_dark = detected.mode == Mode::Dark;
-        let detected_accent = detected.accent;
         let detected_blocks = detected.blocks;
         let dark = cc
             .storage
@@ -107,15 +108,11 @@ impl EditorApp {
             .unwrap_or(false);
         let mut audio = AppAudio::new(cc.egui_ctx.clone());
         audio.set_output_volume(volume, muted);
-        let theme = if dark == detected_dark {
-            detected
-        } else {
-            Theme::new(
-                if dark { Mode::Dark } else { Mode::Light },
-                detected_accent,
-                detected_blocks,
-            )
-        };
+        let theme = Theme::new(
+            if dark { Mode::Dark } else { Mode::Light },
+            Accent::Blue,
+            detected_blocks,
+        );
         theme.install(&cc.egui_ctx);
         cc.egui_ctx.options_mut(|options| {
             options.input_options.max_click_duration = 2.0;
@@ -155,6 +152,7 @@ impl EditorApp {
             volume,
             muted,
             timeline_scrubbing: false,
+            open_menu: None,
         }
     }
 
@@ -510,6 +508,78 @@ impl EditorApp {
         changed
     }
 
+    fn title_input_ui(&mut self, ui: &mut Ui, rect: Rect) {
+        if rect.width() < 24.0 || rect.height() < 20.0 {
+            return;
+        }
+        const TITLE_GROUP: u64 = 3;
+        fn project_name(project: &mut ez_core::Project) -> &mut String {
+            &mut project.name
+        }
+
+        let id = egui::Id::new("ez_menu_title");
+        let input_h = 32.0_f32.min(rect.height() - 4.0).max(20.0);
+        let input_rect = Rect::from_center_size(rect.center(), vec2(rect.width(), input_h));
+        let focused = ui.memory(|memory| memory.has_focus(id));
+        let hovered = ui
+            .input(|input| input.pointer.hover_pos())
+            .is_some_and(|pos| input_rect.contains(pos));
+        let background = if focused {
+            self.theme.ui_white
+        } else if hovered {
+            self.theme.project_title_hover
+        } else {
+            self.theme.project_title_inactive
+        };
+        if focused {
+            ui.painter()
+                .rect_filled(input_rect.expand(4.0), 8.0, Color32::from_white_alpha(64));
+        }
+        ui.painter()
+            .rect_filled(input_rect.shrink(1.0), 3.0, background);
+        ui.painter().rect_stroke(
+            input_rect,
+            4.0,
+            Stroke::new(1.0, self.theme.ui_black_transparent),
+            egui::StrokeKind::Inside,
+        );
+
+        let content = input_rect.shrink2(vec2(9.0, 6.0));
+        if !content.is_positive() {
+            return;
+        }
+        let text_color = if focused {
+            self.theme.text_primary
+        } else {
+            self.theme.menu_bar_foreground
+        };
+        let mut title = self.document.project().name.clone();
+        let input = TextInput::unframed(
+            &mut title,
+            content,
+            TextStyle::gui(0.8 * rw_theme::REM).bold(),
+            text_color,
+        )
+        .id(id)
+        .hint_text("無題")
+        .hint_color(self.theme.ui_white_dim)
+        .hint_when_focused()
+        .char_limit(100);
+        let input = if focused {
+            input.background(self.theme.ui_white)
+        } else {
+            input
+        };
+        let response = ui.add(input);
+        if response.changed() {
+            self.document
+                .edit_grouped(TITLE_GROUP, Swap::new(project_name, title));
+        }
+        if response.lost_focus() {
+            self.document.end_group();
+        }
+    }
+
     fn menu_time_label(ui: &mut Ui, value: &str, theme: &Theme) {
         let (rect, _) = ui.allocate_exact_size(vec2(124.0, 20.0), Sense::hover());
         let painter = ui.painter().with_clip_rect(rect);
@@ -525,7 +595,7 @@ impl EditorApp {
     }
 
     fn menu_ui(&mut self, ui: &mut Ui, rect: Rect) {
-        let theme = &self.theme;
+        let theme = self.theme.clone();
         ui.painter()
             .rect_filled(rect, 0.0, theme.menu_bar_background);
         if let Some(gradient) = theme.menu_bar_background_image {
@@ -538,24 +608,20 @@ impl EditorApp {
 
         let can_undo = self.document.can_undo();
         let can_redo = self.document.can_redo();
-        let playing = self.transport.is_playing();
-        let timeline = &self.document.project().timeline;
-        let time_label = format!(
-            "{:.2}拍 {:.2}秒",
-            self.transport.beat(timeline),
-            self.transport.seconds()
-        );
+        let export_busy = self.exporter.is_busy();
         let mut open = false;
         let mut save = false;
         let mut export = false;
         let mut undo = false;
         let mut redo = false;
-        let mut toggle_play = false;
-        let mut stop = false;
         let mut toggle_theme = false;
         let mut volume = self.volume;
         let mut volume_changed = false;
         let mut toggle_mute = false;
+        let mut just_opened = false;
+        let mut settings_anchor = None;
+        let mut file_anchor = None;
+        let mut edit_anchor = None;
 
         let right_rect = ui
             .scope_builder(
@@ -564,17 +630,18 @@ impl EditorApp {
                     .layout(EguiLayout::right_to_left(egui::Align::Center)),
                 |ui| {
                     ui.add_space(8.0);
-                    let label = if self.dark { "明るく" } else { "暗く" };
-                    if Self::menu_button(ui, label, true, theme).clicked() {
-                        toggle_theme = true;
+                    if self.document.is_dirty()
+                        && Self::menu_button(ui, "保存", true, &theme).clicked()
+                    {
+                        save = true;
                     }
-                    if Self::mute_button(ui, self.muted, theme).clicked() {
+                    if Self::mute_button(ui, self.muted, &theme).clicked() {
                         toggle_mute = true;
                     }
-                    if Self::volume_slider(ui, &mut volume, theme) {
+                    if Self::volume_slider(ui, &mut volume, &theme) {
                         volume_changed = true;
                     }
-                    Self::menu_label(ui, "音量", theme);
+                    Self::menu_label(ui, "音量", &theme);
                 },
             )
             .response
@@ -587,53 +654,129 @@ impl EditorApp {
                 .max_rect(left_rect)
                 .layout(EguiLayout::left_to_right(egui::Align::Center)),
             |ui| {
-                ui.add_space(6.0);
-                if Self::menu_button(ui, "開く", true, theme).clicked() {
-                    open = true;
+                for (menu, icon, label) in [
+                    (EditorMenu::Settings, BarIcon::Settings, "設定"),
+                    (EditorMenu::File, BarIcon::File, "ファイル"),
+                    (EditorMenu::Edit, BarIcon::Edit, "編集"),
+                ] {
+                    let width = chrome::bar_item_width(ui.ctx(), label);
+                    if ui.available_width() < width {
+                        break;
+                    }
+                    let (item_rect, response) =
+                        ui.allocate_exact_size(vec2(width, left_rect.height()), Sense::click());
+                    let open_item = self.open_menu == Some(menu);
+                    chrome::paint_bar_item(
+                        ui, &response, item_rect, icon, label, open_item, &theme,
+                    );
+                    if response.clicked() {
+                        if open_item {
+                            self.open_menu = None;
+                        } else {
+                            self.open_menu = Some(menu);
+                            just_opened = true;
+                        }
+                    }
+                    match menu {
+                        EditorMenu::Settings => settings_anchor = Some(item_rect),
+                        EditorMenu::File => file_anchor = Some(item_rect),
+                        EditorMenu::Edit => edit_anchor = Some(item_rect),
+                    }
+                    ui.add_space(chrome::SPACE);
                 }
-                if Self::menu_button(ui, "保存", true, theme).clicked() {
-                    save = true;
+
+                let divider_h = chrome::DIVIDER_HEIGHT.min(left_rect.height() - 8.0);
+                if divider_h > 0.0 && ui.available_width() > 1.0 {
+                    let (divider_rect, _) =
+                        ui.allocate_exact_size(vec2(1.0, divider_h), Sense::hover());
+                    for shape in egui::Shape::dashed_line(
+                        &[divider_rect.center_top(), divider_rect.center_bottom()],
+                        Stroke::new(1.0, theme.ui_black_transparent),
+                        3.0,
+                        2.0,
+                    ) {
+                        ui.painter().add(shape);
+                    }
+                    ui.add_space(chrome::SPACE);
                 }
-                let export_busy = self.exporter.is_busy();
-                let export_label = if export_busy {
-                    "書き出しています"
-                } else {
-                    "sb3に書き出す"
-                };
-                if Self::menu_button(ui, export_label, !export_busy, theme).clicked()
-                    && !export_busy
-                {
-                    export = true;
-                }
-                ui.add_space(4.0);
-                if Self::menu_button(ui, "戻す", can_undo, theme).clicked() && can_undo {
-                    undo = true;
-                }
-                if Self::menu_button(ui, "やり直す", can_redo, theme).clicked() && can_redo {
-                    redo = true;
-                }
-                ui.add_space(4.0);
-                let play_label = if playing { "停止" } else { "再生" };
-                if Self::menu_button(ui, play_label, true, theme).clicked() {
-                    toggle_play = true;
-                }
-                if Self::menu_button(ui, "先頭", true, theme).clicked() {
-                    stop = true;
-                }
-                ui.add_space(4.0);
-                Self::menu_time_label(ui, &time_label, theme);
-                ui.add_space(8.0);
-                let mut title = self.document.display_name().to_owned();
-                if self.document.is_dirty() {
-                    title.push('*');
-                }
-                let title_width = (ui.max_rect().right() - ui.cursor().left() - 4.0).max(0.0);
-                let title = Self::fit_text(ui.ctx(), &title, title_width, text::NORMAL, false);
-                if !title.is_empty() {
-                    Self::menu_label(ui, &title, theme);
+
+                let title_width = (0.75 * ui.available_width()).clamp(32.0, 12.0 * rw_theme::REM);
+                let title_width = title_width.min(ui.available_width());
+                if title_width >= 32.0 {
+                    let (title_rect, _) = ui
+                        .allocate_exact_size(vec2(title_width, left_rect.height()), Sense::hover());
+                    self.title_input_ui(ui, title_rect);
                 }
             },
         );
+
+        if self.open_menu.is_some() && ui.input(|input| input.key_pressed(Key::Escape)) {
+            self.open_menu = None;
+        }
+        if let Some(menu) = self.open_menu {
+            let anchor = match menu {
+                EditorMenu::Settings => settings_anchor,
+                EditorMenu::File => file_anchor,
+                EditorMenu::Edit => edit_anchor,
+            };
+            if let Some(anchor) = anchor {
+                let rows = match menu {
+                    EditorMenu::Settings => vec![MenuRow::new(
+                        if self.dark {
+                            "明るい配色"
+                        } else {
+                            "暗い配色"
+                        },
+                        MenuAction::ToggleTheme,
+                        true,
+                    )],
+                    EditorMenu::File => vec![
+                        MenuRow::new("開く", MenuAction::Open, true),
+                        MenuRow::new("保存", MenuAction::Save, true),
+                        MenuRow::new(
+                            if export_busy {
+                                "sb3に書き出しています"
+                            } else {
+                                "sb3に書き出す"
+                            },
+                            MenuAction::Export,
+                            !export_busy,
+                        )
+                        .section(),
+                    ],
+                    EditorMenu::Edit => vec![
+                        MenuRow::new("戻す", MenuAction::Undo, can_undo),
+                        MenuRow::new("やり直す", MenuAction::Redo, can_redo),
+                    ],
+                };
+                let outcome = chrome::show_dropdown(ui.ctx(), menu, anchor, &rows, &theme);
+                if let Some(action) = outcome.clicked {
+                    match action {
+                        MenuAction::Open => open = true,
+                        MenuAction::Save => save = true,
+                        MenuAction::Export => export = true,
+                        MenuAction::Undo => undo = can_undo,
+                        MenuAction::Redo => redo = can_redo,
+                        MenuAction::ToggleTheme => toggle_theme = true,
+                    }
+                    self.open_menu = None;
+                } else {
+                    let clicked = ui.input(|input| input.pointer.any_click());
+                    let click_pos = ui.input(|input| input.pointer.interact_pos());
+                    let inside = click_pos.is_some_and(|pos| {
+                        outcome.rect.contains(pos)
+                            || settings_anchor.is_some_and(|rect| rect.contains(pos))
+                            || file_anchor.is_some_and(|rect| rect.contains(pos))
+                            || edit_anchor.is_some_and(|rect| rect.contains(pos))
+                    });
+                    if clicked && !just_opened && !inside {
+                        self.open_menu = None;
+                    }
+                }
+            } else {
+                self.open_menu = None;
+            }
+        }
 
         if open {
             self.request_open(ui.ctx());
@@ -651,15 +794,6 @@ impl EditorApp {
         if redo {
             self.document.redo();
             self.costumes_panel.reload_paint();
-        }
-        if toggle_play {
-            self.transport.toggle(self.end_seconds());
-            if self.transport.is_playing() {
-                self.audio.resume();
-            }
-        }
-        if stop {
-            self.transport.stop();
         }
         if toggle_theme {
             self.toggle_theme(ui.ctx());
@@ -957,25 +1091,17 @@ impl EditorApp {
                     _ => self.layout.drag_timeline(areas, pos.y),
                 }
             }
-            ui.painter().rect_filled(
-                rect,
-                0.0,
-                if response.dragged() {
-                    self.theme.looks_transparent
-                } else if response.hovered() {
-                    self.theme.ui_black_transparent
-                } else {
-                    self.theme.ui_white_transparent
-                },
-            );
-            let center = rect.center();
-            let line = if cursor == CursorIcon::ResizeHorizontal {
-                Rect::from_center_size(center, vec2(1.0, rect.height()))
-            } else {
-                Rect::from_center_size(center, vec2(rect.width(), 1.0))
-            };
-            ui.painter()
-                .rect_filled(line, 0.0, self.theme.ui_black_transparent);
+            if response.dragged() || response.hovered() {
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    if response.dragged() {
+                        self.theme.looks_transparent
+                    } else {
+                        self.theme.ui_black_transparent
+                    },
+                );
+            }
         }
     }
 

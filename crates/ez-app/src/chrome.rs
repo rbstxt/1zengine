@@ -1,0 +1,266 @@
+//! TurboWarp の見た目に合わせた、エディター外枠の小さな部品。
+//! 寸法は rw-gui と scratch-gui の CSS に合わせる。
+
+use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use rw_theme::Theme;
+
+use crate::text;
+
+/// `$space` = 0.5rem = 8px（scratch-gui css/units.css:4）。
+pub const SPACE: f32 = rw_theme::metrics::SPACE;
+/// `$menu-bar-height` = 3rem = 48px（scratch-gui css/units.css:8）。
+pub const MENU_HEIGHT: f32 = rw_theme::metrics::MENU_BAR_HEIGHT;
+/// `$stage-menu-height` = 2.75rem = 44px（scratch-gui css/units.css:10）。
+pub const STAGE_HEADER_HEIGHT: f32 = rw_theme::metrics::STAGE_MENU_HEIGHT;
+/// `.file-group .menu-bar-item { padding: 0 0.5rem }`。
+pub const BAR_ITEM_PAD_X: f32 = 0.5 * rw_theme::REM;
+/// メニューバーのアイコンは 20px（scratch-gui components/menu-bar/menu-bar.jsx）。
+pub const BAR_ICON_SIZE: f32 = 20.0;
+/// `.collapsible-label` の横マージンは 0.25rem。
+pub const BAR_LABEL_MARGIN_X: f32 = 0.25 * rw_theme::REM;
+/// ドロップダウンの caret は 8×5px。
+pub const CARET_WIDTH: f32 = 8.0;
+pub const CARET_HEIGHT: f32 = 5.0;
+/// `.divider` は高さ 34px、幅 1px。
+pub const DIVIDER_HEIGHT: f32 = 34.0;
+/// `.menu` の最小幅は 186px、行の高さは 34px。
+const MENU_MIN_WIDTH: f32 = 186.0;
+const MENU_ITEM_HEIGHT: f32 = 34.0;
+const MENU_PAD_X: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EditorMenu {
+    Settings,
+    File,
+    Edit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    Open,
+    Save,
+    Export,
+    Undo,
+    Redo,
+    ToggleTheme,
+}
+
+pub struct MenuRow {
+    pub label: String,
+    pub action: MenuAction,
+    pub enabled: bool,
+    pub section: bool,
+}
+
+impl MenuRow {
+    pub fn new(label: impl Into<String>, action: MenuAction, enabled: bool) -> Self {
+        Self {
+            label: label.into(),
+            action,
+            enabled,
+            section: false,
+        }
+    }
+
+    pub fn section(mut self) -> Self {
+        self.section = true;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarIcon {
+    Settings,
+    File,
+    Edit,
+}
+
+pub fn paint_bar_icon(ui: &Ui, icon: BarIcon, rect: Rect) {
+    match icon {
+        BarIcon::Settings => egui::Image::new(rw_theme::gui_asset!(
+            "components/menu-bar/icon--settings.svg"
+        )),
+        BarIcon::File => {
+            egui::Image::new(rw_theme::gui_asset!("components/menu-bar/icon--file.svg"))
+        }
+        BarIcon::Edit => {
+            egui::Image::new(rw_theme::gui_asset!("components/menu-bar/icon--edit.svg"))
+        }
+    }
+    .paint_at(ui, rect);
+}
+
+pub fn paint_caret(ui: &Ui, rect: Rect) {
+    egui::Image::new(rw_theme::gui_asset!(
+        "components/menu-bar/dropdown-caret.svg"
+    ))
+    .paint_at(ui, rect);
+}
+
+pub fn bar_item_width(ctx: &egui::Context, label: &str) -> f32 {
+    BAR_ITEM_PAD_X * 2.0
+        + BAR_ICON_SIZE
+        + BAR_LABEL_MARGIN_X * 2.0
+        + text::width(ctx, label, text::NORMAL, true)
+        + CARET_WIDTH
+}
+
+/// メニューバーの1項目。高さはバーいっぱいで、ホバーと開放中は透明な黒を重ねる。
+pub fn paint_bar_item(
+    ui: &Ui,
+    response: &egui::Response,
+    rect: Rect,
+    icon: BarIcon,
+    label: &str,
+    open: bool,
+    theme: &Theme,
+) {
+    if response.hovered() || open {
+        ui.painter()
+            .rect_filled(rect, 0.0, theme.ui_black_transparent);
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let mut x = rect.left() + BAR_ITEM_PAD_X;
+    let y = rect.center().y;
+    paint_bar_icon(
+        ui,
+        icon,
+        Rect::from_center_size(
+            Pos2::new(x + BAR_ICON_SIZE * 0.5, y),
+            Vec2::splat(BAR_ICON_SIZE),
+        ),
+    );
+    x += BAR_ICON_SIZE + BAR_LABEL_MARGIN_X;
+    text::paint(
+        ui.painter(),
+        Pos2::new(x, y),
+        Align2::LEFT_CENTER,
+        label,
+        text::NORMAL,
+        true,
+        theme.menu_bar_foreground,
+    );
+    x += text::width(ui.ctx(), label, text::NORMAL, true) + BAR_LABEL_MARGIN_X;
+    paint_caret(
+        ui,
+        Rect::from_min_size(
+            Pos2::new(x, y - CARET_HEIGHT * 0.5),
+            Vec2::new(CARET_WIDTH, CARET_HEIGHT),
+        ),
+    );
+}
+
+pub struct DropdownResult {
+    pub clicked: Option<MenuAction>,
+    pub rect: Rect,
+}
+
+fn row_width(ctx: &egui::Context, row: &MenuRow) -> f32 {
+    MENU_PAD_X * 2.0 + text::width(ctx, &row.label, text::NORMAL, true)
+}
+
+/// 純正の赤/青いドロップダウン。`menu.css` の 186px、34px、10px、8px角丸を使う。
+pub fn show_dropdown(
+    ctx: &egui::Context,
+    menu: EditorMenu,
+    anchor: Rect,
+    rows: &[MenuRow],
+    theme: &Theme,
+) -> DropdownResult {
+    let width = rows
+        .iter()
+        .map(|row| row_width(ctx, row))
+        .fold(MENU_MIN_WIDTH, f32::max)
+        + 2.0;
+    let height = rows.iter().fold(2.0, |height, row| {
+        height + MENU_ITEM_HEIGHT + if row.section { 1.0 } else { 0.0 }
+    });
+    let rect = Rect::from_min_size(
+        Pos2::new(anchor.left(), anchor.bottom()),
+        Vec2::new(width, height),
+    );
+    let id = egui::Id::new(("ez_editor_menu", menu));
+    let clicked = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .constrain(false)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            let (_, response) = ui.allocate_exact_size(rect.size(), Sense::click());
+            let corner = egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 8,
+                se: 8,
+            };
+            ui.painter().rect_filled(
+                rect.translate(Vec2::new(0.0, 3.0)),
+                corner,
+                theme.shadow.gamma_multiply(0.45),
+            );
+            ui.painter()
+                .rect_filled(rect, corner, theme.menu_bar_background);
+            ui.painter().rect_stroke(
+                rect,
+                corner,
+                Stroke::new(1.0, theme.ui_black_transparent),
+                StrokeKind::Inside,
+            );
+
+            let inner = rect.shrink(1.0);
+            let pointer = ctx.input(|input| input.pointer.hover_pos());
+            let mut y = inner.top();
+            let mut hovered = None;
+            for (index, row) in rows.iter().enumerate() {
+                if row.section {
+                    let band = Rect::from_min_max(
+                        Pos2::new(inner.left(), y),
+                        Pos2::new(inner.right(), y + 1.0),
+                    );
+                    ui.painter()
+                        .rect_filled(band, 0.0, theme.ui_black_transparent);
+                    y += 1.0;
+                }
+                let item = Rect::from_min_size(
+                    Pos2::new(inner.left(), y),
+                    Vec2::new(inner.width(), MENU_ITEM_HEIGHT),
+                );
+                y += MENU_ITEM_HEIGHT;
+                if pointer.is_some_and(|pos| item.contains(pos)) {
+                    hovered = Some(index);
+                    if row.enabled {
+                        ui.painter()
+                            .rect_filled(item, 0.0, theme.ui_black_transparent);
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                }
+                let alpha = if row.enabled { 255 } else { 128 };
+                let color = Color32::from_rgba_unmultiplied(
+                    theme.menu_bar_foreground.r(),
+                    theme.menu_bar_foreground.g(),
+                    theme.menu_bar_foreground.b(),
+                    alpha,
+                );
+                text::paint(
+                    ui.painter(),
+                    Pos2::new(item.left() + MENU_PAD_X, item.center().y),
+                    Align2::LEFT_CENTER,
+                    &row.label,
+                    text::NORMAL,
+                    true,
+                    color,
+                );
+            }
+
+            if response.clicked()
+                && let Some(index) = hovered.filter(|index| rows[*index].enabled)
+            {
+                return Some(rows[index].action);
+            }
+            None
+        })
+        .inner;
+    DropdownResult { clicked, rect }
+}

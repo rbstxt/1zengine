@@ -13,6 +13,7 @@
 
 - 1つの作業を1つのブランチとPRにします。`main` へ直接pushしません。
 - 担当外のcrateは変更しません。共通の型（`crates/ez-core`）を変える必要があるときは、PR本文に理由を書きます。
+- UIは純正TurboWarpの雰囲気に合わせます。`rw-theme` と `rw-gui` の値を使います。
 - CIが落ちたら `gh run view --log-failed` で原因を読み、直してpushします。`gh run watch` や繰り返しの `sleep` で待たず、数分おきに1回確かめます。
 - 楽曲、歌詞、秘密情報、個人情報をコミットしません。公開リポジトリです。
 
