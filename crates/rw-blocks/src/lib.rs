@@ -100,6 +100,7 @@ pub struct BlockView<'a> {
     pub opcode: &'a str,
     pub position: Pos2,
     pub screen_rect: Rect,
+    pub field: Option<String>,
 }
 
 /// Screen coordinates and camera for an addon drawing over the workspace.

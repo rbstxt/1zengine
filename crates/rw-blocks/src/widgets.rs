@@ -2096,11 +2096,19 @@ impl Editor {
                 self.context_block.as_ref().and_then(|id| {
                     let block = self.layout.block(id)?;
                     let model_block = self.workspace.blocks.get(id)?;
+                    let local = self.context_at - block.at.to_vec2();
+                    let field = block
+                        .measure
+                        .fields
+                        .iter()
+                        .find(|field| field.rect.contains(local))
+                        .map(|field| field.arg.name.clone());
                     Some(BlockView {
                         id,
                         opcode: &model_block.opcode,
                         position: block.at,
                         screen_rect: self.view(workspace).rect(block.bounds),
+                        field,
                     })
                 })
             })
@@ -4333,9 +4341,11 @@ impl Editor {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         let mut rgb = definitions::parse_color(&edit.value).unwrap_or(Color32::RED);
                         let mut hsv = edit.hsv.unwrap_or_else(|| {
-                            egui::ecolor::Hsva::from_rgb(
+                            let mut hsv = egui::ecolor::Hsva::from_rgb(
                                 [rgb.r(), rgb.g(), rgb.b()].map(|v| f32::from(v) / 255.0),
-                            )
+                            );
+                            hsv.a = f32::from(rgb.a()) / 255.0;
+                            hsv
                         });
                         if color_sliders(ui, &mut hsv, palette) {
                             let [r, g, b, _] = hsv
@@ -4343,7 +4353,7 @@ impl Editor {
                                 .map(|v| (v * 255.0).round() as u8);
                             rgb = Color32::from_rgb(r, g, b);
                             let alpha = if edit.value.len() == 9 {
-                                edit.value[7..9].to_owned()
+                                format!("{:02x}", (hsv.a * 255.0).round() as u8)
                             } else {
                                 String::new()
                             };
@@ -5632,9 +5642,14 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
         definitions::block_msg_or("COLOUR_HUE_LABEL", "Color"),
         definitions::block_msg_or("COLOUR_SATURATION_LABEL", "Saturation"),
         definitions::block_msg_or("COLOUR_BRIGHTNESS_LABEL", "Brightness"),
+        "Transparency",
     ];
     for (index, label) in labels.iter().enumerate() {
-        let current = [hsv.h, hsv.s, hsv.v][index];
+        let current = if index == 3 {
+            1.0 - hsv.a
+        } else {
+            [hsv.h, hsv.s, hsv.v][index]
+        };
         let color = palette.get("valueReportForeground");
         // scratch-blocks core/css.js:1002-1014 (8px margins, 0.65rem, 10px gap).
         let readout_style =
@@ -5690,7 +5705,8 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
             match index {
                 0 => sample.h = fraction,
                 1 => sample.s = fraction,
-                _ => sample.v = fraction,
+                2 => sample.v = fraction,
+                _ => sample.a = 1.0 - fraction,
             }
             let [r, g, b, _] = sample
                 .to_rgba_unmultiplied()
@@ -5750,7 +5766,8 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
             match index {
                 0 => hsv.h = value,
                 1 => hsv.s = value,
-                _ => hsv.v = value,
+                2 => hsv.v = value,
+                _ => hsv.a = 1.0 - value,
             }
         }
         // The next label's 8px margin collapses into this 20px margin.

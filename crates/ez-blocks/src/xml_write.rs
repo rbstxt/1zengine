@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use ez_core::builtin::DefaultValue;
 use ez_core::{
     Assign, BinaryOp, Block as ProjectBlock, BlockId, Builtin, Clock, Expr, FunctionRole, MathOp,
     Output, Param, ParamKind, Place, Project, Stmt, VarKind,
 };
 
 use crate::BlockSection;
-use crate::definitions::{color_field_name, menu_field, param_input, time_field};
+use crate::definitions::{bool_field, color_field_name, menu_field, param_input, time_field};
 use crate::schema::{
     OP_FRAME, OP_FUNCTION, OP_INIT, ROOT_FRAME, ROOT_INIT, TIME_BIT, assign_key, assign_opcode,
     binary_opcode, block_ref, builtin_features, builtin_opcode, call_opcode, clock_key, color_bit,
@@ -329,6 +330,21 @@ impl Writer<'_> {
             let direct_menu = bits & menu_bit(params, index) != 0
                 && matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume);
             let value = args.get(index).and_then(Option::as_ref);
+            if param.kind == ParamKind::Flag {
+                let default = matches!(param.default, DefaultValue::Flag(true));
+                let checked = match value {
+                    Some(Expr::Bool { value }) => *value,
+                    _ => default,
+                };
+                self.write_field(&bool_field(param), if checked { "true" } else { "false" });
+                if let Some(expr) = value
+                    && !matches!(*expr, Expr::Bool { .. })
+                {
+                    self.write_required_input(id, &param_input(param), expr);
+                }
+                index += 1;
+                continue;
+            }
             if direct_menu {
                 let mut text = value
                     .and_then(expr_text)
@@ -600,6 +616,18 @@ fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(S
                     attrs.push((format!("ez_menu_default_{}", param.name), text));
                 }
             }
+            for (index, param) in params.iter().enumerate() {
+                if param.kind == ParamKind::Flag
+                    && args.get(index).and_then(Option::as_ref).is_none()
+                {
+                    let default = matches!(param.default, DefaultValue::Flag(true));
+                    attrs.push((format!("ez_bool_none_{}", param.name), "1".to_owned()));
+                    attrs.push((
+                        format!("ez_bool_default_{}", param.name),
+                        if default { "true" } else { "false" }.to_owned(),
+                    ));
+                }
+            }
             (builtin_opcode(*builtin, bits), attrs)
         }
     }
@@ -858,7 +886,6 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
         }));
     }
     for expr in [
-        Expr::Bool { value: false },
         Expr::Not {
             a: Box::new(Expr::Bool { value: false }),
         },

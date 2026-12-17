@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ez_core::{
-    Block as ProjectBlock, BlockId, Expr, Function, FunctionRole, Output, Place, Project, Stmt,
-    Var, VarKind,
+    Block as ProjectBlock, BlockId, Expr, Function, FunctionRole, Output, ParamKind, Place,
+    Project, Stmt, Var, VarKind,
 };
 use rw_blocks::blocks_model::{Block as WorkspaceBlock, Workspace};
 
 use crate::BlockSection;
-use crate::definitions::{color_field_name, menu_field, param_input, time_field};
+use crate::definitions::{bool_field, color_field_name, menu_field, param_input, time_field};
 use crate::schema::{
     OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_from_key, clock_from_key, color_bit, expr_key,
     hex_to_hsva, is_color_start, is_time_pair, math_from_key, menu_bit, parse_assign_opcode,
@@ -583,7 +583,25 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
                 param.kind,
                 ez_core::ParamKind::Choice(_) | ez_core::ParamKind::Costume
             );
-        let value = if direct_menu {
+        let value = if param.kind == ParamKind::Flag {
+            if let Some(expr) = optional_input_expr(workspace, block, &param_input(param)) {
+                Some(expr)
+            } else if let Some(text) = field(block, &bool_field(param)) {
+                let unchanged_default = attr(block, &format!("ez_bool_none_{}", param.name))
+                    == Some("1")
+                    && attr(block, &format!("ez_bool_default_{}", param.name))
+                        == Some(text.as_str());
+                if unchanged_default {
+                    None
+                } else {
+                    Some(Expr::Bool {
+                        value: text == "true",
+                    })
+                }
+            } else {
+                None
+            }
+        } else if direct_menu {
             let text = field(block, &menu_field(param)).unwrap_or_default();
             let unchanged_default = attr(block, &format!("ez_menu_none_{}", param.name))
                 == Some("1")

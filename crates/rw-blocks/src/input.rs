@@ -1231,6 +1231,24 @@ impl Editor {
             .iter()
             .find(|f| f.rect.contains(offset))
         {
+            if field.arg.kind == "field_checkbox" && !from_flyout {
+                let before = self.workspace.clone();
+                if let Some(model_block) = self.workspace.blocks.get_mut(&block.id) {
+                    let checked = model_block
+                        .fields
+                        .get(&field.arg.name)
+                        .is_some_and(|field| field.text == "true");
+                    model_block.fields.insert(
+                        field.arg.name.clone(),
+                        crate::model::Field {
+                            text: if checked { "false" } else { "true" }.to_owned(),
+                            ..crate::model::Field::default()
+                        },
+                    );
+                }
+                self.finish(before, rt);
+                return;
+            }
             let value = model
                 .blocks
                 .get(&block.id)

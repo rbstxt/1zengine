@@ -723,6 +723,7 @@ fn param(
         if bits & color_bit(params, index) != 0 {
             row.arg(color_field(color_field_name(param)));
         } else {
+            row.arg(field_label(format!("L_HSVA_{}", param.name), "HSVA: "));
             for offset in 0..4 {
                 row.arg(input(param_input(&params[index + offset])));
             }
@@ -905,6 +906,10 @@ pub(crate) fn time_field(param: &Param) -> String {
 
 pub(crate) fn color_field_name(param: &Param) -> String {
     format!("C_{}", param.name)
+}
+
+pub(crate) fn bool_field(param: &Param) -> String {
+    format!("B_{}", param.name)
 }
 
 fn rows1(message: impl Into<String>, args: Vec<Value>) -> Vec<(String, Vec<Value>)> {

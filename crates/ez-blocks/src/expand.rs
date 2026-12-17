@@ -7,8 +7,8 @@ use rw_blocks::blocks_model::{Block as WorkspaceBlock, Field, Input, Workspace};
 
 use crate::definitions::{color_field_name, menu_field, param_input, time_field};
 use crate::schema::{
-    TIME_BIT, builtin_opcode, color_bit, default_expr, expr_key, is_color_start, is_time_pair,
-    menu_bit, number_text, parse_builtin_opcode,
+    TIME_BIT, builtin_opcode, color_bit, default_expr, effective_num, expr_key, hsva_to_hex,
+    is_color_start, is_time_pair, menu_bit, number_text, parse_builtin_opcode,
 };
 
 pub(crate) fn expand_builtin_inputs(
@@ -142,6 +142,176 @@ pub(crate) fn expand_builtin_inputs(
     true
 }
 
+pub(crate) fn expand_builtin_color(
+    workspace: &mut Workspace,
+    project: &Project,
+    internal: &str,
+    block_id: BlockId,
+    color: &str,
+) -> bool {
+    let Some(project_block) = find_block(project, block_id) else {
+        return false;
+    };
+    let Stmt::Builtin { builtin, args, .. } = &project_block.stmt else {
+        return false;
+    };
+    let Some(workspace_block) = workspace.blocks.get(internal) else {
+        return false;
+    };
+    let Some((opcode_builtin, bits)) = parse_builtin_opcode(&workspace_block.opcode) else {
+        return false;
+    };
+    if opcode_builtin != *builtin {
+        return false;
+    }
+    let params = builtin.params();
+    let Some(index) = builtin
+        .param_index(color)
+        .filter(|index| is_color_start(params, *index))
+    else {
+        return false;
+    };
+    let bit = color_bit(params, index);
+    if bits & bit == 0 {
+        return false;
+    }
+
+    let mut inputs = Vec::new();
+    let mut new_blocks = Vec::new();
+    let mut reserved = BTreeSet::new();
+    for offset in 0..4 {
+        let param = &params[index + offset];
+        let value = args.get(index + offset).and_then(Option::as_ref);
+        let (name, input, mut blocks) = optional_constant_input(
+            workspace,
+            &mut reserved,
+            internal,
+            &param_input(param),
+            value,
+            &default_expr(param),
+        );
+        inputs.push((name, input));
+        new_blocks.append(&mut blocks);
+    }
+    let param = &params[index];
+    let attrs = [
+        format!("ez_h_{}", param.name),
+        format!("ez_s_{}", param.name),
+        format!("ez_v_{}", param.name),
+        format!("ez_a_{}", param.name),
+        format!("ez_color_{}", param.name),
+        format!("ez_color_none_{}", param.name),
+    ];
+    {
+        let block = workspace
+            .blocks
+            .get_mut(internal)
+            .expect("さっき確かめたブロックがある");
+        block.opcode = builtin_opcode(*builtin, bits & !bit);
+        block.fields.remove(&color_field_name(param));
+        for attr in attrs {
+            block.attrs.remove(&attr);
+        }
+        for (name, input) in inputs {
+            block.inputs.insert(name, input);
+        }
+    }
+    for (id, block) in new_blocks {
+        workspace.blocks.insert(id, block);
+    }
+    true
+}
+
+pub(crate) fn collapse_builtin_color(
+    workspace: &mut Workspace,
+    project: &Project,
+    internal: &str,
+    block_id: BlockId,
+    color: &str,
+) -> bool {
+    let Some(project_block) = find_block(project, block_id) else {
+        return false;
+    };
+    let Stmt::Builtin { builtin, args, .. } = &project_block.stmt else {
+        return false;
+    };
+    let Some(workspace_block) = workspace.blocks.get(internal) else {
+        return false;
+    };
+    let Some((opcode_builtin, bits)) = parse_builtin_opcode(&workspace_block.opcode) else {
+        return false;
+    };
+    if opcode_builtin != *builtin {
+        return false;
+    }
+    let params = builtin.params();
+    let Some(index) = builtin
+        .param_index(color)
+        .filter(|index| is_color_start(params, *index))
+    else {
+        return false;
+    };
+    let bit = color_bit(params, index);
+    if bits & bit != 0 {
+        return false;
+    }
+    let Some((h, s, v, a)) = (0..4)
+        .map(|offset| effective_num(args, params, index + offset))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|values| match values.as_slice() {
+            [h, s, v, a] => Some((*h, *s, *v, *a)),
+            _ => None,
+        })
+    else {
+        return false;
+    };
+
+    let mut remove_blocks = Vec::new();
+    {
+        let block = workspace
+            .blocks
+            .get_mut(internal)
+            .expect("さっき確かめたブロックがある");
+        for offset in 0..4 {
+            let input_name = param_input(&params[index + offset]);
+            if let Some(input) = block.inputs.remove(&input_name) {
+                remove_blocks.extend(input.active.into_iter().chain(input.shadow));
+            }
+        }
+        let param = &params[index];
+        block.opcode = builtin_opcode(*builtin, bits | bit);
+        block.fields.insert(
+            color_field_name(param),
+            Field {
+                text: hsva_to_hex(h, s, v, a),
+                ..Field::default()
+            },
+        );
+        for (key, value) in [("ez_h", h), ("ez_s", s), ("ez_v", v), ("ez_a", a)] {
+            block
+                .attrs
+                .insert(format!("{key}_{}", param.name), number_text(value));
+        }
+        let hex = hsva_to_hex(h, s, v, a);
+        block.attrs.insert(format!("ez_color_{}", param.name), hex);
+        let missing: Vec<String> = (index..=index + 3)
+            .filter(|i| args.get(*i).and_then(Option::as_ref).is_none())
+            .map(|i| (i - index).to_string())
+            .collect();
+        if missing.is_empty() {
+            block.attrs.remove(&format!("ez_color_none_{}", param.name));
+        } else {
+            block
+                .attrs
+                .insert(format!("ez_color_none_{}", param.name), missing.join(","));
+        }
+    }
+    for id in remove_blocks {
+        workspace.blocks.remove(&id);
+    }
+    true
+}
+
 fn optional_constant_input(
     workspace: &Workspace,
     reserved: &mut BTreeSet<String>,
@@ -262,7 +432,7 @@ mod tests {
     use ez_core::{Block, BlockId, Builtin, Expr, FORMAT, Project, Stage, Stmt, Timeline};
     use rw_blocks::blocks_model::Workspace;
 
-    use super::expand_builtin_inputs;
+    use super::{collapse_builtin_color, expand_builtin_color, expand_builtin_inputs};
     use crate::convert::{document_for_project, project_from_workspace};
 
     fn project() -> Project {
@@ -321,6 +491,56 @@ mod tests {
         assert!(block.inputs.contains_key("P_length"));
         assert!(block.inputs.contains_key("P_kind"));
 
+        let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+        assert_eq!(roundtrip, project);
+    }
+
+    #[test]
+    fn color_inputs_expand_and_collapse_without_changing_the_project() {
+        let mut args = vec![None; Builtin::HsvaQueue.params().len()];
+        args[Builtin::HsvaQueue.param_index("h").unwrap()] = Some(Expr::Num { value: 20.0 });
+        args[Builtin::HsvaQueue.param_index("s").unwrap()] = Some(Expr::Num { value: 50.0 });
+        args[Builtin::HsvaQueue.param_index("v").unwrap()] = Some(Expr::Num { value: 80.0 });
+        args[Builtin::HsvaQueue.param_index("a").unwrap()] = Some(Expr::Num { value: 10.0 });
+        let mut project = project();
+        project.frame[0].stmt = Stmt::Builtin {
+            builtin: Builtin::HsvaQueue,
+            args,
+            outputs: Vec::new(),
+        };
+        let document = document_for_project(&project, &BTreeMap::new());
+        let mut workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
+        let collapsed_opcode = workspace.blocks["b1"].opcode.clone();
+        assert!(collapsed_opcode.ends_with("_6"));
+
+        assert!(expand_builtin_color(
+            &mut workspace,
+            &project,
+            "b1",
+            BlockId(1),
+            "h"
+        ));
+        let block = &workspace.blocks["b1"];
+        assert!(block.opcode.ends_with("_4"));
+        for name in ["P_h", "P_s", "P_v", "P_a"] {
+            assert!(block.inputs.contains_key(name), "{name} がない");
+        }
+        let (expanded, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+        assert_eq!(expanded, project);
+
+        assert!(collapse_builtin_color(
+            &mut workspace,
+            &expanded,
+            "b1",
+            BlockId(1),
+            "h"
+        ));
+        let block = &workspace.blocks["b1"];
+        assert_eq!(block.opcode, collapsed_opcode);
+        assert!(block.fields.contains_key("C_h"));
+        for name in ["P_h", "P_s", "P_v", "P_a"] {
+            assert!(!block.inputs.contains_key(name), "{name} が残っている");
+        }
         let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
         assert_eq!(roundtrip, project);
     }

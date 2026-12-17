@@ -522,6 +522,7 @@ fn project_roundtrip_is_exact() {
     assert!(document.definitions_json.contains("Grid SW"));
     assert!(document.definitions_json.contains("1/2 SW"));
     assert!(document.definitions_json.contains("Curve In"));
+    assert!(!document.toolbox_xml.contains(r#"<block type="ez_bool""#));
 }
 
 #[test]

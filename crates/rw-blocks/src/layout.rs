@@ -43,6 +43,16 @@ pub(crate) enum Visual {
         fill: Color32,
         border: Color32,
     },
+    ColorSwatch {
+        rect: Rect,
+        color: Color32,
+        border: Color32,
+    },
+    Checkbox {
+        rect: Rect,
+        fill: Color32,
+        border: Color32,
+    },
     Matrix {
         at: Pos2,
         cells: [bool; 25],
@@ -263,7 +273,9 @@ impl Measure {
                 }
                 Visual::Image { rect, .. }
                 | Visual::Separator { rect, .. }
-                | Visual::DropdownBox { rect, .. } => ink = ink.union(*rect),
+                | Visual::DropdownBox { rect, .. }
+                | Visual::ColorSwatch { rect, .. }
+                | Visual::Checkbox { rect, .. } => ink = ink.union(*rect),
                 Visual::Matrix { at: pos, .. } => {
                     ink = ink.union(Rect::from_min_size(
                         *pos,
@@ -656,7 +668,11 @@ impl Layout {
                         match decoration {
                             Visual::Separator { color, .. } => *color = shade(*color),
                             Visual::Matrix { off, .. } => *off = shade(*off),
-                            Visual::DropdownBox { fill, border, .. } => {
+                            Visual::DropdownBox { fill, border, .. }
+                            | Visual::ColorSwatch {
+                                color: fill, border, ..
+                            }
+                            | Visual::Checkbox { fill, border, .. } => {
                                 *fill = shade(*fill);
                                 *border = shade(*border);
                             }
@@ -785,6 +801,30 @@ impl Layout {
                                 &mut solid.indices,
                                 rect.translate(at.to_vec2()),
                                 CORNER, // scratch-blocks/core/field_dropdown.js:142-143 (rx = ry = CORNER_RADIUS)
+                                *fill,
+                                Stroke::new(1.0, *border),
+                                &mut scratch,
+                                flatten,
+                            );
+                        }
+                        Visual::ColorSwatch { rect, color, border } => {
+                            push_rounded_rect(
+                                &mut solid.vertices,
+                                &mut solid.indices,
+                                rect.translate(at.to_vec2()),
+                                rect.height() * 0.5,
+                                *color,
+                                Stroke::new(1.0, *border),
+                                &mut scratch,
+                                flatten,
+                            );
+                        }
+                        Visual::Checkbox { rect, fill, border } => {
+                            push_rounded_rect(
+                                &mut solid.vertices,
+                                &mut solid.indices,
+                                rect.translate(at.to_vec2()),
+                                2.0,
                                 *fill,
                                 Stroke::new(1.0, *border),
                                 &mut scratch,
@@ -1074,6 +1114,32 @@ fn output_target_is_indexed(block: &Block, workspace: &Workspace, index: usize) 
         .values()
         .find(|candidate| candidate.name == variable.text)
         .is_some_and(|candidate| candidate.kind == "list" || candidate.kind.starts_with("array:"))
+}
+
+fn ez_checkbox_input(block: &Block, arg: &Arg) -> bool {
+    block.opcode.starts_with("ez_builtin_")
+        && arg.kind == "input_value"
+        && permits_boolean_only(&arg.check)
+        && arg.name.starts_with("P_")
+}
+
+fn ez_checkbox_field(input_name: &str) -> String {
+    let name = input_name.strip_prefix("P_").unwrap_or(input_name);
+    format!("B_{name}")
+}
+
+fn ez_checkbox_checked(workspace: &Workspace, block: &Block, input_name: &str) -> bool {
+    let field = ez_checkbox_field(input_name);
+    if let Some(field) = block.fields.get(&field) {
+        return field.text == "true";
+    }
+    block
+        .inputs
+        .get(input_name)
+        .and_then(|input| input.shadow.as_ref())
+        .and_then(|shadow| workspace.blocks.get(shadow))
+        .and_then(|shadow| shadow.fields.get("VALUE"))
+        .is_some_and(|field| field.text == "true")
 }
 
 fn hide_ez_arg(block: &Block, workspace: &Workspace, arg: &Arg) -> bool {
@@ -1855,32 +1921,66 @@ impl Measure {
                             // scratch-blocks/core/block_render_svg_vertical.js:409,901
                             x = x.max(m.input_and_field_min_x);
                         }
-                        let (child, slot_shape, size) = input(arg);
+                        let checkbox = ez_checkbox_input(block, arg)
+                            && block
+                                .inputs
+                                .get(&arg.name)
+                                .and_then(|input| input.active.as_ref())
+                                .is_none();
                         ports.push(Port {
                             socket: Socket::Input(id.to_owned(), arg.name.clone()),
                             at: pos2(x, cy),
                             statement: false,
                             check: arg.check.clone(),
                         });
-                        let offset = vec2(x, cy - size.y / 2.0);
-                        if let Some((child, _)) = child {
-                            children.push((child.clone(), offset));
+                        if checkbox {
+                            const CHECKBOX_SIDE: f32 = 12.0;
+                            let rect = Rect::from_center_size(
+                                pos2(x + CHECKBOX_SIDE * 0.5, cy),
+                                Vec2::splat(CHECKBOX_SIDE),
+                            );
+                            let checked = ez_checkbox_checked(workspace, block, &arg.name);
+                            decorations.push(Visual::Checkbox {
+                                rect,
+                                fill: if checked { colors[2] } else { Color32::WHITE },
+                                border: colors[2],
+                            });
+                            if checked {
+                                decorations.push(Visual::Text {
+                                    text: "✓".to_owned(),
+                                    at: pos2(rect.left() + 1.5, cy + FIELD_TOP_PADDING),
+                                    size: text_style.size,
+                                    color: Color32::WHITE,
+                                    direction: label_direction,
+                                });
+                            }
+                            let mut hit = arg.as_ref().clone();
+                            hit.kind = "field_checkbox".to_owned();
+                            hit.name = ez_checkbox_field(&arg.name);
+                            fields.push(FieldHit { arg: hit, rect });
+                            x += CHECKBOX_SIDE + 2.0;
                         } else {
-                            empty.push((
-                                Outline {
-                                    size,
-                                    shape: slot_shape,
-                                    mouths: Vec::new(),
-                                    define_hat: false,
-                                    rtl,
-                                    scale: shape_scale,
-                                    cat_ears: None,
-                                    flatten,
-                                },
-                                offset,
-                            ));
+                            let (child, slot_shape, size) = input(arg);
+                            let offset = vec2(x, cy - size.y / 2.0);
+                            if let Some((child, _)) = child {
+                                children.push((child.clone(), offset));
+                            } else {
+                                empty.push((
+                                    Outline {
+                                        size,
+                                        shape: slot_shape,
+                                        mouths: Vec::new(),
+                                        define_hat: false,
+                                        rtl,
+                                        scale: shape_scale,
+                                        cat_ears: None,
+                                        flatten,
+                                    },
+                                    offset,
+                                ));
+                            }
+                            x += size.x;
                         }
-                        x += size.x;
                     }
                     Token::Arg(arg) if arg.kind == "field_image" => {
                         let size = vec2(arg.width, arg.height);
@@ -2038,6 +2138,17 @@ impl Measure {
                                 border: colors[2],
                             });
                         }
+                        if color {
+                            let side = (FIELD_HEIGHT - 4.0).min(field_width);
+                            decorations.push(Visual::ColorSwatch {
+                                rect: Rect::from_center_size(
+                                    pos2(field_left + field_width * 0.5, cy),
+                                    Vec2::splat(side),
+                                ),
+                                color: parse_color(&text).unwrap_or(Color32::RED),
+                                border: colors[2],
+                            });
+                        }
                         let dimmed_default = block.attrs.contains_key("ez_none")
                             || arg
                                 .name
@@ -2184,7 +2295,9 @@ impl Measure {
                         Visual::Text { at, .. } | Visual::Matrix { at, .. } => *at += shift,
                         Visual::Image { rect, .. }
                         | Visual::Separator { rect, .. }
-                        | Visual::DropdownBox { rect, .. } => *rect = rect.translate(shift),
+                        | Visual::DropdownBox { rect, .. }
+                        | Visual::ColorSwatch { rect, .. }
+                        | Visual::Checkbox { rect, .. } => *rect = rect.translate(shift),
                     }
                 }
                 for field in &mut fields[aligned.fields] {
@@ -2238,7 +2351,9 @@ impl Measure {
                     }
                     Visual::Image { rect, .. }
                     | Visual::Separator { rect, .. }
-                    | Visual::DropdownBox { rect, .. } => *rect = mirror_rect(*rect),
+                    | Visual::DropdownBox { rect, .. }
+                    | Visual::ColorSwatch { rect, .. }
+                    | Visual::Checkbox { rect, .. } => *rect = mirror_rect(*rect),
                     Visual::Matrix { at, .. } => at.x = width - (at.x + 26.0),
                 }
             }
