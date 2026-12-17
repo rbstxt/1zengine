@@ -3,8 +3,7 @@
 use ez_core::{Assign, Builtin, Clock, Expr, MathOp, Output, Place};
 
 use crate::generate::{
-    Ctx, EFF_BRIGHT, EFF_COLOR, EFF_FISHEYE, EFF_GHOST, EFF_NAMES, EffectOverride, FlagSpec, Gen,
-    Track,
+    Ctx, EFF_BRIGHT, EFF_COLOR, EFF_GHOST, EFF_NAMES, EffectOverride, FlagSpec, Gen, Track,
 };
 use crate::ir::{
     ConstVal, SExpr, SStmt, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt,
@@ -82,21 +81,14 @@ impl<'a> Gen<'a> {
         None
     }
 
-    fn shared_builtin_def(
-        &mut self,
-        builtin: Builtin,
-        key: &str,
-        args: &[Expr],
-        zero_effects: bool,
-    ) -> usize {
-        let env_key = format!("{}|{}", key, if zero_effects { 'z' } else { 'u' });
-        if let Some(def) = self.builtin_proc_defs.get(&env_key) {
+    fn shared_builtin_def(&mut self, builtin: Builtin, key: &str, args: &[Expr]) -> usize {
+        if let Some(def) = self.builtin_proc_defs.get(key) {
             return *def;
         }
         let serial = self.builtin_proc_defs.len();
         let def_pos = self.extra_defs.len();
         let def_index = self.extra_def_base + def_pos;
-        self.builtin_proc_defs.insert(env_key, def_index);
+        self.builtin_proc_defs.insert(key.to_owned(), def_index);
 
         let positions = crate::generate::Gen::shared_builtin_positions(builtin);
         let baked = |pos: usize| {
@@ -136,27 +128,15 @@ impl<'a> Gen<'a> {
             in_loop: 0,
             proc_args: true,
         };
-        let mut proc_track = if zero_effects {
-            Track::frame_reset()
-        } else {
-            Track::unknown()
-        };
+        let mut proc_track = Track::unknown();
         self.suppress_shape_needs += 1;
-        let mut body = match builtin {
+        let body = match builtin {
             Builtin::Line => self.gen_line(&body_args, &ctx, &mut proc_track),
             Builtin::Arc => self.gen_arc_builtin(&body_args, &ctx, &mut proc_track),
             Builtin::Shape => self.gen_shape(&body_args, &ctx, &mut proc_track),
             _ => Vec::new(),
         };
         self.suppress_shape_needs -= 1;
-        if zero_effects {
-            for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
-                body.push(SStmt::SetEffect {
-                    effect,
-                    value: SExpr::Num(0.0),
-                });
-            }
-        }
         self.extra_defs[def_pos].body = body;
         def_index
     }
@@ -171,13 +151,12 @@ impl<'a> Gen<'a> {
         depth: usize,
         positions: &[usize],
         ctx: &Ctx,
-        zero_effects: bool,
     ) -> Vec<SStmt> {
         if depth == flag_positions.len() {
             let key = self
                 .shared_builtin_key(builtin, args)
                 .expect("missing key for shared builtin block");
-            let def = self.shared_builtin_def(builtin, &key, args, zero_effects);
+            let def = self.shared_builtin_def(builtin, &key, args);
             let mut call_args = Vec::new();
             for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
                 let is_baked =
@@ -204,7 +183,6 @@ impl<'a> Gen<'a> {
             depth + 1,
             positions,
             ctx,
-            zero_effects,
         );
         let els = self.shared_flag_dispatch(
             builtin,
@@ -214,7 +192,6 @@ impl<'a> Gen<'a> {
             depth + 1,
             positions,
             ctx,
-            zero_effects,
         );
         vec![SStmt::If {
             cond: flag_exprs[depth].clone(),
@@ -293,7 +270,6 @@ impl<'a> Gen<'a> {
         if !matches!(builtin, Builtin::Line | Builtin::Arc | Builtin::Shape) {
             return None;
         }
-        let zero_effects = Self::hsva_effects_zero(track);
         let key = self.shared_builtin_key(builtin, args)?;
         if self.builtin_use_counts.get(&key).copied().unwrap_or(0) < 2 {
             return None;
@@ -308,11 +284,9 @@ impl<'a> Gen<'a> {
                     && crate::generate::const_eval(&args[pos]).is_none()
             })
             .collect::<Vec<_>>();
-        let mut prefix = if zero_effects {
-            Self::hsva_zero_catchup(track)
-        } else {
-            self.effect_catchup_only(ctx, track, &[3, 4, 5, 6])
-        };
+        let mut prefix = self.effect_catchup_only(ctx, track, &[3, 4, 5, 6]);
+        // 線は魚眼を使わない。
+        let overwritten = if builtin == Builtin::Line { 0..3 } else { 0..4 };
         if !flag_positions.is_empty() {
             let mut flag_exprs = Vec::new();
             for &pos in &flag_positions {
@@ -331,16 +305,11 @@ impl<'a> Gen<'a> {
                 0,
                 positions,
                 ctx,
-                zero_effects,
             ));
-            if !zero_effects {
-                for emitted in track.emitted.iter_mut().take(4) {
-                    *emitted = None;
-                }
-            }
+            track.overwritten(overwritten);
             return Some(prefix);
         }
-        let def = self.shared_builtin_def(builtin, &key, args, zero_effects);
+        let def = self.shared_builtin_def(builtin, &key, args);
         let mut call_args = Vec::new();
         for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
             let is_baked = positions.contains(&pos) && crate::generate::const_eval(arg).is_some();
@@ -352,11 +321,7 @@ impl<'a> Gen<'a> {
             def,
             args: call_args,
         });
-        if !zero_effects {
-            for emitted in track.emitted.iter_mut().take(4) {
-                *emitted = None;
-            }
-        }
+        track.overwritten(overwritten);
         Some(prefix)
     }
 
@@ -382,14 +347,8 @@ impl<'a> Gen<'a> {
         let out = match builtin {
             Builtin::Queue => self.gen_queue(&args, ctx, track),
             Builtin::HsvaQueue => self.gen_hsva_queue(&args, ctx, track),
-            Builtin::Effect => {
-                self.apply_effect(&args, true, ctx, track);
-                Vec::new()
-            }
-            Builtin::Cbg => {
-                self.apply_effect(&args, false, ctx, track);
-                Vec::new()
-            }
+            Builtin::Effect => self.apply_effect(&args, 7, ctx, track),
+            Builtin::Cbg => self.apply_effect(&args, 3, ctx, track),
             Builtin::Easing => self.gen_easing(&args, outputs, ctx, track),
             Builtin::BatchEasing => self.gen_batch(&args, outputs, ctx, track),
             Builtin::Line => self.gen_line(&args, ctx, track),
@@ -549,7 +508,7 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_queue(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-        self.record_costume(&args[4], ctx);
+        self.record_costume_for(&args[4], ctx, false);
         if self.costume_const_skip(&args[4]).is_some() {
             return Vec::new();
         }
@@ -581,7 +540,7 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_hsva_queue(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-        self.record_costume(&args[4], ctx);
+        self.record_costume_for(&args[4], ctx, true);
         if self.costume_const_skip(&args[4]).is_some() {
             return Vec::new();
         }
@@ -619,22 +578,33 @@ impl<'a> Gen<'a> {
         self.guard_dynamic_costume(&args[4], costume, stmts)
     }
 
-    // Effect と Cbg は Track を直接更新するので、上の gen_effect は置き換える。
-    fn apply_effect(&mut self, args: &[Expr], all: bool, ctx: &Ctx, track: &mut Track) {
-        let hue = self.camera_var_pub("hue");
-        let color = self.lower_ez(&args[0], ctx);
-        track.ez[EFF_COLOR] = Some(s_mod(
-            s_mul(s_add(color, hue), SExpr::Num(2.0)),
-            SExpr::Num(200.0),
-        ));
-        track.ez[EFF_BRIGHT] = Some(self.lower_ez(&args[1], ctx));
-        track.ez[EFF_GHOST] = Some(self.lower_ez(&args[2], ctx));
-        if all {
-            track.ez[EFF_FISHEYE] = Some(self.lower_ez(&args[3], ctx));
-            track.ez[4] = Some(self.lower_ez(&args[4], ctx));
-            track.ez[5] = Some(self.lower_ez(&args[5], ctx));
-            track.ez[6] = Some(self.lower_ez(&args[6], ctx));
+    /// 効果の値を先頭から `count` 個だけ決める。式の値が描く前に変わっても困らないよう、
+    /// 定数でない値は一時変数に取っておく。
+    fn apply_effect(
+        &mut self,
+        args: &[Expr],
+        count: usize,
+        ctx: &Ctx,
+        track: &mut Track,
+    ) -> Vec<SStmt> {
+        let mut out = Vec::new();
+        for (i, arg) in args.iter().enumerate().take(count) {
+            let value = self.lower_ez(arg, ctx);
+            let before = track.ez[i].take();
+            if value.const_val().is_some() {
+                track.ez[i] = Some(if i == EFF_COLOR {
+                    self.color_effect(value.clone())
+                } else {
+                    value.clone()
+                });
+                track.synced[i] &= track.ez[i] == before;
+            } else {
+                track.use_effect_var(i);
+                track.synced[i] = false;
+            }
+            out.extend(self.store_effect_var(i, value));
         }
+        out
     }
 
     // ---------- Easing ----------
@@ -1273,15 +1243,6 @@ impl<'a> Gen<'a> {
 
     // ---------- HSVA ----------
 
-    fn hsva_effects_zero(track: &Track) -> bool {
-        track.ez.iter().all(|expr| {
-            matches!(
-                expr.as_ref().and_then(SExpr::const_val),
-                Some(ConstVal::Num(n)) if n == 0.0
-            )
-        })
-    }
-
     fn const_hsva_number(expr: &SExpr) -> Option<f64> {
         expr.const_val().map(|value| value.to_number())
     }
@@ -1403,26 +1364,7 @@ impl<'a> Gen<'a> {
         Some([v168, v169, v170, v171, v172, v167])
     }
 
-    fn hsva_zero_catchup(track: &mut Track) -> Vec<SStmt> {
-        let mut out = Vec::new();
-        for (i, effect) in EFF_NAMES.iter().enumerate() {
-            if track.emitted[i] != Some(0.0) {
-                out.push(SStmt::SetEffect {
-                    effect,
-                    value: SExpr::Num(0.0),
-                });
-            }
-            track.emitted[i] = Some(0.0);
-        }
-        out
-    }
-
-    fn hsva_proc_key(
-        no_cam: &FlagSpec,
-        no_hue: &FlagSpec,
-        fisheye_input: bool,
-        zero_effects: bool,
-    ) -> String {
+    fn hsva_proc_key(no_cam: &FlagSpec, no_hue: &FlagSpec, fisheye_input: bool) -> String {
         fn flag_bit(value: Option<bool>) -> char {
             match value {
                 Some(true) => 't',
@@ -1431,11 +1373,10 @@ impl<'a> Gen<'a> {
             }
         }
         format!(
-            "{}{}{}{}",
+            "{}{}{}",
             flag_bit(no_cam.konst),
             flag_bit(no_hue.konst),
-            if fisheye_input { 'f' } else { '0' },
-            if zero_effects { 'z' } else { 'u' }
+            if fisheye_input { 'f' } else { '0' }
         )
     }
 
@@ -1445,7 +1386,6 @@ impl<'a> Gen<'a> {
         no_cam: &FlagSpec,
         no_hue: &FlagSpec,
         fisheye_input: bool,
-        zero_effects: bool,
     ) -> usize {
         if let Some(def) = self.hsva_proc_defs.get(key) {
             return *def;
@@ -1505,12 +1445,8 @@ impl<'a> Gen<'a> {
             in_loop: 0,
             proc_args: false,
         };
-        let mut proc_track = if zero_effects {
-            Track::frame_reset()
-        } else {
-            Track::unknown()
-        };
-        let mut body = self.hsva_stamp_inline(
+        let mut proc_track = Track::unknown();
+        let body = self.hsva_stamp_inline(
             &ctx,
             &mut proc_track,
             (arg("x"), arg("y"), arg("d"), arg("z")),
@@ -1520,14 +1456,6 @@ impl<'a> Gen<'a> {
             &hue_spec,
             fisheye,
         );
-        if zero_effects {
-            for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
-                body.push(SStmt::SetEffect {
-                    effect,
-                    value: SExpr::Num(0.0),
-                });
-            }
-        }
         self.extra_defs[def_pos].body = body;
         def_index
     }
@@ -1569,6 +1497,7 @@ impl<'a> Gen<'a> {
             value: SExpr::Num(effects[4]),
         });
         out.push(SStmt::Stamp);
+        track.overwritten(EFF_BRIGHT..EFF_GHOST + 1);
         track.emitted[EFF_BRIGHT] = Some(effects[2]);
         track.emitted[EFF_GHOST] = Some(effects[4]);
         out
@@ -1673,14 +1602,13 @@ impl<'a> Gen<'a> {
                 fisheye_override,
             );
         }
-        let zero_effects = Self::hsva_effects_zero(track);
         let fisheye_zero = matches!(
             fisheye_override.as_ref().and_then(SExpr::const_val),
             Some(ConstVal::Num(n)) if n == 0.0
         );
         let fisheye_input = fisheye_override.is_some() && !fisheye_zero;
-        let key = Self::hsva_proc_key(no_cam, no_hue, fisheye_input, zero_effects);
-        let def = self.hsva_proc_def(&key, no_cam, no_hue, fisheye_input, zero_effects);
+        let key = Self::hsva_proc_key(no_cam, no_hue, fisheye_input);
+        let def = self.hsva_proc_def(&key, no_cam, no_hue, fisheye_input);
         let mut args = vec![
             raw.0,
             raw.1,
@@ -1701,25 +1629,14 @@ impl<'a> Gen<'a> {
         if no_cam.konst.is_none() {
             args.push(no_cam.expr.clone());
         }
-        let mut out = if zero_effects {
-            Self::hsva_zero_catchup(track)
+        let indices: &[usize] = if fisheye_input {
+            &[4, 5, 6]
         } else {
-            let indices: &[usize] = if fisheye_input {
-                &[4, 5, 6]
-            } else {
-                &[3, 4, 5, 6]
-            };
-            self.effect_catchup_only(ctx, track, indices)
+            &[3, 4, 5, 6]
         };
+        let mut out = self.effect_catchup_only(ctx, track, indices);
         out.push(SStmt::Call { def, args });
-        if !zero_effects {
-            for emitted in track.emitted.iter_mut().take(3) {
-                *emitted = None;
-            }
-            if fisheye_input {
-                track.emitted[EFF_FISHEYE] = None;
-            }
-        }
+        track.overwritten(0..if fisheye_input { 4 } else { 3 });
         out
     }
 
@@ -2083,6 +2000,7 @@ impl<'a> Gen<'a> {
             },
             SStmt::Stamp,
         ];
+        stamp_track.overwritten(EFF_BRIGHT..EFF_GHOST + 1);
         stamp_track.emitted[EFF_BRIGHT] = overrides2
             .brightness
             .as_ref()
