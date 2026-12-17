@@ -8,8 +8,6 @@ on:
       - "crates/ez-render/**"
       - "crates/ez-app/assets/sample.1z"
       - ".github/workflows/sb3-pixels.yml"
-  push:
-    branches: ["sb3-pixels**"]
   workflow_dispatch:
 concurrency:
   group: sb3-pixels-${{ github.ref }}
