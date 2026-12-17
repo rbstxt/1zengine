@@ -923,6 +923,13 @@ impl<'a> Emit<'a> {
         {
             return reg;
         }
+        if let Slot::Val(slot) = slot
+            && let Some(src) = self.scalar_val_reg(slot)
+        {
+            let dst = self.alloc_n();
+            self.op(Op::VToNum { dst, src });
+            return dst;
+        }
         let dst = self.alloc_n();
         match slot {
             Slot::Num(slot) => self.op(Op::NLoad { dst, slot }),
@@ -975,8 +982,13 @@ impl<'a> Emit<'a> {
         let dst = self.alloc_v();
         match slot {
             Slot::Num(slot) => {
-                let src = self.alloc_n();
-                self.op(Op::NLoad { dst: src, slot });
+                let src = if let Some(reg) = self.scalar_reg(slot) {
+                    reg
+                } else {
+                    let src = self.alloc_n();
+                    self.op(Op::NLoad { dst: src, slot });
+                    src
+                };
                 self.op(Op::VFromNum { dst, src });
             }
             Slot::Nums { base, len } => {
@@ -1029,6 +1041,13 @@ impl<'a> Emit<'a> {
         {
             return reg;
         }
+        if let Slot::Val(slot) = slot
+            && let Some(src) = self.scalar_val_reg(slot)
+        {
+            let dst = self.alloc_n();
+            self.op(Op::VToNum { dst, src });
+            return dst;
+        }
         let dst = self.alloc_n();
         match slot {
             Slot::Num(slot) => self.op(Op::NLoad { dst, slot }),
@@ -1060,8 +1079,13 @@ impl<'a> Emit<'a> {
         let dst = self.alloc_v();
         match slot {
             Slot::Num(slot) => {
-                let src = self.alloc_n();
-                self.op(Op::NLoad { dst: src, slot });
+                let src = if let Some(reg) = self.scalar_reg(slot) {
+                    reg
+                } else {
+                    let src = self.alloc_n();
+                    self.op(Op::NLoad { dst: src, slot });
+                    src
+                };
                 self.op(Op::VFromNum { dst, src });
             }
             Slot::Val(slot) => self.op(Op::VLoad { dst, slot }),
