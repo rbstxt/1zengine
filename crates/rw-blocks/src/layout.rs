@@ -2836,6 +2836,33 @@ mod tests {
               </block></next></block></next>
             </block>
         </xml>"#).unwrap();
+        // 作り置きは平行移動の足し算をするので、位置は丸め誤差の範囲で比べる。
+        // 色・法線・押し出し・個数・順番は完全に一致させる。
+        fn assert_vertices_match(actual: &Layout, expected: &Layout) {
+            assert_eq!(
+                actual.solid.vertices.len(),
+                expected.solid.vertices.len(),
+                "頂点数"
+            );
+            for (i, (a, b)) in actual
+                .solid
+                .vertices
+                .iter()
+                .zip(&expected.solid.vertices)
+                .enumerate()
+            {
+                let pos_diff = (a.pos[0] - b.pos[0])
+                    .abs()
+                    .max((a.pos[1] - b.pos[1]).abs());
+                assert!(
+                    pos_diff <= 0.01
+                        && a.normal == b.normal
+                        && a.extrude == b.extrude
+                        && a.color == b.color,
+                    "頂点{i}が違う: pos差={pos_diff} {a:?} vs {b:?}"
+                );
+            }
+        }
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let build = |ws: &Workspace, old: Option<&Layout>| Layout::build_reusing(
                 ui.ctx(), ws, &Definitions::new(), Palette::new(&theme, false, false),
@@ -2851,7 +2878,7 @@ mod tests {
             assert!(Arc::ptr_eq(&old.block("b3").unwrap().measure, &actual.block("b3").unwrap().measure), "変わらない末尾は測り置きを使う");
             assert!(!Arc::ptr_eq(&old.block("b1").unwrap().measure, &actual.block("b1").unwrap().measure), "子が変わった祖先は測り直す");
             assert!(actual.block("b2").is_none());
-            assert_eq!(bytemuck::cast_slice::<_, u8>(&actual.solid.vertices), bytemuck::cast_slice::<_, u8>(&expected.solid.vertices));
+            assert_vertices_match(&actual, &expected);
             assert_eq!(actual.solid.indices, expected.solid.indices);
             assert_eq!(actual.text.unique_strings, expected.text.unique_strings);
             assert_eq!(actual.text.runs.len(), expected.text.runs.len());
@@ -2879,7 +2906,7 @@ mod tests {
                 None, |_, _| Vec::new(),
             );
             assert!(Arc::ptr_eq(&old.block("b3").unwrap().measure, &slice_actual.block("b3").unwrap().measure));
-            assert_eq!(bytemuck::cast_slice::<_, u8>(&slice_actual.solid.vertices), bytemuck::cast_slice::<_, u8>(&slice_expected.solid.vertices));
+            assert_vertices_match(&slice_actual, &slice_expected);
             assert_eq!(slice_actual.solid.indices, slice_expected.solid.indices);
         }).drop_without_applying_deltas();
     }

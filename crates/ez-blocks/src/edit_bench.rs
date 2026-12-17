@@ -134,7 +134,7 @@ fn edit_frames() {
         let mut grab_at = None;
         for x in (340..=560).step_by(16) {
             for y in [681.0, 695.0] {
-                let at = pos2(x as f32, y);
+                let at = egui::pos2(x as f32, y);
                 drag_frame(
                     &ctx,
                     &mut drag_editor,

@@ -2820,6 +2820,7 @@ mod tests {
         for _ in 0..600 {
             xml += "</next></block>";
         }
+        xml += "</xml>";
         editor.on_event(&Event::ProjectLoaded);
         editor.on_event(&Event::WorkspaceUpdate {
             target: "sprite".into(),
