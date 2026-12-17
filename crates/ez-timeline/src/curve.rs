@@ -425,7 +425,7 @@ impl<'a> CurveEditor<'a> {
                     disable_snap,
                     &displayed,
                     &mut events,
-                    theme,
+                    self.theme,
                 );
             }
         });
