@@ -1322,17 +1322,15 @@ impl Editor {
                 &root_id,
                 &self.definitions,
             );
+            let is_reporter = matches!(
+                block.measure.outline.shape,
+                definitions::Shape::Round | definitions::Shape::Boolean
+            );
+            let clicked_block = block.id.clone();
             self.ensure_flyout_block_registered(&root_id, &vm_id, rt);
             self.flyout_report_map.insert(vm_id.clone(), root_id.clone());
             // 値ブロックが押されたときは、見本の中のそのブロック自体を送って結果表示に使う。
-            let clicked = if matches!(
-                block.measure.outline.shape,
-                definitions::Shape::Round | definitions::Shape::Boolean
-            ) {
-                block.id.clone()
-            } else {
-                vm_id
-            };
+            let clicked = if is_reporter { clicked_block } else { vm_id };
             send(
                 rt,
                 json!({
