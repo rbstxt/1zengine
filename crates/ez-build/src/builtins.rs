@@ -118,9 +118,9 @@ impl<'a> Gen<'a> {
         });
 
         let mut body_args = Vec::new();
-        for pos in 0..builtin.params().len() {
+        for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
             if baked(pos) {
-                body_args.push(args[pos].clone());
+                body_args.push(arg.clone());
             } else {
                 body_args.push(Expr::Arg {
                     name: format!("p{pos}"),
@@ -169,11 +169,10 @@ impl<'a> Gen<'a> {
         let positions = crate::generate::Gen::shared_builtin_positions(builtin);
         let def = self.shared_builtin_def(builtin, &key, args);
         let mut call_args = Vec::new();
-        for pos in 0..builtin.params().len() {
-            let is_baked =
-                positions.contains(&pos) && crate::generate::const_eval(&args[pos]).is_some();
+        for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
+            let is_baked = positions.contains(&pos) && crate::generate::const_eval(arg).is_some();
             if !is_baked {
-                call_args.push(self.lower_ez(&args[pos], ctx));
+                call_args.push(self.lower_ez(arg, ctx));
             }
         }
         Some(vec![SStmt::Call {
