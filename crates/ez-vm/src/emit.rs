@@ -1013,13 +1013,24 @@ impl<'a> Emit<'a> {
         match slot {
             Slot::Num(slot) => self.op(Op::NLoad { dst, slot }),
             Slot::Nums { base, len } => {
-                let idx = self.index_reg(place);
-                self.op(Op::NLoadAt {
-                    dst,
-                    base,
-                    len,
-                    idx,
-                });
+                if let Some((kind, a, b)) = self.arithmetic_index(place) {
+                    self.op(Op::NLoadAtBin {
+                        kind,
+                        dst,
+                        base,
+                        len,
+                        a,
+                        b,
+                    });
+                } else {
+                    let idx = self.index_reg(place);
+                    self.op(Op::NLoadAt {
+                        dst,
+                        base,
+                        len,
+                        idx,
+                    });
+                }
             }
             Slot::Val(slot) => {
                 let src = self.alloc_v();
@@ -1038,8 +1049,18 @@ impl<'a> Emit<'a> {
                 self.op(Op::VToNum { dst, src });
             }
             Slot::List(list) => {
-                let idx = self.index_reg(place);
-                self.op(Op::LLoadNum { dst, list, idx });
+                if let Some((kind, a, b)) = self.arithmetic_index(place) {
+                    self.op(Op::LLoadNumBin {
+                        kind,
+                        dst,
+                        list,
+                        a,
+                        b,
+                    });
+                } else {
+                    let idx = self.index_reg(place);
+                    self.op(Op::LLoadNum { dst, list, idx });
+                }
             }
             Slot::Empty => {
                 let c = self.zero_const();
@@ -1099,6 +1120,20 @@ impl<'a> Emit<'a> {
             }
         }
         dst
+    }
+
+    fn arithmetic_index(&mut self, place: &Place) -> Option<(u8, u16, u16)> {
+        let index = place.index.as_deref()?;
+        if self.const_num(index).is_some() {
+            return None;
+        }
+        let Expr::Binary { kind, a, b } = index else {
+            return None;
+        };
+        let kind = arithmetic_kind(*kind)?;
+        let a = self.emit_num(a);
+        let b = self.emit_num(b);
+        Some((kind, a, b))
     }
 
     fn index_reg(&mut self, place: &Place) -> u16 {

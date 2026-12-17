@@ -403,6 +403,21 @@ impl Machine {
                 len,
                 idx,
             } => self.nw(dst, self.load_num_at(base, len, idx).unwrap_or(0.0)),
+            Op::NLoadAtBin {
+                kind,
+                dst,
+                base,
+                len,
+                a,
+                b,
+            } => {
+                let index = bin_num(kind, self.nr(a), self.nr(b));
+                let value = self
+                    .elem_raw(base, len, index)
+                    .map(|slot| self.raw_num(slot))
+                    .unwrap_or(0.0);
+                self.nw(dst, value);
+            }
             Op::NStoreAt {
                 base,
                 len,
@@ -669,6 +684,16 @@ impl Machine {
             Op::LLoad { dst, list, idx } => self.vw(dst, self.list_get(list, idx)),
             Op::LLoadNum { dst, list, idx } => {
                 self.nw(dst, to_number(self.list_ref(list, idx)));
+            }
+            Op::LLoadNumBin {
+                kind,
+                dst,
+                list,
+                a,
+                b,
+            } => {
+                let index = bin_num(kind, self.nr(a), self.nr(b));
+                self.nw(dst, to_number(self.list_ref_raw(list, index)));
             }
             Op::LStore { list, idx, src } => self.list_set(list, idx, self.vr(src)),
             Op::LAdd { list, idx, src } => {
@@ -1707,7 +1732,11 @@ impl Machine {
     }
 
     fn elem(&self, base: u32, len: u32, idx: u16) -> Option<u32> {
-        let at = list_index(self.nr(idx), len as usize)?;
+        self.elem_raw(base, len, self.nr(idx))
+    }
+
+    fn elem_raw(&self, base: u32, len: u32, index: f64) -> Option<u32> {
+        let at = list_index(index, len as usize)?;
         Some(base + at as u32)
     }
 
@@ -1726,10 +1755,14 @@ impl Machine {
     }
 
     fn list_ref(&self, id: u32, idx: u16) -> &Cell {
+        self.list_ref_raw(id, self.nr(idx))
+    }
+
+    fn list_ref_raw(&self, id: u32, index: f64) -> &Cell {
         let Some(list) = self.lists.get(id as usize) else {
             return &ZERO_CELL;
         };
-        let Some(at) = list_index(self.nr(idx), list.len()) else {
+        let Some(at) = list_index(index, list.len()) else {
             return &ZERO_CELL;
         };
         list.get(at).unwrap_or(&ZERO_CELL)
