@@ -13,7 +13,7 @@ mod xml_write;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ez_core::{Block as ProjectBlock, BlockId, Expr, FunctionRole, Project, Stmt, VarKind};
+use ez_core::{Block as ProjectBlock, BlockId, Expr, FunctionRole, Project, Stmt};
 use rw_blocks::{AddonAction, BlockView, Editor, Hooks, MenuItem};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, Event, Target};
@@ -33,9 +33,9 @@ use convert::root_positions;
 use definitions::{color_field_name, param_input, time_field};
 use schema::{
     TIME_BIT, block_ref, builtin_features, color_bit, is_color_start, is_time_pair, number_text,
-    parse_block_ref, parse_builtin_opcode,
+    parse_block_ref, parse_builtin_opcode, parse_call_opcode,
 };
-use xml_write::toolbox_xml;
+use xml_write::toolbox_xml_with_tmp;
 
 const TARGET_INIT: &str = "ez-init";
 const TARGET_FRAME: &str = "ez-frame";
@@ -179,17 +179,31 @@ pub struct BlocksEditor {
     reveal_pending: Option<BlockId>,
     section_switch_pending: bool,
     pending_events: Vec<BlocksEvent>,
-    manage: Option<ManageDialog>,
+    show_tmp_variables: bool,
+    pending_function_focus: Option<usize>,
+    pending_function_edit: Option<usize>,
+    display_seconds: f64,
+    report_machine: Option<(Project, ez_vm::Machine)>,
+    report_evaluator: Option<ReportEvaluator>,
+    temporary_section: Option<usize>,
+    hooks_openable: Arc<std::sync::Mutex<BTreeMap<usize, bool>>>,
 }
+
+/// 値ブロックの結果表示で式を計算する側。ステージの VM を使い回すためにある。
+pub type ReportEvaluator = Arc<dyn Fn(&ez_core::Expr, f64) -> Option<ez_vm::Value> + Send + Sync>;
 
 impl BlocksEditor {
     pub fn new(project: Project, format: Option<wgpu::TextureFormat>) -> Self {
         let mut editor = Editor::new(format);
-        editor.set_hooks(Some(Arc::new(EzHooks)));
+        let hooks_openable: Arc<std::sync::Mutex<BTreeMap<usize, bool>>> =
+            Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        editor.set_hooks(Some(Arc::new(EzHooks {
+            openable: hooks_openable.clone(),
+        })));
         editor.set_external_history(true);
+        editor.set_procedure_outputs_enabled(true);
         editor.enable_local_edits();
         editor.set_extension_button_visible(false);
-        editor.set_category_click_collapses_flyout(true);
         let section = BlockSection::Frame;
         let mut this = Self {
             editor,
@@ -211,10 +225,27 @@ impl BlocksEditor {
             reveal_pending: None,
             section_switch_pending: false,
             pending_events: Vec::new(),
-            manage: None,
+            show_tmp_variables: false,
+            pending_function_focus: None,
+            pending_function_edit: None,
+            display_seconds: 0.0,
+            report_machine: None,
+            report_evaluator: None,
+            temporary_section: None,
+            hooks_openable,
         };
         this.reload();
         this
+    }
+
+    /// 今表示している時刻。値ブロックを押したときの結果表示に使う。
+    pub fn set_display_seconds(&mut self, seconds: f64) {
+        self.display_seconds = seconds;
+    }
+
+    /// 結果表示の計算を外側の VM に任せる。未設定なら自分で組み立てる。
+    pub fn set_report_evaluator(&mut self, evaluator: ReportEvaluator) {
+        self.report_evaluator = Some(evaluator);
     }
 
     /// 直前のフレームで、開いている本文だけを更新した場合の履歴用。
@@ -230,6 +261,7 @@ impl BlocksEditor {
     /// 外側で読み直した `Project` に差し替える。エディター内の undo 履歴は捨てる。
     pub fn replace_project(&mut self, project: Project) {
         self.project = project;
+        self.temporary_section = None;
         self.section = BlockSection::Frame;
         self.reload_needed = true;
         self.reset_viewport = true;
@@ -239,6 +271,7 @@ impl BlocksEditor {
     /// タイムラインなどから来た変更に合わせる。見える位置は保つ。
     pub fn update_project(&mut self, project: Project) {
         self.project = project;
+        self.temporary_section = None;
         self.reload_needed = true;
     }
 
@@ -329,8 +362,15 @@ impl BlocksEditor {
         self.section
     }
 
-    /// タブに出す編集場所。System と Library の関数は出さない。
+    /// タブに出す編集場所。補助関数は一時的に開いたときだけ右端に出す。
     pub fn section_labels(&self) -> impl Iterator<Item = (BlockSection, &str)> {
+        let temporary = self.temporary_section.and_then(|index| {
+            self.project
+                .functions
+                .get(index)
+                .filter(|function| is_openable_function(function))
+                .map(|function| (BlockSection::Function(index), function.name.as_str()))
+        });
         [(BlockSection::Init, "init"), (BlockSection::Frame, "frame")]
             .into_iter()
             .chain(
@@ -341,21 +381,81 @@ impl BlocksEditor {
                     .filter(|(_, function)| function.role == FunctionRole::User)
                     .map(|(i, function)| (BlockSection::Function(i), function.name.as_str())),
             )
+            .chain(temporary)
+    }
+
+    fn refresh_hooks_openable(&self) {
+        let mut openable = self
+            .hooks_openable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        openable.clear();
+        for (index, function) in self.project.functions.iter().enumerate() {
+            openable.insert(index, is_openable_function(function));
+        }
     }
 
     pub fn sections(&self) -> Vec<(BlockSection, String)> {
-        self.section_labels()
-            .map(|(section, label)| (section, label.to_owned()))
-            .collect()
+        let mut sections = vec![
+            (BlockSection::Init, "init".to_owned()),
+            (BlockSection::Frame, "frame".to_owned()),
+        ];
+        sections.extend(
+            self.project
+                .functions
+                .iter()
+                .enumerate()
+                .filter(|(_, function)| function.role == FunctionRole::User)
+                .map(|(index, function)| {
+                    (
+                        BlockSection::Function(index),
+                        function_display_name(function),
+                    )
+                }),
+        );
+        if let Some(index) = self.temporary_section
+            && let Some(function) = self.project.functions.get(index)
+            && is_openable_function(function)
+            && function.role != FunctionRole::User
+        {
+            sections.push((
+                BlockSection::Function(index),
+                function_display_name(function),
+            ));
+        }
+        sections
     }
 
     /// 編集場所を切り替える。ワークスペースは rw-blocks の対象キャッシュに任せる。
     pub fn set_section(&mut self, section: BlockSection) -> bool {
-        if !section_valid(&self.project, section) {
+        if !section_valid(&self.project, section, self.temporary_section) {
             return false;
         }
         if self.section == section {
             return true;
+        }
+        // 一時タブは、別の場所へ移ったら消える。
+        if self
+            .temporary_section
+            .is_some_and(|index| section != BlockSection::Function(index))
+        {
+            self.temporary_section = None;
+        }
+        if let BlockSection::Function(index) = section
+            && self.temporary_section == Some(index)
+            && !self
+                .state
+                .targets
+                .iter()
+                .any(|target| target.id == section.target_id())
+            && let Some(function) = self.project.functions.get(index)
+        {
+            self.state.targets.push(Target {
+                id: section.target_id(),
+                name: function.name.clone(),
+                is_stage: true,
+                ..Target::default()
+            });
         }
         self.section = section;
         self.section_switch_pending = true;
@@ -403,46 +503,97 @@ impl BlocksEditor {
     /// 指定したテーマで描き、そのフレームの通知を返す。
     pub fn show_with_theme(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Vec<BlocksEvent> {
         self.ensure_loaded();
+        self.finish_pending_function_action();
         self.runtime.begin();
         self.editor
             .show(ui, &mut self.state, &mut self.runtime, theme);
+        rw_gui::modals::show(ui.ctx(), &mut self.state, &mut self.runtime, theme);
         let edited = self.editor.take_local_edit() || self.runtime.edited;
         self.body_only = false;
         let extension_actions = self.runtime.finish();
+        let var_renames = self.runtime.take_var_renames();
+        let var_deletions = self.runtime.take_var_deletions();
 
         let mut events = std::mem::take(&mut self.pending_events);
         if edited {
             let signatures_before = user_function_signatures(&self.project);
             let vars = self.project.vars.clone();
+            let functions_before = self.project.functions.len();
             let forms_before = definitions::builtin_forms(&self.project);
+            for (old, new) in var_renames {
+                let _ = rename_variable(&mut self.project, &old, new);
+            }
+            for name in var_deletions {
+                delete_variable_references(&mut self.project, &name);
+            }
             self.apply_workspace();
+            self.refresh_hooks_openable();
             let signatures_changed = signatures_before != user_function_signatures(&self.project);
             self.body_only = events.is_empty() && !signatures_changed && vars == self.project.vars;
             // 貼り付けなどで今まで無かった形のブロックが来たら、その定義も送る。
             let forms_changed = forms_before != definitions::builtin_forms(&self.project);
             if signatures_changed || vars != self.project.vars || forms_changed {
                 self.state.targets = section_targets(&self.project);
-                self.editor
-                    .set_toolbox_xml(Some(toolbox_xml(&self.project)));
+                self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
+                    &self.project,
+                    self.show_tmp_variables,
+                )));
                 self.send_definitions();
+            }
+            // 作られたばかりの関数があれば、その定義へ移る。
+            // frame 側に残った定義ブロックは、戻ったときに作り直して消す。
+            if signatures_changed && self.project.functions.len() > functions_before {
+                let index = self.project.functions.len() - 1;
+                if self.project.functions[index].role == FunctionRole::User {
+                    self.loaded_sections.remove(&BlockSection::Frame);
+                    self.loaded_sections.remove(&BlockSection::Init);
+                    self.open_function(index, false);
+                }
             }
             events.push(BlocksEvent::Edited);
         }
 
+        for (clicked, from_flyout) in self.runtime.take_stackclicks() {
+            let report = if from_flyout {
+                self.flyout_report(&clicked)
+            } else {
+                self.workspace_report(&clicked)
+            };
+            if let Some((id, value)) = report {
+                self.editor.on_event(&Event::VisualReport { id, value });
+            }
+        }
+
         for action in extension_actions {
-            match action.as_str() {
-                "EZ_MANAGE_VARIABLES" => self.open_manage(ManageKind::Variables),
-                "EZ_MANAGE_FUNCTIONS" => self.open_manage(ManageKind::Functions),
-                _ => {}
+            if action.as_str() == "EZ_TOGGLE_TMP_VARIABLES" {
+                self.show_tmp_variables = !self.show_tmp_variables;
+                self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
+                    &self.project,
+                    self.show_tmp_variables,
+                )));
             }
         }
         for AddonAction { id, block_id, .. } in self.editor.take_addon_actions() {
             match id.as_str() {
-                "ez_manage_variables" => self.open_manage(ManageKind::Variables),
-                "ez_manage_functions" => self.open_manage(ManageKind::Functions),
                 "ez_expand_inputs" => {
                     if let Some(block_id) = block_id {
                         self.expand_inputs(&block_id);
+                    }
+                }
+                "ez_edit_function" => {
+                    if let Some(index) = block_id
+                        .as_deref()
+                        .and_then(|block| self.call_function_index(block))
+                    {
+                        self.open_function(index, true);
+                    }
+                }
+                "ez_go_to_function_definition" => {
+                    if let Some(index) = block_id
+                        .as_deref()
+                        .and_then(|block| self.call_function_index(block))
+                    {
+                        self.open_function(index, false);
                     }
                 }
                 _ => {
@@ -495,13 +646,162 @@ impl BlocksEditor {
             }
         }
 
-        if self.show_manage_window(ui) {
-            self.body_only = false;
-            self.workspace_to_block.clear();
-            self.reload_needed = true;
-            events.push(BlocksEvent::Edited);
-        }
         events
+    }
+
+    fn call_function_index(&self, internal: &str) -> Option<usize> {
+        let block = self
+            .editor
+            .workspace()
+            .blocks
+            .get(internal)
+            .or_else(|| self.editor.flyout_workspace().blocks.get(internal))?;
+        let index = parse_call_opcode(&block.opcode)?;
+        self.project
+            .functions
+            .get(index)
+            .filter(|function| is_openable_function(function))
+            .map(|_| index)
+    }
+
+    fn open_function(&mut self, index: usize, edit: bool) {
+        if self
+            .project
+            .functions
+            .get(index)
+            .is_some_and(|function| function.role != FunctionRole::User)
+        {
+            self.temporary_section = Some(index);
+        }
+        if !self.set_section(BlockSection::Function(index)) {
+            return;
+        }
+        if edit {
+            self.pending_function_edit = Some(index);
+        } else {
+            self.pending_function_focus = Some(index);
+        }
+    }
+
+    fn workspace_report(&mut self, clicked: &str) -> Option<(String, String)> {
+        let (anchor, expr) = {
+            let workspace = self.editor.workspace();
+            let block = workspace.blocks.get(clicked)?;
+            if !is_reporter_opcode(&block.opcode) {
+                return None;
+            }
+            // 内側が押されたら、その塊の一番外の値ブロックを見る。
+            let mut anchor = clicked.to_owned();
+            while let Some(rw_blocks::blocks_model::Socket::Input(parent, _)) =
+                workspace.parent_of(&anchor)
+            {
+                if !workspace
+                    .blocks
+                    .get(&parent)
+                    .is_some_and(|block| is_reporter_opcode(&block.opcode))
+                {
+                    break;
+                }
+                anchor = parent;
+            }
+            let expr = xml_read::parse_expr(workspace, workspace.blocks.get(&anchor)?);
+            (anchor, expr)
+        };
+        let value = self.eval_report(&expr);
+        Some((anchor, value))
+    }
+
+    fn flyout_report(&mut self, clicked: &str) -> Option<(String, String)> {
+        let (anchor, expr) = {
+            let workspace = self.editor.flyout_workspace();
+            let start = workspace
+                .blocks
+                .get(clicked)
+                .filter(|block| is_reporter_opcode(&block.opcode))
+                .map(|_| clicked.to_owned())
+                .or_else(|| {
+                    workspace
+                        .blocks
+                        .iter()
+                        .find(|(_, block)| flyout_template_matches(block, clicked))
+                        .map(|(id, _)| id.clone())
+                })?;
+            // 内側が押されたら、その塊の一番外の値ブロックを見る。
+            let mut anchor = start;
+            while let Some(rw_blocks::blocks_model::Socket::Input(parent, _)) =
+                workspace.parent_of(&anchor)
+            {
+                if !workspace
+                    .blocks
+                    .get(&parent)
+                    .is_some_and(|block| is_reporter_opcode(&block.opcode))
+                {
+                    break;
+                }
+                anchor = parent;
+            }
+            let expr = xml_read::parse_expr(workspace, workspace.blocks.get(&anchor)?);
+            (anchor, expr)
+        };
+        let value = self.eval_report(&expr);
+        Some((anchor, value))
+    }
+
+    fn eval_report(&mut self, expr: &ez_core::Expr) -> String {
+        let seconds = self.display_seconds;
+        if let Some(evaluator) = &self.report_evaluator {
+            return evaluator(expr, seconds)
+                .map(format_report_value)
+                .unwrap_or_default();
+        }
+        let machine = match self.report_machine() {
+            Some(machine) => machine,
+            None => return String::new(),
+        };
+        let mut out = Vec::new();
+        if machine.frame(seconds, &mut out).is_err() {
+            return String::new();
+        }
+        match machine.eval_expr(expr) {
+            Some(value) => format_report_value(value),
+            None => String::new(),
+        }
+    }
+
+    fn report_machine(&mut self) -> Option<&mut ez_vm::Machine> {
+        let stale = self
+            .report_machine
+            .as_ref()
+            .is_none_or(|(project, _)| *project != self.project);
+        if stale {
+            let program = ez_vm::Program::compile(&self.project).ok()?;
+            let machine = ez_vm::Machine::new(Arc::new(program)).ok()?;
+            self.report_machine = Some((self.project.clone(), machine));
+        }
+        self.report_machine.as_mut().map(|(_, machine)| machine)
+    }
+
+    fn finish_pending_function_action(&mut self) {
+        for (edit, pending) in [
+            (false, self.pending_function_focus),
+            (true, self.pending_function_edit),
+        ] {
+            let Some(index) = pending else {
+                continue;
+            };
+            if self.section != BlockSection::Function(index) {
+                continue;
+            }
+            let root = schema::root_function(index);
+            if self.editor.focus_block_start(&root) {
+                if edit {
+                    self.editor.edit_procedure_definition(&root);
+                    self.pending_function_edit = None;
+                } else {
+                    self.pending_function_focus = None;
+                }
+            }
+        }
     }
 
     fn expand_inputs(&mut self, internal: &str) {
@@ -593,10 +893,6 @@ impl BlocksEditor {
             .or_else(|| parse_block_ref(internal))
     }
 
-    fn open_manage(&mut self, kind: ManageKind) {
-        self.manage = Some(ManageDialog::new(kind));
-    }
-
     fn ensure_loaded(&mut self) {
         if self.reload_needed {
             self.reload_needed = false;
@@ -623,13 +919,25 @@ impl BlocksEditor {
         if let Some((pan, zoom)) = viewport {
             self.editor.set_pan_zoom(pan, zoom);
         }
-        if !section_valid(&self.project, self.section) {
+        if self.temporary_section.is_some_and(|index| {
+            !self
+                .project
+                .functions
+                .get(index)
+                .is_some_and(is_openable_function)
+        }) {
+            self.temporary_section = None;
+        }
+        if !section_valid(&self.project, self.section, self.temporary_section) {
             self.section = BlockSection::Init;
         }
+        self.refresh_hooks_openable();
         self.state = target_state(&self.project, self.section);
         self.loaded_sections.clear();
-        self.editor
-            .set_toolbox_xml(Some(toolbox_xml(&self.project)));
+        self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
+            &self.project,
+            self.show_tmp_variables,
+        )));
         self.send_definitions();
         self.send_section_workspace(&positions);
         self.workspace_to_block.clear();
@@ -662,34 +970,15 @@ impl BlocksEditor {
     }
 
     fn send_section_workspace(&mut self, positions: &BTreeMap<String, (f32, f32)>) {
+        self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
+            &self.project,
+            self.show_tmp_variables,
+        )));
         self.editor.on_event(&Event::WorkspaceUpdate {
             target: self.section.target_id(),
             xml: xml_write::section_workspace_xml(&self.project, self.section, positions),
         });
         self.loaded_sections.insert(self.section);
-    }
-
-    fn show_manage_window(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(mut dialog) = self.manage.take() else {
-            return false;
-        };
-        let mut open = true;
-        let mut changed = false;
-        let title = match dialog.kind {
-            ManageKind::Variables => "変数の管理",
-            ManageKind::Functions => "関数の管理",
-        };
-        egui::Window::new(title)
-            .collapsible(false)
-            .resizable(true)
-            .open(&mut open)
-            .show(ui.ctx(), |window| {
-                changed = dialog.show(window, &mut self.project);
-            });
-        if open {
-            self.manage = Some(dialog);
-        }
-        changed
     }
 }
 
@@ -728,30 +1017,53 @@ fn section_targets(project: &Project) -> Vec<Target> {
     targets
 }
 
-fn section_valid(project: &Project, section: BlockSection) -> bool {
+fn section_valid(project: &Project, section: BlockSection, temporary: Option<usize>) -> bool {
     match section {
         BlockSection::Init | BlockSection::Frame => true,
-        BlockSection::Function(index) => project
-            .functions
-            .get(index)
-            .is_some_and(|function| function.role == FunctionRole::User),
+        BlockSection::Function(index) => project.functions.get(index).is_some_and(|function| {
+            function.role == FunctionRole::User
+                || (temporary == Some(index) && is_openable_function(function))
+        }),
     }
+}
+
+/// 編集してよい関数か。本体がない固定のものは開けない。
+fn is_openable_function(function: &ez_core::Function) -> bool {
+    function.role == FunctionRole::User || !function.body.is_empty()
 }
 
 #[derive(Default)]
 struct CaptureRuntime {
     edited: bool,
     extension_actions: Vec<String>,
+    var_renames: Vec<(String, String)>,
+    var_deletions: Vec<String>,
+    stackclicks: Vec<(String, bool)>,
 }
 
 impl CaptureRuntime {
     fn begin(&mut self) {
         self.edited = false;
         self.extension_actions.clear();
+        self.var_renames.clear();
+        self.var_deletions.clear();
+        self.stackclicks.clear();
+    }
+
+    fn take_stackclicks(&mut self) -> Vec<(String, bool)> {
+        std::mem::take(&mut self.stackclicks)
     }
 
     fn finish(&mut self) -> Vec<String> {
         std::mem::take(&mut self.extension_actions)
+    }
+
+    fn take_var_renames(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.var_renames)
+    }
+
+    fn take_var_deletions(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.var_deletions)
     }
 }
 
@@ -759,17 +1071,32 @@ impl Runtime for CaptureRuntime {
     fn send(&mut self, cmd: Command) {
         match cmd {
             Command::BlockEvent { json } => {
-                if serde_json::from_str::<serde_json::Value>(&json)
-                    .ok()
-                    .and_then(|event| {
-                        event
-                            .get("type")
-                            .and_then(|kind| kind.as_str())
-                            .map(str::to_owned)
-                    })
-                    .is_some_and(|kind| {
-                        matches!(
-                            kind.as_str(),
+                if let Ok(event) = serde_json::from_str::<serde_json::Value>(&json) {
+                    let kind = event.get("type").and_then(|kind| kind.as_str());
+                    if kind == Some("var_rename")
+                        && let (Some(old), Some(new)) = (
+                            event.get("oldName").and_then(|name| name.as_str()),
+                            event.get("newName").and_then(|name| name.as_str()),
+                        )
+                    {
+                        self.var_renames.push((old.to_owned(), new.to_owned()));
+                    }
+                    if kind == Some("var_delete")
+                        && let Some(name) = event.get("varName").and_then(|name| name.as_str())
+                    {
+                        self.var_deletions.push(name.to_owned());
+                    }
+                    if kind == Some("ui")
+                        && event.get("element").and_then(|v| v.as_str()) == Some("stackclick")
+                        && let Some(block_id) = event.get("blockId").and_then(|v| v.as_str())
+                    {
+                        let from_flyout =
+                            event.get("listener").and_then(|v| v.as_str()) == Some("flyout");
+                        self.stackclicks.push((block_id.to_owned(), from_flyout));
+                    }
+                    if matches!(
+                        kind,
+                        Some(
                             "create"
                                 | "delete"
                                 | "move"
@@ -778,9 +1105,9 @@ impl Runtime for CaptureRuntime {
                                 | "var_rename"
                                 | "var_delete"
                         )
-                    })
-                {
-                    self.edited = true;
+                    ) {
+                        self.edited = true;
+                    }
                 }
             }
             Command::Raw { method, args_json } if method == "handleExtensionButtonPress" => {
@@ -801,11 +1128,13 @@ impl Runtime for CaptureRuntime {
     fn set_stage_rect(&mut self, _rect: Option<[f32; 4]>) {}
 }
 
-struct EzHooks;
+struct EzHooks {
+    openable: Arc<std::sync::Mutex<BTreeMap<usize, bool>>>,
+}
 
 impl Hooks for EzHooks {
     fn context_menu(&self, block: Option<BlockView<'_>>, items: &mut Vec<MenuItem>) {
-        if let Some(block) = block
+        if let Some(block) = &block
             && let Some((builtin, bits)) = parse_builtin_opcode(block.opcode)
         {
             let params = builtin.params();
@@ -847,226 +1176,229 @@ impl Hooks for EzHooks {
                 }
             }
         }
-        items.push(MenuItem {
-            id: "ez_manage_variables".to_owned(),
-            label: "変数の管理".to_owned(),
-            enabled: true,
+        let call_openable = block.and_then(|block| {
+            let index = parse_call_opcode(block.opcode)?;
+            self.openable
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&index)
+                .copied()
+                .unwrap_or(false)
+                .then_some(index)
         });
-        items.push(MenuItem {
-            id: "ez_manage_functions".to_owned(),
-            label: "関数の管理".to_owned(),
-            enabled: true,
-        });
+        if call_openable.is_some() {
+            items.push(MenuItem {
+                id: "ez_edit_function".to_owned(),
+                label: "Edit".to_owned(),
+                enabled: true,
+            });
+            items.push(MenuItem {
+                id: "ez_go_to_function_definition".to_owned(),
+                label: "Go to definition".to_owned(),
+                enabled: true,
+            });
+        }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ManageKind {
-    Variables,
-    Functions,
-}
+type FunctionSignature = (
+    String,
+    Vec<String>,
+    Option<String>,
+    Vec<String>,
+    Vec<String>,
+);
 
-struct ManageDialog {
-    kind: ManageKind,
-    selected: Option<String>,
-    name: String,
-    variable_kind: usize,
-    array_len: usize,
-    error: Option<String>,
-}
-
-impl ManageDialog {
-    fn new(kind: ManageKind) -> Self {
-        Self {
-            kind,
-            selected: None,
-            name: String::new(),
-            variable_kind: 0,
-            array_len: 4,
-            error: None,
-        }
-    }
-
-    fn show(&mut self, ui: &mut egui::Ui, project: &mut Project) -> bool {
-        match self.kind {
-            ManageKind::Variables => self.show_variables(ui, project),
-            ManageKind::Functions => self.show_functions(ui, project),
-        }
-    }
-
-    fn show_variables(&mut self, ui: &mut egui::Ui, project: &mut Project) -> bool {
-        let mut changed = false;
-        ui.label("変数");
-        for var in &project.vars {
-            let kind = match var.kind {
-                VarKind::Scalar => "値".to_owned(),
-                VarKind::Array { len } => format!("配列 {len}"),
-                VarKind::List => "リスト".to_owned(),
-            };
-            let selected = self.selected.as_deref() == Some(var.name.as_str());
-            if ui
-                .selectable_label(selected, format!("{}（{kind}）", var.name))
-                .clicked()
-            {
-                self.selected = Some(var.name.clone());
-                self.name = var.name.clone();
-                self.error = None;
-            }
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("名前");
-            ui.text_edit_singleline(&mut self.name);
-        });
-        egui::ComboBox::from_id_salt("ez-new-variable-kind")
-            .selected_text(match self.variable_kind {
-                1 => "配列",
-                2 => "リスト",
-                _ => "値",
+fn function_display_name(function: &ez_core::Function) -> String {
+    if let Some(template) = &function.template {
+        let first_label =
+            schema::parse_proccode(template)
+                .into_iter()
+                .find_map(|part| match part {
+                    schema::ProcPart::Label(label) => Some(label),
+                    schema::ProcPart::Arg(_) => None,
+                });
+        return first_label
+            .map(|label| {
+                label
+                    .trim_end_matches(|c: char| c.is_whitespace() || c == '(' || c == ',')
+                    .to_owned()
             })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.variable_kind, 0, "値");
-                ui.selectable_value(&mut self.variable_kind, 1, "配列");
-                ui.selectable_value(&mut self.variable_kind, 2, "リスト");
-            });
-        if self.variable_kind == 1 {
-            ui.add(
-                egui::DragValue::new(&mut self.array_len)
-                    .range(1..=1024)
-                    .prefix("長さ "),
-            );
-        }
-        ui.horizontal(|ui| {
-            if ui.button("作る").clicked() {
-                let kind = match self.variable_kind {
-                    1 => VarKind::Array {
-                        len: self.array_len,
-                    },
-                    2 => VarKind::List,
-                    _ => VarKind::Scalar,
-                };
-                match create_variable(project, self.name.clone(), kind) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = Some(self.name.clone());
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-            let camera = self.selected.as_deref().is_some_and(|name| {
-                ez_core::builtin::CAMERA_VARS
-                    .iter()
-                    .any(|(camera, _)| *camera == name)
-            });
-            if ui
-                .add_enabled(
-                    self.selected.is_some() && !camera,
-                    egui::Button::new("名前を変える"),
-                )
-                .clicked()
-                && let Some(old) = self.selected.clone()
-            {
-                match rename_variable(project, &old, self.name.clone()) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = Some(self.name.clone());
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-            if ui
-                .add_enabled(
-                    self.selected.is_some() && !camera,
-                    egui::Button::new("削除"),
-                )
-                .clicked()
-                && let Some(old) = self.selected.clone()
-            {
-                match delete_variable(project, &old) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = None;
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-        });
-        if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
-        }
-        changed
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| function.name.clone());
     }
+    let mut name = function.name.as_str();
+    for param in function.params.iter().rev() {
+        if let Some(stripped) = name.strip_suffix(param.as_str()) {
+            name = stripped.trim_end();
+        }
+    }
+    name.to_owned()
+}
 
-    fn show_functions(&mut self, ui: &mut egui::Ui, project: &mut Project) -> bool {
-        let mut changed = false;
-        ui.label("関数");
-        for function in &project.functions {
-            if function.role != FunctionRole::User {
-                continue;
-            }
-            let selected = self.selected.as_deref() == Some(function.name.as_str());
-            if ui.selectable_label(selected, &function.name).clicked() {
-                self.selected = Some(function.name.clone());
-                self.name = function.name.clone();
-                self.error = None;
+fn is_reporter_opcode(opcode: &str) -> bool {
+    matches!(
+        opcode,
+        "math_number"
+            | "math_positive_number"
+            | "math_whole_number"
+            | "math_integer"
+            | "text"
+            | "ez_bool"
+            | "ez_var"
+            | "data_variable"
+            | "data_listcontents"
+            | "ez_var_at"
+            | "argument_reporter_string_number"
+            | "argument_reporter_boolean"
+            | "ez_arg"
+            | "ez_clock"
+            | "ez_clock_beat"
+            | "ez_clock_seconds"
+            | "ez_clock_section"
+            | "ez_clock_lyric"
+            | "ez_not"
+            | "ez_round"
+            | "ez_math"
+            | "ez_length"
+            | "ez_list_length"
+    ) || schema::parse_binary_opcode(opcode).is_some()
+}
+
+fn flyout_template_matches(block: &rw_blocks::blocks_model::Block, vm_id: &str) -> bool {
+    if block.opcode == vm_id {
+        return true;
+    }
+    let field = match block.opcode.as_str() {
+        "data_variable" => "VARIABLE",
+        "data_listcontents" => "LIST",
+        _ => return false,
+    };
+    block
+        .fields
+        .get(field)
+        .and_then(|field| field.id.as_deref())
+        == Some(vm_id)
+}
+
+fn format_report_value(value: ez_vm::Value) -> String {
+    match value {
+        ez_vm::Value::Num(value) => {
+            if value.is_nan() {
+                "NaN".to_owned()
+            } else if value == f64::INFINITY {
+                "Infinity".to_owned()
+            } else if value == f64::NEG_INFINITY {
+                "-Infinity".to_owned()
+            } else if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+                format!("{}", value as i64)
+            } else {
+                format!("{value}")
             }
         }
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("名前");
-            ui.text_edit_singleline(&mut self.name);
-        });
-        ui.horizontal(|ui| {
-            if ui.button("作る").clicked() {
-                match create_function(project, self.name.clone(), Vec::new()) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = Some(self.name.clone());
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-            if ui
-                .add_enabled(self.selected.is_some(), egui::Button::new("名前を変える"))
-                .clicked()
-                && let Some(old) = self.selected.clone()
-            {
-                match rename_function(project, &old, self.name.clone()) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = Some(self.name.clone());
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-            if ui
-                .add_enabled(self.selected.is_some(), egui::Button::new("削除"))
-                .clicked()
-                && let Some(old) = self.selected.clone()
-            {
-                match delete_function(project, &old) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = None;
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-        });
-        if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
-        }
-        changed
+        ez_vm::Value::Text(value) => value,
+        ez_vm::Value::Bool(value) => value.to_string(),
     }
 }
 
-type FunctionSignature = (String, Vec<String>, Vec<String>, Vec<String>);
+fn delete_variable_references(project: &mut Project, name: &str) {
+    delete_variable_in_blocks(&mut project.init, name, false);
+    delete_variable_in_blocks(&mut project.frame, name, false);
+    for function in &mut project.functions {
+        let shadowed = function.locals.iter().any(|local| local == name)
+            || function.outputs.iter().any(|output| output == name);
+        delete_variable_in_blocks(&mut function.body, name, shadowed);
+    }
+}
+
+fn delete_variable_in_blocks(blocks: &mut Vec<ProjectBlock>, name: &str, shadowed: bool) {
+    blocks.retain_mut(|block| match &mut block.stmt {
+        Stmt::Assign { to, value, .. } => {
+            scrub_deleted_variable(value, name, shadowed);
+            scrub_place_index(&mut to.index, name, shadowed);
+            shadowed || to.var.as_str() != name
+        }
+        Stmt::Push { list, value } => {
+            scrub_deleted_variable(value, name, shadowed);
+            shadowed || list.as_str() != name
+        }
+        Stmt::Clear { list } => shadowed || list.as_str() != name,
+        Stmt::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            scrub_deleted_variable(cond, name, shadowed);
+            delete_variable_in_blocks(then, name, shadowed);
+            delete_variable_in_blocks(otherwise, name, shadowed);
+            true
+        }
+        Stmt::Repeat { times, body } => {
+            scrub_deleted_variable(times, name, shadowed);
+            delete_variable_in_blocks(body, name, shadowed);
+            true
+        }
+        Stmt::RepeatUntil { cond, body } => {
+            scrub_deleted_variable(cond, name, shadowed);
+            delete_variable_in_blocks(body, name, shadowed);
+            true
+        }
+        Stmt::Call { args, outputs, .. } => {
+            for arg in args {
+                scrub_deleted_variable(arg, name, shadowed);
+            }
+            for output in &mut *outputs {
+                scrub_place_index(&mut output.to.index, name, shadowed);
+            }
+            shadowed || outputs.iter().all(|output| output.to.var.as_str() != name)
+        }
+        Stmt::Builtin { args, outputs, .. } => {
+            for arg in args.iter_mut().flatten() {
+                scrub_deleted_variable(arg, name, shadowed);
+            }
+            for output in &mut *outputs {
+                scrub_place_index(&mut output.to.index, name, shadowed);
+            }
+            shadowed || outputs.iter().all(|output| output.to.var.as_str() != name)
+        }
+        Stmt::Return | Stmt::Comment { .. } => true,
+    });
+}
+
+fn scrub_place_index(index: &mut Option<Box<Expr>>, name: &str, shadowed: bool) {
+    if let Some(index) = index {
+        scrub_deleted_variable(index, name, shadowed);
+    }
+}
+
+fn scrub_deleted_variable(expr: &mut Expr, name: &str, shadowed: bool) {
+    if !shadowed
+        && match expr {
+            Expr::Read { place } => place.var == name,
+            Expr::ListLength { list } => list == name,
+            _ => false,
+        }
+    {
+        *expr = Expr::Num { value: 0.0 };
+        return;
+    }
+    match expr {
+        Expr::Read { place } => scrub_place_index(&mut place.index, name, shadowed),
+        Expr::Binary { a, b, .. } => {
+            scrub_deleted_variable(a, name, shadowed);
+            scrub_deleted_variable(b, name, shadowed);
+        }
+        Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
+            scrub_deleted_variable(a, name, shadowed);
+        }
+        Expr::Num { .. }
+        | Expr::Text { .. }
+        | Expr::Bool { .. }
+        | Expr::Arg { .. }
+        | Expr::Clock { .. }
+        | Expr::ListLength { .. } => {}
+    }
+}
 
 fn user_function_signatures(project: &Project) -> Vec<FunctionSignature> {
     project
@@ -1077,6 +1409,7 @@ fn user_function_signatures(project: &Project) -> Vec<FunctionSignature> {
             (
                 function.name.clone(),
                 function.params.clone(),
+                function.template.clone(),
                 function.outputs.clone(),
                 function.locals.clone(),
             )
@@ -1272,7 +1605,7 @@ mod tests {
     use super::*;
     use egui::{Context, Pos2, Rect, vec2};
     use ez_core::{
-        Assign, BinaryOp, Builtin, FORMAT, Function, Output, Place, Stage, Timeline, Var,
+        Assign, BinaryOp, Builtin, FORMAT, Function, Output, Place, Stage, Timeline, Var, VarKind,
     };
 
     fn frame(ctx: &Context, editor: &mut BlocksEditor, theme: &Theme, screen: Rect) {
@@ -1335,6 +1668,7 @@ mod tests {
             functions: vec![Function {
                 name: "Camera".to_owned(),
                 params: Vec::new(),
+                template: None,
                 outputs: Vec::new(),
                 locals: Vec::new(),
                 body: vec![ProjectBlock {
@@ -1447,6 +1781,78 @@ mod tests {
             "ブロックの左端がコード欄の内側にそろうはず: pan.x={}, expected={}",
             pan.x,
             expected
+        );
+    }
+
+    #[test]
+    fn flyout_variable_report_uses_the_frame_value() {
+        let project = Project {
+            format: FORMAT,
+            name: "report".to_owned(),
+            stage: Stage {
+                width: 480,
+                height: 360,
+                fps: 60.0,
+            },
+            timeline: Timeline {
+                bpm: 120.0,
+                offset: 0.0,
+                end: 10.0,
+                music: None,
+                sync: Vec::new(),
+                sections: Vec::new(),
+                lyrics: Vec::new(),
+            },
+            vars: vec![
+                Var {
+                    name: "score".to_owned(),
+                    kind: VarKind::Scalar,
+                },
+                Var {
+                    name: "camera.x".to_owned(),
+                    kind: VarKind::Scalar,
+                },
+            ],
+            functions: Vec::new(),
+            init: Vec::new(),
+            frame: vec![ProjectBlock {
+                id: BlockId(1),
+                stmt: Stmt::Assign {
+                    to: Place {
+                        var: "score".to_owned(),
+                        index: None,
+                    },
+                    how: Assign::Set,
+                    value: Expr::Num { value: 5.0 },
+                },
+            }],
+            costumes: Vec::new(),
+            sounds: Vec::new(),
+        };
+        let mut editor = BlocksEditor::new(project, None);
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 640.0));
+        frame(&ctx, &mut editor, &theme, screen);
+        let clicked = editor
+            .editor
+            .flyout_workspace()
+            .blocks
+            .iter()
+            .find(|(_, block)| {
+                block.opcode == "data_variable"
+                    && block
+                        .fields
+                        .get("VARIABLE")
+                        .and_then(|field| field.id.as_deref())
+                        == Some("v0")
+            })
+            .map(|(id, _)| id.clone())
+            .expect("score reporter in the flyout");
+        assert_eq!(
+            editor.flyout_report(&clicked),
+            Some((clicked, "5".to_owned()))
         );
     }
 }

@@ -129,6 +129,12 @@ impl EditorApp {
             options.input_options.max_click_duration = 2.0;
         });
         let (sample_project, sample_assets) = sample::project_assets();
+        let stage_panel = StagePanel::new(
+            cc.wgpu_render_state
+                .as_ref()
+                .map(|state| state.target_format),
+        );
+        let vm_shared = stage_panel.vm_shared();
 
         Self {
             document: Document::new(sample_project, sample_assets, None),
@@ -137,21 +143,18 @@ impl EditorApp {
             files: Files::default(),
             exporter: Exporter::default(),
             archive: Box::new(EzFileFormat),
-            blocks_panel: Box::new(BlocksPanel::new(
+            blocks_panel: Box::new(BlocksPanel::with_vm_shared(
                 cc.wgpu_render_state
                     .as_ref()
                     .map(|state| state.target_format),
+                vm_shared,
             )),
             costumes_panel: CostumesPanel::default(),
             sound_panel: SoundPanel::default(),
             left_tab: LeftTab::Code,
             costume_drops: Vec::new(),
             sound_drops: Vec::new(),
-            stage_panel: Box::new(StagePanel::new(
-                cc.wgpu_render_state
-                    .as_ref()
-                    .map(|state| state.target_format),
-            )),
+            stage_panel: Box::new(stage_panel),
             curve_panel: Box::new(CurvePanel::default()),
             timeline_panel: Box::new(TimelinePanel::default()),
             layout,
@@ -933,7 +936,11 @@ impl EditorApp {
         ui.painter()
             .rect_filled(full, 0.0, Color32::from_black_alpha(70));
 
-        let width = 292.0_f32.min(full.width() - 16.0);
+        let cancel_w = text::width(ui.ctx(), "Cancel", text::NORMAL, false) + 24.0;
+        let open_w = text::width(ui.ctx(), "Discard and open", text::NORMAL, true) + 24.0;
+        let width = (cancel_w + open_w + 26.0)
+            .max(292.0)
+            .min((full.width() - 16.0).max(220.0));
         let height = 86.0;
         let dialog = Rect::from_center_size(full.center(), vec2(width, height));
         ui.painter().rect(
@@ -953,13 +960,13 @@ impl EditorApp {
             self.theme.text_primary,
         );
 
-        let cancel = Rect::from_min_size(
-            pos2(dialog.right() - 172.0, dialog.bottom() - 36.0),
-            vec2(64.0, 24.0),
-        );
         let open = Rect::from_min_size(
-            pos2(dialog.right() - 102.0, dialog.bottom() - 36.0),
-            vec2(92.0, 24.0),
+            pos2(dialog.right() - 10.0 - open_w, dialog.bottom() - 36.0),
+            vec2(open_w, 24.0),
+        );
+        let cancel = Rect::from_min_size(
+            pos2(open.left() - 8.0 - cancel_w, dialog.bottom() - 36.0),
+            vec2(cancel_w, 24.0),
         );
         let cancel_clicked = Self::dialog_button(ui, cancel, "Cancel", false, &self.theme);
         let open_clicked = Self::dialog_button(ui, open, "Discard and open", true, &self.theme);
@@ -1321,9 +1328,10 @@ impl EditorApp {
             );
         }
 
+        let close_w = (text::width(ui.ctx(), "Close", text::NORMAL, true) + 24.0).max(74.0);
         let close = Rect::from_min_size(
-            pos2(dialog.right() - 88.0, dialog.bottom() - 36.0),
-            vec2(74.0, 24.0),
+            pos2(dialog.right() - 14.0 - close_w, dialog.bottom() - 36.0),
+            vec2(close_w, 24.0),
         );
         let close_clicked = Self::dialog_button(ui, close, "Close", true, &self.theme);
         let escape = ui.input(|input| input.key_pressed(Key::Escape));
@@ -1418,10 +1426,13 @@ impl eframe::App for EditorApp {
             },
             end_seconds,
         );
-        self.handle_dropped_files(&ctx);
+        let modal_open = self.pending_open.is_some() || self.exporter.notice().is_some();
+        if !modal_open {
+            self.handle_dropped_files(&ctx);
+            self.handle_shortcuts(&ctx);
+        }
         self.handle_file_events();
         self.exporter.poll();
-        self.handle_shortcuts(&ctx);
 
         let full = ui.max_rect();
         ui.painter()
@@ -1440,93 +1451,95 @@ impl eframe::App for EditorApp {
             layout::MIN_CURVE_H
         };
         let areas = layout::compute(full, &self.layout);
-        self.menu_ui(ui, areas.menu);
+        ui.add_enabled_ui(!modal_open, |ui| {
+            self.menu_ui(ui, areas.menu);
 
-        self.timeline_scrubbing = false;
-        let waveform = self.audio.waveform();
-        let left_rect = self.left_tab_ui(ui, areas.blocks);
-        let stage_header_h = chrome::STAGE_HEADER_HEIGHT.min(areas.stage_slot.height());
-        let stage_header = Rect::from_min_size(
-            areas.stage_slot.min,
-            vec2(areas.stage_slot.width(), stage_header_h),
-        );
-        let stage_body = Rect::from_min_max(
-            pos2(areas.stage_slot.left(), stage_header.bottom()),
-            areas.stage_slot.max,
-        );
-        self.stage_header_ui(ui, stage_header);
-        {
-            let mut panel_ctx = PanelContext {
-                document: &mut self.document,
-                transport: &mut self.transport,
-                selected_block: &mut self.selected_block,
-                selected_time_arg: &mut self.selected_time_arg,
-                timeline_reveal: &mut self.timeline_reveal,
-                document_generation: self.document_generation,
-                costume_drops: &mut self.costume_drops,
-                sound_drops: &mut self.sound_drops,
-                waveform,
-                timeline_scrubbing: &mut self.timeline_scrubbing,
-                output_volume: self.volume,
-                output_muted: self.muted,
-                theme: &self.theme,
-            };
-            match self.left_tab {
-                LeftTab::Code => Self::show_panel(
-                    self.blocks_panel.as_mut(),
+            self.timeline_scrubbing = false;
+            let waveform = self.audio.waveform();
+            let left_rect = self.left_tab_ui(ui, areas.blocks);
+            let stage_header_h = chrome::STAGE_HEADER_HEIGHT.min(areas.stage_slot.height());
+            let stage_header = Rect::from_min_size(
+                areas.stage_slot.min,
+                vec2(areas.stage_slot.width(), stage_header_h),
+            );
+            let stage_body = Rect::from_min_max(
+                pos2(areas.stage_slot.left(), stage_header.bottom()),
+                areas.stage_slot.max,
+            );
+            self.stage_header_ui(ui, stage_header);
+            {
+                let mut panel_ctx = PanelContext {
+                    document: &mut self.document,
+                    transport: &mut self.transport,
+                    selected_block: &mut self.selected_block,
+                    selected_time_arg: &mut self.selected_time_arg,
+                    timeline_reveal: &mut self.timeline_reveal,
+                    document_generation: self.document_generation,
+                    costume_drops: &mut self.costume_drops,
+                    sound_drops: &mut self.sound_drops,
+                    waveform,
+                    timeline_scrubbing: &mut self.timeline_scrubbing,
+                    output_volume: self.volume,
+                    output_muted: self.muted,
+                    theme: &self.theme,
+                };
+                match self.left_tab {
+                    LeftTab::Code => Self::show_panel(
+                        self.blocks_panel.as_mut(),
+                        ui,
+                        left_rect,
+                        "blocks",
+                        &mut panel_ctx,
+                    ),
+                    LeftTab::Costumes => Self::show_panel(
+                        &mut self.costumes_panel,
+                        ui,
+                        left_rect,
+                        "costumes",
+                        &mut panel_ctx,
+                    ),
+                    LeftTab::Sounds => Self::show_panel(
+                        &mut self.sound_panel,
+                        ui,
+                        left_rect,
+                        "sounds",
+                        &mut panel_ctx,
+                    ),
+                }
+                Self::show_panel(
+                    self.stage_panel.as_mut(),
                     ui,
-                    left_rect,
-                    "blocks",
+                    stage_body,
+                    "stage",
                     &mut panel_ctx,
-                ),
-                LeftTab::Costumes => Self::show_panel(
-                    &mut self.costumes_panel,
+                );
+                Self::show_panel(
+                    self.curve_panel.as_mut(),
                     ui,
-                    left_rect,
-                    "costumes",
+                    areas.curve,
+                    "curve",
                     &mut panel_ctx,
-                ),
-                LeftTab::Sounds => Self::show_panel(
-                    &mut self.sound_panel,
+                );
+                Self::show_panel(
+                    self.timeline_panel.as_mut(),
                     ui,
-                    left_rect,
-                    "sounds",
+                    areas.timeline,
+                    "timeline",
                     &mut panel_ctx,
-                ),
+                );
             }
-            Self::show_panel(
-                self.stage_panel.as_mut(),
-                ui,
-                stage_body,
-                "stage",
-                &mut panel_ctx,
+            let scrubbing = self.timeline_scrubbing;
+            self.audio.sync(
+                &mut self.transport,
+                &self.document.project().timeline,
+                scrubbing,
             );
-            Self::show_panel(
-                self.curve_panel.as_mut(),
-                ui,
-                areas.curve,
-                "curve",
-                &mut panel_ctx,
-            );
-            Self::show_panel(
-                self.timeline_panel.as_mut(),
-                ui,
-                areas.timeline,
-                "timeline",
-                &mut panel_ctx,
-            );
-        }
-        let scrubbing = self.timeline_scrubbing;
-        self.audio.sync(
-            &mut self.transport,
-            &self.document.project().timeline,
-            scrubbing,
-        );
-        if let Some(error) = self.audio.take_error() {
-            self.status = Some(error);
-        }
-        self.splitter_ui(ui, &areas);
-        self.status_ui(ui, areas.blocks);
+            if let Some(error) = self.audio.take_error() {
+                self.status = Some(error);
+            }
+            self.splitter_ui(ui, &areas);
+            self.status_ui(ui, areas.blocks);
+        });
         self.open_confirm_ui(ui, full);
         self.export_notice_ui(ui, full);
         #[cfg(target_arch = "wasm32")]

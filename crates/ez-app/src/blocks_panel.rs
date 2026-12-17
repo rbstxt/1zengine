@@ -87,8 +87,37 @@ pub struct BlocksPanel {
 
 impl BlocksPanel {
     pub fn new(target_format: Option<wgpu::TextureFormat>) -> Self {
+        Self::with_vm_shared(target_format, None)
+    }
+
+    pub fn with_vm_shared(
+        target_format: Option<wgpu::TextureFormat>,
+        vm_shared: Option<std::sync::Arc<std::sync::Mutex<crate::stage_vm::VmShared>>>,
+    ) -> Self {
+        let mut editor = BlocksEditor::new(empty_project(), target_format);
+        if let Some(shared) = vm_shared {
+            // ステージが組み立て済みの Machine を借りて1フレームだけ進め、式を計算する。
+            editor.set_report_evaluator(std::sync::Arc::new(move |expr, seconds| {
+                let mut shared = crate::stage_vm::lock_vm(&shared);
+                if !shared.program_current {
+                    return None;
+                }
+                let fps = shared.fps;
+                let seconds = if fps.is_finite() && fps > 0.0 {
+                    (seconds * fps).floor() / fps
+                } else {
+                    seconds
+                };
+                let machine = shared.machine.as_mut()?;
+                let mut out = Vec::new();
+                machine.frame(seconds, &mut out).ok()?;
+                let value = machine.eval_expr(expr);
+                machine.restore_after_frame();
+                value
+            }));
+        }
         Self {
-            editor: BlocksEditor::new(empty_project(), target_format),
+            editor,
             generation: None,
             synced_revision: 0,
             selection_from_editor: None,
@@ -221,13 +250,13 @@ impl Panel for BlocksPanel {
             egui::Stroke::new(1.0, ctx.theme.ui_black_transparent),
         );
 
-        let sections = self.editor.section_labels();
+        let sections = self.editor.sections();
         let current = self.editor.section();
         let theme = ctx.theme;
         let mut chosen = None;
         ui.scope_builder(
             UiBuilder::new()
-                .id_salt("block-section-tabs")
+                .id_salt("block-section-select")
                 .max_rect(header.shrink2(vec2(4.0, 3.0))),
             |ui| {
                 egui::ScrollArea::horizontal()
@@ -235,7 +264,7 @@ impl Panel for BlocksPanel {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for (section, label) in sections {
-                                if section_tab(ui, label, section == current, theme) {
+                                if section_tab(ui, &label, section == current, theme) {
                                     chosen = Some(section);
                                 }
                             }
@@ -247,6 +276,7 @@ impl Panel for BlocksPanel {
             self.editor.set_section(section);
         }
 
+        self.editor.set_display_seconds(ctx.transport.seconds());
         let editor_rect = Rect::from_min_max(egui::pos2(rect.left(), header.bottom()), rect.max);
         if editor_rect.is_positive() {
             let events = ui

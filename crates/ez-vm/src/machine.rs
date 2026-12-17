@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use ez_core::{BlockId, DrawCommand, DrawKind};
+use ez_core::{BinaryOp, BlockId, Clock, DrawCommand, DrawKind, Expr, MathOp};
 
 use crate::Value;
 use crate::easing::{self, DYN, EaseIn, EaseShape, element_offset, eval_with_shape, unit_out};
@@ -19,9 +19,11 @@ use crate::op::{
 use crate::program::ClockNow;
 use crate::program::{NameKind, Program, lookup_prefix};
 use crate::value::{
-    BIN_ADD, Cell, UN_ROUND, bin_num, cmp_flag, compare, compare_nums, finite_i64, join_cells,
-    list_index, num, number_string, scratch_atan_deg, scratch_cos, scratch_mod, scratch_sin,
-    to_number, truth, truth_num, un_num,
+    BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT, Cell, UN_ABS, UN_ACOS,
+    UN_ASIN, UN_ATAN, UN_CEIL, UN_COS, UN_EXP, UN_EXP10, UN_FLOOR, UN_LN, UN_LOG, UN_ROUND, UN_SIN,
+    UN_SQRT, UN_TAN, bin_num, cell_string, cmp_flag, compare, compare_nums, contains, finite_i64,
+    join_cells, letter_unit, list_index, num, number_string, scratch_atan_deg, scratch_cos,
+    scratch_mod, scratch_sin, to_number, truth, truth_num, un_num, utf16_len,
 };
 use ez_curve::{BatchOrder, CurveKind};
 
@@ -319,6 +321,120 @@ impl Machine {
                     .get(index.checked_sub(1)?)
                     .map(Cell::to_value)
             }
+        }
+    }
+
+    /// 直前のフレームの状態（変数と時計）で式を計算する。引数など値が決まらないものは `None`。
+    pub fn eval_expr(&self, expr: &Expr) -> Option<Value> {
+        self.eval_cell(expr).map(|cell| cell.to_value())
+    }
+
+    fn eval_cell(&self, expr: &Expr) -> Option<Cell> {
+        Some(match expr {
+            Expr::Num { value } => Cell::Num(*value),
+            Expr::Text { value } => Cell::text(value),
+            Expr::Bool { value } => Cell::Bool(*value),
+            Expr::Read { place } => {
+                let index = match &place.index {
+                    None => None,
+                    Some(index) => Some(self.eval_cell(index)?),
+                };
+                match index {
+                    None => match self.value(&place.var, None) {
+                        Some(value) => value_cell(value),
+                        None => {
+                            if self.list_len(&place.var).is_some() {
+                                Cell::text("")
+                            } else {
+                                return None;
+                            }
+                        }
+                    },
+                    Some(index_cell) => {
+                        let len = self.list_len(&place.var)?;
+                        let at = list_index(to_number(&index_cell), len)?;
+                        value_cell(self.value(&place.var, Some(at + 1))?)
+                    }
+                }
+            }
+            Expr::Arg { .. } => return None,
+            Expr::Clock { clock } => Cell::Num(match clock {
+                Clock::Beat => self.clock.beat,
+                Clock::Seconds => self.clock.seconds,
+                Clock::Section => self.clock.section,
+                Clock::Lyric => self.clock.lyric,
+            }),
+            Expr::Binary { kind, a, b } => self.eval_binary(*kind, a, b)?,
+            Expr::Not { a } => Cell::Bool(!truth(&self.eval_cell(a)?)),
+            Expr::Math { kind, a } => {
+                Cell::Num(un_num(math_kind(*kind), to_number(&self.eval_cell(a)?)))
+            }
+            Expr::Length { a } => Cell::Num(utf16_len(cell_string(&self.eval_cell(a)?).as_ref())),
+            Expr::ListLength { list } => Cell::Num(self.list_len(list).unwrap_or(0) as f64),
+        })
+    }
+
+    fn eval_binary(&self, kind: BinaryOp, a: &Expr, b: &Expr) -> Option<Cell> {
+        Some(match kind {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
+                let a = to_number(&self.eval_cell(a)?);
+                let b = to_number(&self.eval_cell(b)?);
+                let kind = match kind {
+                    BinaryOp::Add => BIN_ADD,
+                    BinaryOp::Sub => BIN_SUB,
+                    BinaryOp::Mul => BIN_MUL,
+                    BinaryOp::Div => BIN_DIV,
+                    _ => BIN_MOD,
+                };
+                Cell::Num(bin_num(kind, a, b))
+            }
+            BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Eq => {
+                let a = self.eval_cell(a)?;
+                let b = self.eval_cell(b)?;
+                let kind = match kind {
+                    BinaryOp::Lt => CMP_LT,
+                    BinaryOp::Gt => CMP_GT,
+                    _ => CMP_EQ,
+                };
+                Cell::Bool(cmp_flag(kind, compare(&a, &b)) != 0.0)
+            }
+            BinaryOp::And => {
+                if !truth(&self.eval_cell(a)?) {
+                    Cell::Bool(false)
+                } else {
+                    Cell::Bool(truth(&self.eval_cell(b)?))
+                }
+            }
+            BinaryOp::Or => {
+                if truth(&self.eval_cell(a)?) {
+                    Cell::Bool(true)
+                } else {
+                    Cell::Bool(truth(&self.eval_cell(b)?))
+                }
+            }
+            BinaryOp::Join => join_cells(&self.eval_cell(a)?, &self.eval_cell(b)?),
+            BinaryOp::Contains => {
+                let a = self.eval_cell(a)?;
+                let b = self.eval_cell(b)?;
+                Cell::Bool(contains(cell_string(&a).as_ref(), cell_string(&b).as_ref()))
+            }
+            BinaryOp::LetterOf => {
+                let index = to_number(&self.eval_cell(a)?);
+                let text = self.eval_cell(b)?;
+                match letter_unit(index, cell_string(&text).as_ref()) {
+                    Some(unit) => Cell::Text(String::from_utf16_lossy(&[unit]).into()),
+                    None => Cell::text(""),
+                }
+            }
+        })
+    }
+
+    fn list_len(&self, name: &str) -> Option<usize> {
+        let found = self.program.names.iter().find(|item| item.name == name)?;
+        match found.kind {
+            NameKind::Nums { len, .. } | NameKind::Vals { len, .. } => Some(len as usize),
+            NameKind::List(slot) => self.lists.get(slot as usize).map(Vec::len),
+            _ => None,
         }
     }
 
@@ -2551,6 +2667,34 @@ impl Machine {
 }
 
 static ZERO_CELL: Cell = Cell::Num(0.0);
+
+fn value_cell(value: Value) -> Cell {
+    match value {
+        Value::Num(value) => Cell::Num(value),
+        Value::Text(value) => Cell::Text(value.into()),
+        Value::Bool(value) => Cell::Bool(value),
+    }
+}
+
+fn math_kind(kind: MathOp) -> u8 {
+    match kind {
+        MathOp::Abs => UN_ABS,
+        MathOp::Floor => UN_FLOOR,
+        MathOp::Ceiling => UN_CEIL,
+        MathOp::Round => UN_ROUND,
+        MathOp::Sqrt => UN_SQRT,
+        MathOp::Sin => UN_SIN,
+        MathOp::Cos => UN_COS,
+        MathOp::Tan => UN_TAN,
+        MathOp::Asin => UN_ASIN,
+        MathOp::Acos => UN_ACOS,
+        MathOp::Atan => UN_ATAN,
+        MathOp::Ln => UN_LN,
+        MathOp::Log => UN_LOG,
+        MathOp::Exp => UN_EXP,
+        MathOp::Exp10 => UN_EXP10,
+    }
+}
 
 fn join_len_bound(cell: &Cell) -> usize {
     match cell {

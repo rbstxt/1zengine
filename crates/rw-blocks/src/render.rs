@@ -1378,11 +1378,19 @@ struct TextVertex {
 
 struct GpuSolidBatch {
     source: Weak<SolidBatch>,
+    source_ptr: usize,
     uploaded_revision: u64,
     path_fills: Option<PathFills>,
     vertex_len: usize,
+    vertex_capacity: usize,
+    index_capacity: usize,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+}
+
+/// 次に作り直すときの容量。ぴったりだと毎回作り直しになるため、余裕を持たせる。
+fn grown_capacity(len: usize) -> usize {
+    (len.saturating_mul(3) / 2 + 1).next_power_of_two().max(len)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1504,8 +1512,8 @@ struct PaintWorkspace {
 
 impl PaintWorkspace {
     fn solid_key(&self) -> (usize, egui::Id) {
-        // A slot can tint its own vertex buffer without changing another callback's colors.
-        (Arc::as_ptr(&self.solid) as usize, self.slot)
+        // バッファはスロットごとに使い回す。配置が変わっても作り直さず書き込む。
+        (0, self.slot)
     }
 }
 
@@ -1528,8 +1536,7 @@ impl CallbackTrait for PaintWorkspace {
             .get_mut::<Gpu>()
             .expect("block renderer initialized");
 
-        // Auto-GC GPU buffers whose CPU `Layout` was dropped, plus stale per-slot atlases.
-        gpu.solid_batches.retain(|_, b| b.source.strong_count() != 0);
+        // バッファはスロットごとに使い回すため、配置が落ちてもここでは捨てない。
         #[cfg(target_arch = "wasm32")]
         {
             gpu.text_batches.retain(|_, b| b.source.strong_count() != 0);
@@ -1555,36 +1562,94 @@ impl CallbackTrait for PaintWorkspace {
         // translations via partial `queue.write_buffer` when `Layout::translate_script` ran.
         if !self.solid.indices.is_empty() {
             let key = self.solid_key();
-            let need_recreate = gpu
-                .solid_batches
-                .get(&key)
-                .is_none_or(|b| b.vertex_len != self.solid.vertices.len());
-            if need_recreate {
-                gpu.solid_batches.insert(
-                    key,
-                    GpuSolidBatch {
-                        source: Arc::downgrade(&self.solid),
-                        uploaded_revision: self.solid.revision,
-                        path_fills: None,
-                        vertex_len: self.solid.vertices.len(),
-                        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("RustWarp workspace solid vertices"),
-                            contents: bytemuck::cast_slice(&self.solid.vertices),
-                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                        }),
-                        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("RustWarp workspace solid indices"),
-                            contents: bytemuck::cast_slice(&self.solid.indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        }),
-                    },
-                );
+            let source_ptr = Arc::as_ptr(&self.solid) as usize;
+            let need_capacity = gpu.solid_batches.get(&key).is_none_or(|b| {
+                b.vertex_capacity < self.solid.vertices.len()
+                    || b.index_capacity < self.solid.indices.len()
+            });
+            if need_capacity {
+                // 同じ頂点を別の表示先が既に送出していれば、色を変えない限り再送出しない。
+                let reusable = self.path_fills.is_none().then(|| {
+                    let source = Arc::downgrade(&self.solid);
+                    gpu.solid_batches.values().find_map(|batch| {
+                        (batch.path_fills.is_none()
+                            && batch.vertex_capacity >= self.solid.vertices.len()
+                            && batch.index_capacity >= self.solid.indices.len()
+                            && Weak::ptr_eq(&batch.source, &source))
+                        .then(|| {
+                            (
+                                batch.uploaded_revision,
+                                batch.vertex_capacity,
+                                batch.index_capacity,
+                                batch.vertices.clone(),
+                                batch.indices.clone(),
+                            )
+                        })
+                    })
+                });
+                if let Some(Some((
+                    uploaded_revision,
+                    vertex_capacity,
+                    index_capacity,
+                    vertices,
+                    indices,
+                ))) = reusable
+                {
+                    gpu.solid_batches.insert(
+                        key,
+                        GpuSolidBatch {
+                            source: Arc::downgrade(&self.solid),
+                            source_ptr,
+                            uploaded_revision,
+                            path_fills: None,
+                            vertex_len: self.solid.vertices.len(),
+                            vertex_capacity,
+                            index_capacity,
+                            vertices,
+                            indices,
+                        },
+                    );
+                } else {
+                    let vertex_capacity = grown_capacity(self.solid.vertices.len());
+                    let index_capacity = grown_capacity(self.solid.indices.len());
+                    let mut vertex_contents =
+                        vec![0u8; vertex_capacity * std::mem::size_of::<SolidVertex>()];
+                    let vertex_bytes = bytemuck::cast_slice(&self.solid.vertices);
+                    vertex_contents[..vertex_bytes.len()].copy_from_slice(vertex_bytes);
+                    let mut index_contents = vec![0u8; index_capacity * std::mem::size_of::<u32>()];
+                    let index_bytes = bytemuck::cast_slice(&self.solid.indices);
+                    index_contents[..index_bytes.len()].copy_from_slice(index_bytes);
+                    gpu.solid_batches.insert(
+                        key,
+                        GpuSolidBatch {
+                            source: Arc::downgrade(&self.solid),
+                            source_ptr,
+                            uploaded_revision: self.solid.revision,
+                            path_fills: None,
+                            vertex_len: self.solid.vertices.len(),
+                            vertex_capacity,
+                            index_capacity,
+                            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("RustWarp workspace solid vertices"),
+                                contents: &vertex_contents,
+                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                            }),
+                            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("RustWarp workspace solid indices"),
+                                contents: &index_contents,
+                                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                            }),
+                        },
+                    );
+                }
             }
             let batch = gpu
                 .solid_batches
                 .get_mut(&key)
                 .expect("solid buffer initialized");
-            let geometry_changed = batch.uploaded_revision != self.solid.revision;
+            let source_changed = batch.source_ptr != source_ptr;
+            let geometry_changed =
+                source_changed || batch.uploaded_revision != self.solid.revision;
             let fills_changed = match (&batch.path_fills, &self.path_fills) {
                 (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
                 (None, None) => false,
@@ -1604,7 +1669,14 @@ impl CallbackTrait for PaintWorkspace {
                     }
                 }
             }
-            if geometry_changed {
+            if geometry_changed && source_changed {
+                queue.write_buffer(
+                    &batch.vertices,
+                    0,
+                    bytemuck::cast_slice(&self.solid.vertices),
+                );
+                queue.write_buffer(&batch.indices, 0, bytemuck::cast_slice(&self.solid.indices));
+            } else if geometry_changed {
                 let first_logged = self
                     .solid
                     .translated_scripts
@@ -1647,6 +1719,8 @@ impl CallbackTrait for PaintWorkspace {
                 }
             }
             batch.uploaded_revision = self.solid.revision;
+            batch.source_ptr = source_ptr;
+            batch.vertex_len = self.solid.vertices.len();
             batch.path_fills.clone_from(&self.path_fills);
         }
 
@@ -1755,6 +1829,8 @@ impl CallbackTrait for PaintWorkspace {
                 self.now,
             );
 
+            // 初回は見えている範囲だけ詰める。余白分はスクロールで必要になったときに足す。
+            let first_pack = !gpu.text_batches.contains_key(&batch_key);
             if let TextBatchBuild::Rebuild {
                 scale: build_scale,
                 preserve_debounce,
@@ -1768,7 +1844,11 @@ impl CallbackTrait for PaintWorkspace {
                     mip_bgl,
                     &self.text,
                     self.world,
-                    expand_pack_world(self.world),
+                    if first_pack {
+                        self.world
+                    } else {
+                        expand_pack_world(self.world)
+                    },
                     &self.visibility.pack_script_ids,
                     build_scale,
                     raster_origin_x,

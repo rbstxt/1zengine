@@ -96,6 +96,9 @@ pub enum VarKind {
 pub struct Function {
     pub name: String,
     pub params: Vec<String>,
+    /// 引数を名前の途中へ置く表示の型。`%s` / `%b` が引数の位置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     /// 呼び出し側の変数へ書く値の名前。`body` の中では普通の変数として読み書きする。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<String>,

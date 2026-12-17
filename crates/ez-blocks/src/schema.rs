@@ -441,3 +441,133 @@ pub fn hex_to_hsva(text: &str) -> Option<(f64, f64, f64, f64)> {
 pub(crate) fn escape_message(text: &str) -> String {
     text.replace('%', "%%")
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProcPart {
+    Label(String),
+    Arg(char),
+}
+
+/// Scratch/TurboWarp の proccode を読む。`\%s` などは字面どおりのラベル。
+pub(crate) fn parse_proccode(proccode: &str) -> Vec<ProcPart> {
+    let mut parts = Vec::new();
+    let mut label = String::new();
+    let bytes = proccode.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && index + 2 < bytes.len() && bytes[index + 1] == b'%' {
+            let next = bytes[index + 2];
+            if matches!(next, b's' | b'b' | b'n') {
+                label.push('%');
+                label.push(next as char);
+                index += 3;
+                continue;
+            }
+        }
+        if bytes[index] == b'%'
+            && index + 1 < bytes.len()
+            && matches!(bytes[index + 1], b's' | b'b' | b'n')
+        {
+            if !label.trim().is_empty() {
+                parts.push(ProcPart::Label(label.trim().to_owned()));
+            }
+            label.clear();
+            parts.push(ProcPart::Arg(bytes[index + 1] as char));
+            index += 2;
+            continue;
+        }
+        let character = proccode[index..].chars().next().unwrap();
+        label.push(character);
+        index += character.len_utf8();
+    }
+    if !label.trim().is_empty() {
+        parts.push(ProcPart::Label(label.trim().to_owned()));
+    }
+    parts
+}
+
+/// `template` がない関数の、これまでの「名前 引数…」に相当する proccode。
+pub(crate) fn fallback_proccode(name: &str, params: &[String]) -> String {
+    let mut parts = vec![name.trim().to_owned()];
+    parts.extend(params.iter().map(|_| "%s".to_owned()));
+    parts.join(" ")
+}
+
+pub(crate) fn function_proccode(function: &ez_core::Function) -> String {
+    function
+        .template
+        .clone()
+        .unwrap_or_else(|| fallback_proccode(&function.name, &function.params))
+}
+
+/// proccode の引数位置へ名前を入れ、Project 上の関数名を作る。
+pub(crate) fn function_name_from_proccode(proccode: &str, params: &[String]) -> String {
+    let mut out = String::new();
+    let mut param = 0;
+    let bytes = proccode.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 1 < bytes.len()
+            && matches!(bytes[index + 1], b's' | b'b' | b'n')
+        {
+            if let Some(name) = params.get(param) {
+                out.push_str(name);
+            }
+            param += 1;
+            index += 2;
+            continue;
+        }
+        if bytes[index] == b'\\' && index + 2 < bytes.len() && bytes[index + 1] == b'%' {
+            index += 1;
+            continue;
+        }
+        let character = proccode[index..].chars().next().unwrap();
+        out.push(character);
+        index += character.len_utf8();
+    }
+    let collapsed = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        "block".to_owned()
+    } else {
+        collapsed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProcPart, function_name_from_proccode, function_proccode, parse_proccode};
+    use ez_core::{Function, FunctionRole};
+
+    #[test]
+    fn template_places_arguments_and_keeps_escaped_percent() {
+        let code = r"Line ( %s , %s )";
+        let parts = parse_proccode(code);
+        assert_eq!(
+            parts,
+            vec![
+                ProcPart::Label("Line (".to_owned()),
+                ProcPart::Arg('s'),
+                ProcPart::Label(",".to_owned()),
+                ProcPart::Arg('s'),
+                ProcPart::Label(")".to_owned()),
+            ]
+        );
+        let params = vec!["x".to_owned(), "y".to_owned()];
+        assert_eq!(function_name_from_proccode(code, &params), "Line ( x , y )");
+        assert_eq!(
+            parse_proccode(r"say \%s now"),
+            vec![ProcPart::Label(r"say %s now".to_owned())]
+        );
+        let function = Function {
+            name: "Line ( x , y )".to_owned(),
+            params,
+            template: Some(code.to_owned()),
+            outputs: Vec::new(),
+            locals: Vec::new(),
+            body: Vec::new(),
+            role: FunctionRole::User,
+        };
+        assert_eq!(function_proccode(&function), code);
+    }
+}

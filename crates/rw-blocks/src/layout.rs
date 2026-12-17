@@ -354,6 +354,9 @@ pub(crate) struct Layout {
     pub(crate) text: Arc<TextScene>,
     pub(crate) fallback_images: Vec<ImageInstance>,
     spatial: SpatialGrid,
+    /// 文字幅の表。配置を作り直しても引き継ぎ、Canvas の measureText を繰り返さない。
+    pub(crate) width_cache: Arc<std::sync::Mutex<FxHashMap<String, f32>>>,
+    width_cache_salt: u64,
 }
 
 /// Transient path fills, kept in the original draw order and reused while the scene is unchanged.
@@ -583,6 +586,102 @@ impl Layout {
         self.scripts.push(script);
     }
 
+    /// 連続するブロックの並びだけを切り出す。頂点は前回の配置と共有し、文字と画像だけ移す。
+    /// 掴んだ塊を平行移動で描くためのもので、頂点の複製も再三角分割もしない。
+    pub(crate) fn slice_script(
+        &self,
+        script_idx: usize,
+        range: Range<usize>,
+        delta: Vec2,
+        opacity: f32,
+    ) -> Option<Layout> {
+        let source = self.scripts.get(script_idx)?;
+        if range.end > source.blocks.len() || range.is_empty() {
+            return None;
+        }
+        let mut text_scene = TextScene {
+            unique_strings: Vec::new(),
+            runs: Vec::new(),
+            script_run_ranges: Vec::new(),
+            weight: self.text.weight,
+            shadow: self.text.shadow,
+            revision: 0,
+            translated_scripts: Vec::new(),
+        };
+        let mut string_ids: FxHashMap<String, u32> = FxHashMap::default();
+        let mut fallback_images: Vec<ImageInstance> = Vec::new();
+        let mut blocks: Vec<PlacedBlock> = Vec::with_capacity(range.len());
+        let mut bounds = Rect::NOTHING;
+        for old_block in &source.blocks[range.clone()] {
+            let mut block = old_block.clone();
+            block.at += delta;
+            block.bounds = block.bounds.translate(delta);
+            block.ink = block.ink.translate(delta);
+            let runs_start = text_scene.runs.len();
+            for run in &self.text.runs[old_block.run_range.clone()] {
+                let label = &self.text.unique_strings[run.string_id as usize];
+                let string_id = if let Some(&sid) = string_ids.get(label.as_str()) {
+                    sid
+                } else {
+                    let sid = text_scene.unique_strings.len() as u32;
+                    text_scene.unique_strings.push(label.clone());
+                    string_ids.insert(label.clone(), sid);
+                    sid
+                };
+                text_scene.runs.push(TextRun {
+                    string_id,
+                    world_pos: run.world_pos + delta,
+                    world_size: run.world_size,
+                    world_advance: run.world_advance,
+                    color: run.color,
+                    direction: run.direction,
+                });
+            }
+            block.run_range = runs_start..text_scene.runs.len();
+            let images_start = fallback_images.len();
+            for image in &self.fallback_images[old_block.image_range.clone()] {
+                fallback_images.push(ImageInstance {
+                    source: image.source.clone(),
+                    rect: image.rect.translate(delta),
+                    opacity,
+                    flip_x: image.flip_x,
+                });
+            }
+            block.image_range = images_start..fallback_images.len();
+            bounds = bounds.union(block.bounds);
+            blocks.push(block);
+        }
+        text_scene.script_run_ranges.push(0..text_scene.runs.len());
+        let index_start = blocks.first().map_or(0, |b| b.index_range.start);
+        let mut script = Script {
+            opacity,
+            root: blocks.first()?.id.clone(),
+            blocks,
+            bounds,
+            image_range: 0..fallback_images.len(),
+            chunks: Vec::new(),
+        };
+        script.chunks = build_chunks(&script, index_start, 0);
+        let mut block_index: FxHashMap<Id, (usize, usize)> =
+            FxHashMap::with_capacity_and_hasher(script.blocks.len(), Default::default());
+        for (n, block) in script.blocks.iter().enumerate() {
+            block_index.insert(block.id.clone(), (0, n));
+        }
+        Some(Layout {
+            visibility: Default::default(),
+            scripts: vec![script],
+            bounds: Some(bounds),
+            block_index,
+            solid: Arc::clone(&self.solid),
+            text: Arc::new(text_scene),
+            fallback_images,
+            // ドラッグ中の配置は空間索引では探さないので作らない。
+            spatial: SpatialGrid::default(),
+            width_cache: Arc::clone(&self.width_cache),
+            width_cache_salt: self.width_cache_salt,
+        })
+    }
+
     /// Bake the outline curves for an explicit on-screen scale.
     ///
     /// The workspace stores `zoom × ppp` in context data (`Editor::show`); callers that layout for
@@ -635,6 +734,8 @@ impl Layout {
             text: Arc::new(TextScene::default()),
             fallback_images: Vec::new(),
             spatial: SpatialGrid::default(),
+            width_cache: Arc::default(),
+            width_cache_salt: 0,
         };
 
         let mut solid = SolidBatch {
@@ -655,7 +756,6 @@ impl Layout {
             translated_scripts: Vec::new(),
         };
         let mut string_ids: FxHashMap<String, u32> = FxHashMap::default();
-        let mut width_cache: FxHashMap<String, f32> = FxHashMap::default();
         let mut measures: FxHashMap<&str, Arc<Measure>> =
             FxHashMap::with_capacity_and_hasher(block_count, Default::default());
         let mut visiting: FxHashSet<&str> = FxHashSet::default();
@@ -675,6 +775,16 @@ impl Layout {
             format!("{:?}", text_style.weight).hash(&mut hasher);
             hasher.finish()
         };
+        // 文字幅の表は、書体や大きさの段階が同じときだけ前回から引き継ぐ。
+        let width_cache: Arc<std::sync::Mutex<FxHashMap<String, f32>>> = match previous {
+            Some((old, _)) if old.width_cache_salt == salt => Arc::clone(&old.width_cache),
+            _ => Arc::default(),
+        };
+        result.width_cache = Arc::clone(&width_cache);
+        result.width_cache_salt = salt;
+        let mut width_cache_guard = width_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut fingerprints: FxHashMap<&str, u64> = FxHashMap::default();
 
         for root in &workspace.roots {
@@ -718,7 +828,7 @@ impl Layout {
                             settings.as_deref(),
                             text_style,
                             &measures,
-                            &mut width_cache,
+                            &mut width_cache_guard,
                             &choices,
                             rtl,
                             debugger_blocks,
@@ -911,16 +1021,22 @@ impl Layout {
                         })
                         .unwrap_or(prev.path_vertices.end);
                     let v_start = solid.vertices.len();
-                    solid.vertices.extend(
-                        old.solid.vertices[prev.path_vertices.start..span_end]
-                            .iter()
-                            .map(|v| {
-                                let mut v = *v;
-                                v.pos[0] += delta.x;
-                                v.pos[1] += delta.y;
-                                v
-                            }),
-                    );
+                    if delta == Vec2::ZERO {
+                        solid.vertices.extend_from_slice(
+                            &old.solid.vertices[prev.path_vertices.start..span_end],
+                        );
+                    } else {
+                        solid.vertices.extend(
+                            old.solid.vertices[prev.path_vertices.start..span_end]
+                                .iter()
+                                .map(|v| {
+                                    let mut v = *v;
+                                    v.pos[0] += delta.x;
+                                    v.pos[1] += delta.y;
+                                    v
+                                }),
+                        );
+                    }
                     solid.indices.extend(
                         old.solid.indices
                             [prev.index_range.start as usize..prev.index_range.end as usize]
@@ -1013,7 +1129,7 @@ impl Layout {
                                         ctx,
                                         text,
                                         text_style.direction(*direction),
-                                        &mut width_cache,
+                                        &mut width_cache_guard,
                                     ),
                                     color: *color,
                                     direction: *direction,
@@ -1350,11 +1466,23 @@ fn output_target_is_indexed(block: &Block, workspace: &Workspace, index: usize) 
         .is_some_and(|candidate| candidate.kind == "list" || candidate.kind.starts_with("array:"))
 }
 
-fn ez_checkbox_input(block: &Block, arg: &Arg) -> bool {
-    block.opcode.starts_with("ez_builtin_")
+fn ez_checkbox_input(block: &Block, arg: &Arg, workspace: &Workspace) -> bool {
+    if block.opcode.starts_with("ez_builtin_")
         && arg.kind == "input_value"
         && permits_boolean_only(&arg.check)
         && arg.name.starts_with("P_")
+    {
+        return true;
+    }
+    // 自作関数の呼び出しでは、真偽値の影ブロックをチェックボックスとして出す。
+    block.opcode.starts_with("ez_call_")
+        && arg.name.starts_with("ARG")
+        && block
+            .inputs
+            .get(&arg.name)
+            .and_then(|input| input.shadow.as_ref())
+            .and_then(|id| workspace.blocks.get(id))
+            .is_some_and(|child| child.opcode == "ez_bool")
 }
 
 fn ez_checkbox_field(input_name: &str) -> String {
@@ -2157,7 +2285,7 @@ impl Measure {
                             // scratch-blocks/core/block_render_svg_vertical.js:409,901
                             x = x.max(m.input_and_field_min_x);
                         }
-                        let checkbox = ez_checkbox_input(block, arg)
+                        let checkbox = ez_checkbox_input(block, arg, workspace)
                             && block
                                 .inputs
                                 .get(&arg.name)

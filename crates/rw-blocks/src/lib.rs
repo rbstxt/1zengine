@@ -399,6 +399,8 @@ pub struct Editor {
     debugger_blocks: bool,
     target_cache: Vec<CachedTarget>,
     layout_dirty: bool,
+    /// フィールド値だけが変わったブロック。次の再配置でそのスクリプトだけ測り直す。
+    pending_changed_blocks: Vec<Id>,
     flyout_dirty: bool,
     monitor_specs: BTreeMap<Id, Id>,
     monitors: BTreeSet<Id>,
@@ -474,6 +476,8 @@ pub struct Editor {
     /// out around the removed stack's origin; `lib.rs` paints it shrinking and sliding down for
     /// 150 ms, exactly like the SVG clone the reference appends to the parent SVG.
     disposing: Vec<Disposing>,
+    /// 1z の関数出力名を手続きダイアログで編集する。
+    procedure_outputs_enabled: bool,
     /// `input.time` of the last `show`, so an interaction handler can stamp an animation start
     /// the way `new Date` does inside `BlockAnimations.disposeUiEffect`
     /// (scratch-blocks/core/block_animations.js:49).
@@ -581,6 +585,7 @@ impl Editor {
             debugger_blocks: false,
             target_cache: Vec::new(),
             layout_dirty: true,
+            pending_changed_blocks: Vec::new(),
             flyout_dirty: true,
             monitor_specs: BTreeMap::new(),
             monitors: BTreeSet::new(),
@@ -639,6 +644,7 @@ impl Editor {
             ingest_notice_generation: None,
             bubble_raster: widgets::BubbleRaster::default(),
             disposing: Vec::new(),
+            procedure_outputs_enabled: false,
             last_time: 0.0,
         }
     }
@@ -681,6 +687,10 @@ impl Editor {
     /// 現在のワークスペース。埋め込み側からの読み取り専用。
     pub fn workspace(&self) -> &blocks_model::Workspace {
         &self.workspace
+    }
+
+    pub fn flyout_workspace(&self) -> &blocks_model::Workspace {
+        &self.flyout.workspace
     }
 
     /// 選択中のワークスペースブロック。
@@ -744,6 +754,32 @@ impl Editor {
     /// undo/redo を埋め込み側に任せる。キーは消費せず、右クリックの履歴項目も出さない。
     pub fn set_external_history(&mut self, external: bool) {
         self.external_history = external;
+    }
+
+    /// 手続きダイアログに 1z 固有の出力名欄を足す。
+    pub fn set_procedure_outputs_enabled(&mut self, enabled: bool) {
+        self.procedure_outputs_enabled = enabled;
+    }
+
+    /// 今のワークスペースにある定義の編集ダイアログを開く。
+    pub fn edit_procedure_definition(&mut self, id: &str) -> bool {
+        let mutation = self
+            .workspace
+            .blocks
+            .get(id)
+            .filter(|block| block.opcode == "procedures_definition")
+            .and_then(|block| block.inputs.get("custom_block"))
+            .and_then(|input| input.visible())
+            .and_then(|prototype| self.workspace.blocks.get(prototype))
+            .and_then(|prototype| prototype.mutation.clone());
+        if let Some(mutation) = mutation {
+            self.dialog = Some(widgets::Dialog::Procedure(
+                widgets::Procedure::from_mutation(&mutation),
+            ));
+            true
+        } else {
+            false
+        }
     }
 
     /// モデルを直接読むエディターでは、VM 用の XML と JSON の生成を省く。
@@ -1182,8 +1218,9 @@ impl Editor {
     fn layout_after_edit(
         &self, ctx: &Context, state: &AppState, palette: Palette, changed: [Option<&str>; 2],
     ) -> Layout {
-        let previous = (self.local_edit.is_some() && !self.layout_dirty)
-            .then(|| (&self.layout, changed.map(|id| id.and_then(|id| self.layout.script_index_of(id)))));
+        let previous = (self.local_edit.is_some()
+            && (!self.layout_dirty || !self.pending_changed_blocks.is_empty()))
+        .then(|| (&self.layout, changed.map(|id| id.and_then(|id| self.layout.script_index_of(id)))));
         Layout::build_reusing(
             ctx, &self.workspace, &self.definitions, palette, None,
             |b, a| toolbox::menu_options(&self.workspace, state, b, a),
@@ -1208,6 +1245,7 @@ impl Editor {
             None,
             self.flatten,
         );
+        self.pending_changed_blocks.clear();
         self.layout_dirty = false;
         self.search_generation = self.search_generation.wrapping_add(1);
     }
@@ -1216,6 +1254,7 @@ impl Editor {
     /// the GPU fast path), still invalidating the Find Bar memo.
     fn adopt_layout(&mut self, layout: Layout) {
         self.layout = layout;
+        self.pending_changed_blocks.clear();
         self.layout_dirty = false;
         self.search_generation = self.search_generation.wrapping_add(1);
     }
@@ -1297,7 +1336,19 @@ impl Editor {
             .flatten()
             .map(|t| (t.x.round() as i32, t.y.round() as i32));
         if self.layout_dirty {
-            self.rebuild_layout(ctx, state, palette);
+            if !self.pending_changed_blocks.is_empty() && self.pending_changed_blocks.len() <= 2 {
+                let changed = self.pending_changed_blocks.clone();
+                let layout = self.layout_after_edit(
+                    ctx,
+                    state,
+                    palette,
+                    [changed.first().map(String::as_str), changed.get(1).map(String::as_str)],
+                );
+                self.adopt_layout(layout);
+            } else {
+                self.pending_changed_blocks.clear();
+                self.rebuild_layout(ctx, state, palette);
+            }
             if let Some(drag) = &mut self.drag {
                 // The rebuilt layout omits the dragged stack. A temporary marker produced
                 // against the previous layout also needs new script indices.
@@ -1975,6 +2026,41 @@ impl Editor {
         {
             self.flyout_dirty = true;
         }
+        // フィールド値だけの変更なら、変わったブロックのスクリプトだけ測り直せる。
+        if self.local_edit.is_some() && before.roots == self.workspace.roots {
+            let mut changed = Vec::new();
+            let mut field_only = before.blocks.len() == self.workspace.blocks.len();
+            if field_only {
+                for (id, block) in &self.workspace.blocks {
+                    match before.blocks.get(id) {
+                        Some(old) if old != block => {
+                            if old.opcode != block.opcode
+                                || old.at != block.at
+                                || old.shadow != block.shadow
+                                || old.inputs != block.inputs
+                                || old.next != block.next
+                                || old.mutation != block.mutation
+                                || old.attrs != block.attrs
+                            {
+                                field_only = false;
+                                break;
+                            }
+                            changed.push(id.clone());
+                            if changed.len() > 2 {
+                                field_only = false;
+                                break;
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            field_only = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            self.pending_changed_blocks = if field_only { changed } else { Vec::new() };
+        }
         if !self.external_history {
             self.history.record(before);
         }
@@ -2161,11 +2247,7 @@ impl Editor {
                 self.heal_next(&id);
             }
             let ids = self.workspace.descendants(&id);
-            for desc_id in &ids {
-                if let Some(b) = self.workspace.blocks.get(*desc_id) {
-                    floating.blocks.insert((*desc_id).to_owned(), b.clone());
-                }
-            }
+            let ids_len = ids.len();
             let comment_source: &Workspace = if patch_mode { &self.workspace } else { &source };
             floating.comments.extend(
                 comment_source
@@ -2175,21 +2257,78 @@ impl Editor {
                     .map(|(cid, c)| (cid.clone(), c.clone())),
             );
             floating.roots.push(id.clone());
+            // 塊が今の配置で連続していれば、頂点を共有して切り出す。
+            let sliced = if single {
+                None
+            } else {
+                let opacity = self
+                    .addon_settings
+                    .as_deref()
+                    .map_or(1.0, |s| {
+                        s.block_opacity(rw_addons::theme::StackAppearance::Dragging)
+                    });
+                if opacity < 1.0 {
+                    None
+                } else if let Some(script_idx) = self.layout.script_index_of(&id)
+                    && let Some(&(_, root_idx)) = self.layout.block_index.get(&id)
+                {
+                    let range = root_idx..root_idx + ids_len;
+                    let script = &self.layout.scripts[script_idx];
+                    if range.end <= script.blocks.len()
+                        && script.blocks[range.clone()]
+                            .iter()
+                            .all(|b| ids.contains(b.id.as_str()))
+                    {
+                        self.layout.slice_script(
+                            script_idx,
+                            range,
+                            -origin_at.to_vec2(),
+                            opacity,
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if patch_mode {
+                // 差分だけ持つときは複製せず、塊をそのまま外へ移す。
+                let owned: Vec<Id> = ids.iter().map(|id| (*id).to_owned()).collect();
+                for desc_id in &owned {
+                    if let Some(b) = self.workspace.blocks.remove(desc_id.as_str()) {
+                        floating.blocks.insert(desc_id.clone(), b);
+                    }
+                }
+                self.workspace.comments.retain(|_, c| {
+                    c.block
+                        .as_deref()
+                        .is_none_or(|cid| !owned.iter().any(|o| o == cid))
+                });
+            } else {
+                for desc_id in &ids {
+                    if let Some(b) = self.workspace.blocks.get(*desc_id) {
+                        floating.blocks.insert((*desc_id).to_owned(), b.clone());
+                    }
+                }
+            }
             if let Some(root_block) = floating.blocks.get_mut(&id) {
                 root_block.at = Pos2::ZERO;
             }
             // 塊の配置は、残り側を作り直す前に今の配置から作り置く。
-            let drag_layout = Layout::build_reusing(
-                ctx,
-                &floating,
-                &self.definitions,
-                palette,
-                Some(rw_addons::theme::StackAppearance::Dragging),
-                |b, a| toolbox::menu_options(&self.workspace, state, b, a),
-                None,
-                self.flatten,
-                Some((&self.layout, [self.layout.script_index_of(&id), None])),
-            );
+            let drag_layout = sliced.unwrap_or_else(|| {
+                Layout::build_reusing(
+                    ctx,
+                    &floating,
+                    &self.definitions,
+                    palette,
+                    Some(rw_addons::theme::StackAppearance::Dragging),
+                    |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+                    None,
+                    self.flatten,
+                    Some((&self.layout, [self.layout.script_index_of(&id), None])),
+                )
+            });
             self.workspace.remove_tree(&id);
             if root_script.is_none() {
                 if self.local_edit.is_some() {
@@ -5522,6 +5661,111 @@ mod tests {
             "expected VM field change event for s2_secret, got {:?}",
             rt.0
         );
+    }
+
+    #[test]
+    fn variable_dropdown_enter_creates_the_searched_name() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        install_test_addons(
+            &ctx,
+            r#"{"editor-searchable-dropdowns":{"enabled":true}}"#,
+        );
+        let mut editor = Editor::default();
+        let mut rt = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("s1".into()),
+            targets: vec![rw_core::Target {
+                id: "s1".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "s1".into(),
+            xml: r#"<xml><block id="b" type="data_setvariableto" x="40" y="40"><field name="VAR"></field><value name="VALUE"><shadow id="v" type="text"><field name="TEXT">0</field></shadow></value></block></xml>"#
+                .into(),
+        });
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
+        let run = |editor: &mut Editor,
+                   state: &mut AppState,
+                   rt: &mut RecordingRuntime,
+                   events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.show(ui, state, rt, &theme);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        run(&mut editor, &mut state, &mut rt, vec![]);
+        let placed = editor.layout.block("b").unwrap();
+        let var_hit = placed
+            .measure
+            .fields
+            .iter()
+            .find(|f| f.arg.name == "VAR")
+            .unwrap();
+        let click_pt = editor
+            .view(editor.workspace_rect)
+            .rect(var_hit.rect.translate(placed.at.to_vec2()))
+            .center();
+        let btn = |pressed| egui::Event::PointerButton {
+            pos: click_pt,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(
+            &mut editor,
+            &mut state,
+            &mut rt,
+            vec![egui::Event::PointerMoved(click_pt), btn(true)],
+        );
+        run(&mut editor, &mut state, &mut rt, vec![btn(false)]);
+        assert!(editor.field.is_some(), "VAR dropdown should open");
+        run(
+            &mut editor,
+            &mut state,
+            &mut rt,
+            vec![egui::Event::Text("newvar".into())],
+        );
+        run(&mut editor, &mut state, &mut rt, vec![]);
+        run(
+            &mut editor,
+            &mut state,
+            &mut rt,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            editor.field.is_none(),
+            "Enter should create and close, search={:?}",
+            editor.field.as_ref().map(|f| f.search.clone())
+        );
+        assert!(
+            editor
+                .workspace
+                .variables
+                .values()
+                .any(|var| var.name == "newvar"),
+            "newvar should be created: {:?}",
+            editor.workspace.variables.values().map(|v| &v.name).collect::<Vec<_>>()
+        );
+        assert_eq!(editor.workspace.blocks["b"].fields["VAR"].text, "newvar");
     }
 
     #[test]
