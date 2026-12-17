@@ -544,8 +544,13 @@ fn project_roundtrip_is_exact() {
 fn every_standard_block_roundtrips_with_omitted_and_explicit_arguments() {
     for builtin in Builtin::ALL {
         let omitted = single_builtin_project(builtin, vec![None; builtin.params().len()]);
-        let (roundtrip, _, _) = roundtrip(&omitted);
-        assert_eq!(roundtrip, omitted, "{} の省略引数が変わる", builtin.label());
+        let (omitted_roundtrip, _, _) = roundtrip(&omitted);
+        assert_eq!(
+            omitted_roundtrip,
+            omitted,
+            "{} の省略引数が変わる",
+            builtin.label()
+        );
 
         let args = builtin
             .params()
@@ -559,9 +564,9 @@ fn every_standard_block_roundtrips_with_omitted_and_explicit_arguments() {
             })
             .collect();
         let explicit = single_builtin_project(builtin, args);
-        let (roundtrip, _, _) = roundtrip(&explicit);
+        let (explicit_roundtrip, _, _) = roundtrip(&explicit);
         assert_eq!(
-            roundtrip,
+            explicit_roundtrip,
             explicit,
             "{} の明示引数が変わる",
             builtin.label()
