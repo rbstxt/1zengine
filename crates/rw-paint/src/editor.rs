@@ -1554,6 +1554,11 @@ impl Editor {
     }
 
     fn record(&mut self, before: Document) {
+        // アプリ側の履歴に出すときは、ここに画像の複製を残さない。
+        if self.external_history {
+            self.dirty = true;
+            return;
+        }
         if before == self.document {
             return;
         }

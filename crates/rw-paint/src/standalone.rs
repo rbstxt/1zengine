@@ -181,6 +181,8 @@ pub struct PaintEditor {
     state: AppState,
     target: TargetId,
     drag_group: Option<u64>,
+    release_group: Option<u64>,
+    drag_was_down: bool,
     next_drag_group: u64,
 }
 
@@ -196,6 +198,8 @@ impl Default for PaintEditor {
             state: AppState::default(),
             target: TARGET.into(),
             drag_group: None,
+            release_group: None,
+            drag_was_down: false,
             next_drag_group: DRAG_GROUP_BASE,
         }
     }
@@ -249,7 +253,12 @@ impl PaintEditor {
                 self.drag_group = Some(self.next_drag_group);
                 self.next_drag_group = self.next_drag_group.wrapping_add(1);
             }
+            self.drag_was_down = true;
         } else {
+            if self.drag_was_down {
+                self.release_group = self.drag_group;
+            }
+            self.drag_was_down = false;
             self.drag_group = None;
         }
         self.sync_state(costumes, stage_size, selected);
@@ -273,12 +282,13 @@ impl PaintEditor {
     /// 確定した変更を取り出す。文字入力中の連続した更新には同じグループを付ける。
     pub fn take_edits(&mut self) -> Vec<PaintEdit> {
         let mut edits = std::mem::take(&mut self.runtime.edits);
+        let release_group = self.release_group.take();
         for edit in &mut edits {
             if let PaintEdit::Replace { index, group, .. } = edit {
                 *group = if self.editor.text.is_some() {
                     Some(TEXT_GROUP_BASE.wrapping_add(*index as u64))
                 } else {
-                    self.drag_group
+                    self.drag_group.or(release_group)
                 };
             }
         }
