@@ -457,6 +457,19 @@ impl Machine {
                 let next = num(self.nr(reg)) + num(self.nr(src));
                 self.set_fixed_num(slot, reg, next);
             }
+            Op::NAddToFixed2 {
+                slot_a,
+                reg_a,
+                src_a,
+                slot_b,
+                reg_b,
+                src_b,
+            } => {
+                let next = num(self.nr(reg_a)) + num(self.nr(src_a));
+                self.set_fixed_num(slot_a, reg_a, next);
+                let next = num(self.nr(reg_b)) + num(self.nr(src_b));
+                self.set_fixed_num(slot_b, reg_b, next);
+            }
             Op::NMulTo { slot, src } => {
                 let next = num(self.get_num(slot)) * num(self.nr(src));
                 self.set_num(slot, next);

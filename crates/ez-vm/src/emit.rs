@@ -337,14 +337,56 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_blocks(&mut self, blocks: &[Block]) {
-        for block in blocks {
+        let mut index = 0;
+        while index < blocks.len() {
             let n = self.n_top;
             let v = self.v_top;
+            let block = &blocks[index];
             self.mark_block(block.id.0);
-            self.emit_stmt(block.id, &block.stmt);
+            if index + 1 < blocks.len() && self.emit_const_add_pair(block, &blocks[index + 1]) {
+                index += 2;
+            } else {
+                self.emit_stmt(block.id, &block.stmt);
+                index += 1;
+            }
             self.n_top = n;
             self.v_top = v;
         }
+    }
+
+    fn emit_const_add_pair(&mut self, first: &Block, second: &Block) -> bool {
+        let Some((slot_a, reg_a, value_a)) = self.const_fixed_add(first) else {
+            return false;
+        };
+        let Some((slot_b, reg_b, value_b)) = self.const_fixed_add(second) else {
+            return false;
+        };
+        let src_a = self.imm_n(value_a);
+        let src_b = self.imm_n(value_b);
+        self.op(Op::NAddToFixed2 {
+            slot_a,
+            reg_a,
+            src_a,
+            slot_b,
+            reg_b,
+            src_b,
+        });
+        true
+    }
+
+    fn const_fixed_add(&self, block: &Block) -> Option<(u32, u16, f64)> {
+        let Stmt::Assign { to, how, value } = &block.stmt else {
+            return None;
+        };
+        if *how != Assign::Add || to.index.is_some() {
+            return None;
+        }
+        let Some(Slot::Num(slot)) = slot_named(self.sem, self.func, &to.var) else {
+            return None;
+        };
+        let reg = self.scalar_reg(slot)?;
+        let value = self.const_num(value)?;
+        Some((slot, reg, value))
     }
 
     fn emit_stmt(&mut self, id: BlockId, stmt: &Stmt) {

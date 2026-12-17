@@ -66,6 +66,15 @@ pub(crate) enum Op {
         reg: u16,
         src: u16,
     },
+    /// 固定レジスタへの定数加算が2つ続くとき、順序を保ったまま1命令で行う。
+    NAddToFixed2 {
+        slot_a: u32,
+        reg_a: u16,
+        src_a: u16,
+        slot_b: u32,
+        reg_b: u16,
+        src_b: u16,
+    },
     NMulTo {
         slot: u32,
         src: u16,
@@ -653,6 +662,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::NBinStoreFixed { .. } => "NBinStoreFixed",
         Op::NAddTo { .. } => "NAddTo",
         Op::NAddToFixed { .. } => "NAddToFixed",
+        Op::NAddToFixed2 { .. } => "NAddToFixed2",
         Op::NMulTo { .. } => "NMulTo",
         Op::NMulToFixed { .. } => "NMulToFixed",
         Op::NLoadAt { .. } => "NLoadAt",
