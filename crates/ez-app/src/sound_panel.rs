@@ -819,6 +819,7 @@ pub struct SoundPanel {
     status: Option<String>,
     preview_sound: Option<usize>,
     preview_file: Option<String>,
+    preview_name: Option<String>,
     preview_edits: EditList,
     inbox: SoundInbox,
     icons: SoundIcons,
@@ -856,6 +857,7 @@ impl Default for SoundPanel {
             status: None,
             preview_sound: None,
             preview_file: None,
+            preview_name: None,
             preview_edits: EditList::new(),
             inbox: SoundInbox::default(),
             icons: SoundIcons::default(),
@@ -1945,12 +1947,14 @@ impl SoundPanel {
         };
         let valid = project.sounds.get(index).is_some_and(|sound| {
             Some(&sound.file) == self.preview_file.as_ref()
+                && Some(&sound.name) == self.preview_name.as_ref()
                 && edit_prefix_len(&self.preview_edits, &sound.edits).is_some()
         });
         if !valid {
             self.preview.stop();
             self.preview_sound = None;
             self.preview_file = None;
+            self.preview_name = None;
             self.preview_edits = EditList::new();
         }
     }
@@ -2005,28 +2009,15 @@ impl SoundPanel {
         let Some(edit) = SoundDeleteEdit::new(document.project(), document.assets(), index) else {
             return;
         };
-        if self.preview_sound == Some(index) {
+        if self.preview_sound.is_some() {
             self.preview.stop();
             self.preview_sound = None;
         }
-        if self.rename_index == Some(index) {
+        if self.rename_index.is_some() {
             self.rename_index = None;
-        } else if self.rename_index.is_some_and(|rename| rename > index) {
-            self.rename_index = self.rename_index.map(|rename| rename - 1);
         }
-        if self
-            .clipboard
-            .as_ref()
-            .is_some_and(|clipboard| clipboard.sound == index)
-        {
+        if self.clipboard.is_some() {
             self.clipboard = None;
-        } else if self
-            .clipboard
-            .as_ref()
-            .is_some_and(|clipboard| clipboard.sound > index)
-            && let Some(clipboard) = &mut self.clipboard
-        {
-            clipboard.sound -= 1;
         }
         document.edit(edit);
         if self.selected == Some(index) {
@@ -2052,6 +2043,9 @@ impl SoundPanel {
             .get(index)
             .is_some_and(|sound| sound.name != value)
         {
+            if self.preview_sound == Some(index) {
+                self.preview_name = Some(value.clone());
+            }
             document.edit(SoundRenameEdit { index, value });
         }
         self.rename_index = None;
@@ -2141,6 +2135,7 @@ impl SoundPanel {
             Ok(()) => {
                 self.preview_sound = Some(index);
                 self.preview_file = Some(sound.file.clone());
+                self.preview_name = Some(sound.name.clone());
                 self.preview_edits = sound.edits.clone();
                 self.status = None;
             }

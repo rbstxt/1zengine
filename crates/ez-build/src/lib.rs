@@ -209,6 +209,8 @@ fn wav_rate_and_count(bytes: &[u8]) -> Option<(u32, usize)> {
     let mut offset = 12usize;
     let mut sample_rate = None;
     let mut block_align = None;
+    let mut format_tag = None;
+    let mut samples_per_block = None;
     let mut data_size = None;
     while offset.checked_add(8)? <= bytes.len() {
         let id = &bytes[offset..offset + 4];
@@ -219,18 +221,29 @@ fn wav_rate_and_count(bytes: &[u8]) -> Option<(u32, usize)> {
             break;
         }
         if id == b"fmt " && size >= 16 {
+            format_tag = Some(u16::from_le_bytes(bytes[data..data + 2].try_into().ok()?));
             sample_rate = Some(u32::from_le_bytes(
                 bytes[data + 4..data + 8].try_into().ok()?,
             ));
             block_align =
                 Some(u16::from_le_bytes(bytes[data + 12..data + 14].try_into().ok()?) as usize);
+            if size >= 20 {
+                samples_per_block =
+                    Some(u16::from_le_bytes(bytes[data + 18..data + 20].try_into().ok()?) as usize);
+            }
         } else if id == b"data" {
             data_size = Some(size);
         }
         offset = end.checked_add(size % 2)?;
     }
     let block_align = block_align?.max(1);
-    Some((sample_rate?, data_size? / block_align))
+    let data_size = data_size?;
+    let frames = if format_tag? == 0x0011 {
+        data_size / block_align * samples_per_block?.max(1)
+    } else {
+        data_size / block_align
+    };
+    Some((sample_rate?, frames))
 }
 
 fn decode_sound_for_render(bytes: &[u8], extension: &str) -> Result<ez_audio::AudioClip, String> {
@@ -936,6 +949,23 @@ mod tests {
                 .iter()
                 .any(|warning| warning.contains("10MBを超え"))
         );
+    }
+
+    #[test]
+    fn unedited_wav_keeps_bytes_and_writes_real_length() {
+        let mut file = sample_file(Vec::new());
+        file.project.timeline.music = Some(0);
+        file.project.sounds[0].file = "music.wav".to_owned();
+        file.assets.remove("music.mp3");
+        file.assets.insert(
+            "music.wav".to_owned(),
+            Arc::from(small_wav().into_boxed_slice()),
+        );
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let project: Value = serde_json::from_str(&unzip_project(&output.sb3)).unwrap();
+        let sound = &project["targets"][1]["sounds"][0];
+        assert_eq!(sound["sampleCount"], 6);
+        assert_eq!(sound["rate"], 44_100);
     }
 
     #[test]
