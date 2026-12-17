@@ -61,6 +61,8 @@ struct EaseKey {
     values: [u64; 8],
 }
 
+type EaseCacheEntry = (EaseKey, (f64, f64, f64));
+
 struct LetterScan {
     _owner: Arc<str>,
     units: Vec<u16>,
@@ -92,7 +94,7 @@ pub struct Machine {
     trig_cache: [(u64, f64, f64); 8],
     trig_cache_len: usize,
     trig_cache_next: usize,
-    ease_cache: [Option<(EaseKey, (f64, f64, f64))>; 4],
+    ease_cache: [Option<EaseCacheEntry>; 4],
     ease_cache_next: usize,
     cam_cache: Option<Cam>,
     letter_cache: HashMap<u16, Arc<str>>,
