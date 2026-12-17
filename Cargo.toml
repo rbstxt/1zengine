@@ -27,6 +27,7 @@ rw-bridge = { path = "crates/rw-bridge" }
 rw-blocks = { path = "crates/rw-blocks" }
 rw-paint = { path = "crates/rw-paint" }
 rw-sound = { path = "crates/rw-sound" }
+rw-native-audio = { path = "crates/rw-native-audio" }
 rw-gui = { path = "crates/rw-gui" }
 rw-i18n = { path = "crates/rw-i18n" }
 rw-addons = { path = "crates/rw-addons" }

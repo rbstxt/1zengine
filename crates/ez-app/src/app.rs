@@ -8,6 +8,7 @@ use rw_theme::{Mode, Theme};
 
 use crate::{
     archive::{ArchiveFormat, EzFileFormat},
+    audio::AppAudio,
     document::Document,
     files::{FileEvent, Files, Loaded, Saved, is_project_name},
     layout::{self, Layout},
@@ -18,18 +19,28 @@ use crate::{
 
 const LAYOUT_KEY: &str = "ez-app/layout";
 const DARK_KEY: &str = "ez-app/dark";
+const VOLUME_KEY: &str = "ez-app/volume";
+const MUTED_KEY: &str = "ez-app/muted";
 
-struct EguiClock(f64);
+struct EguiClock {
+    now: f64,
+    audio_position: Option<f64>,
+}
 
 impl Clock for EguiClock {
     fn now(&self) -> f64 {
-        self.0
+        self.now
+    }
+
+    fn audio_position(&self) -> Option<f64> {
+        self.audio_position
     }
 }
 
 pub struct EditorApp {
     document: Document,
     transport: Transport,
+    audio: AppAudio,
     files: Files,
     archive: Box<dyn ArchiveFormat>,
     blocks_panel: Box<dyn Panel>,
@@ -45,6 +56,9 @@ pub struct EditorApp {
     document_generation: u64,
     status: Option<String>,
     pending_open: Option<Loaded>,
+    volume: f32,
+    muted: bool,
+    timeline_scrubbing: bool,
 }
 
 impl EditorApp {
@@ -62,6 +76,17 @@ impl EditorApp {
             .storage
             .and_then(|storage| eframe::get_value::<bool>(storage, DARK_KEY))
             .unwrap_or(detected_dark);
+        let volume = cc
+            .storage
+            .and_then(|storage| eframe::get_value::<f32>(storage, VOLUME_KEY))
+            .unwrap_or(100.0)
+            .clamp(0.0, 100.0);
+        let muted = cc
+            .storage
+            .and_then(|storage| eframe::get_value::<bool>(storage, MUTED_KEY))
+            .unwrap_or(false);
+        let mut audio = AppAudio::new(cc.egui_ctx.clone());
+        audio.set_output_volume(volume, muted);
         let theme = if dark == detected_dark {
             detected
         } else {
@@ -79,6 +104,7 @@ impl EditorApp {
         Self {
             document: Document::empty(),
             transport: Transport::default(),
+            audio,
             files: Files::default(),
             archive: Box::new(EzFileFormat),
             blocks_panel: Box::new(BlocksPanel::new(
@@ -102,6 +128,9 @@ impl EditorApp {
             document_generation: 0,
             status: None,
             pending_open: None,
+            volume,
+            muted,
+            timeline_scrubbing: false,
         }
     }
 
@@ -223,6 +252,9 @@ impl EditorApp {
         });
         if space {
             self.transport.toggle(end_seconds);
+            if self.transport.is_playing() {
+                self.audio.resume();
+            }
         }
         if undo {
             self.document.undo();
@@ -307,6 +339,9 @@ impl EditorApp {
         let mut toggle_play = false;
         let mut stop = false;
         let mut toggle_theme = false;
+        let mut volume = self.volume;
+        let mut volume_changed = false;
+        let mut toggle_mute = false;
 
         ui.scope_builder(
             UiBuilder::new()
@@ -348,6 +383,17 @@ impl EditorApp {
                     if Self::menu_button(ui, label, true, theme).clicked() {
                         toggle_theme = true;
                     }
+                    let mute_label = if self.muted { "消音解除" } else { "消音" };
+                    if Self::menu_button(ui, mute_label, true, theme).clicked() {
+                        toggle_mute = true;
+                    }
+                    let slider = egui::Slider::new(&mut volume, 0.0..=100.0)
+                        .suffix("%")
+                        .show_value(true);
+                    if ui.add_sized([92.0, 20.0], slider).changed() {
+                        volume_changed = true;
+                    }
+                    Self::menu_label(ui, "音量", theme);
                 });
             },
         );
@@ -366,12 +412,24 @@ impl EditorApp {
         }
         if toggle_play {
             self.transport.toggle(self.end_seconds());
+            if self.transport.is_playing() {
+                self.audio.resume();
+            }
         }
         if stop {
             self.transport.stop();
         }
         if toggle_theme {
             self.toggle_theme(ui.ctx());
+        }
+        if toggle_mute {
+            self.muted = !self.muted;
+        }
+        if volume_changed {
+            self.volume = volume.clamp(0.0, 100.0);
+        }
+        if toggle_mute || volume_changed {
+            self.audio.set_output_volume(self.volume, self.muted);
         }
     }
 
@@ -537,7 +595,19 @@ impl eframe::App for EditorApp {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|input| input.time);
         let end_seconds = self.end_seconds();
-        self.transport.tick(&EguiClock(now), end_seconds);
+        self.audio.ensure_project(
+            self.document.project(),
+            self.document.assets(),
+            self.document_generation,
+        );
+        let audio_position = self.audio.project_position();
+        self.transport.tick(
+            &EguiClock {
+                now,
+                audio_position,
+            },
+            end_seconds,
+        );
         self.handle_dropped_files(&ctx);
         self.handle_file_events();
         self.handle_shortcuts(&ctx);
@@ -548,6 +618,8 @@ impl eframe::App for EditorApp {
         let areas = layout::compute(full, &self.layout);
         self.menu_ui(ui, areas.menu);
 
+        self.timeline_scrubbing = false;
+        let waveform = self.audio.waveform();
         {
             let mut panel_ctx = PanelContext {
                 document: &mut self.document,
@@ -556,6 +628,8 @@ impl eframe::App for EditorApp {
                 selected_time_arg: &mut self.selected_time_arg,
                 timeline_reveal: &mut self.timeline_reveal,
                 document_generation: self.document_generation,
+                waveform,
+                timeline_scrubbing: &mut self.timeline_scrubbing,
                 theme: &self.theme,
             };
             Self::show_panel(
@@ -587,6 +661,15 @@ impl eframe::App for EditorApp {
                 &mut panel_ctx,
             );
         }
+        let scrubbing = self.timeline_scrubbing;
+        self.audio.sync(
+            &mut self.transport,
+            &self.document.project().timeline,
+            scrubbing,
+        );
+        if let Some(error) = self.audio.take_error() {
+            self.status = Some(error);
+        }
         self.splitter_ui(ui, &areas);
         self.status_ui(ui, areas.blocks);
         self.open_confirm_ui(ui, full);
@@ -599,6 +682,8 @@ impl eframe::App for EditorApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, LAYOUT_KEY, &self.layout.sanitized());
         eframe::set_value(storage, DARK_KEY, &self.dark);
+        eframe::set_value(storage, VOLUME_KEY, &self.volume);
+        eframe::set_value(storage, MUTED_KEY, &self.muted);
     }
 
     #[cfg(target_arch = "wasm32")]

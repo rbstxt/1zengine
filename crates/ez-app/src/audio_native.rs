@@ -1,0 +1,264 @@
+//! アプリ版の曲再生。復号は別スレッドで1回だけ行い、位置は出力したサンプル数から読む。
+
+use std::sync::{Arc, mpsc};
+
+use ez_core::{Project, Timeline};
+use rw_native_audio::{AudioBackend, DecodedSound, NativeAudioEngine, VoiceId, decode_audio};
+
+use crate::{
+    archive::Assets,
+    audio::{WaveformPeaks, sound_position_at},
+    transport::Transport,
+};
+
+const SOUND_ID: &str = "timeline-music";
+const TARGET_ID: &str = "timeline";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MusicKey {
+    generation: u64,
+    index: usize,
+    file: String,
+}
+
+struct DecodeResult {
+    sound: Result<(DecodedSound, Arc<WaveformPeaks>), String>,
+}
+
+struct NativePlayback {
+    voice: VoiceId,
+    start_project: f64,
+}
+
+pub struct AppAudio {
+    repaint: egui::Context,
+    key: Option<MusicKey>,
+    decode_rx: Option<mpsc::Receiver<DecodeResult>>,
+    decoded: Option<DecodedSound>,
+    waveform: Option<Arc<WaveformPeaks>>,
+    engine: Option<NativeAudioEngine>,
+    playback: Option<NativePlayback>,
+    was_playing: bool,
+    scrub_stopped: bool,
+    volume: f32,
+    muted: bool,
+    error: Option<String>,
+}
+
+impl AppAudio {
+    pub fn new(repaint: egui::Context) -> Self {
+        Self {
+            repaint,
+            key: None,
+            decode_rx: None,
+            decoded: None,
+            waveform: None,
+            engine: None,
+            playback: None,
+            was_playing: false,
+            scrub_stopped: false,
+            volume: 100.0,
+            muted: false,
+            error: None,
+        }
+    }
+
+    /// 開いている作品の曲を用意する。同じ曲なら何もしない。
+    pub fn ensure_project(&mut self, project: &Project, assets: &Assets, generation: u64) {
+        let Some(index) = project.timeline.music else {
+            if self.key.is_some() {
+                self.clear_project();
+            }
+            return;
+        };
+        let file = project
+            .sounds
+            .get(index)
+            .map(|sound| sound.file.clone())
+            .unwrap_or_default();
+        let key = MusicKey {
+            generation,
+            index,
+            file,
+        };
+        if self.key.as_ref() == Some(&key) {
+            return;
+        }
+        self.clear_project();
+        self.key = Some(key);
+        let Some(sound) = project.sounds.get(index) else {
+            self.error = Some("タイムラインの曲の番号が範囲外です".into());
+            return;
+        };
+        let Some(bytes) = assets.get(&sound.file).cloned() else {
+            self.error = Some(format!("曲の素材がありません: {}", sound.file));
+            return;
+        };
+        let extension = sound
+            .file
+            .rsplit('.')
+            .next()
+            .filter(|extension| *extension != sound.file)
+            .map(str::to_owned);
+        let (tx, rx) = mpsc::channel();
+        let repaint = self.repaint.clone();
+        std::thread::spawn(move || {
+            let decoded = decode_audio(&bytes, extension.as_deref())
+                .map_err(|error| format!("曲を復号できませんでした: {error}"));
+            let sound = decoded.map(|sound| {
+                let waveform = WaveformPeaks::from_interleaved(
+                    sound.sample_rate,
+                    sound.channels,
+                    &sound.samples,
+                );
+                (sound, waveform)
+            });
+            let _ = tx.send(DecodeResult { sound });
+            repaint.request_repaint();
+        });
+        self.decode_rx = Some(rx);
+    }
+
+    fn clear_project(&mut self) {
+        self.stop();
+        self.key = None;
+        self.decode_rx = None;
+        self.decoded = None;
+        self.waveform = None;
+        self.error = None;
+        self.was_playing = false;
+        self.scrub_stopped = false;
+    }
+
+    fn poll_decode(&mut self) {
+        let Some(rx) = &self.decode_rx else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.decode_rx = None;
+                self.error = Some("曲の復号が途中で止まりました".into());
+                return;
+            }
+        };
+        self.decode_rx = None;
+        match result.sound {
+            Ok((sound, waveform)) => {
+                let engine = self.engine.get_or_insert_with(|| {
+                    let mut engine = NativeAudioEngine::new();
+                    engine.set_master_volume(self.volume / 100.0);
+                    engine.set_muted(self.muted);
+                    engine
+                });
+                engine.register_decoded_sound(SOUND_ID, sound.clone());
+                self.decoded = Some(sound);
+                self.waveform = Some(waveform);
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    pub fn waveform(&mut self) -> Option<Arc<WaveformPeaks>> {
+        self.poll_decode();
+        self.waveform.clone()
+    }
+
+    pub fn set_output_volume(&mut self, volume: f32, muted: bool) {
+        self.volume = volume.clamp(0.0, 100.0);
+        self.muted = muted;
+        if let Some(engine) = &mut self.engine {
+            engine.set_master_volume(self.volume / 100.0);
+            engine.set_muted(muted);
+        }
+    }
+
+    /// ネイティブでは操作なしでも音を出せる。Webとの共通API。
+    pub fn resume(&mut self) {}
+
+    /// 音の出力から見た作品時間。曲が鳴っていないときは `None`。
+    pub fn project_position(&self) -> Option<f64> {
+        let playback = self.playback.as_ref()?;
+        let engine = self.engine.as_ref()?;
+        if !engine.is_hardware_active() {
+            return None;
+        }
+        let position = engine.voice_position_secs(playback.voice)?;
+        let audible = position - engine.output_latency_secs();
+        Some(audible.max(playback.start_project))
+    }
+
+    /// 再生状態とシークに合わせて曲を動かす。
+    pub fn sync(&mut self, transport: &mut Transport, timeline: &Timeline, scrubbing: bool) {
+        self.poll_decode();
+        if let Some(engine) = &mut self.engine {
+            engine.drain_completed_voices();
+        }
+        let seek = transport.take_seek_request();
+        let playing = transport.is_playing();
+
+        if scrubbing && self.playback.is_some() {
+            self.stop();
+            self.scrub_stopped = true;
+        } else if !scrubbing
+            && playing
+            && (!self.was_playing
+                || seek.is_some()
+                || self.scrub_stopped
+                || self.playback.is_none())
+        {
+            self.start(transport.seconds(), timeline);
+            self.scrub_stopped = false;
+        } else if !scrubbing && !playing && self.playback.is_some() {
+            self.stop();
+        }
+        self.was_playing = playing;
+    }
+
+    fn start(&mut self, seconds: f64, timeline: &Timeline) {
+        self.stop();
+        let Some(sound) = self.decoded.clone() else {
+            return;
+        };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        if !engine.is_hardware_active() || seconds >= timeline.beat_to_seconds(timeline.end) {
+            return;
+        }
+        let Some(offset) = sound_position_at(seconds, sound.duration_secs()) else {
+            return;
+        };
+        let play_duration =
+            (sound.duration_secs() - offset).min(timeline.beat_to_seconds(timeline.end) - seconds);
+        if play_duration <= 0.0 {
+            return;
+        }
+        match engine.play_sound_span(SOUND_ID, TARGET_ID, offset, play_duration) {
+            Ok(voice) => {
+                self.playback = Some(NativePlayback {
+                    voice,
+                    start_project: seconds,
+                });
+            }
+            Err(error) => self.error = Some(format!("曲を再生できませんでした: {error}")),
+        }
+    }
+
+    fn stop(&mut self) {
+        if let (Some(engine), Some(playback)) = (self.engine.as_mut(), self.playback.take()) {
+            engine.stop_voice(playback.voice);
+        }
+    }
+
+    pub fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
+}
+
+impl Drop for AppAudio {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

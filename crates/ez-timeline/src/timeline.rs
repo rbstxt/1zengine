@@ -87,14 +87,18 @@ pub fn snap_beat(beat: f64) -> f64 {
 
 /// タイムラインへの入力。所有権はアプリ側に残る。
 pub struct TimelineInput<'a> {
-    /// 曲の終わりの拍。波形は 0 からこの拍までに対応する。
+    /// 作品の終わりの拍。
     pub end: f64,
     pub tracks: &'a [Track],
     pub sections: &'a [Section],
     pub lyrics: &'a [Lyric],
     pub sync: &'a [f64],
-    /// 1 チャンネルか 2 チャンネル。各値はその列の最小と最大。
+    /// 1 チャンネルか 2 チャンネル。各値はその列の最小と最大。表示に必要な部分だけでよい。
     pub waveform: &'a [&'a [(f32, f32)]],
+    /// 波形の最初の列が始まる拍。負なら0拍より前から音がある。
+    pub waveform_start: f64,
+    /// 波形1列の幅（拍）。
+    pub waveform_step: f64,
     pub playback_beat: f64,
     pub playing: bool,
     /// 表示用の曲の速さ。拍と秒の換算はアプリ側で行う。
@@ -114,6 +118,8 @@ impl<'a> TimelineInput<'a> {
             lyrics: &[],
             sync: &[],
             waveform: &[],
+            waveform_start: 0.0,
+            waveform_step: 1.0,
             playback_beat: 0.0,
             playing: false,
             bpm: 120.0,
@@ -287,6 +293,11 @@ impl TimelineState {
 
     pub fn label_width(&self) -> f32 {
         self.label_width
+    }
+
+    /// ルーラーを押して再生位置を動かしている間は true。
+    pub fn is_seeking(&self) -> bool {
+        self.seeking
     }
 
     pub fn set_label_width(&mut self, width: f32) {
@@ -1155,7 +1166,8 @@ fn paint_marks(
 
 fn waveform_key(
     waveform: &[&[(f32, f32)]],
-    end: f64,
+    waveform_start: f64,
+    waveform_step: f64,
     pixels_per_beat: f64,
     channel_height: f32,
     color: Color32,
@@ -1169,7 +1181,8 @@ fn waveform_key(
             max.to_bits().hash(&mut hasher);
         }
     }
-    end.to_bits().hash(&mut hasher);
+    waveform_start.to_bits().hash(&mut hasher);
+    waveform_step.to_bits().hash(&mut hasher);
     pixels_per_beat.to_bits().hash(&mut hasher);
     channel_height.to_bits().hash(&mut hasher);
     color.to_srgba_unmultiplied().hash(&mut hasher);
@@ -1178,7 +1191,8 @@ fn waveform_key(
 
 fn build_waveform_cache(
     waveform: &[&[(f32, f32)]],
-    end: f64,
+    waveform_start: f64,
+    waveform_step: f64,
     pixels_per_beat: f64,
     channel_height: f32,
     color: Color32,
@@ -1187,14 +1201,15 @@ fn build_waveform_cache(
     let mut channels = Vec::new();
     for channel in waveform.iter().take(2) {
         let mut chunks = Vec::new();
-        if channel.len() >= 2 && end > 0.0 {
+        if !channel.is_empty() && waveform_step.is_finite() && waveform_step > 0.0 {
             for start in (0..channel.len()).step_by(WAVE_CHUNK_COLUMNS) {
                 let stop = (start + WAVE_CHUNK_COLUMNS).min(channel.len());
                 let (mesh, min_x, max_x) = waveform_chunk_mesh(
                     channel,
                     start,
                     stop,
-                    end,
+                    waveform_start,
+                    waveform_step,
                     pixels_per_beat,
                     channel_height,
                     color,
@@ -1213,15 +1228,14 @@ fn waveform_chunk_mesh(
     channel: &[(f32, f32)],
     start: usize,
     stop: usize,
-    end: f64,
+    waveform_start: f64,
+    waveform_step: f64,
     pixels_per_beat: f64,
     height: f32,
     color: Color32,
 ) -> (Mesh, f32, f32) {
     let mut mesh = Mesh::default();
-    let count = channel.len();
-    let dx = end * pixels_per_beat / (count - 1) as f64;
-    let column_width = (dx as f32).max(0.75);
+    let column_width = (waveform_step * pixels_per_beat).max(0.75) as f32;
     let center = height / 2.0;
     let half = height * 0.46;
     mesh.vertices.reserve((stop - start) * 4);
@@ -1229,7 +1243,8 @@ fn waveform_chunk_mesh(
     let mut min_x = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     for (index, &(min, max)) in channel.iter().enumerate().take(stop).skip(start) {
-        let x = (index as f64 * dx) as f32;
+        let beat = waveform_start + index as f64 * waveform_step;
+        let x = (beat * pixels_per_beat) as f32;
         let top = center - max.clamp(-1.0, 1.0) * half;
         let bottom = center - min.clamp(-1.0, 1.0) * half;
         let base = mesh.vertices.len() as u32;
@@ -1262,7 +1277,8 @@ fn paint_waveform(
     let color = theme.sound_primary.gamma_multiply(0.62);
     let key = waveform_key(
         input.waveform,
-        input.end,
+        input.waveform_start,
+        input.waveform_step,
         transform.pixels_per_beat,
         channel_height,
         color,
@@ -1274,7 +1290,8 @@ fn paint_waveform(
     {
         state.waveform_cache = Some(build_waveform_cache(
             input.waveform,
-            input.end,
+            input.waveform_start,
+            input.waveform_step,
             transform.pixels_per_beat,
             channel_height,
             color,
@@ -1650,6 +1667,8 @@ mod tests {
                         lyrics: timeline_input.lyrics,
                         sync: timeline_input.sync,
                         waveform: timeline_input.waveform,
+                        waveform_start: timeline_input.waveform_start,
+                        waveform_step: timeline_input.waveform_step,
                         playback_beat: timeline_input.playback_beat,
                         playing: timeline_input.playing,
                         bpm: timeline_input.bpm,

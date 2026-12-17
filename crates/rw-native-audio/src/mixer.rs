@@ -3,7 +3,7 @@
 //! deterministic offline rendering (`render_frames`).
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::decode::DecodedSound;
@@ -37,6 +37,12 @@ pub(crate) enum MixerCommand {
         target: TargetKey,
         sound: Arc<DecodedSound>,
         active: Arc<AtomicBool>,
+        /// 再生を始める位置（ソースのフレーム）。
+        start_position: f64,
+        /// 最後に出力した位置。UI 側の時計が読む。
+        position: Arc<AtomicU64>,
+        /// 再生を終える位置（ソースのフレーム）。
+        end_position: f64,
     },
     StopVoice(VoiceId),
     StopTarget(TargetKey),
@@ -104,6 +110,10 @@ struct Voice {
     position: f64,
     /// Wait-free active flag shared with the control thread (`true` while playing).
     active: Arc<AtomicBool>,
+    /// `position` を UI スレッドへ伝えるためのビット列。
+    position_shared: Arc<AtomicU64>,
+    /// この位置に着いたら終わる（ソースのフレーム）。
+    end_position: f64,
     /// Monotonic sequence number for oldest-voice stealing when `MAX_VOICES` is full.
     seq: u64,
 }
@@ -176,18 +186,36 @@ impl AudioMixer {
                 target,
                 sound,
                 active,
+                start_position,
+                position,
+                end_position,
             } => {
-                if sound.frame_count() == 0 {
+                let frames = sound.frame_count() as f64;
+                let start_position = if start_position.is_finite() {
+                    start_position.clamp(0.0, frames)
+                } else {
+                    0.0
+                };
+                let end_position = if end_position.is_finite() {
+                    end_position.clamp(0.0, frames)
+                } else {
+                    frames
+                };
+                if sound.frame_count() == 0 || start_position >= end_position {
                     active.store(false, Ordering::Release);
+                    position.store(end_position.to_bits(), Ordering::Release);
                     return;
                 }
                 self.next_seq = self.next_seq.wrapping_add(1);
+                position.store(start_position.to_bits(), Ordering::Release);
                 let voice = Voice {
                     id: voice_id,
                     target,
                     sound,
-                    position: 0.0,
+                    position: start_position,
                     active,
+                    position_shared: position,
+                    end_position,
                     seq: self.next_seq,
                 };
                 self.insert_voice(voice);
@@ -325,11 +353,11 @@ impl AudioMixer {
             let samples = &voice.sound.samples;
             let channels = usize::from(voice.sound.channels.max(1));
             let last_frame = src_frames - 1;
-            let src_frames_f64 = src_frames as f64;
+            let end_frames = voice.end_position.min(src_frames as f64);
 
             let mut finished = false;
             for frame_i in 0..frame_count {
-                if voice.position >= src_frames_f64 {
+                if voice.position >= end_frames {
                     finished = true;
                     break;
                 }
@@ -366,12 +394,15 @@ impl AudioMixer {
                 out_interleaved_stereo[out_idx + 1] += sig_r * pan_r * volume_gain;
 
                 voice.position += step;
-                if voice.position >= src_frames_f64 {
+                if voice.position >= end_frames {
                     finished = true;
                     break;
                 }
             }
 
+            voice
+                .position_shared
+                .store(voice.position.to_bits(), Ordering::Release);
             if finished {
                 voice.active.store(false, Ordering::Release);
                 *slot = None;
