@@ -40,6 +40,8 @@ const measure = async report => page.evaluate(report => {
     }
   }
   document.getElementById('w').textContent = '';
+  // 既定のツールボックスは比べるブロックではない。欄の幅を unknown に混ぜないよう外す。
+  Blockly.Blocks.defaultToolbox = null;
   const workspace = Blockly.inject('w', {
     media: 'media/', scrollbars: true, sounds: false, comments: false, readOnly: false,
     zoom: {controls: false, wheel: false, startScale: 1},
@@ -133,7 +135,7 @@ const measure = async report => page.evaluate(report => {
         const value = el('value', {name: token.name});
         const shadow = el('shadow', {type: 'colour_picker', id: `${id}/${token.name}`});
         const field = el('field', {name: 'COLOUR'});
-        field.textContent = token.text.slice(0, 7);
+        field.textContent = token.text;
         shadow.append(field);
         value.append(shadow);
         node.append(value);
@@ -160,7 +162,13 @@ const measure = async report => page.evaluate(report => {
     if (!value || value === 'none') return null;
     const context = hex.context ??= document.createElement('canvas').getContext('2d');
     context.fillStyle = value;
-    return context.fillStyle.toLowerCase();
+    const style = context.fillStyle.toLowerCase();
+    const rgba = style.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/);
+    if (!rgba) return style;
+    const part = value => Number(value).toString(16).padStart(2, '0');
+    const alpha = rgba[4] === undefined ? 1 : Number(rgba[4]);
+    const a = Math.round(alpha * 255);
+    return `#${part(rgba[1])}${part(rgba[2])}${part(rgba[3])}${a === 255 ? '' : part(a)}`;
   };
   const translate = node => {
     const matrix = node.transform.baseVal.consolidate()?.matrix;

@@ -1991,8 +1991,14 @@ impl Measure {
         } else if shadow_field {
             colors[0] = colors[1];
         }
+        // 影でない文字入力の欄は CSS の `.blocklyEditableText>.blocklyEditableLabel` で白文字になる
+        // (scratch-blocks/core/field_textinput.js:120-122, core/css.js:482-489)。
         let text_color = if input_text {
-            field_colors.map_or_else(|| palette.get("textFieldText"), |custom| custom.input_text)
+            if block.shadow {
+                field_colors.map_or_else(|| palette.get("textFieldText"), |custom| custom.input_text)
+            } else {
+                palette.get("text")
+            }
         } else {
             block_colors.map_or_else(|| palette.get("text"), |custom| custom.text)
         };
