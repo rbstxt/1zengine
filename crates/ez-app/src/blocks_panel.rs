@@ -5,23 +5,52 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use egui::{Rect, Ui, UiBuilder, vec2};
-use ez_blocks::{BlocksEditor, BlocksEvent};
-use ez_core::{BlockId, Builtin, Project, Stmt};
+use ez_blocks::{BlockSection, BlocksEditor, BlocksEvent};
+use ez_core::{Block, BlockId, Builtin, Project, Stmt};
 use ez_timeline::TrackId;
 
 use crate::{
     document::{Document, Edit, empty_project},
     panels::{Panel, PanelContext},
-    time_ranges::range_param,
+    time_ranges::{RANGE_GROUP_SALT, edit_group, range_param},
 };
 
 type BlockPositions = BTreeMap<String, (f32, f32)>;
 type PendingPositions = Rc<RefCell<Option<BlockPositions>>>;
 
+enum BlockChange {
+    Body(BlockSection, Vec<Block>),
+    Project(Box<Project>),
+}
+
+impl BlockChange {
+    fn swap(&mut self, project: &mut Project) {
+        match self {
+            Self::Body(section, body) => {
+                let destination = match *section {
+                    BlockSection::Init => &mut project.init,
+                    BlockSection::Frame => &mut project.frame,
+                    BlockSection::Function(i) => &mut project.functions[i].body,
+                };
+                std::mem::swap(destination, body);
+            }
+            Self::Project(value) => std::mem::swap(project, value),
+        }
+    }
+}
+
+fn body(project: &Project, section: BlockSection) -> &[Block] {
+    match section {
+        BlockSection::Init => &project.init,
+        BlockSection::Frame => &project.frame,
+        BlockSection::Function(i) => &project.functions[i].body,
+    }
+}
+
 /// ブロック編集の差分。ブロックの配置は作品データに入らないので、
 /// 作品と別に戻し先へ渡す。
 struct BlockProjectEdit {
-    value: Project,
+    value: BlockChange,
     before_positions: BlockPositions,
     after_positions: BlockPositions,
     pending_positions: PendingPositions,
@@ -29,12 +58,12 @@ struct BlockProjectEdit {
 
 impl Edit for BlockProjectEdit {
     fn apply(&mut self, project: &mut Project) {
-        std::mem::swap(project, &mut self.value);
+        self.value.swap(project);
         *self.pending_positions.borrow_mut() = Some(self.after_positions.clone());
     }
 
     fn revert(&mut self, project: &mut Project) {
-        std::mem::swap(project, &mut self.value);
+        self.value.swap(project);
         *self.pending_positions.borrow_mut() = Some(self.before_positions.clone());
     }
 
@@ -50,6 +79,8 @@ pub struct BlocksPanel {
     selection_from_editor: Option<BlockId>,
     pending_positions: PendingPositions,
     group_was_open: bool,
+    positions: BlockPositions,
+    positions_dirty: bool,
 }
 
 impl BlocksPanel {
@@ -61,10 +92,17 @@ impl BlocksPanel {
             selection_from_editor: None,
             pending_positions: Rc::new(RefCell::new(None)),
             group_was_open: false,
+            positions: BlockPositions::new(),
+            positions_dirty: true,
         }
     }
 
-    fn sync_document(&mut self, document: &Document, generation: u64) {
+    fn sync_document(
+        &mut self,
+        document: &Document,
+        generation: u64,
+        selected: Option<(BlockId, usize)>,
+    ) {
         let revision = document.revision();
         let group_open = document.group_open();
         if self.generation != Some(generation) {
@@ -78,7 +116,15 @@ impl BlocksPanel {
         }
         if self.synced_revision != revision {
             if group_open {
-                self.editor.sync_display_project(document.project());
+                let previewed = selected.is_some_and(|(block, param)| {
+                    document.editing_group(edit_group(TrackId { block, param }, RANGE_GROUP_SALT))
+                        && self
+                            .editor
+                            .preview_time_range(document.project(), block, param)
+                });
+                if !previewed {
+                    self.editor.sync_display_project(document.project());
+                }
             } else {
                 self.editor.update_project(document.project().clone());
             }
@@ -91,13 +137,21 @@ impl BlocksPanel {
         self.group_was_open = group_open;
     }
 
-    fn accept_editor_project(&mut self, document: &mut Document, before_positions: BlockPositions) {
-        let project = self.editor.project().clone();
-        if &project != document.project() {
+    fn accept_editor_project(&mut self, document: &mut Document) {
+        let project = self.editor.project();
+        let change = if let Some(section) = self.editor.edited_body() {
+            let next = body(project, section);
+            (next != body(document.project(), section))
+                .then(|| BlockChange::Body(section, next.to_vec()))
+        } else {
+            (project != document.project()).then(|| BlockChange::Project(Box::new(project.clone())))
+        };
+        let before_positions = std::mem::replace(&mut self.positions, self.editor.root_positions());
+        if let Some(value) = change {
             document.edit(BlockProjectEdit {
-                value: project,
+                value,
                 before_positions,
-                after_positions: self.editor.root_positions(),
+                after_positions: self.positions.clone(),
                 pending_positions: self.pending_positions.clone(),
             });
             // いま適用したばかりの位置は、すでに画面へ出ている。
@@ -109,11 +163,19 @@ impl BlocksPanel {
 
 impl Panel for BlocksPanel {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut PanelContext) {
-        self.sync_document(ctx.document, ctx.document_generation);
+        let refresh = self.positions_dirty
+            || self.generation != Some(ctx.document_generation)
+            || (!ctx.document.group_open() && self.synced_revision != ctx.document.revision())
+            || (self.group_was_open && !ctx.document.group_open());
+        let section_before = self.editor.section();
+        self.sync_document(
+            ctx.document,
+            ctx.document_generation,
+            *ctx.selected_time_arg,
+        );
         if let Some(positions) = self.pending_positions.borrow_mut().take() {
             self.editor.restore_root_positions(positions);
         }
-        let positions_before_frame = self.editor.root_positions();
 
         let rect = ui.max_rect();
         ui.painter().rect_filled(rect, 0.0, ctx.theme.ui_white);
@@ -124,7 +186,7 @@ impl Panel for BlocksPanel {
             egui::Stroke::new(1.0, ctx.theme.ui_black_transparent),
         );
 
-        let sections = self.editor.sections();
+        let sections = self.editor.section_labels();
         let current = self.editor.section();
         let mut chosen = None;
         ui.scope_builder(
@@ -159,25 +221,25 @@ impl Panel for BlocksPanel {
                     |ui| self.editor.show_with_theme(ui, ctx.theme),
                 )
                 .inner;
-            self.handle_events(events, ctx, positions_before_frame);
+            if refresh || section_before != self.editor.section() {
+                self.positions = self.editor.root_positions();
+                self.positions_dirty = false;
+            }
+            self.handle_events(events, ctx);
         }
 
         if *ctx.selected_block != self.selection_from_editor {
             self.selection_from_editor = *ctx.selected_block;
             if let Some(block) = *ctx.selected_block {
                 self.editor.reveal(block);
+                self.positions_dirty = true;
             }
         }
     }
 }
 
 impl BlocksPanel {
-    fn handle_events(
-        &mut self,
-        events: Vec<BlocksEvent>,
-        ctx: &mut PanelContext,
-        positions_before_frame: BlockPositions,
-    ) {
+    fn handle_events(&mut self, events: Vec<BlocksEvent>, ctx: &mut PanelContext) {
         let mut edited = false;
         for event in events {
             match event {
@@ -203,7 +265,7 @@ impl BlocksPanel {
             }
         }
         if edited {
-            self.accept_editor_project(ctx.document, positions_before_frame);
+            self.accept_editor_project(ctx.document);
         }
     }
 }
