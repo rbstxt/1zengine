@@ -69,6 +69,12 @@ struct Costume {
     bounds: [f32; 4],
     /// 最初に描くときに読み込む。
     image: Option<raster::Image>,
+    /// 読み込み済みかつ描画可能か。
+    ready: bool,
+    /// Bitmap の最大拡大倍率。SVG は INFINITY。
+    max_scale: f32,
+    /// 回転中心が描画範囲の内部にあるか。
+    center_inside: bool,
 }
 
 const SHADER: &str = include_str!("shader.wgsl");
@@ -108,6 +114,7 @@ pub struct Renderer {
     plan: Option<plan::Plan>,
     range: std::ops::Range<u32>,
     created: u64,
+    max_buffer_size: u64,
 }
 
 impl Renderer {
@@ -329,6 +336,7 @@ impl Renderer {
             plan: None,
             range: 0..0,
             created: 0,
+            max_buffer_size: device.limits().max_buffer_size,
         }
     }
 
@@ -345,6 +353,9 @@ impl Renderer {
                 radius: geom::costume_radius(source.center, source.size),
                 source,
                 image: None,
+                ready: false,
+                max_scale: f32::INFINITY,
+                center_inside: false,
             })
             .collect();
         self.preload.clear();
@@ -367,6 +378,9 @@ impl Renderer {
     fn invalidate_costume_images(&mut self) {
         for costume in &mut self.costumes {
             costume.image = None;
+            costume.ready = false;
+            costume.max_scale = f32::INFINITY;
+            costume.center_inside = false;
         }
         self.plan = None;
         self.atlas.reset(self.costumes.len());
@@ -482,25 +496,38 @@ impl Renderer {
 
     fn upload_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
         self.batches.clear();
-        self.compiled.clear();
-        let mut extra = (device.limits().max_buffer_size as usize / 64)
-            .saturating_sub(self.drawn.len())
-            .min(self.drawn.len().max(16));
-        let skipped = fill::compile(
-            self.mode,
-            &self.atlas,
-            &self.drawn,
-            &mut self.compiled,
-            &mut self.batches,
-            &mut extra,
-        );
-        std::mem::swap(&mut self.drawn, &mut self.compiled);
+        let skipped = if self.mode == FillMode::Original {
+            if !self.drawn.is_empty() {
+                self.batches.push(fill::Batch {
+                    shader: fill::Shader::General,
+                    instances: 0..self.drawn.len() as u32,
+                });
+            }
+            0
+        } else {
+            self.compiled.clear();
+            let mut extra = (self.max_buffer_size as usize / 64)
+                .saturating_sub(self.drawn.len())
+                .min(self.drawn.len().max(16));
+            let skipped = fill::compile(
+                self.mode,
+                &self.atlas,
+                &self.drawn,
+                &mut self.compiled,
+                &mut self.batches,
+                &mut extra,
+            );
+            std::mem::swap(&mut self.drawn, &mut self.compiled);
+            skipped
+        };
         self.range = 0..self.batches.len() as u32;
         let bytes: &[u8] = bytemuck::cast_slice(&self.drawn);
-        if bytes.len() as u64 > self.instances.size() {
+        let resized = bytes.len() as u64 > self.instances.size();
+        if resized {
             self.instances = instance_buffer(device, self.drawn.len().next_power_of_two());
         }
-        if !bytes.is_empty() && self.previous != self.drawn {
+        let prev_bytes: &[u8] = bytemuck::cast_slice(&self.previous);
+        if !bytes.is_empty() && (resized || prev_bytes != bytes) {
             queue.write_buffer(&self.instances, 0, bytes);
         }
         skipped
@@ -947,6 +974,28 @@ impl Costume {
         let [x, y, w, h] = self.bounds;
         let [cx, cy] = self.source.center;
         self.radius = geom::costume_radius([cx - x, cy - y], [w, h]);
+        match &image {
+            raster::Image::Bitmap(bw, bh) => {
+                self.ready = true;
+                self.max_scale = (*bw as f32 / w).max(*bh as f32 / h);
+            }
+            raster::Image::Svg(_) => {
+                self.ready = true;
+                self.max_scale = f32::INFINITY;
+            }
+            raster::Image::Broken => {
+                self.ready = false;
+                self.max_scale = f32::INFINITY;
+            }
+        }
+        self.center_inside = w > 0.
+            && h > 0.
+            && x < cx
+            && cx < x + w
+            && y < cy
+            && cy < y + h
+            && cx.abs() < 1e4
+            && cy.abs() < 1e4;
         self.image = Some(image);
     }
 }

@@ -11,6 +11,7 @@ pub enum FillMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub(super) enum Shader {
     General,
     Image,
@@ -20,15 +21,16 @@ pub(super) enum Shader {
     Band,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(super) struct Batch {
     pub shader: Shader,
     pub instances: Range<u32>,
 }
 
 pub(super) struct Coverage {
-    solid: Option<[u8; 4]>,
-    opaque: Option<[f32; 4]>,
-    strips: Vec<[f32; 4]>,
+    pub(super) solid: Option<[u8; 4]>,
+    pub(super) opaque: Option<[f32; 4]>,
+    pub(super) strips: Vec<[f32; 4]>,
     outer: f32,
     core: Option<(f32, [u8; 4])>,
 }
@@ -167,24 +169,23 @@ fn opaque_rect(pixels: &[[u8; 4]], w: usize, h: usize, crop: [f32; 4]) -> Option
     best
 }
 
-fn image(c: &DrawCommand) -> bool {
+#[inline]
+pub(super) fn image(c: &DrawCommand) -> bool {
     c.kind == DrawKind::Costume as u32 && c.b == [0.; 4] && c.c[0] == 0.
 }
 
-fn simple(c: &DrawCommand) -> bool {
-    image(c) && c.c[1] == 0.
-}
-
-fn covers(atlas: &Atlas, c: &DrawCommand) -> bool {
-    if c.c[2] > 0. || !image(c) || c.a[3].abs() > 3600. {
+#[inline]
+pub(super) fn covers_opaque(c: &DrawCommand, center_size: [f32; 4], opaque: [f32; 4]) -> bool {
+    if c.c[2] > 0. || c.a[3].abs() > 3600. {
         return false;
     }
-    let item = atlas.items()[c.costume as usize];
-    let [cx, cy, w, h] = item.center_size;
-    let Some([l, t, r, b]) = atlas.coverage(c.costume).opaque else {
-        return false;
-    };
+    let [cx, cy, w, h] = center_size;
+    let [l, t, r, b] = opaque;
     let [mut x, mut y, size, angle] = c.a;
+    let s_abs = size.abs() * 0.01;
+    if !((r - l) * w * s_abs > 360. && (b - t) * h * s_abs > 360.) {
+        return false;
+    }
     let (dx, dy) = if angle == 90. {
         (240., 180.)
     } else {
@@ -201,7 +202,19 @@ fn covers(atlas: &Atlas, c: &DrawCommand) -> bool {
         && axis(y + (cy - t * h) * s, y + (cy - b * h) * s, dy)
 }
 
-fn fish(c: &DrawCommand) -> bool {
+#[inline]
+fn covers(atlas: &Atlas, c: &DrawCommand) -> bool {
+    if !image(c) {
+        return false;
+    }
+    let Some(opaque) = atlas.coverage(c.costume).opaque else {
+        return false;
+    };
+    covers_opaque(c, atlas.items()[c.costume as usize].center_size, opaque)
+}
+
+#[inline]
+pub(super) fn fish(c: &DrawCommand) -> bool {
     c.kind == DrawKind::Costume as u32
         && c.costume < 0x8000_0000
         && c.b[0] == 0.
@@ -275,64 +288,88 @@ pub(super) fn compile(
     batches: &mut Vec<Batch>,
     extra: &mut usize,
 ) -> usize {
-    let skip = if mode == FillMode::Full {
-        input.iter().rposition(|c| covers(atlas, c)).unwrap_or(0)
-    } else {
-        0
-    };
-    let start = batches.len();
-    for (i, mut c) in input[skip..].iter().copied().enumerate() {
+    if mode == FillMode::Original {
+        let index = output.len() as u32;
+        output.extend_from_slice(input);
+        let end = output.len() as u32;
+        if end > index {
+            batches.push(Batch {
+                shader: Shader::General,
+                instances: index..end,
+            });
+        }
+        return 0;
+    }
+    let skip = input.iter().rposition(|c| covers(atlas, c)).unwrap_or(0);
+    let tail = &input[skip..];
+    output.reserve(tail.len());
+    let items = atlas.items();
+    let bordered = atlas.bordered;
+    let mut cur_shader: Option<Shader> = None;
+    let mut cur_start = output.len() as u32;
+
+    const COSTUME: u32 = DrawKind::Costume as u32;
+    const SHAPE: u32 = DrawKind::Shape as u32;
+    const ARC: u32 = DrawKind::Arc as u32;
+
+    for (i, mut c) in tail.iter().copied().enumerate() {
         let mut shader = Shader::General;
         let mut strips = &[][..];
         let index = output.len() as u32;
-        // 部分円弧は開始角で濃さが不連続なので、元の四角形の座標補間を保つ。
-        if mode == FillMode::Full
-            && (c.kind == DrawKind::Shape as u32
-                || (c.kind == DrawKind::Arc as u32 && (c.b[1] - c.b[0]).abs() >= 360.))
-        {
-            shader = Shader::Band;
-        } else if mode == FillMode::Full && simple(&c) {
-            shader = Shader::Image;
-            let coverage = atlas.coverage(c.costume);
-            c.b = atlas.items()[c.costume as usize].crop;
-            if let Some(color) = coverage.solid {
-                shader = Shader::Solid;
-                let alpha = 1. - (c.c[2] * 0.01).clamp(0., 1.);
-                c.c = color.map(|v| f32::from(v) / 255. * alpha);
-            } else if c.a[3] == 90.
-                && coverage.strips.len() > 1
-                && coverage.strips.len() - 1 <= *extra
-            {
-                strips = &coverage.strips;
-                *extra -= strips.len() - 1;
+        match c.kind {
+            COSTUME => {
+                if c.b == [0.; 4] && c.c[0] == 0. {
+                    if c.c[1] == 0. {
+                        shader = Shader::Image;
+                        let coverage = atlas.coverage(c.costume);
+                        c.b = items[c.costume as usize].crop;
+                        if let Some(color) = coverage.solid {
+                            shader = Shader::Solid;
+                            let alpha = 1. - (c.c[2] * 0.01).clamp(0., 1.);
+                            c.c = color.map(|v| f32::from(v) / 255. * alpha);
+                        } else if c.a[3] == 90.
+                            && coverage.strips.len() > 1
+                            && coverage.strips.len() - 1 <= *extra
+                        {
+                            strips = &coverage.strips;
+                            *extra -= strips.len() - 1;
+                        }
+                        if bordered
+                            && shader == Shader::Image
+                            && tail
+                                .get(i + 1)
+                                .is_some_and(|next| image(next) && next.c[1] != 0.)
+                        {
+                            shader = Shader::Bright;
+                        }
+                    } else {
+                        shader = Shader::Bright;
+                        c.b = items[c.costume as usize].crop;
+                    }
+                } else if fish(&c) {
+                    shader = Shader::Fish;
+                    let coverage = atlas.coverage(c.costume);
+                    let mut hole = 0.;
+                    if (0.0..=10000.).contains(&c.b[1])
+                        && let Some((radius, color)) = coverage.core
+                    {
+                        c.b[0] = core_radius(radius, c.b[1]).powi(2);
+                        c.block = u32::from_le_bytes(color);
+                        hole = hidden_radius(atlas, &c, &tail[i + 1..]);
+                    }
+                    c.c[3] = 0.;
+                    if hole > 0.25 && *extra >= 15 {
+                        fish_ring(c, hole, coverage.outer, output);
+                        *extra -= 15;
+                    }
+                }
             }
-        } else if mode == FillMode::Full && fish(&c) {
-            shader = Shader::Fish;
-            let coverage = atlas.coverage(c.costume);
-            let mut hole = 0.;
-            if (0.0..=10000.).contains(&c.b[1])
-                && let Some((radius, color)) = coverage.core
-            {
-                c.b[0] = core_radius(radius, c.b[1]).powi(2);
-                c.block = u32::from_le_bytes(color);
-                hole = hidden_radius(atlas, &c, &input[skip + i + 1..]);
+            // 部分円弧は開始角で濃さが不連続なので、元の四角形の座標補間を保つ。
+            SHAPE => shader = Shader::Band,
+            ARC if (c.b[1] - c.b[0]).abs() >= 360. => {
+                shader = Shader::Band;
             }
-            c.c[3] = 0.;
-            if hole > 0.25 && *extra >= 15 {
-                fish_ring(c, hole, coverage.outer, output);
-                *extra -= 15;
-            }
-        } else if mode == FillMode::Full && image(&c) {
-            shader = Shader::Bright;
-            c.b = atlas.items()[c.costume as usize].crop;
-        }
-        if atlas.bordered
-            && shader == Shader::Image
-            && input
-                .get(skip + i + 1)
-                .is_some_and(|next| image(next) && next.c[1] != 0.)
-        {
-            shader = Shader::Bright;
+            _ => {}
         }
         if !strips.is_empty() {
             for &b in strips {
@@ -341,13 +378,25 @@ pub(super) fn compile(
         } else if output.len() as u32 == index {
             output.push(c);
         }
-        if batches.len() == start || batches.last().unwrap().shader != shader {
-            batches.push(Batch {
-                shader,
-                instances: index..index,
-            });
+        if let Some(prev) = cur_shader {
+            if prev != shader {
+                batches.push(Batch {
+                    shader: prev,
+                    instances: cur_start..index,
+                });
+                cur_shader = Some(shader);
+                cur_start = index;
+            }
+        } else {
+            cur_shader = Some(shader);
+            cur_start = index;
         }
-        batches.last_mut().unwrap().instances.end = output.len() as u32;
+    }
+    if let Some(shader) = cur_shader {
+        batches.push(Batch {
+            shader,
+            instances: cur_start..output.len() as u32,
+        });
     }
     skip
 }
