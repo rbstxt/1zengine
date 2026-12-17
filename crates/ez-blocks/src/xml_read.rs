@@ -157,10 +157,11 @@ pub(crate) fn apply_workspace(
     }
     for (index, mut function) in replacements {
         if let Some(original) = project.functions.get_mut(index) {
-            if original.role == FunctionRole::User {
-                merge_system_calls(&original.body, &mut function.body, &system_functions);
-                *original = function;
-            }
+            // 補助関数も開いて直せる。役割だけは元のままにする。
+            let role = original.role;
+            merge_system_calls(&original.body, &mut function.body, &system_functions);
+            *original = function;
+            original.role = role;
         } else {
             project.functions.push(function);
         }
