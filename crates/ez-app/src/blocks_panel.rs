@@ -45,6 +45,7 @@ pub struct BlocksPanel {
     synced_revision: u64,
     selection_from_editor: Option<BlockId>,
     pending_positions: PendingPositions,
+    group_was_open: bool,
 }
 
 impl BlocksPanel {
@@ -55,27 +56,35 @@ impl BlocksPanel {
             synced_revision: 0,
             selection_from_editor: None,
             pending_positions: Rc::new(RefCell::new(None)),
+            group_was_open: false,
         }
     }
 
     fn sync_document(&mut self, document: &Document, generation: u64) {
         let revision = document.revision();
+        let group_open = document.group_open();
         if self.generation != Some(generation) {
             self.editor.replace_project(document.project().clone());
             self.generation = Some(generation);
             self.synced_revision = revision;
             self.selection_from_editor = None;
             self.pending_positions.replace(None);
+            self.group_was_open = group_open;
             return;
         }
         if self.synced_revision != revision {
-            if document.group_open() {
+            if group_open {
                 self.editor.sync_display_project(document.project());
             } else {
                 self.editor.update_project(document.project().clone());
             }
             self.synced_revision = revision;
+        } else if self.group_was_open && !group_open {
+            // ドラッグ中は表示値だけを直す。省略されていた入力が増えることがあるので、
+            // 終わったところで一度だけ形まで読み直す。
+            self.editor.update_project(document.project().clone());
         }
+        self.group_was_open = group_open;
     }
 
     fn accept_editor_project(&mut self, document: &mut Document, before_positions: BlockPositions) {

@@ -394,7 +394,7 @@ impl BlocksEditor {
     fn reload(&mut self) {
         let positions = self.positions_override.take().unwrap_or_else(|| {
             if self.loaded && !self.reset_viewport {
-                root_positions(self.editor.workspace())
+                self.root_positions()
             } else {
                 BTreeMap::new()
             }
@@ -421,7 +421,7 @@ impl BlocksEditor {
         let available = self.editor.current_target() == Some(target.as_str())
             || self.editor.target_cached(&target);
         if !self.loaded_sections.contains(&self.section) || !available {
-            let positions = root_positions(self.editor.workspace());
+            let positions = self.root_positions();
             self.send_section_workspace(&positions);
         }
     }
