@@ -14,7 +14,7 @@ pub struct ShapeNeeds {
     pub line: bool,
     /// 実行時に段が決まらないときは全部作る。
     pub line_all: bool,
-    pub line_levels: BTreeSet<u32>,
+    pub line_levels: BTreeSet<i32>,
     pub arc: bool,
     pub arc_a_all: bool,
     pub arc_b_all: bool,
@@ -103,12 +103,12 @@ fn point(x: f64, y: f64) -> String {
     format!("{},{}", svg_num(x), svg_num(y))
 }
 
-fn line_costume(n: u32) -> GeneratedCostume {
+fn line_costume(n: i32) -> GeneratedCostume {
     let (rect_w, rect_h, view_w, view_h) = if n <= 5 {
-        let w = 100.0 * 2f64.powi(n as i32);
+        let w = 100.0 * 2f64.powi(n);
         (w, 100.0, w + 20.0, 120.0)
     } else {
-        let h = 100.0 / 2f64.powi((n - 5) as i32);
+        let h = 100.0 / 2f64.powi(n - 5);
         (3200.0, h, 3220.0, h + 20.0)
     };
     let svg = format!(
@@ -456,7 +456,7 @@ fn shockwave_frame_costume(
 fn shockwave_costumes(need: &ShockwaveNeed) -> Vec<GeneratedCostume> {
     let mut out = Vec::new();
     let frames = need.frames.max(1);
-    // 最後の直径を 300px に置く。スタンプの大きさは size / 3 で一定にする。
+    // 最後の直径を 300px に置く。スタンプの大きさは size / 3 で決める。
     let grid_px = if need.grid > 0.0 {
         need.grid * 3.0
     } else {
@@ -510,8 +510,19 @@ fn levels_or_all(levels: &BTreeSet<u32>, all: bool, max: u32) -> Vec<u32> {
 pub fn generated_costumes(needs: &ShapeNeeds) -> Vec<GeneratedCostume> {
     let mut out = Vec::new();
     if needs.line {
-        for n in levels_or_all(&needs.line_levels, needs.line_all, 9) {
-            out.push(line_costume(n));
+        if needs.line_all {
+            for n in -9..=9 {
+                out.push(line_costume(n));
+            }
+        } else {
+            for n in needs
+                .line_levels
+                .iter()
+                .copied()
+                .filter(|n| (-9..=9).contains(n))
+            {
+                out.push(line_costume(n));
+            }
         }
     }
     if needs.arc {

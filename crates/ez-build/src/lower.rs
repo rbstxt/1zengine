@@ -9,6 +9,7 @@ use crate::ir::{DefInfo, SExpr, SStmt, format_num};
 enum ExprVal {
     Lit(String, bool),
     Block(String),
+    Var { id: String, name: String },
 }
 
 pub struct Lowerer {
@@ -45,10 +46,9 @@ impl Lowerer {
                 .map(|p| Value::String(p.to_owned()))
                 .unwrap_or(Value::Null),
         );
-        block.insert("inputs".to_owned(), Value::Object(Map::new()));
-        block.insert("fields".to_owned(), Value::Object(Map::new()));
-        block.insert("shadow".to_owned(), Value::Bool(shadow));
-        block.insert("topLevel".to_owned(), Value::Bool(false));
+        if shadow {
+            block.insert("shadow".to_owned(), Value::Bool(true));
+        }
         self.blocks.insert(id.clone(), Value::Object(block));
         id
     }
@@ -75,8 +75,9 @@ impl Lowerer {
     fn set_input(&mut self, id: &str, name: &str, value: Value) {
         let block = self.block_mut(id);
         let inputs = block
-            .get_mut("inputs")
-            .and_then(Value::as_object_mut)
+            .entry("inputs".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
             .expect("inputs がありません");
         inputs.insert(name.to_owned(), value);
     }
@@ -84,8 +85,9 @@ impl Lowerer {
     fn set_field(&mut self, id: &str, name: &str, value: Value) {
         let block = self.block_mut(id);
         let fields = block
-            .get_mut("fields")
-            .and_then(Value::as_object_mut)
+            .entry("fields".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
             .expect("fields がありません");
         fields.insert(name.to_owned(), value);
     }
@@ -173,9 +175,9 @@ impl Lowerer {
 
     fn lower_stmt(&mut self, stmt: &SStmt) -> String {
         match stmt {
-            SStmt::SetVar { id, name, value } => {
+            SStmt::SetVar { id, name: _, value } => {
                 let block = self.add_block("data_setvariableto", None, false);
-                self.set_field(&block, "VARIABLE", json!([name, id]));
+                self.set_field(&block, "VARIABLE", json!(["", id]));
                 let input = self.input_str(value, &block);
                 self.set_input(&block, "VALUE", input);
                 block
@@ -290,26 +292,33 @@ impl Lowerer {
                 );
                 block
             }
-            SStmt::AddToList { id, name, item } => {
+            SStmt::AddToList { id, name: _, item } => {
                 let block = self.add_block("data_addtolist", None, false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
                 let input = self.input_str(item, &block);
                 self.set_input(&block, "ITEM", input);
                 block
             }
-            SStmt::ClearList { id, name } => {
+            SStmt::ClearList { id, name: _ } => {
                 let block = self.add_block("data_deletealloflist", None, false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
+                block
+            }
+            SStmt::DeleteList { id, name: _, index } => {
+                let block = self.add_block("data_deleteoflist", None, false);
+                self.set_field(&block, "LIST", json!(["", id]));
+                let index_input = self.input_index(index, &block);
+                self.set_input(&block, "INDEX", index_input);
                 block
             }
             SStmt::ReplaceList {
                 id,
-                name,
+                name: _,
                 index,
                 item,
             } => {
                 let block = self.add_block("data_replaceitemoflist", None, false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
                 let index_input = self.input_index(index, &block);
                 let item_input = self.input_str(item, &block);
                 self.set_input(&block, "INDEX", index_input);
@@ -317,6 +326,16 @@ impl Lowerer {
                 block
             }
         }
+    }
+
+    fn var_primitive(id: &str, _name: &str) -> Value {
+        json!([12, "", id])
+    }
+
+    fn var_block(&mut self, id: &str, _name: &str, parent: &str) -> String {
+        let block = self.add_block("data_variable", Some(parent), false);
+        self.set_field(&block, "VARIABLE", json!(["", id]));
+        block
     }
 
     fn input_num(&mut self, expr: &SExpr, parent: &str) -> Value {
@@ -329,6 +348,10 @@ impl Lowerer {
                 }
             }
             ExprVal::Block(id) => json!([3, id, [4, ""]]),
+            ExprVal::Var { id, name } => {
+                let var = Self::var_primitive(&id, &name);
+                json!([3, var, [4, ""]])
+            }
         }
     }
 
@@ -336,6 +359,10 @@ impl Lowerer {
         match self.expr_val(expr, parent) {
             ExprVal::Lit(text, _) => json!([1, [10, text]]),
             ExprVal::Block(id) => json!([3, id, [10, ""]]),
+            ExprVal::Var { id, name } => {
+                let var = Self::var_primitive(&id, &name);
+                json!([3, var, [10, ""]])
+            }
         }
     }
 
@@ -343,6 +370,10 @@ impl Lowerer {
         match self.expr_val(expr, parent) {
             ExprVal::Lit(text, _) => json!([1, [7, text]]),
             ExprVal::Block(id) => json!([3, id, [7, "1"]]),
+            ExprVal::Var { id, name } => {
+                let var = Self::var_primitive(&id, &name);
+                json!([3, var, [7, "1"]])
+            }
         }
     }
 
@@ -350,6 +381,10 @@ impl Lowerer {
         match self.expr_val(expr, parent) {
             ExprVal::Lit(text, _) => json!([1, [6, text]]),
             ExprVal::Block(id) => json!([3, id, [6, shadow]]),
+            ExprVal::Var { id, name } => {
+                let var = Self::var_primitive(&id, &name);
+                json!([3, var, [6, shadow]])
+            }
         }
     }
 
@@ -381,6 +416,10 @@ impl Lowerer {
                 match value {
                     ExprVal::Block(id) => json!([3, id, shadow]),
                     ExprVal::Lit(text, _) => json!([1, [11, text]]),
+                    ExprVal::Var { id, name } => {
+                        let var = Self::var_primitive(&id, &name);
+                        json!([3, var, shadow])
+                    }
                 }
             }
         }
@@ -404,6 +443,10 @@ impl Lowerer {
                 match value {
                     ExprVal::Block(id) => json!([3, id, shadow]),
                     ExprVal::Lit(text, _) => json!([1, [12, text, ""]]),
+                    ExprVal::Var { id, name } => {
+                        let var = Self::var_primitive(&id, &name);
+                        json!([3, var, shadow])
+                    }
                 }
             }
         }
@@ -437,11 +480,22 @@ impl Lowerer {
                 self.set_input(&block, "OPERAND", input);
                 block
             }
+            SExpr::ListContains { .. } => match self.expr_val(expr, parent) {
+                ExprVal::Block(id) => id,
+                ExprVal::Var { id, name } => self.var_block(&id, &name, parent),
+                ExprVal::Lit(_, _) => {
+                    let block = self.add_block("operator_equals", Some(parent), false);
+                    self.set_input(&block, "OPERAND1", json!([1, [10, "1"]]));
+                    self.set_input(&block, "OPERAND2", json!([1, [10, "1"]]));
+                    block
+                }
+            },
             SExpr::Binary {
                 op: BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Eq,
                 ..
             } => match self.expr_val(expr, parent) {
                 ExprVal::Block(id) => id,
+                ExprVal::Var { id, name } => self.var_block(&id, &name, parent),
                 ExprVal::Lit(_, _) => {
                     let block = self.add_block("operator_equals", Some(parent), false);
                     self.set_input(&block, "OPERAND1", json!([1, [10, "1"]]));
@@ -450,21 +504,19 @@ impl Lowerer {
                 }
             },
             _ => {
-                // 真偽値への変換。`x = "true"` か `x != 0`。
-                let eq_true = self.add_block("operator_equals", Some(parent), false);
-                let left = self.input_str(expr, &eq_true);
-                self.set_input(&eq_true, "OPERAND1", left);
-                self.set_input(&eq_true, "OPERAND2", json!([1, [10, "true"]]));
-                let eq_zero = self.add_block("operator_equals", Some(parent), false);
-                let right_expr = self.input_str(expr, &eq_zero);
-                self.set_input(&eq_zero, "OPERAND1", right_expr);
-                self.set_input(&eq_zero, "OPERAND2", json!([1, [10, "0"]]));
-                let not_zero = self.add_block("operator_not", Some(parent), false);
-                self.set_input(&not_zero, "OPERAND", json!([2, eq_zero]));
-                let or_block = self.add_block("operator_or", Some(parent), false);
-                self.set_input(&or_block, "OPERAND1", json!([2, eq_true]));
-                self.set_input(&or_block, "OPERAND2", json!([2, not_zero]));
-                or_block
+                // 条件ブロックが真偽値へ直す規則を使うため、値はそのまま渡す。
+                match self.expr_val(expr, parent) {
+                    ExprVal::Block(id) => id,
+                    ExprVal::Var { id, name } => self.var_block(&id, &name, parent),
+                    ExprVal::Lit(_, _) => {
+                        let value = expr.const_val().is_some_and(|value| value.to_bool());
+                        let block = self.add_block("operator_equals", Some(parent), false);
+                        let second = if value { "1" } else { "2" };
+                        self.set_input(&block, "OPERAND1", json!([1, [10, "1"]]));
+                        self.set_input(&block, "OPERAND2", json!([1, [10, second]]));
+                        block
+                    }
+                }
             }
         }
     }
@@ -475,26 +527,32 @@ impl Lowerer {
             SExpr::Text(s) => ExprVal::Lit(s.clone(), false),
             SExpr::Bool(_) => ExprVal::Block(self.bool_block(expr, parent)),
             SExpr::Timer => ExprVal::Block(self.add_block("sensing_timer", Some(parent), false)),
-            SExpr::Var { id, name, .. } => {
-                let block = self.add_block("data_variable", Some(parent), false);
-                self.set_field(&block, "VARIABLE", json!([name, id]));
-                ExprVal::Block(block)
-            }
+            SExpr::Var { id, name, .. } => ExprVal::Var {
+                id: id.clone(),
+                name: name.clone(),
+            },
             SExpr::Arg { name } => {
                 let block = self.add_block("argument_reporter_string_number", Some(parent), true);
                 self.set_field(&block, "VALUE", json!([name, null]));
                 ExprVal::Block(block)
             }
-            SExpr::ListItem { id, name, index } => {
+            SExpr::ListItem { id, name: _, index } => {
                 let block = self.add_block("data_itemoflist", Some(parent), false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
                 let input = self.input_index(index, &block);
                 self.set_input(&block, "INDEX", input);
                 ExprVal::Block(block)
             }
-            SExpr::ListLen { id, name } => {
+            SExpr::ListLen { id, name: _ } => {
                 let block = self.add_block("data_lengthoflist", Some(parent), false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
+                ExprVal::Block(block)
+            }
+            SExpr::ListContains { id, name: _, item } => {
+                let block = self.add_block("data_listcontainsitem", Some(parent), false);
+                self.set_field(&block, "LIST", json!(["", id]));
+                let input = self.input_str(item, &block);
+                self.set_input(&block, "ITEM", input);
                 ExprVal::Block(block)
             }
             SExpr::Not(inner) => {

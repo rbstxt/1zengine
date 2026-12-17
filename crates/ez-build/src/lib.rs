@@ -5,13 +5,14 @@
 //! 描画は Render Queue を作らず、その場でペンにスタンプする。
 
 mod builtins;
+mod dedupe;
 mod generate;
 mod ir;
 mod lower;
 mod shapes;
 mod svgfix;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Write as _};
 
 use ez_file::EzFile;
@@ -23,6 +24,8 @@ use crate::generate::Gen;
 use crate::lower::Lowerer;
 use crate::shapes::{blank_svg, generated_costumes};
 use crate::svgfix::expand_viewbox;
+
+pub(crate) const BLANK_COSTUME_NAME: &str = "~blank";
 
 /// ビルドの条件。
 #[derive(Clone, Debug, Default)]
@@ -95,6 +98,17 @@ fn size_text(bytes: usize) -> String {
     } else {
         format!("{bytes}B")
     }
+}
+
+fn top_counts_text(counts: &BTreeMap<String, usize>) -> String {
+    let mut entries: Vec<(&String, &usize)> = counts.iter().collect();
+    entries.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+    entries
+        .into_iter()
+        .take(5)
+        .map(|(name, count)| format!("{name} {count}個"))
+        .collect::<Vec<_>>()
+        .join("、")
 }
 
 impl BuildReport {
@@ -263,10 +277,17 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
 
     let blank = blank_svg();
     let blank_id = format!("{:x}", md5::compute(&blank));
-    if sprite_costumes.is_empty() && kept_costumes.is_empty() && generated.is_empty() {
-        sprite_costumes.push(costume_json("", &blank_id, "svg", [0.0, 0.0], 1.0));
+    sprite_costumes.push(costume_json(
+        BLANK_COSTUME_NAME,
+        &blank_id,
+        "svg",
+        [0.0, 0.0],
+        1.0,
+    ));
+    let blank_file_name = format!("{blank_id}.svg");
+    if seen_files.insert(blank_file_name.clone()) {
         entries.push(AssetEntry {
-            file_name: format!("{blank_id}.svg"),
+            file_name: blank_file_name,
             bytes: blank.clone(),
             stored: false,
         });
@@ -326,18 +347,6 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             });
         }
     }
-    if sprite_costumes.is_empty() {
-        sprite_costumes.push(costume_json("", &blank_id, "svg", [0.0, 0.0], 1.0));
-        let file_name = format!("{blank_id}.svg");
-        if seen_files.insert(file_name.clone()) {
-            entries.push(AssetEntry {
-                file_name,
-                bytes: blank.clone(),
-                stored: false,
-            });
-        }
-    }
-
     let mut sprite_sounds: Vec<Value> = Vec::new();
     for sound in &kept_sounds {
         let Some(bytes) = file.assets.get(&sound.file) else {
@@ -419,9 +428,22 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     for (id, name) in &program.scalars {
         variables.insert(id.clone(), json!([name, 0]));
     }
+    let author_costume_names: Vec<Value> = kept_costumes
+        .iter()
+        .map(|costume| json!(costume.name.as_str()))
+        .collect();
     let mut lists = Map::new();
     for (id, name) in &program.lists {
-        lists.insert(id.clone(), json!([name, []]));
+        let initial = if program
+            .costume_names_list
+            .as_ref()
+            .is_some_and(|(list_id, _)| list_id == id)
+        {
+            json!(author_costume_names.clone())
+        } else {
+            json!([])
+        };
+        lists.insert(id.clone(), json!([name, initial]));
     }
 
     let sprite_name = match &options.sprite_name {
@@ -504,6 +526,14 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     });
     let project_json_text = serde_json::to_string(&project_json)
         .map_err(|e| vec![BuildError::new(format!("project.json を作れません: {e}"))])?;
+    if project_json_text.len() > 2_500_000 {
+        warnings.push(format!(
+            "project.json が展開の上限 2.5MB を超えています（{}）。大きい関数: {}。大きい標準ブロック: {}",
+            size_text(project_json_text.len()),
+            top_counts_text(&program.function_block_counts),
+            top_counts_text(&program.builtin_block_counts)
+        ));
+    }
     if project_json_text.len() > 5_000_000 {
         warnings.push(format!(
             "project.json が Scratch の上限 5MB を超えています（{}）",
@@ -956,6 +986,97 @@ mod tests {
             .filter(|name| name.starts_with("Shock//Rect_g5_f15_s0.05_b"))
             .count();
         assert_eq!((outer, body), (15, 15), "{names:?}");
+    }
+
+    #[test]
+    fn modulo_costume_names_keep_only_that_range() {
+        let frame = vec![
+            block(
+                1,
+                Stmt::Assign {
+                    to: Place {
+                        var: "a".to_owned(),
+                        index: None,
+                    },
+                    how: Assign::Add,
+                    value: Expr::Num { value: 1.0 },
+                },
+            ),
+            block(
+                2,
+                Stmt::Builtin {
+                    builtin: Builtin::Queue,
+                    args: vec![
+                        num(0.0),
+                        num(0.0),
+                        num(0.0),
+                        num(100.0),
+                        Some(Expr::Binary {
+                            kind: BinaryOp::Join,
+                            a: Box::new(Expr::Text {
+                                value: "c".to_owned(),
+                            }),
+                            b: Box::new(Expr::Binary {
+                                kind: BinaryOp::Mod,
+                                a: Box::new(Expr::Read {
+                                    place: Place {
+                                        var: "a".to_owned(),
+                                        index: None,
+                                    },
+                                }),
+                                b: Box::new(Expr::Num { value: 3.0 }),
+                            }),
+                        }),
+                        flag(false),
+                        flag(false),
+                    ],
+                    outputs: Vec::new(),
+                },
+            ),
+        ];
+        let mut file = sample_file(frame);
+        file.project.init = vec![block(
+            3,
+            Stmt::Assign {
+                to: Place {
+                    var: "a".to_owned(),
+                    index: None,
+                },
+                how: Assign::Set,
+                value: Expr::Num { value: 0.0 },
+            },
+        )];
+        file.project.costumes = (0..5)
+            .map(|n| Costume {
+                name: format!("c{n}"),
+                file: format!("c{n}.svg"),
+                center: [50.0, 50.0],
+                size: [100.0, 100.0],
+            })
+            .collect();
+        file.assets = file
+            .project
+            .costumes
+            .iter()
+            .map(|costume| {
+                (
+                    costume.file.clone(),
+                    Arc::from(
+                        b"<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+                            .to_vec()
+                            .into_boxed_slice(),
+                    ),
+                )
+            })
+            .collect();
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let names = costume_names(&unzip_project(&output.sb3));
+        for wanted in ["c0", "c1", "c2"] {
+            assert!(names.iter().any(|name| name == wanted), "{names:?}");
+        }
+        for removed in ["c3", "c4"] {
+            assert!(!names.iter().any(|name| name == removed), "{names:?}");
+        }
     }
 
     #[test]

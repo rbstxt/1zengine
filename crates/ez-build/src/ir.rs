@@ -46,15 +46,7 @@ impl ConstVal {
         match self {
             Self::Bool(b) => *b,
             Self::Num(n) => !n.is_nan() && *n != 0.0,
-            Self::Text(s) => {
-                if s == "true" {
-                    true
-                } else if s == "false" {
-                    false
-                } else {
-                    string_number(s).is_some_and(|n| !n.is_nan() && n != 0.0)
-                }
-            }
+            Self::Text(s) => ez_core::cast::truth_text(s),
         }
     }
 }
@@ -87,24 +79,16 @@ pub fn scratch_log10(value: f64) -> f64 {
 
 /// 文字列を数値として読めたら返す。空文字は数値にしない。
 fn string_number(text: &str) -> Option<f64> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if text.trim().is_empty() {
         return None;
     }
-    match trimmed {
-        "Infinity" | "+Infinity" => Some(f64::INFINITY),
-        "-Infinity" => Some(f64::NEG_INFINITY),
-        "inf" | "+inf" | "-inf" => Some(f64::NAN),
-        _ => trimmed.parse::<f64>().ok(),
-    }
+    let value = ez_core::cast::parse_number(text);
+    if value.is_nan() { None } else { Some(value) }
 }
 
 /// Scratch の `toNumber`。空文字と読めない文字列は 0。
 pub fn text_to_number(text: &str) -> f64 {
-    if text.trim().is_empty() {
-        return 0.0;
-    }
-    string_number(text).unwrap_or(0.0)
+    ez_core::cast::number_or_zero(ez_core::cast::parse_number(text))
 }
 
 /// Scratch の `isNumber` の代わり。数値として比較できる値か。
@@ -118,7 +102,7 @@ fn as_compare_number(value: &ConstVal) -> Option<f64> {
             }
         }
         ConstVal::Text(s) => string_number(s).filter(|n| !n.is_nan()),
-        ConstVal::Bool(_) => None,
+        ConstVal::Bool(value) => Some(if *value { 1.0 } else { 0.0 }),
     }
 }
 
@@ -134,10 +118,11 @@ pub fn scratch_cmp(a: &ConstVal, b: &ConstVal) -> std::cmp::Ordering {
 
 /// Scratch の剰余。符号は割る数に合わせる。
 pub fn scratch_mod(a: f64, b: f64) -> f64 {
-    if b == 0.0 {
-        return 0.0;
+    let mut result = a % b;
+    if result / b < 0.0 {
+        result += b;
     }
-    ((a % b) + b) % b
+    result
 }
 
 pub fn const_binary(op: BinaryOp, a: &ConstVal, b: &ConstVal) -> ConstVal {
@@ -221,6 +206,11 @@ pub enum SExpr {
     ListLen {
         id: String,
         name: String,
+    },
+    ListContains {
+        id: String,
+        name: String,
+        item: Box<SExpr>,
     },
     /// カスタムブロックの引数。
     Arg {
@@ -485,6 +475,11 @@ pub enum SStmt {
         id: String,
         name: String,
     },
+    DeleteList {
+        id: String,
+        name: String,
+        index: SExpr,
+    },
     ReplaceList {
         id: String,
         name: String,
@@ -502,4 +497,37 @@ pub struct DefInfo {
     pub arg_ids: Vec<String>,
     pub warp: bool,
     pub body: Vec<SStmt>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mod_by_zero_is_nan() {
+        assert!(scratch_mod(5.0, 0.0).is_nan());
+        assert!(scratch_mod(-5.0, 0.0).is_nan());
+        assert_eq!(scratch_mod(-5.0, 3.0), 1.0);
+        assert_eq!(scratch_mod(5.0, -3.0), -1.0);
+    }
+
+    #[test]
+    fn booleans_compare_as_numbers() {
+        assert_eq!(
+            const_binary(BinaryOp::Eq, &ConstVal::Bool(true), &ConstVal::Num(1.0)),
+            ConstVal::Bool(true)
+        );
+        assert_eq!(
+            const_binary(BinaryOp::Eq, &ConstVal::Bool(false), &ConstVal::Num(0.0)),
+            ConstVal::Bool(true)
+        );
+        assert_eq!(
+            const_binary(
+                BinaryOp::Eq,
+                &ConstVal::Bool(true),
+                &ConstVal::Text("true".to_owned())
+            ),
+            ConstVal::Bool(true)
+        );
+    }
 }
