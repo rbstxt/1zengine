@@ -16,7 +16,9 @@ use crate::{
     audio::{WaveformPeaks, sound_start_beat},
     document::Document,
     layout,
-    stage::{FrameSource, StageRenderState, costume_sources, costumes_key, stage_paint_callback},
+    stage::{
+        FrameSource, StageRenderState, costume_signatures, costume_sources, stage_paint_callback,
+    },
     stage_vm::VmFrameSource,
     text,
     time_ranges::{
@@ -59,7 +61,7 @@ pub struct StagePanel {
     frame_source: Box<dyn FrameSource>,
     commands: Vec<DrawCommand>,
     frame_key: Option<(u64, u64)>,
-    costumes_key: Option<u64>,
+    costume_signatures: Vec<u64>,
     error: Option<String>,
 }
 
@@ -86,7 +88,7 @@ impl StagePanel {
             frame_source: Box::new(frame_source),
             commands: Vec::new(),
             frame_key: None,
-            costumes_key: None,
+            costume_signatures: Vec::new(),
             error: None,
         }
     }
@@ -127,13 +129,15 @@ impl Panel for StagePanel {
         }
         let stage = layout::fit_4_3(stage_area);
 
-        let costume_key = costumes_key(ctx.document.project(), ctx.document.assets());
-        if self.costumes_key != Some(costume_key) {
+        let signatures = costume_signatures(ctx.document.project(), ctx.document.assets());
+        if self.costume_signatures != signatures {
             let costumes = costume_sources(ctx.document.project(), ctx.document.assets());
             if let Ok(mut state) = self.render_state.lock() {
                 state.set_costumes(costumes);
             }
-            self.costumes_key = Some(costume_key);
+            self.costume_signatures = signatures;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
         }
 
         ui.painter().rect_filled(stage, 0.0, Color32::BLACK);
