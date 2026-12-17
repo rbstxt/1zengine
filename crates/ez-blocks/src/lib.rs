@@ -299,6 +299,13 @@ impl BlocksEditor {
             return false;
         };
         let internal = self.internal_id(id);
+        // 入力を個別にした形には範囲欄が無い。数値を止めず、通常の更新へ戻す。
+        if let Some(block) = self.editor.workspace().blocks.get(&internal)
+            && let Some((_, bits)) = parse_builtin_opcode(&block.opcode)
+            && bits & TIME_BIT == 0
+        {
+            return false;
+        }
         self.editor.preview_field(
             internal,
             time_field(&params[param]),
@@ -407,10 +414,13 @@ impl BlocksEditor {
         if edited {
             let signatures_before = user_function_signatures(&self.project);
             let vars = self.project.vars.clone();
+            let forms_before = definitions::builtin_forms(&self.project);
             self.apply_workspace();
             let signatures_changed = signatures_before != user_function_signatures(&self.project);
             self.body_only = events.is_empty() && !signatures_changed && vars == self.project.vars;
-            if signatures_changed || vars != self.project.vars {
+            // 貼り付けなどで今まで無かった形のブロックが来たら、その定義も送る。
+            let forms_changed = forms_before != definitions::builtin_forms(&self.project);
+            if signatures_changed || vars != self.project.vars || forms_changed {
                 self.state.targets = section_targets(&self.project);
                 self.editor
                     .set_toolbox_xml(Some(toolbox_xml(&self.project)));
@@ -508,8 +518,12 @@ impl BlocksEditor {
             expanded
         };
         if changed {
+            let forms_before = definitions::builtin_forms(&self.project);
             self.editor.take_local_edit();
             self.apply_workspace();
+            if forms_before != definitions::builtin_forms(&self.project) {
+                self.send_definitions();
+            }
             self.pending_events.push(BlocksEvent::Edited);
         }
     }
@@ -518,10 +532,9 @@ impl BlocksEditor {
         let Some(block) = self.project_block_id(internal) else {
             return;
         };
-        // 色の切り替え前に未確定の入力があれば、ワークスペースから先に取り込む。
-        if self.editor.take_local_edit() {
-            self.apply_workspace();
-        }
+        // 色の値を作品側から読むので、切り替え前にワークスペースの編集を取り込む。
+        self.editor.take_local_edit();
+        self.apply_workspace();
         let changed = {
             let project = &self.project;
             let mut changed = false;
@@ -536,8 +549,12 @@ impl BlocksEditor {
             changed
         };
         if changed {
+            let forms_before = definitions::builtin_forms(&self.project);
             self.editor.take_local_edit();
             self.apply_workspace();
+            if forms_before != definitions::builtin_forms(&self.project) {
+                self.send_definitions();
+            }
             self.pending_events.push(BlocksEvent::Edited);
         }
     }
