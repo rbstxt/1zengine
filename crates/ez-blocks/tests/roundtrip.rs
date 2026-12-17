@@ -1040,6 +1040,22 @@ fn template_survives_a_section_roundtrip() {
 }
 
 #[test]
+fn editing_a_generated_hat_without_changes_keeps_the_short_name() {
+    let project = sample_project();
+    let section = BlockSection::Function(1);
+    let document = document_for_section(&project, section, &BTreeMap::new());
+    // 編集ダイアログで閉じたときと同じく、ezgenerated と ezname が落ちた形。
+    let xml = document
+        .workspace_xml
+        .replace(r#" ezgenerated="1" ezname="user fn""#, "");
+    assert_ne!(xml, document.workspace_xml);
+    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let (roundtrip, _) =
+        project_from_section_workspace(&workspace, &project, &BTreeMap::new(), section);
+    assert_eq!(roundtrip, project);
+}
+
+#[test]
 fn builtin_definitions_match_the_workspace_and_palette() {
     for builtin in Builtin::ALL {
         let project = single_builtin_project(builtin, Vec::new());

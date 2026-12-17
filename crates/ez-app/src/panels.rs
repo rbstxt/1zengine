@@ -84,6 +84,10 @@ pub struct TimelinePanel {
 }
 
 impl StagePanel {
+    pub fn vm_shared(&self) -> Option<std::sync::Arc<std::sync::Mutex<crate::stage_vm::VmShared>>> {
+        self.frame_source.vm_shared()
+    }
+
     pub fn new(target_format: Option<wgpu::TextureFormat>) -> Self {
         let render_state = Arc::new(Mutex::new(StageRenderState::new(target_format)));
         let frame_source = VmFrameSource::new(&render_state);

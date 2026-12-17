@@ -16,7 +16,7 @@ const INIT_CHUNK_OPS: u32 = 500;
 const MAX_PLAN_FRAMES: usize = 100_000;
 
 /// 実行する VM と、描画側の準備状況。UI と描画コールバックで共有する。
-pub(crate) struct VmShared {
+pub struct VmShared {
     pub(crate) machine: Option<Machine>,
     pub(crate) program: Option<Arc<Program>>,
     pub(crate) machine_version: u64,
@@ -394,6 +394,10 @@ impl VmFrameSource {
 }
 
 impl FrameSource for VmFrameSource {
+    fn vm_shared(&self) -> Option<Arc<Mutex<VmShared>>> {
+        Some(self.shared.clone())
+    }
+
     fn frame(&mut self, seconds: f64, out: &mut Vec<DrawCommand>) -> Result<(), String> {
         let mut shared = lock_vm(&self.shared);
         let seconds = if shared.fps.is_finite() && shared.fps > 0.0 {

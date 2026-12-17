@@ -354,6 +354,9 @@ pub(crate) struct Layout {
     pub(crate) text: Arc<TextScene>,
     pub(crate) fallback_images: Vec<ImageInstance>,
     spatial: SpatialGrid,
+    /// 文字幅の表。配置を作り直しても引き継ぎ、Canvas の measureText を繰り返さない。
+    pub(crate) width_cache: Arc<std::sync::Mutex<FxHashMap<String, f32>>>,
+    width_cache_salt: u64,
 }
 
 /// Transient path fills, kept in the original draw order and reused while the scene is unchanged.
@@ -729,6 +732,8 @@ impl Layout {
             text: Arc::new(TextScene::default()),
             fallback_images: Vec::new(),
             spatial: SpatialGrid::default(),
+            width_cache: Arc::default(),
+            width_cache_salt: 0,
         };
 
         let mut solid = SolidBatch {
@@ -749,7 +754,6 @@ impl Layout {
             translated_scripts: Vec::new(),
         };
         let mut string_ids: FxHashMap<String, u32> = FxHashMap::default();
-        let mut width_cache: FxHashMap<String, f32> = FxHashMap::default();
         let mut measures: FxHashMap<&str, Arc<Measure>> =
             FxHashMap::with_capacity_and_hasher(block_count, Default::default());
         let mut visiting: FxHashSet<&str> = FxHashSet::default();
@@ -769,6 +773,16 @@ impl Layout {
             format!("{:?}", text_style.weight).hash(&mut hasher);
             hasher.finish()
         };
+        // 文字幅の表は、書体や大きさの段階が同じときだけ前回から引き継ぐ。
+        let width_cache: Arc<std::sync::Mutex<FxHashMap<String, f32>>> = match previous {
+            Some((old, _)) if old.width_cache_salt == salt => Arc::clone(&old.width_cache),
+            _ => Arc::default(),
+        };
+        result.width_cache = Arc::clone(&width_cache);
+        result.width_cache_salt = salt;
+        let mut width_cache_guard = width_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut fingerprints: FxHashMap<&str, u64> = FxHashMap::default();
 
         for root in &workspace.roots {
@@ -812,7 +826,7 @@ impl Layout {
                             settings.as_deref(),
                             text_style,
                             &measures,
-                            &mut width_cache,
+                            &mut width_cache_guard,
                             &choices,
                             rtl,
                             debugger_blocks,
@@ -1113,7 +1127,7 @@ impl Layout {
                                         ctx,
                                         text,
                                         text_style.direction(*direction),
-                                        &mut width_cache,
+                                        &mut width_cache_guard,
                                     ),
                                     color: *color,
                                     direction: *direction,
@@ -1450,11 +1464,23 @@ fn output_target_is_indexed(block: &Block, workspace: &Workspace, index: usize) 
         .is_some_and(|candidate| candidate.kind == "list" || candidate.kind.starts_with("array:"))
 }
 
-fn ez_checkbox_input(block: &Block, arg: &Arg) -> bool {
-    block.opcode.starts_with("ez_builtin_")
+fn ez_checkbox_input(block: &Block, arg: &Arg, workspace: &Workspace) -> bool {
+    if block.opcode.starts_with("ez_builtin_")
         && arg.kind == "input_value"
         && permits_boolean_only(&arg.check)
         && arg.name.starts_with("P_")
+    {
+        return true;
+    }
+    // 自作関数の呼び出しでは、真偽値の影ブロックをチェックボックスとして出す。
+    block.opcode.starts_with("ez_call_")
+        && arg.name.starts_with("ARG")
+        && block
+            .inputs
+            .get(&arg.name)
+            .and_then(|input| input.shadow.as_ref())
+            .and_then(|id| workspace.blocks.get(id))
+            .is_some_and(|child| child.opcode == "ez_bool")
 }
 
 fn ez_checkbox_field(input_name: &str) -> String {
@@ -2257,7 +2283,7 @@ impl Measure {
                             // scratch-blocks/core/block_render_svg_vertical.js:409,901
                             x = x.max(m.input_and_field_min_x);
                         }
-                        let checkbox = ez_checkbox_input(block, arg)
+                        let checkbox = ez_checkbox_input(block, arg, workspace)
                             && block
                                 .inputs
                                 .get(&arg.name)

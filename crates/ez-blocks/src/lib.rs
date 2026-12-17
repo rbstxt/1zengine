@@ -184,7 +184,11 @@ pub struct BlocksEditor {
     pending_function_edit: Option<usize>,
     display_seconds: f64,
     report_machine: Option<(Project, ez_vm::Machine)>,
+    report_evaluator: Option<ReportEvaluator>,
 }
+
+/// 値ブロックの結果表示で式を計算する側。ステージの VM を使い回すためにある。
+pub type ReportEvaluator = Arc<dyn Fn(&ez_core::Expr, f64) -> Option<ez_vm::Value> + Send + Sync>;
 
 impl BlocksEditor {
     pub fn new(project: Project, format: Option<wgpu::TextureFormat>) -> Self {
@@ -220,6 +224,7 @@ impl BlocksEditor {
             pending_function_edit: None,
             display_seconds: 0.0,
             report_machine: None,
+            report_evaluator: None,
         };
         this.reload();
         this
@@ -228,6 +233,11 @@ impl BlocksEditor {
     /// 今表示している時刻。値ブロックを押したときの結果表示に使う。
     pub fn set_display_seconds(&mut self, seconds: f64) {
         self.display_seconds = seconds;
+    }
+
+    /// 結果表示の計算を外側の VM に任せる。未設定なら自分で組み立てる。
+    pub fn set_report_evaluator(&mut self, evaluator: ReportEvaluator) {
+        self.report_evaluator = Some(evaluator);
     }
 
     /// 直前のフレームで、開いている本文だけを更新した場合の履歴用。
@@ -668,6 +678,11 @@ impl BlocksEditor {
 
     fn eval_report(&mut self, expr: &ez_core::Expr) -> String {
         let seconds = self.display_seconds;
+        if let Some(evaluator) = &self.report_evaluator {
+            return evaluator(expr, seconds)
+                .map(format_report_value)
+                .unwrap_or_default();
+        }
         let machine = match self.report_machine() {
             Some(machine) => machine,
             None => return String::new(),
