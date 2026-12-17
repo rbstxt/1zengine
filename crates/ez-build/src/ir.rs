@@ -403,6 +403,15 @@ pub fn s_pow(a: SExpr, b: SExpr) -> SExpr {
             let sq = s_mul(a.clone(), a);
             return s_mul(sq.clone(), sq);
         }
+        if p == 5.0 {
+            let sq = s_mul(a.clone(), a.clone());
+            return s_mul(s_mul(sq.clone(), sq), a);
+        }
+        if p == 6.0 {
+            let sq = s_mul(a.clone(), a.clone());
+            let cube = s_mul(sq, a);
+            return s_mul(cube.clone(), cube);
+        }
         if p == -1.0 {
             return s_div(SExpr::Num(1.0), a);
         }

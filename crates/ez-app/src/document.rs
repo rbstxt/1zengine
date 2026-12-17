@@ -156,6 +156,10 @@ impl Document {
         self.open_group = None;
     }
 
+    pub(crate) fn editing_group(&self, group: u64) -> bool {
+        self.open_group == Some(group)
+    }
+
     pub fn group_open(&self) -> bool {
         self.open_group.is_some()
     }

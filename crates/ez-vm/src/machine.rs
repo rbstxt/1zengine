@@ -13,8 +13,8 @@ use crate::geom::{
     rotate_trig, shape_kind,
 };
 use crate::op::{
-    BatchStore, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst,
-    HOW_ADD, HOW_JOIN, HOW_MUL, HOW_SET, OneInst, Op, PairInst, ShockInst,
+    BatchStore, Compiled, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest,
+    DrawInst, HOW_ADD, HOW_JOIN, HOW_MUL, HOW_SET, OneInst, Op, PairInst, ShockInst,
 };
 use crate::program::ClockNow;
 use crate::program::{NameKind, Program, lookup_prefix};
@@ -107,6 +107,7 @@ pub struct Machine {
     miss_prefix: HashSet<(u32, i64)>,
     init_miss_names: HashSet<String>,
     init_miss_prefix: HashSet<(u32, i64)>,
+    init_pc: Option<u32>,
     reused_init: bool,
     #[cfg(feature = "op-counts")]
     op_counts: std::collections::BTreeMap<&'static str, u64>,
@@ -114,29 +115,84 @@ pub struct Machine {
     ip_counts: std::collections::BTreeMap<u32, u64>,
     empty: Arc<str>,
     zero: Arc<str>,
+    #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+    wasm_code: Option<Arc<Compiled>>,
 }
 
 impl Machine {
     /// `init` を 1 回実行し、その時点の変数を基準にする。
     pub fn new(program: Arc<Program>) -> Result<Self, RuntimeError> {
+        let mut machine = Self::start_init(program);
+        while !machine.run_init_chunk(u32::MAX)? {}
+        Ok(machine)
+    }
+
+    /// `init` をまだ実行しない機械を作る。編集中の長い初期化を画面へ分けて入れる入口。
+    pub fn start_init(program: Arc<Program>) -> Self {
         let mut machine = Self::blank(program);
         machine.steps = INIT_STEP_LIMIT;
-        machine.run::<false>(machine.program.code.init_ip, &mut Vec::new())?;
-        machine.snapshot();
-        Ok(machine)
+        machine.step_kind = "初期化";
+        let init_ip = machine.program.code.init_ip;
+        machine.init_pc = Some(init_ip);
+        machine
+    }
+
+    /// 中断した `init` を `budget` 個まで進める。終わったら true を返す。
+    pub fn run_init_chunk(&mut self, budget: u32) -> Result<bool, RuntimeError> {
+        let Some(mut pc) = self.init_pc else {
+            return Ok(true);
+        };
+        if budget == 0 {
+            return Ok(false);
+        }
+        let mut out = Vec::new();
+        let mut steps = self.steps;
+        let mut remaining = budget;
+        loop {
+            if remaining == 0 {
+                self.init_pc = Some(pc);
+                self.steps = steps;
+                return Ok(false);
+            }
+            let ip = pc;
+            if steps == 0 {
+                return Err(self.step_error(ip));
+            }
+            steps -= 1;
+            remaining -= 1;
+            let Some(op) = self.program.code.ops.get(pc as usize).copied() else {
+                return Err(self.internal(ip));
+            };
+            #[cfg(feature = "op-counts")]
+            {
+                *self.op_counts.entry(crate::op::op_name(op)).or_insert(0) += 1;
+                *self.ip_counts.entry(ip).or_insert(0) += 1;
+            }
+            pc += 1;
+            steps = self.exec::<false>(op, &mut pc, &mut out, ip, steps)?;
+            out.clear();
+            if matches!(op, Op::Stop) {
+                self.init_pc = None;
+                self.steps = steps;
+                self.snapshot();
+                return Ok(true);
+            }
+        }
     }
 
     /// `init` の入力と変数の並びが同じなら、前の機械の `init` 直後の状態を使い回す。
     /// 少しでも違えば `init` を実行し直す。
     pub fn with_program(previous: Machine, program: Arc<Program>) -> Result<Self, RuntimeError> {
-        if previous.program.init_key != program.init_key
-            || previous.program.layout_key != program.layout_key
-        {
+        if previous.init_pc.is_some() || !previous.program.same_init(&program) {
             return Self::new(program);
         }
         let mut machine = previous;
         machine.restore();
         machine.program = program;
+        #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+        {
+            machine.wasm_code = None;
+        }
         machine
             .nreg
             .resize(machine.program.code.nregs as usize, 0.0);
@@ -168,6 +224,11 @@ impl Machine {
     /// 直前の `with_program` で `init` を使い回したか。
     pub fn reused_init(&self) -> bool {
         self.reused_init
+    }
+
+    /// 描画命令を取り出したあと、次の編集で引き継げるよう変数を `init` 直後へ戻す。
+    pub fn restore_after_frame(&mut self) {
+        self.restore();
     }
 
     #[cfg(feature = "op-counts")]
@@ -330,6 +391,7 @@ impl Machine {
             miss_prefix: HashSet::new(),
             init_miss_names: HashSet::new(),
             init_miss_prefix: HashSet::new(),
+            init_pc: None,
             reused_init: false,
             #[cfg(feature = "op-counts")]
             op_counts: std::collections::BTreeMap::new(),
@@ -337,6 +399,8 @@ impl Machine {
             ip_counts: std::collections::BTreeMap::new(),
             empty: Arc::from(""),
             zero,
+            #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+            wasm_code: None,
             program,
         };
         for &(slot, reg) in &machine.program.code.num_reg_slots {
@@ -422,6 +486,14 @@ impl Machine {
         self.dirty_lists.clear();
     }
 
+    fn exec_code(&self) -> &Compiled {
+        #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+        if let Some(code) = &self.wasm_code {
+            return code;
+        }
+        &self.program.code
+    }
+
     fn run<const TRACK: bool>(
         &mut self,
         start: u32,
@@ -436,7 +508,7 @@ impl Machine {
                 return Err(self.step_error(ip));
             }
             steps -= 1;
-            let Some(op) = self.program.code.ops.get(pc as usize).copied() else {
+            let Some(op) = self.exec_code().ops.get(pc as usize).copied() else {
                 return Err(self.internal(ip));
             };
             #[cfg(feature = "op-counts")]
@@ -972,13 +1044,12 @@ impl Machine {
             }
             Op::Clock { dst, kind } => self.nw(dst, self.clock_kind(kind)),
             Op::Call(index) => {
-                let program = Arc::clone(&self.program);
-                let Some(inst) = program.code.calls.get(index as usize) else {
+                let Some(inst) = self.exec_code().calls.get(index as usize).cloned() else {
                     return Err(self.internal(ip));
                 };
-                self.call_moves::<TRACK>(inst);
+                self.call_moves::<TRACK>(&inst);
                 let func = inst.func;
-                let Some(entry) = program.code.func_entry.get(func as usize).copied() else {
+                let Some(entry) = self.exec_code().func_entry.get(func as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 if let Some(slot) = self.ret.get_mut(func as usize) {
@@ -990,31 +1061,31 @@ impl Machine {
                 *pc = self.ret.get(func as usize).copied().unwrap_or(0);
             }
             Op::Ease(index) => {
-                let Some(inst) = self.program.code.eases.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().eases.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_ease::<TRACK>(inst);
             }
             Op::Batch(index) => {
-                let Some(inst) = self.program.code.batches.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().batches.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 return self.exec_batch::<TRACK>(inst, ip, steps);
             }
             Op::Bezier(index) => {
-                let Some(inst) = self.program.code.beziers.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().beziers.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_bezier::<TRACK>(inst);
             }
             Op::Rotate(index) => {
-                let Some(inst) = self.program.code.rotates.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().rotates.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_rotate::<TRACK>(inst);
             }
             Op::Distance(index) => {
-                let Some(inst) = self.program.code.distances.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().distances.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_one::<TRACK>(
@@ -1028,7 +1099,7 @@ impl Machine {
                 );
             }
             Op::Direction(index) => {
-                let Some(inst) = self.program.code.directions.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().directions.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 let value = self.direction_cached(
@@ -1040,7 +1111,7 @@ impl Machine {
                 self.exec_one::<TRACK>(inst, value);
             }
             Op::ClampB(index) => {
-                let Some(inst) = self.program.code.clamps.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().clamps.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_one::<TRACK>(
@@ -1049,13 +1120,13 @@ impl Machine {
                 );
             }
             Op::Draw(index) => {
-                let Some(inst) = self.program.code.draws.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().draws.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_draw(inst, out);
             }
             Op::Shock(index) => {
-                let Some(inst) = self.program.code.shocks.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().shocks.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_shock(inst, out);
@@ -1139,11 +1210,16 @@ impl Machine {
     }
 
     fn exec_ease<const TRACK: bool>(&mut self, inst: crate::op::EaseInst) {
+        let input = self.ease_in(inst);
+        self.exec_ease_input::<TRACK>(inst, input);
+    }
+
+    fn exec_ease_input<const TRACK: bool>(&mut self, inst: crate::op::EaseInst, input: EaseIn) {
         let Some(kind) = self.ease_kind(inst.kind, inst.kind_reg) else {
             self.apply_num::<TRACK>(inst.dest, inst.how, 0.0);
             return;
         };
-        let (value, inn, outn) = self.eval_ease(kind, self.ease_in(inst));
+        let (value, inn, outn) = self.eval_ease(kind, input);
         if inst.how == HOW_MUL && kind == CurveKind::InOut {
             let current = num(self.dest_num(inst.dest));
             self.dest_set_num::<TRACK>(inst.dest, current * num(inn) + num(outn));
@@ -1270,7 +1346,7 @@ impl Machine {
             let segments = with_cell_str(cell, |text| bezier_segments(cache, text));
             bezier_at(&segments, t)
         } else {
-            let Some(segments) = self.program.code.curves.get(inst.points_const as usize) else {
+            let Some(segments) = self.exec_code().curves.get(inst.points_const as usize) else {
                 return;
             };
             let segments = Arc::clone(segments);
@@ -1349,23 +1425,41 @@ impl Machine {
     }
 
     fn exec_draw(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
+        let len = match inst.op {
+            DRAW_QUEUE => 6,
+            DRAW_HSVA | DRAW_SHAPE => 10,
+            DRAW_LINE => 12,
+            DRAW_ARC => 11,
+            _ => 0,
+        };
+        let mut r = [0.0; 12];
+        for i in 0..len {
+            r[i] = self.nr(inst.r[i]);
+        }
+        if let CostumeSrc::Prefix { num, .. } = inst.costume {
+            r[10] = self.nr(num);
+        }
+        self.exec_draw_values(inst, out, r);
+    }
+
+    fn exec_draw_values(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: [f64; 12]) {
         match inst.op {
-            DRAW_QUEUE | DRAW_HSVA => self.draw_costume(inst, out),
-            DRAW_LINE => self.draw_line(inst, out),
-            DRAW_ARC => self.draw_arc(inst, out),
-            DRAW_SHAPE => self.draw_shape(inst, out),
+            DRAW_QUEUE | DRAW_HSVA => self.draw_costume(inst, out, &r),
+            DRAW_LINE => self.draw_line(inst, out, &r),
+            DRAW_ARC => self.draw_arc(inst, out, &r),
+            DRAW_SHAPE => self.draw_shape(inst, out, &r),
             _ => {}
         }
     }
 
-    fn draw_costume(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
-        let Some(costume) = self.costume_of(inst.costume, inst.block) else {
+    fn draw_costume(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: &[f64; 12]) {
+        let Some(costume) = self.costume_of(inst.costume, inst.block, r[10]) else {
             return;
         };
-        let no_camera = truth_num(self.nr(inst.r[4]));
-        let (x, y, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
-        let size = num(self.nr(inst.r[3])) * scale;
-        let mut direction = num(self.nr(inst.r[2]));
+        let no_camera = truth_num(r[4]);
+        let (x, y, scale) = self.map_xy(r[0], r[1], no_camera);
+        let size = num(r[3]) * scale;
+        let mut direction = num(r[2]);
         if !no_camera {
             let cam = self.cam();
             direction += cam.direction + cam.sdir;
@@ -1375,17 +1469,17 @@ impl Machine {
         }
         let hsva = inst.op == DRAW_HSVA;
         let (_, b, c) = if hsva {
-            let no_hue = truth_num(self.nr(inst.r[5]));
+            let no_hue = truth_num(r[5]);
             let hue = if no_hue { 0.0 } else { self.hue() };
             let rgb = hsv_to_rgb(
-                (num(self.nr(inst.r[6])) + hue) * 3.6,
-                num(self.nr(inst.r[7])) / 100.0,
-                num(self.nr(inst.r[8])) / 100.0,
+                (num(r[6]) + hue) * 3.6,
+                num(r[7]) / 100.0,
+                num(r[8]) / 100.0,
             );
-            let alpha = (100.0 - num(self.nr(inst.r[9]))) / 100.0;
+            let alpha = (100.0 - num(r[9])) / 100.0;
             (rgb, [0.0, 0.0, 0.0, 0.0], [rgb[0], rgb[1], rgb[2], alpha])
         } else {
-            let no_color = truth_num(self.nr(inst.r[5]));
+            let no_color = truth_num(r[5]);
             let color = if no_color {
                 0.0
             } else {
@@ -1425,16 +1519,16 @@ impl Machine {
         );
     }
 
-    fn draw_line(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
-        let width0 = num(self.nr(inst.r[4]));
+    fn draw_line(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: &[f64; 12]) {
+        let width0 = num(r[4]);
         if width0 <= 0.0 {
             return;
         }
-        let no_camera = truth_num(self.nr(inst.r[11]));
-        let raw_x1 = num(self.nr(inst.r[0]));
-        let raw_y1 = num(self.nr(inst.r[1]));
-        let raw_x2 = num(self.nr(inst.r[2]));
-        let raw_y2 = num(self.nr(inst.r[3]));
+        let no_camera = truth_num(r[11]);
+        let raw_x1 = num(r[0]);
+        let raw_y1 = num(r[1]);
+        let raw_x2 = num(r[2]);
+        let raw_y2 = num(r[3]);
         let (x1, y1, scale) = self.map_xy(raw_x1, raw_y1, no_camera);
         let (x2, y2, _) = self.map_xy(raw_x2, raw_y2, no_camera);
         let len = distance(raw_x1, raw_y1, raw_x2, raw_y2);
@@ -1442,15 +1536,10 @@ impl Machine {
             return;
         }
         let width = width0 * scale;
-        let shadow = truth_num(self.nr(inst.r[10]));
-        let weighted = truth_num(self.nr(inst.r[9]));
+        let shadow = truth_num(r[10]);
+        let weighted = truth_num(r[9]);
         if weighted {
-            let Some(color) = self.rgba(
-                self.nr(inst.r[5]),
-                self.nr(inst.r[6]),
-                self.nr(inst.r[7]),
-                self.nr(inst.r[8]),
-            ) else {
+            let Some(color) = self.rgba(r[5], r[6], r[7], r[8]) else {
                 return;
             };
             let open = scratch_atan_deg(width0 / len);
@@ -1495,12 +1584,7 @@ impl Machine {
                 },
             );
         } else {
-            let Some(color) = self.rgba(
-                self.nr(inst.r[5]),
-                self.nr(inst.r[6]),
-                self.nr(inst.r[7]),
-                self.nr(inst.r[8]),
-            ) else {
+            let Some(color) = self.rgba(r[5], r[6], r[7], r[8]) else {
                 return;
             };
             self.push_draw(
@@ -1517,16 +1601,16 @@ impl Machine {
         }
     }
 
-    fn draw_arc(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
-        let no_camera = truth_num(self.nr(inst.r[10]));
-        let (x, y, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
-        let (inner, outer) = nonneg_pair(num(self.nr(inst.r[4])), num(self.nr(inst.r[5])));
+    fn draw_arc(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: &[f64; 12]) {
+        let no_camera = truth_num(r[10]);
+        let (x, y, scale) = self.map_xy(r[0], r[1], no_camera);
+        let (inner, outer) = nonneg_pair(num(r[4]), num(r[5]));
         let inner = inner / 2.0 * scale;
         let outer = outer / 2.0 * scale;
         if inner == outer {
             return;
         }
-        let (mut start, mut end) = ordered(num(self.nr(inst.r[2])), num(self.nr(inst.r[3])));
+        let (mut start, mut end) = ordered(num(r[2]), num(r[3]));
         if end - start > 360.0 {
             start = 0.0;
             end = 360.0;
@@ -1536,12 +1620,7 @@ impl Machine {
             start += cam.direction + cam.sdir;
             end += cam.direction + cam.sdir;
         }
-        let Some(color) = self.rgba(
-            self.nr(inst.r[6]),
-            self.nr(inst.r[7]),
-            self.nr(inst.r[8]),
-            self.nr(inst.r[9]),
-        ) else {
+        let Some(color) = self.rgba(r[6], r[7], r[8], r[9]) else {
             return;
         };
         self.push_arc(
@@ -1553,7 +1632,7 @@ impl Machine {
         );
     }
 
-    fn draw_shape(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
+    fn draw_shape(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: &[f64; 12]) {
         let kind = if inst.shape == DYN {
             let Some(kind) = with_cell_str(self.vref(inst.shape_reg), shape_kind) else {
                 return;
@@ -1562,25 +1641,20 @@ impl Machine {
         } else {
             u32::from(inst.shape)
         };
-        let no_camera = truth_num(self.nr(inst.r[9]));
-        let (x, y, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
-        let (inner, outer) = nonneg_pair(num(self.nr(inst.r[2])), num(self.nr(inst.r[3])));
+        let no_camera = truth_num(r[9]);
+        let (x, y, scale) = self.map_xy(r[0], r[1], no_camera);
+        let (inner, outer) = nonneg_pair(num(r[2]), num(r[3]));
         let inner = inner / 2.0 * scale;
         let outer = outer / 2.0 * scale;
         if inner == outer {
             return;
         }
-        let mut direction = num(self.nr(inst.r[4]));
+        let mut direction = num(r[4]);
         if !no_camera {
             let cam = self.cam();
             direction += cam.direction + cam.sdir;
         }
-        let Some(color) = self.rgba(
-            self.nr(inst.r[5]),
-            self.nr(inst.r[6]),
-            self.nr(inst.r[7]),
-            self.nr(inst.r[8]),
-        ) else {
+        let Some(color) = self.rgba(r[5], r[6], r[7], r[8]) else {
             return;
         };
         self.push_draw(
@@ -1867,7 +1941,7 @@ impl Machine {
         num(self.get_num(self.program.camera.hue))
     }
 
-    fn costume_of(&mut self, src: CostumeSrc, block: u32) -> Option<u32> {
+    fn costume_of(&mut self, src: CostumeSrc, block: u32, prefix_num: f64) -> Option<u32> {
         match src {
             CostumeSrc::Index(index) => Some(index),
             CostumeSrc::Missing(index) => {
@@ -1887,16 +1961,14 @@ impl Machine {
             }
             CostumeSrc::Template(index) => {
                 let template = self
-                    .program
-                    .code
+                    .exec_code()
                     .costume_templates
                     .get(index as usize)
                     .copied()?;
                 let mut name = Cell::Text(Arc::clone(&self.empty));
                 for at in 0..usize::from(template.len) {
                     let part = self
-                        .program
-                        .code
+                        .exec_code()
                         .costume_parts
                         .get(template.start as usize + at)
                         .copied()?;
@@ -1917,12 +1989,12 @@ impl Machine {
                     None
                 }
             }
-            CostumeSrc::Prefix { prefix, num: reg } => {
-                let number = self.nr(reg);
+            CostumeSrc::Prefix { prefix, .. } => {
+                let number = prefix_num;
                 let found = {
                     let program = &self.program;
-                    let key = program
-                        .code
+                    let key = self
+                        .exec_code()
                         .strs
                         .get(prefix as usize)
                         .map(Arc::as_ref)
@@ -2250,7 +2322,7 @@ impl Machine {
     }
 
     fn block_at(&self, ip: u32) -> Option<BlockId> {
-        let blocks = &self.program.code.blocks;
+        let blocks = &self.exec_code().blocks;
         let at = blocks.partition_point(|(at, _)| *at <= ip);
         at.checked_sub(1).map(|index| BlockId(blocks[index].1))
     }
@@ -2462,8 +2534,7 @@ impl Machine {
     }
 
     fn const_n(&self, index: u32) -> f64 {
-        self.program
-            .code
+        self.exec_code()
             .consts
             .get(index as usize)
             .copied()
@@ -2471,8 +2542,7 @@ impl Machine {
     }
 
     fn str_at(&self, index: u32) -> Arc<str> {
-        self.program
-            .code
+        self.exec_code()
             .strs
             .get(index as usize)
             .cloned()
