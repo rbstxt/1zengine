@@ -96,6 +96,8 @@ pub struct Machine {
     reused_init: bool,
     #[cfg(feature = "op-counts")]
     op_counts: std::collections::BTreeMap<&'static str, u64>,
+    #[cfg(feature = "op-counts")]
+    ip_counts: std::collections::BTreeMap<u32, u64>,
     empty: Arc<str>,
 }
 
@@ -156,11 +158,34 @@ impl Machine {
     #[cfg(feature = "op-counts")]
     pub fn clear_op_counts(&mut self) {
         self.op_counts.clear();
+        self.ip_counts.clear();
     }
 
     #[cfg(feature = "op-counts")]
     pub fn op_counts(&self) -> &std::collections::BTreeMap<&'static str, u64> {
         &self.op_counts
+    }
+
+    #[cfg(feature = "op-counts")]
+    pub fn op_hotspots(&self, limit: usize) -> Vec<String> {
+        let mut entries: Vec<_> = self.ip_counts.iter().collect();
+        entries.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+        entries
+            .into_iter()
+            .take(limit)
+            .map(|(ip, count)| {
+                let block = self.block_at(*ip).map(|id| id.0).unwrap_or(0);
+                let op = self
+                    .program
+                    .code
+                    .ops
+                    .get(*ip as usize)
+                    .copied()
+                    .map(crate::op::op_name)
+                    .unwrap_or("?");
+                format!("{ip}#{block}:{op}:{count}")
+            })
+            .collect()
     }
 
     /// `out` を空にして、`init` 直後の変数から `frame` を 1 回実行する。
@@ -277,6 +302,8 @@ impl Machine {
             reused_init: false,
             #[cfg(feature = "op-counts")]
             op_counts: std::collections::BTreeMap::new(),
+            #[cfg(feature = "op-counts")]
+            ip_counts: std::collections::BTreeMap::new(),
             empty: Arc::from(""),
             program,
         };
@@ -372,6 +399,7 @@ impl Machine {
             #[cfg(feature = "op-counts")]
             {
                 *self.op_counts.entry(crate::op::op_name(op)).or_insert(0) += 1;
+                *self.ip_counts.entry(ip).or_insert(0) += 1;
             }
             pc += 1;
             self.exec(op, &mut pc, out, ip)?;

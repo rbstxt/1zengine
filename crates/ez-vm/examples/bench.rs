@@ -70,6 +70,19 @@ fn measure(name: &str, project: &Project) {
             .collect::<Vec<_>>()
             .join(",");
         println!("{name} frame_op_avg={average:.1} frame_op_top={top}");
+        let hotspots = machine
+            .op_hotspots(24)
+            .into_iter()
+            .map(|item| {
+                let mut parts = item.rsplitn(2, ':');
+                let count =
+                    parts.next().unwrap_or("0").parse::<f64>().unwrap_or(0.0) / times as f64;
+                let place = parts.next().unwrap_or("");
+                format!("{place}:{count:.2}")
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        println!("{name} frame_ip_top={hotspots}");
         machine.clear_op_counts();
     }
     let mut frames = Vec::with_capacity(times);
