@@ -27,6 +27,19 @@ use crate::value::{
     UN_TAN, bin_num, cmp_flag, compare_nums, num, scratch_cos, scratch_sin, to_number, un_num,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheDep {
+    Num(u32),
+    Val(u32),
+    List(u32),
+}
+
+#[derive(Clone, Default)]
+struct WriteSet {
+    deps: Vec<CacheDep>,
+    all: bool,
+}
+
 struct Emit<'a> {
     project: &'a Project,
     sem: &'a Sem,
@@ -46,6 +59,8 @@ struct Emit<'a> {
     const_values: Vec<f64>,
     text_regs: HashMap<String, u16>,
     fixed_n_count: u16,
+    n_floor: u16,
+    hoisted_nums: Vec<Vec<(String, u16)>>,
 }
 
 pub(crate) fn emit(project: &Project, sem: Sem) -> Result<Program, Vec<Diagnostic>> {
@@ -155,6 +170,8 @@ impl<'a> Emit<'a> {
             const_values,
             text_regs,
             fixed_n_count: const_count + scalar_count as u16,
+            n_floor: 0,
+            hoisted_nums: Vec::new(),
         }
     }
 
@@ -222,6 +239,8 @@ impl<'a> Emit<'a> {
         self.v_top = 0;
         self.n_max = 0;
         self.v_max = 0;
+        self.n_floor = 0;
+        self.hoisted_nums.clear();
     }
 
     fn end_frame(&mut self) {
@@ -351,8 +370,58 @@ impl<'a> Emit<'a> {
                 self.emit_stmt(block.id, &block.stmt);
                 index += 1;
             }
-            self.n_top = n;
+            self.n_top = n.max(self.n_floor);
             self.v_top = v;
+        }
+    }
+
+    fn write_set(&self, blocks: &[Block]) -> WriteSet {
+        let mut writes = WriteSet::default();
+        for block in blocks {
+            self.write_stmt(&block.stmt, &mut writes);
+        }
+        writes
+    }
+
+    fn write_stmt(&self, stmt: &Stmt, writes: &mut WriteSet) {
+        match stmt {
+            Stmt::Assign { to, .. } => self.write_place(to, writes),
+            Stmt::Push { list, .. } | Stmt::Clear { list } => {
+                if let Some(slot) = global_list_slot(self.sem, list) {
+                    add_dep(&mut writes.deps, CacheDep::List(slot));
+                } else {
+                    writes.all = true;
+                }
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                for block in then.iter().chain(otherwise) {
+                    self.write_stmt(&block.stmt, writes);
+                }
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                for block in body {
+                    self.write_stmt(&block.stmt, writes);
+                }
+            }
+            Stmt::Call { .. } => writes.all = true,
+            Stmt::Builtin { outputs, .. } => {
+                for output in outputs {
+                    self.write_place(&output.to, writes);
+                }
+            }
+            Stmt::Return | Stmt::Comment { .. } => {}
+        }
+    }
+
+    fn write_place(&self, place: &Place, writes: &mut WriteSet) {
+        let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
+            writes.all = true;
+            return;
+        };
+        if let Some(dep) = cache_dep(slot) {
+            add_dep(&mut writes.deps, dep);
         }
     }
 
@@ -429,10 +498,14 @@ impl<'a> Emit<'a> {
             }
             Stmt::Repeat { times, body } => self.emit_repeat(times, body),
             Stmt::RepeatUntil { cond, body } => {
+                let writes = self.write_set(body);
+                let hoisted = self.prepare_hoisted_nums(body, &writes);
+                self.hoisted_nums.push(hoisted);
                 let loop_ip = self.code.ops.len() as u32;
                 self.mark_block(id.0);
                 let end_jumps = self.emit_true_jumps(cond);
                 self.emit_blocks(body);
+                self.hoisted_nums.pop();
                 self.op(Op::Jump(loop_ip));
                 for at in end_jumps {
                     self.patch(at);
@@ -471,9 +544,13 @@ impl<'a> Emit<'a> {
         let c = self.code.consts.len() as u32;
         self.code.consts.push(-1.0);
         self.op(Op::NImm { dst: counter, c });
+        let writes = self.write_set(body);
+        let hoisted = self.prepare_hoisted_nums(body, &writes);
+        self.hoisted_nums.push(hoisted);
         let skip = self.jump();
         let body_ip = self.code.ops.len() as u32;
         self.emit_blocks(body);
+        self.hoisted_nums.pop();
         let check = self.code.ops.len() as u32;
         self.patch_to(skip, check);
         self.op(Op::NRepeat {
@@ -536,7 +613,208 @@ impl<'a> Emit<'a> {
         self.ty(expr) == Ty::Num
     }
 
+    fn hoisted_num_key(&self, key: &str) -> Option<u16> {
+        self.hoisted_nums.iter().rev().find_map(|entries| {
+            entries
+                .iter()
+                .find_map(|(cached, reg)| (cached == key).then_some(*reg))
+        })
+    }
+
+    fn prepare_hoisted_nums(&mut self, body: &[Block], writes: &WriteSet) -> Vec<(String, u16)> {
+        let mut candidates: HashMap<String, Expr> = HashMap::new();
+        for block in body {
+            self.hoist_stmt_candidates(&block.stmt, writes, &mut candidates);
+        }
+        let mut candidates: Vec<_> = candidates.into_iter().collect();
+        candidates.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut entries = Vec::new();
+        for (key, expr) in candidates {
+            if self.hoisted_num_key(&key).is_some() {
+                continue;
+            }
+            let top = self.n_top;
+            let hold = self.alloc_n();
+            let value = self.emit_num(&expr);
+            self.op(Op::NCopy {
+                dst: hold,
+                src: value,
+            });
+            self.n_top = top.saturating_add(1);
+            self.n_floor = self.n_floor.max(self.n_top);
+            entries.push((key, hold));
+        }
+        entries
+    }
+
+    fn hoist_stmt_candidates(
+        &self,
+        stmt: &Stmt,
+        writes: &WriteSet,
+        candidates: &mut HashMap<String, Expr>,
+    ) {
+        match stmt {
+            Stmt::Assign { to, value, .. } => {
+                if let Some(index) = &to.index {
+                    self.hoist_expr_candidates(index, writes, candidates);
+                }
+                self.hoist_expr_candidates(value, writes, candidates);
+            }
+            Stmt::Push { value, .. } => self.hoist_expr_candidates(value, writes, candidates),
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.hoist_expr_candidates(cond, writes, candidates);
+                for block in then.iter().chain(otherwise) {
+                    self.hoist_stmt_candidates(&block.stmt, writes, candidates);
+                }
+            }
+            Stmt::Repeat { times, body } => {
+                self.hoist_expr_candidates(times, writes, candidates);
+                for block in body {
+                    self.hoist_stmt_candidates(&block.stmt, writes, candidates);
+                }
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                self.hoist_expr_candidates(cond, writes, candidates);
+                for block in body {
+                    self.hoist_stmt_candidates(&block.stmt, writes, candidates);
+                }
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for expr in args {
+                    self.hoist_expr_candidates(expr, writes, candidates);
+                }
+                for output in outputs {
+                    if let Some(index) = &output.to.index {
+                        self.hoist_expr_candidates(index, writes, candidates);
+                    }
+                }
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for expr in args.iter().flatten() {
+                    self.hoist_expr_candidates(expr, writes, candidates);
+                }
+                for output in outputs {
+                    if let Some(index) = &output.to.index {
+                        self.hoist_expr_candidates(index, writes, candidates);
+                    }
+                }
+            }
+            Stmt::Clear { .. } | Stmt::Return | Stmt::Comment { .. } => {}
+        }
+    }
+
+    fn hoist_expr_candidates(
+        &self,
+        expr: &Expr,
+        writes: &WriteSet,
+        candidates: &mut HashMap<String, Expr>,
+    ) {
+        if self.hoist_candidate(expr, writes) {
+            candidates.insert(format!("{expr:?}"), expr.clone());
+            return;
+        }
+        match expr {
+            Expr::Read { place } => {
+                if let Some(index) = &place.index {
+                    self.hoist_expr_candidates(index, writes, candidates);
+                }
+            }
+            Expr::Binary { a, b, .. } => {
+                self.hoist_expr_candidates(a, writes, candidates);
+                self.hoist_expr_candidates(b, writes, candidates);
+            }
+            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
+                self.hoist_expr_candidates(a, writes, candidates);
+            }
+            Expr::Num { .. }
+            | Expr::Text { .. }
+            | Expr::Bool { .. }
+            | Expr::Arg { .. }
+            | Expr::Clock { .. }
+            | Expr::ListLength { .. } => {}
+        }
+    }
+
+    fn hoist_candidate(&self, expr: &Expr, writes: &WriteSet) -> bool {
+        if !matches!(self.ty(expr), Ty::Num | Ty::Bool) || self.const_num(expr).is_some() {
+            return false;
+        }
+        let cost = match expr {
+            Expr::Binary { kind, .. } => match kind {
+                BinaryOp::Contains | BinaryOp::LetterOf | BinaryOp::Join => 3,
+                BinaryOp::And | BinaryOp::Or | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Eq => 0,
+                _ => 1,
+            },
+            Expr::Math { .. } | Expr::Length { .. } | Expr::ListLength { .. } => 2,
+            _ => 0,
+        };
+        if cost == 0 {
+            return false;
+        }
+        let deps = self.expr_deps(expr);
+        !(writes.all || deps.iter().any(|dep| writes.deps.contains(dep)))
+    }
+
     fn emit_num(&mut self, expr: &Expr) -> u16 {
+        if self.const_num(expr).is_some() {
+            return self.emit_num_uncached(expr);
+        }
+        let key = format!("{expr:?}");
+        if let Some(reg) = self.hoisted_num_key(&key) {
+            return reg;
+        }
+        self.emit_num_uncached(expr)
+    }
+
+    fn expr_deps(&self, expr: &Expr) -> Vec<CacheDep> {
+        let mut deps = Vec::new();
+        self.add_expr_deps(expr, &mut deps);
+        deps
+    }
+
+    fn add_expr_deps(&self, expr: &Expr, deps: &mut Vec<CacheDep>) {
+        match expr {
+            Expr::Num { .. } | Expr::Text { .. } | Expr::Bool { .. } | Expr::Clock { .. } => {}
+            Expr::Read { place } => self.add_place_deps(place, deps),
+            Expr::Arg { name } => {
+                if let Some(func) = self.func
+                    && let Some(slot) = crate::analyze::param_slot(self.sem, func, name)
+                    && let Some(dep) = cache_dep(slot)
+                {
+                    add_dep(deps, dep);
+                }
+            }
+            Expr::Binary { a, b, .. } => {
+                self.add_expr_deps(a, deps);
+                self.add_expr_deps(b, deps);
+            }
+            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
+                self.add_expr_deps(a, deps);
+            }
+            Expr::ListLength { list } => {
+                if let Some(slot) = global_list_slot(self.sem, list) {
+                    add_dep(deps, CacheDep::List(slot));
+                }
+            }
+        }
+    }
+
+    fn add_place_deps(&self, place: &Place, deps: &mut Vec<CacheDep>) {
+        if let Some(index) = &place.index {
+            self.add_expr_deps(index, deps);
+        }
+        if let Some(slot) = slot_named(self.sem, self.func, &place.var)
+            && let Some(dep) = cache_dep(slot)
+        {
+            add_dep(deps, dep);
+        }
+    }
+
+    fn emit_num_uncached(&mut self, expr: &Expr) -> u16 {
         if let Some(value) = self.const_num(expr) {
             return self.imm_n(value);
         }
@@ -1022,6 +1300,13 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_simple_jump(&mut self, expr: &Expr, on_true: bool) -> usize {
+        if let Some(cond) = self.hoisted_num_key(&format!("{expr:?}")) {
+            return if on_true {
+                self.jump_if(cond)
+            } else {
+                self.jump_if_not(cond)
+            };
+        }
         if let Some(at) = self.contains_jump(expr, on_true) {
             return at;
         }
@@ -2693,6 +2978,23 @@ impl TextConstCollect {
                 }
             }
         }
+    }
+}
+
+fn cache_dep(slot: Slot) -> Option<CacheDep> {
+    match slot {
+        Slot::Num(slot) => Some(CacheDep::Num(slot)),
+        Slot::Nums { base, .. } => Some(CacheDep::Num(base)),
+        Slot::Val(slot) => Some(CacheDep::Val(slot)),
+        Slot::Vals { base, .. } => Some(CacheDep::Val(base)),
+        Slot::List(slot) => Some(CacheDep::List(slot)),
+        Slot::Empty => None,
+    }
+}
+
+fn add_dep(deps: &mut Vec<CacheDep>, dep: CacheDep) {
+    if !deps.contains(&dep) {
+        deps.push(dep);
     }
 }
 
