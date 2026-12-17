@@ -317,3 +317,22 @@ impl Drop for AppAudio {
         self.stop();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_playback_uses_edited_sound() {
+        let left = vec![0.0, 0.2, 0.4, 0.6, 0.8, 1.0];
+        let right = vec![0.0, -0.2, -0.4, -0.6, -0.8, -1.0];
+        let clip = ez_audio::AudioClip::new(48_000, vec![left, right]).unwrap();
+        let wav = ez_audio::encode_wav16(&clip, None).unwrap();
+        let edits = EditList {
+            ops: vec![ez_core::EditOp::Trim { start: 1, end: 5 }],
+        };
+        let decoded = decode_project_sound(&wav, Some("wav"), &edits).unwrap();
+        assert_eq!(decoded.channels, 2);
+        assert_eq!(decoded.frame_count(), 4);
+    }
+}

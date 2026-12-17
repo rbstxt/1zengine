@@ -27,7 +27,9 @@ const TOOLBAR_H: f32 = 82.0;
 const RULER_H: f32 = 22.0;
 const BEAT_RULER_H: f32 = 16.0;
 const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
+#[cfg(target_arch = "wasm32")]
 const PEAK_CHUNK_FRAMES: usize = 65_536;
+#[cfg(target_arch = "wasm32")]
 const RENDER_CHUNK_FRAMES: usize = 32_768;
 
 fn frame_seconds(frame: usize, sample_rate: u32) -> f64 {
@@ -1018,6 +1020,27 @@ impl SoundPanel {
             })
     }
 
+    /// 現在の編集を全部適用した音。処理中や古い表示用の音は返さない。
+    fn current_ready_for(&self, index: usize, sound: &Sound) -> Option<ReadySound> {
+        let entry = self.entries.get(&index)?;
+        if sound.edits.is_empty() {
+            return match &entry.source {
+                #[cfg(not(target_arch = "wasm32"))]
+                SourceState::Ready(ready) => Some(ready.clone()),
+                #[cfg(target_arch = "wasm32")]
+                WebSource::Ready(ready) => Some(ready.clone()),
+                _ => None,
+            };
+        }
+        match &entry.render {
+            #[cfg(not(target_arch = "wasm32"))]
+            RenderState::Ready(ready) => Some(ready.clone()),
+            #[cfg(target_arch = "wasm32")]
+            WebRender::Ready(ready) => Some(ready.clone()),
+            _ => None,
+        }
+    }
+
     fn cache_message(&self, index: usize, sound: &Sound) -> Option<String> {
         let entry = self.entries.get(&index)?;
         if !sound.edits.is_empty() {
@@ -1151,10 +1174,10 @@ impl PreviewPlayer {
             (Some(engine), Some(voice)) => engine.voice_position_secs(voice),
             _ => None,
         };
-        if let Some(position) = position {
-            if position < self.end + 0.05 {
-                return Some(position.min(self.end));
-            }
+        if let Some(position) = position
+            && position < self.end + 0.05
+        {
+            return Some(position.min(self.end));
         }
         if self.looping {
             let clip = self.clip.clone()?;
@@ -1681,7 +1704,7 @@ impl SoundPanel {
         let Some(sound) = ctx.document.project().sounds.get(index) else {
             return;
         };
-        let Some(ready) = self.ready_for(index, sound) else {
+        let Some(ready) = self.current_ready_for(index, sound) else {
             self.status = Some("音の準備が終わっていません".to_owned());
             return;
         };
@@ -1750,7 +1773,7 @@ impl SoundPanel {
                 let Some(sound) = ctx.document.project().sounds.get(index) else {
                     return;
                 };
-                let Some(ready) = self.ready_for(index, sound) else {
+                let Some(ready) = self.current_ready_for(index, sound) else {
                     return;
                 };
                 let len = ready.clip.frame_count();
@@ -1771,7 +1794,7 @@ impl SoundPanel {
                 let Some(sound) = ctx.document.project().sounds.get(index) else {
                     return;
                 };
-                let Some(ready) = self.ready_for(index, sound) else {
+                let Some(ready) = self.current_ready_for(index, sound) else {
                     return;
                 };
                 let len = ready.clip.frame_count();
@@ -1802,7 +1825,7 @@ impl SoundPanel {
                     self.status = Some("同じ音の範囲だけを貼れます".to_owned());
                     return;
                 }
-                let Some(ready) = self.ready_for(index, sound) else {
+                let Some(ready) = self.current_ready_for(index, sound) else {
                     return;
                 };
                 let len = ready.clip.frame_count();
@@ -1835,7 +1858,7 @@ impl SoundPanel {
                 let Some(sound) = ctx.document.project().sounds.get(index) else {
                     return;
                 };
-                let Some(ready) = self.ready_for(index, sound) else {
+                let Some(ready) = self.current_ready_for(index, sound) else {
                     return;
                 };
                 let len = ready.clip.frame_count();
@@ -1878,7 +1901,7 @@ impl SoundPanel {
                 let Some(sound) = ctx.document.project().sounds.get(index) else {
                     return;
                 };
-                let Some(ready) = self.ready_for(index, sound) else {
+                let Some(ready) = self.current_ready_for(index, sound) else {
                     return;
                 };
                 let len = ready.clip.frame_count();
@@ -1906,7 +1929,7 @@ impl SoundPanel {
                 let Some(sound) = ctx.document.project().sounds.get(index) else {
                     return;
                 };
-                if let Some(ready) = self.ready_for(index, sound) {
+                if let Some(ready) = self.current_ready_for(index, sound) {
                     self.selection = Some((0, ready.clip.frame_count()));
                 }
             }
@@ -2202,7 +2225,7 @@ impl SoundPanel {
                 painter,
                 pos2(x + 3.0, rect.center().y),
                 Align2::LEFT_CENTER,
-                &format!("{seconds:.3}")
+                format!("{seconds:.3}")
                     .trim_end_matches('0')
                     .trim_end_matches('.'),
                 text::SMALL,
@@ -2319,11 +2342,16 @@ impl SoundPanel {
                 let half = lane_h * 0.42;
                 if let Some(samples) = clip.channel(channel) {
                     let mut points = Vec::new();
-                    for frame in start..end.min(samples.len()) {
+                    for (frame, sample) in samples
+                        .iter()
+                        .enumerate()
+                        .take(end.min(samples.len()))
+                        .skip(start)
+                    {
                         let x = rect.left()
                             + ((frame as f64 - self.view.start) / self.view.frames_per_pixel)
                                 as f32;
-                        let sample = samples[frame].clamp(-1.0, 1.0);
+                        let sample = sample.clamp(-1.0, 1.0);
                         points.push(pos2(x, center - sample * half));
                     }
                     if points.len() >= 2 {
@@ -2514,10 +2542,10 @@ impl SoundPanel {
                 + ((start as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
             let end_x =
                 rect.left() + ((end as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
-            if let Some(pos) = ui.input(|input| input.pointer.hover_pos()) {
-                if (pos.x - start_x).abs() <= 6.0 || (pos.x - end_x).abs() <= 6.0 {
-                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                }
+            if let Some(pos) = ui.input(|input| input.pointer.hover_pos())
+                && ((pos.x - start_x).abs() <= 6.0 || (pos.x - end_x).abs() <= 6.0)
+            {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
             let _ = PointerButton::Primary;
         }
@@ -2577,8 +2605,9 @@ impl SoundPanel {
             return;
         };
         let ready = self.ready_for(index, sound);
+        let current_ready = self.current_ready_for(index, sound);
         let message = self.cache_message(index, sound);
-        let has_selection = ready.as_ref().is_some_and(|ready| {
+        let has_selection = current_ready.as_ref().is_some_and(|ready| {
             self.normalized_selection(ready.clip.frame_count())
                 .is_some()
         });
@@ -2632,7 +2661,7 @@ impl SoundPanel {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                let has_ready = ready.is_some();
+                let has_ready = current_ready.is_some();
                 for (label, action, enabled) in [
                     ("切り取り", SoundAction::Cut, has_selection),
                     ("コピー", SoundAction::Copy, has_selection),
@@ -2983,5 +3012,27 @@ impl Panel for SoundPanel {
         if self.preview.playing() {
             egui_ctx.request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seconds_frames_and_beats_convert_back() {
+        let timeline = Timeline {
+            bpm: 172.0,
+            offset: 1.5,
+            end: 32.0,
+            music: None,
+            sync: Vec::new(),
+            sections: Vec::new(),
+            lyrics: Vec::new(),
+        };
+        let seconds = timeline.beat_to_seconds(8.25);
+        assert!((timeline.seconds_to_beat(seconds) - 8.25).abs() < 1e-9);
+        let frame = seconds_frame(seconds, 48_000, usize::MAX / 2);
+        assert!((frame_seconds(frame, 48_000) - seconds).abs() < 1.0 / 48_000.0);
     }
 }

@@ -347,6 +347,36 @@ mod tests {
     }
 
     #[test]
+    fn sound_edits_roundtrip_and_empty_edits_stay_hidden() {
+        let mut file = sample_file();
+        file.project.sounds[0]
+            .edits
+            .push(ez_core::EditOp::Trim { start: 4, end: 20 });
+        let bytes = file.write().unwrap();
+        let read = EzFile::read(&bytes).unwrap();
+        assert_eq!(read.project.sounds[0].edits, file.project.sounds[0].edits);
+
+        file.project.sounds[0].edits = ez_core::EditList::new();
+        let unedited = file.write().unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(&unedited)).unwrap();
+        let mut project_json = String::new();
+        archive
+            .by_name("project.json")
+            .unwrap()
+            .read_to_string(&mut project_json)
+            .unwrap();
+        assert!(!project_json.contains("edits"));
+    }
+
+    #[test]
+    fn old_sound_without_edits_loads() {
+        let file = sample_file();
+        let bytes = file.write().unwrap();
+        let read = EzFile::read(&bytes).unwrap();
+        assert!(read.project.sounds[0].edits.is_empty());
+    }
+
+    #[test]
     fn add_asset_deduplicates() {
         let mut file = sample_file();
         let before = file.assets.len();
