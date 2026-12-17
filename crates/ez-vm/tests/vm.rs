@@ -245,13 +245,16 @@ fn chunked_init_matches_uninterrupted_init_inside_calls() {
         &[],
         &["out"],
         &[],
-        vec![block(
-            1,
-            Stmt::Repeat {
-                times: num(1_000.0),
-                body: vec![block(2, add("out", num(1.0)))],
-            },
-        )],
+        vec![
+            block(1, set("out", num(0.0))),
+            block(
+                6,
+                Stmt::Repeat {
+                    times: num(1_000.0),
+                    body: vec![block(2, add("out", num(1.0)))],
+                },
+            ),
+        ],
     );
     let init = vec![block(
         3,
