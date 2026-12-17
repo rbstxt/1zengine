@@ -230,6 +230,7 @@ fn arc_a_costume(n: u32) -> GeneratedCostume {
     }
 }
 
+/// 魚眼は画像の縁だけを動かさない。外側の半径を保つため、円を縁に接するように描く。
 fn arc_b_costume(n: u32) -> GeneratedCostume {
     let theta = 360.0 / 2f64.powi(n as i32);
     let path = if n == 0 {
@@ -245,13 +246,13 @@ fn arc_b_costume(n: u32) -> GeneratedCostume {
         )
     };
     let svg = format!(
-        "<svg id=\"{n}\" height=\"340\" width=\"340\" viewBox=\"0 0 340 340\" xmlns=\"http://www.w3.org/2000/svg\">\n<g transform=\"translate(170 170) scale(3) translate(-100 -100)\">\n  <path fill-rule=\"evenodd\" d=\"{}\" fill=\"#ff0000\"></path>\n</g>\n</svg>",
+        "<svg id=\"{n}\" height=\"300\" width=\"300\" viewBox=\"0 0 300 300\" xmlns=\"http://www.w3.org/2000/svg\">\n<g transform=\"translate(150 150) scale(3) translate(-100 -100)\">\n  <path fill-rule=\"evenodd\" d=\"{}\" fill=\"#ff0000\"></path>\n</g>\n</svg>",
         path
     );
     GeneratedCostume {
         name: format!("Shapes//ArcB{n}"),
         bytes: svg.into_bytes(),
-        center: [170.0, 170.0],
+        center: [150.0, 150.0],
     }
 }
 
