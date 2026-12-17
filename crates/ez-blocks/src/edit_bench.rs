@@ -250,6 +250,7 @@ fn edit_frames() {
         drag_project.functions.push(Function {
             name: "Effects".to_owned(),
             params: Vec::new(),
+            template: None,
             outputs: Vec::new(),
             locals: Vec::new(),
             body: (0..300)
