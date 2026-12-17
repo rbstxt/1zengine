@@ -68,6 +68,7 @@ impl Ctx {
         Self {
             func: Some(index),
             in_loop: 0,
+            proc_args: false,
         }
     }
     fn loop_ctx(&self) -> Self {
