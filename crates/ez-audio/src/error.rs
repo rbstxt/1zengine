@@ -15,13 +15,15 @@ pub enum AudioError {
 impl fmt::Display for AudioError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyInput => write!(f, "音声データが空です"),
-            Self::UnsupportedFormat(message) => write!(f, "対応していない形式です: {message}"),
-            Self::DecodeFailed(message) => write!(f, "音声を復号できませんでした: {message}"),
-            Self::InvalidClip(message) => write!(f, "音声データが不正です: {message}"),
-            Self::InvalidOperation(message) => write!(f, "編集操作が不正です: {message}"),
-            Self::EncodeFailed(message) => write!(f, "音声を書き出せませんでした: {message}"),
-            Self::UnfinishedRender => write!(f, "描画の途中です"),
+            Self::EmptyInput => write!(f, "The audio data is empty"),
+            Self::UnsupportedFormat(message) => write!(f, "Unsupported format: {message}"),
+            Self::DecodeFailed(message) => write!(f, "Could not decode the audio: {message}"),
+            Self::InvalidClip(message) => write!(f, "The audio data is invalid: {message}"),
+            Self::InvalidOperation(message) => {
+                write!(f, "The edit operation is invalid: {message}")
+            }
+            Self::EncodeFailed(message) => write!(f, "Could not encode the audio: {message}"),
+            Self::UnfinishedRender => write!(f, "Rendering is unfinished"),
         }
     }
 }

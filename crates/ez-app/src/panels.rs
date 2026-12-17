@@ -45,10 +45,14 @@ pub struct PanelContext<'a> {
     pub document_generation: u64,
     /// コスチューム欄に落とされた画像。コスチューム欄だけが取り出す。
     pub costume_drops: &'a mut Vec<egui::DroppedFileHandle>,
+    /// 音の欄に落とされた音声。音の欄だけが取り出す。
+    pub sound_drops: &'a mut Vec<egui::DroppedFileHandle>,
     /// 読み込み済みの曲の波形。復号中は `None`。
     pub waveform: Option<Arc<WaveformPeaks>>,
     /// タイムラインのルーラーをドラッグしている間は true。
     pub timeline_scrubbing: &'a mut bool,
+    pub output_volume: f32,
+    pub output_muted: bool,
     pub theme: &'a Theme,
 }
 
@@ -105,7 +109,7 @@ impl Panel for StagePanel {
         if self.frame_source.update_document(
             ctx.document.project(),
             ctx.document_generation,
-            ctx.document.revision(),
+            ctx.document.stage_revision(),
             now,
         ) {
             ui.ctx()
@@ -482,6 +486,7 @@ mod tests {
         selected_time_arg: Option<(BlockId, usize)>,
         reveal: Option<TrackId>,
         drops: Vec<egui::DroppedFileHandle>,
+        sound_drops: Vec<egui::DroppedFileHandle>,
         scrubbing: bool,
     }
 
@@ -506,8 +511,11 @@ mod tests {
                                 timeline_reveal: &mut self.reveal,
                                 document_generation: 0,
                                 costume_drops: &mut self.drops,
+                                sound_drops: &mut self.sound_drops,
                                 waveform: None,
                                 timeline_scrubbing: &mut self.scrubbing,
+                                output_volume: 1.0,
+                                output_muted: false,
                                 theme,
                             };
                             self.panel.ui(ui, &mut panel_ctx);
@@ -548,6 +556,7 @@ mod tests {
             selected_time_arg: Some((BlockId(7), 1)),
             reveal: None,
             drops: Vec::new(),
+            sound_drops: Vec::new(),
             scrubbing: false,
         };
         let theme = Theme::default();

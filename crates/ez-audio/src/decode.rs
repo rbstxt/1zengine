@@ -40,10 +40,10 @@ fn find_wav_chunk<'a>(bytes: &'a [u8], target: &[u8; 4]) -> Option<&'a [u8]> {
 
 fn decode_wav(bytes: &[u8]) -> Result<AudioClip, AudioError> {
     let fmt = find_wav_chunk(bytes, b"fmt ")
-        .ok_or_else(|| AudioError::UnsupportedFormat("WAVにfmtチャンクがありません".to_owned()))?;
+        .ok_or_else(|| AudioError::UnsupportedFormat("The WAV has no fmt chunk".to_owned()))?;
     if fmt.len() < 16 {
         return Err(AudioError::DecodeFailed(
-            "WAVのfmtチャンクが短すぎます".to_owned(),
+            "The WAV fmt chunk is too short".to_owned(),
         ));
     }
 
@@ -56,46 +56,52 @@ fn decode_wav(bytes: &[u8]) -> Result<AudioClip, AudioError> {
     if format == 0xfffe {
         if fmt.len() < 40 {
             return Err(AudioError::DecodeFailed(
-                "拡張WAVのfmtチャンクが短すぎます".to_owned(),
+                "The extended WAV fmt chunk is too short".to_owned(),
             ));
         }
         format = u16::from_le_bytes([fmt[24], fmt[25]]);
     }
     if channels == 0 || channels > 2 {
         return Err(AudioError::UnsupportedFormat(
-            "WAVはモノラルかステレオだけです".to_owned(),
+            "WAV must be mono or stereo".to_owned(),
         ));
     }
     if sample_rate == 0 {
         return Err(AudioError::DecodeFailed(
-            "WAVのサンプルレートが0です".to_owned(),
+            "The WAV sample rate is zero".to_owned(),
         ));
     }
 
     let bytes_per_sample = match (format, bits) {
         (1, 8) | (1, 16) | (1, 24) | (1, 32) | (3, 32) => bits / 8,
         (1, _) => {
-            return Err(AudioError::UnsupportedFormat(format!("{bits}bitの整数WAV")));
+            return Err(AudioError::UnsupportedFormat(format!(
+                "{bits}-bit integer WAV"
+            )));
         }
         (3, _) => {
-            return Err(AudioError::UnsupportedFormat(format!("{bits}bitの小数WAV")));
+            return Err(AudioError::UnsupportedFormat(format!(
+                "{bits}-bit float WAV"
+            )));
         }
         _ => {
-            return Err(AudioError::UnsupportedFormat(format!("WAV形式{format}")));
+            return Err(AudioError::UnsupportedFormat(format!(
+                "WAV format {format}"
+            )));
         }
     };
     let frame_align = channels * bytes_per_sample;
     if block_align < frame_align {
         return Err(AudioError::DecodeFailed(
-            "WAVのブロック幅が不正です".to_owned(),
+            "The WAV block width is invalid".to_owned(),
         ));
     }
 
     let data = find_wav_chunk(bytes, b"data")
-        .ok_or_else(|| AudioError::UnsupportedFormat("WAVにdataチャンクがありません".to_owned()))?;
+        .ok_or_else(|| AudioError::UnsupportedFormat("The WAV has no data chunk".to_owned()))?;
     let frames = data.len() / block_align;
     if frames > MAX_AUDIO_FRAMES {
-        return Err(AudioError::DecodeFailed("WAVが長すぎます".to_owned()));
+        return Err(AudioError::DecodeFailed("The WAV is too long".to_owned()));
     }
     let mut out = vec![Vec::with_capacity(frames); channels];
     for frame in 0..frames {
@@ -127,12 +133,12 @@ fn decode_wav(bytes: &[u8]) -> Result<AudioClip, AudioError> {
 fn checked_decoded_len(current: usize, additional: usize) -> Result<usize, AudioError> {
     let Some(total) = current.checked_add(additional) else {
         return Err(AudioError::DecodeFailed(
-            "復号後の音声が長すぎます".to_owned(),
+            "The decoded sound is too long".to_owned(),
         ));
     };
     if total > MAX_AUDIO_FRAMES {
         Err(AudioError::DecodeFailed(
-            "復号後の音声が長すぎます".to_owned(),
+            "The decoded sound is too long".to_owned(),
         ))
     } else {
         Ok(total)
@@ -175,13 +181,13 @@ fn decode_with_symphonia(bytes: &[u8], format_hint: Option<&str>) -> Result<Audi
         .map_err(|error| AudioError::UnsupportedFormat(error.to_string()))?;
     let track = format
         .default_track(TrackType::Audio)
-        .ok_or_else(|| AudioError::UnsupportedFormat("音声トラックがありません".to_owned()))?;
+        .ok_or_else(|| AudioError::UnsupportedFormat("There is no audio track".to_owned()))?;
     let track_id = track.id;
     let params = track
         .codec_params
         .as_ref()
         .and_then(|params| params.audio())
-        .ok_or_else(|| AudioError::UnsupportedFormat("音声の情報がありません".to_owned()))?;
+        .ok_or_else(|| AudioError::UnsupportedFormat("Audio information is missing".to_owned()))?;
     let fallback_packet_frames = params
         .max_frames_per_packet
         .or(params.frames_per_block)
@@ -225,13 +231,13 @@ fn decode_with_symphonia(bytes: &[u8], format_hint: Option<&str>) -> Result<Audi
                 let channels = spec.channels().count();
                 if channels == 0 || channels > 2 {
                     return Err(AudioError::UnsupportedFormat(
-                        "音声はモノラルかステレオだけです".to_owned(),
+                        "Audio must be mono or stereo".to_owned(),
                     ));
                 }
                 if let Some((old_rate, old_channels)) = stream_format {
                     if old_rate != rate || old_channels != channels {
                         return Err(AudioError::UnsupportedFormat(
-                            "途中で変わる音声形式です".to_owned(),
+                            "The audio format changes partway through".to_owned(),
                         ));
                     }
                 } else {
@@ -241,7 +247,7 @@ fn decode_with_symphonia(bytes: &[u8], format_hint: Option<&str>) -> Result<Audi
 
                 let frames = audio.frames();
                 let additional = pending_silence.checked_add(frames).ok_or_else(|| {
-                    AudioError::DecodeFailed("復号後の音声が長すぎます".to_owned())
+                    AudioError::DecodeFailed("The decoded sound is too long".to_owned())
                 })?;
                 checked_decoded_len(out.first().map_or(0, Vec::len), additional)?;
                 if pending_silence > 0 {
@@ -277,7 +283,7 @@ fn decode_with_symphonia(bytes: &[u8], format_hint: Option<&str>) -> Result<Audi
     }
     if decoded_frames == 0 {
         return Err(AudioError::DecodeFailed(
-            "音声サンプルを読めませんでした".to_owned(),
+            "Could not read audio samples".to_owned(),
         ));
     }
     let (sample_rate, _) = stream_format.unwrap_or((initial_rate, initial_channels));

@@ -23,6 +23,7 @@ eframe = { version = "0.37", default-features = false, features = [
     "x11",
     "wayland",
 ] }
+ez-audio = { path = "../ez-audio" }
 ez-build = { path = "../ez-build" }
 ez-core.workspace = true
 ez-blocks.workspace = true
@@ -48,6 +49,7 @@ rfd = "0.17"
 rw-native-audio = { workspace = true, default-features = false, features = ["hardware-output"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+rw-native-audio = { workspace = true, default-features = false }
 ez-vm = { path = "../ez-vm", features = ["wasm"] }
 wgpu = { version = "30", default-features = false, features = [
     "std",
