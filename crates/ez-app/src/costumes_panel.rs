@@ -724,6 +724,23 @@ fn now_seconds() -> f64 {
         .map_or(0.0, |clock| clock.now() / 1000.0)
 }
 
+fn thumbnail_dest_rect(frame: Rect, pixels: [usize; 2]) -> Rect {
+    let width = pixels[0].max(1) as f32;
+    let height = pixels[1].max(1) as f32;
+    let scale = (frame.width() / width).min(frame.height() / height);
+    let size = vec2((width * scale).max(1.0), (height * scale).max(1.0));
+    Rect::from_center_size(frame.center(), size)
+}
+
+fn paint_thumbnail(ui: &Ui, frame: Rect, texture: &TextureHandle) {
+    ui.painter().image(
+        texture.id(),
+        thumbnail_dest_rect(frame, texture.size()),
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
 impl CostumesPanel {
     /// アプリ全体の戻す/やり直しのあと、編集器を文書へ合わせる。
     pub fn reload_paint(&mut self) {
@@ -1104,12 +1121,7 @@ impl CostumesPanel {
             let now = now_seconds();
             if now < until {
                 if let Some(Thumb::Ready(texture)) = self.thumbnails.get(&origin) {
-                    ui.painter().image(
-                        texture.id(),
-                        rect,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
+                    paint_thumbnail(ui, rect, texture);
                 }
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs_f64(
@@ -1121,14 +1133,7 @@ impl CostumesPanel {
         }
         if let Some(thumb) = self.thumbnails.get(file) {
             match thumb {
-                Thumb::Ready(texture) => {
-                    ui.painter().image(
-                        texture.id(),
-                        rect,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
+                Thumb::Ready(texture) => paint_thumbnail(ui, rect, texture),
                 Thumb::Failed => {}
             }
             return;
@@ -1771,6 +1776,20 @@ mod tests {
             bitmap_resolution: 1.0,
             group,
         }
+    }
+
+    #[test]
+    fn thumbnail_destination_keeps_aspect_and_minimum_thickness() {
+        let frame = Rect::from_min_size(pos2(10.0, 20.0), vec2(30.0, 30.0));
+        let wide = thumbnail_dest_rect(frame, [64, 16]);
+        assert!((wide.width() - 30.0).abs() < 0.001);
+        assert!((wide.height() - 7.5).abs() < 0.001);
+        assert_eq!(wide.center(), frame.center());
+
+        let thin = thumbnail_dest_rect(frame, [64, 1]);
+        assert!((thin.width() - 30.0).abs() < 0.001);
+        assert!((thin.height() - 1.0).abs() < 0.001);
+        assert_eq!(thin.center(), frame.center());
     }
 
     #[test]

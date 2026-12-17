@@ -25,7 +25,7 @@ use crate::{
 const SCRATCH_PURPLE: Color32 = Color32::from_rgb(153, 102, 255);
 pub(crate) const DEFAULT_ZOOM: f64 = 0.5; // scratch-paint helper/view.js:157-158
 const ZOOM_FIT_PADDING: f64 = 1.5; // scratch-paint helper/view.js:17,201-202 (25% on each side)
-const ZOOM_FIT_MIN_RATIO: f64 = 0.125; // scratch-paint helper/view.js:19,204
+const MAX_FIT_MAGNIFICATION: f64 = 16.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -2715,7 +2715,14 @@ impl Editor {
         } else {
             0.0
         };
-        let bounds = conversion_bounds.or_else(|| match &self.document {
+        let fit_ratio = |bounds: Rect| {
+            DEFAULT_ZOOM
+                * ZOOM_FIT_PADDING
+                * (bounds.width() / f64::from(canvas.width()))
+                    .max(bounds.height() / (f64::from(canvas.height()) - height_change).max(1.0))
+        };
+        let converted = conversion_bounds.is_some();
+        let mut bounds = conversion_bounds.or_else(|| match &self.document {
             Document::Vector(vector) => {
                 let tree = self.scene.as_deref()?;
                 vector::union_bounds((0..vector.items.len()).filter_map(|index| {
@@ -2733,12 +2740,17 @@ impl Editor {
                 bitmap.bounds().map(|bounds| bounds.inflate(25.0, 25.0))
             }
         });
+        if !converted
+            && let Document::Bitmap(bitmap) = &self.document
+            && let Some(padded) = bounds
+            && fit_ratio(padded) < 1.0
+        {
+            // 縮小が要る大きい絵は余白込みの従来どおりにし、小さい絵は見えている範囲を広げる。
+            bounds = bitmap.bounds();
+        }
         if let Some(bounds) = bounds.filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0) {
             // scratch-paint helper/view.js:196-209
-            let ratio = (DEFAULT_ZOOM * ZOOM_FIT_PADDING
-                * (bounds.width() / f64::from(canvas.width()))
-                    .max(bounds.height() / (f64::from(canvas.height()) - height_change).max(1.0)))
-            .max(ZOOM_FIT_MIN_RATIO);
+            let ratio = fit_ratio(bounds).max(1.0 / MAX_FIT_MAGNIFICATION);
             self.view.zoom = DEFAULT_ZOOM / ratio;
             self.view.center =
                 bounds.center() + Vec2::new(0.0, height_change / (2.0 * self.view.zoom));
@@ -4546,6 +4558,16 @@ mod tests {
         fn set_stage_rect(&mut self, _: Option<[f32; 4]>) {}
     }
 
+    fn opaque_bitmap(x0: u32, y0: u32, width: u32, height: u32) -> Bitmap {
+        let mut image = RgbaImage::new(ARTBOARD.width() as u32, ARTBOARD.height() as u32);
+        for y in y0..y0 + height {
+            for x in x0..x0 + width {
+                image.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        Bitmap::from_image(image)
+    }
+
     #[test]
     fn stationary_rectangle_drag_reuses_scene_until_modifiers_change() {
         let mut editor = Editor {
@@ -5057,6 +5079,52 @@ mod tests {
                 <= f64::from(canvas.height()) / ZOOM_FIT_PADDING + 0.001
         );
         assert!(editor.view.center.distance(bounds.center()) < 0.001);
+    }
+
+    #[test]
+    fn first_view_zooms_small_bitmap_to_fill_most_of_the_canvas() {
+        let mut editor = Editor {
+            document: Document::Bitmap(opaque_bitmap(200, 100, 56, 31)),
+            fit_next: true,
+            ..Default::default()
+        };
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 395.0));
+        editor.fit(canvas);
+
+        let bounds = editor.artwork_bounds().unwrap();
+        let expected_width = f64::from(canvas.width()) / ZOOM_FIT_PADDING;
+        assert!((editor.view.zoom * bounds.width() - expected_width).abs() < 0.001);
+        assert!(editor.view.zoom < DEFAULT_ZOOM * MAX_FIT_MAGNIFICATION);
+        assert!(editor.view.center.distance(bounds.center()) < 0.001);
+    }
+
+    #[test]
+    fn first_view_zoom_is_capped_for_a_tiny_bitmap() {
+        let mut editor = Editor {
+            document: Document::Bitmap(opaque_bitmap(200, 100, 4, 4)),
+            fit_next: true,
+            ..Default::default()
+        };
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 395.0));
+        editor.fit(canvas);
+
+        assert!((editor.view.zoom - DEFAULT_ZOOM * MAX_FIT_MAGNIFICATION).abs() < 0.001);
+    }
+
+    #[test]
+    fn first_view_keeps_large_bitmap_zoomed_out_with_its_margin() {
+        let mut editor = Editor {
+            document: Document::Bitmap(opaque_bitmap(20, 40, 900, 600)),
+            fit_next: true,
+            ..Default::default()
+        };
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 395.0));
+        editor.fit(canvas);
+
+        let padded_width = 950.0;
+        let ratio = DEFAULT_ZOOM * ZOOM_FIT_PADDING * padded_width / f64::from(canvas.width());
+        assert!((editor.view.zoom - DEFAULT_ZOOM / ratio).abs() < 0.001);
+        assert!(editor.view.zoom < DEFAULT_ZOOM);
     }
 
     #[test]
