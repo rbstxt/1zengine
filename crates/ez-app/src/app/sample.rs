@@ -1,8 +1,6 @@
 //! メニューから開ける約10秒のサンプル作品。
 //! 中身は `tools/make_sample.py` が書いた `assets/sample.1z`。
 
-use std::sync::Arc;
-
 use ez_core::Project;
 
 use crate::archive::Assets;
@@ -20,6 +18,8 @@ pub fn project_assets() -> (Project, Assets) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use ez_file::EzFile;
 
