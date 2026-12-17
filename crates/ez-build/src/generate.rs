@@ -1,6 +1,7 @@
 //! `.1z` のプロジェクトを、Scratch の文の列に変換する。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use ez_core::builtin::CAMERA_VARS;
 use ez_core::{
@@ -81,36 +82,83 @@ impl Ctx {
 }
 
 /// 効果の状態。`ez` は次に描くときに使う値、`emitted` は画面側に最後に出した定数値。
+/// `synced` は、スプライトの効果が今 `ez` と同じであること。
+/// `fx` は、Effect で変わる効果の今の値を読む式。値が読めなくなったらこれに切り替える。
 #[derive(Clone, Debug)]
 pub struct Track {
     pub ez: [Option<SExpr>; 7],
     pub emitted: [Option<f64>; 7],
+    pub synced: [bool; 7],
+    fx: Rc<[Option<SExpr>; 7]>,
 }
 
 impl Track {
-    pub(crate) fn frame_reset() -> Self {
-        Self {
-            ez: std::array::from_fn(|_| Some(SExpr::Num(0.0))),
-            emitted: [Some(0.0); 7],
-        }
-    }
+    /// 共有の手続きの中。残す効果は呼び出し側がそろえてある。
     pub(crate) fn unknown() -> Self {
         Self {
-            ez: [None, None, None, None, None, None, None],
+            ez: std::array::from_fn(|_| None),
             emitted: [None; 7],
+            synced: [true; 7],
+            fx: Rc::new(std::array::from_fn(|_| None)),
+        }
+    }
+    /// 効果 `i` は、Effect が一時変数に残した値を使う。
+    pub(crate) fn use_effect_var(&mut self, i: usize) {
+        self.ez[i] = self.fx[i].clone();
+    }
+    /// 効果 `i` の値が場所によって変わりうるときは、実行時の値を読む。
+    fn forget(&mut self, i: usize) {
+        if self.fx[i].is_some() {
+            self.ez[i] = self.fx[i].clone();
+        }
+        self.emitted[i] = None;
+    }
+    /// 図形などが、効果 `i` を自分の値に書き換えたあと。
+    pub(crate) fn overwritten(&mut self, range: std::ops::Range<usize>) {
+        for i in range {
+            self.emitted[i] = None;
+            self.synced[i] = false;
         }
     }
     pub fn merge(a: &Track, b: &Track) -> Self {
-        let mut out = Track::unknown();
+        let mut out = a.clone();
         for i in 0..7 {
-            if a.ez[i] == b.ez[i] {
-                out.ez[i] = a.ez[i].clone();
+            if a.ez[i] != b.ez[i] {
+                out.ez[i] = a.fx[i].clone();
             }
-            if a.emitted[i] == b.emitted[i] {
-                out.emitted[i] = a.emitted[i];
+            if a.emitted[i] != b.emitted[i] {
+                out.emitted[i] = None;
             }
+            out.synced[i] = a.synced[i] && b.synced[i];
         }
         out
+    }
+}
+
+/// `Effect` と `Cbg` が書き換える効果。関数の呼び出しの先は見ない。
+fn scan_effect_writes(stmts: &[Block], eff: &mut [bool; 7]) {
+    for block in stmts {
+        match &block.stmt {
+            Stmt::Builtin { builtin, .. } => match builtin {
+                Builtin::Effect => eff.fill(true),
+                Builtin::Cbg => {
+                    eff[EFF_COLOR] = true;
+                    eff[EFF_BRIGHT] = true;
+                    eff[EFF_GHOST] = true;
+                }
+                _ => {}
+            },
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                scan_effect_writes(then, eff);
+                scan_effect_writes(otherwise, eff);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                scan_effect_writes(body, eff);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -248,6 +296,8 @@ pub struct Gen<'a> {
     pub(crate) builtin_block_counts: BTreeMap<String, usize>,
     music_sound: Option<String>,
     camera_unwritten: HashSet<String>,
+    /// Effect で変わる効果の、今の値を持つ一時変数。
+    fx: Rc<[Option<SExpr>; 7]>,
     use_camera_cache: bool,
 }
 
@@ -588,6 +638,56 @@ fn expr_is_integer(expr: &Expr, integer_vars: &HashSet<String>) -> bool {
     }
 }
 
+fn expr_reads_var(expr: &SExpr, var: &str) -> bool {
+    match expr {
+        SExpr::Var { id, .. } => id == var,
+        SExpr::Binary { a, b, .. } => expr_reads_var(a, var) || expr_reads_var(b, var),
+        SExpr::Not(a) | SExpr::Math { a, .. } | SExpr::Length(a) => expr_reads_var(a, var),
+        SExpr::ListItem { index, .. } => expr_reads_var(index, var),
+        SExpr::ListContains { item, .. } => expr_reads_var(item, var),
+        _ => false,
+    }
+}
+
+fn stmts_read_var(stmts: &[SStmt], var: &str) -> bool {
+    let reads = |expr: &SExpr| expr_reads_var(expr, var);
+    stmts.iter().any(|stmt| match stmt {
+        SStmt::SetVar { value, .. }
+        | SStmt::SetEffect { value, .. }
+        | SStmt::PointDir { dir: value }
+        | SStmt::SetSize { size: value }
+        | SStmt::SwitchCostume { costume: value }
+        | SStmt::PlaySound { name: value }
+        | SStmt::AddToList { item: value, .. }
+        | SStmt::DeleteList { index: value, .. } => reads(value),
+        SStmt::Goto { x, y } => reads(x) || reads(y),
+        SStmt::ReplaceList { index, item, .. } => reads(index) || reads(item),
+        SStmt::Call { args, .. } => args.iter().any(reads),
+        SStmt::If { cond, then, els } => {
+            reads(cond) || stmts_read_var(then, var) || stmts_read_var(els, var)
+        }
+        SStmt::Repeat { times, body } => reads(times) || stmts_read_var(body, var),
+        SStmt::RepeatUntil { cond, body } => reads(cond) || stmts_read_var(body, var),
+        _ => false,
+    })
+}
+
+fn remove_var_writes(stmts: &mut Vec<SStmt>, var: &str) {
+    stmts.retain(|stmt| !matches!(stmt, SStmt::SetVar { id, .. } if id == var));
+    for stmt in stmts {
+        match stmt {
+            SStmt::If { then, els, .. } => {
+                remove_var_writes(then, var);
+                remove_var_writes(els, var);
+            }
+            SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
+                remove_var_writes(body, var);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// 出力ブロック数の目安。定数と変数は短い入力になるので数えない。
 pub(crate) fn sexpr_block_count(expr: &SExpr) -> usize {
     match expr {
@@ -697,6 +797,7 @@ impl<'a> Gen<'a> {
             builtin_block_counts: BTreeMap::new(),
             music_sound: None,
             camera_unwritten: HashSet::new(),
+            fx: Rc::new(std::array::from_fn(|_| None)),
             use_camera_cache: false,
         }
     }
@@ -1277,32 +1378,7 @@ impl<'a> Gen<'a> {
         let mut calls_of: Vec<Vec<String>> = Vec::new();
         for function in &functions {
             let mut eff = [false; 7];
-            fn scan_eff(stmts: &[Block], eff: &mut [bool; 7]) {
-                for block in stmts {
-                    match &block.stmt {
-                        Stmt::Builtin { builtin, .. } => match builtin {
-                            Builtin::Effect => eff.fill(true),
-                            Builtin::Cbg => {
-                                eff[EFF_COLOR] = true;
-                                eff[EFF_BRIGHT] = true;
-                                eff[EFF_GHOST] = true;
-                            }
-                            _ => {}
-                        },
-                        Stmt::If {
-                            then, otherwise, ..
-                        } => {
-                            scan_eff(then, eff);
-                            scan_eff(otherwise, eff);
-                        }
-                        Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
-                            scan_eff(body, eff);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            scan_eff(&function.body, &mut eff);
+            scan_effect_writes(&function.body, &mut eff);
             effect_direct.push(eff);
 
             let mut draw = false;
@@ -1866,11 +1942,13 @@ impl<'a> Gen<'a> {
         }
 
         self.extra_def_base = defs.len();
+        self.prepare_effect_vars(&project, &func_order);
 
         // 本体を生成する。
         let init_body = {
             let mut stmts = self.init_prologue();
-            let mut track = Track::frame_reset();
+            stmts.extend(self.effect_var_resets());
+            let mut track = self.entry_track(false);
             let ctx = Ctx::top();
             let body = self.gen_stmts(&project.init.clone(), &ctx, &mut track);
             stmts.extend(body);
@@ -1885,7 +1963,8 @@ impl<'a> Gen<'a> {
         defs[0].body = init_body;
         let frame_body = {
             let mut stmts = self.frame_prologue();
-            let mut track = Track::frame_reset();
+            stmts.extend(self.effect_var_resets());
+            let mut track = self.entry_track(false);
             let ctx = Ctx::top();
             let body = self.gen_stmts(&project.frame.clone(), &ctx, &mut track);
             stmts.extend(body);
@@ -1899,7 +1978,7 @@ impl<'a> Gen<'a> {
         for &idx in &func_order {
             let body_blocks = project.functions[idx].body.clone();
             let ctx = Ctx::in_function(idx);
-            let mut track = Track::unknown();
+            let mut track = self.entry_track(true);
             let body = self.gen_stmts(&body_blocks, &ctx, &mut track);
             let def_idx = self.def_index_of_func[&idx];
             self.function_block_counts.insert(
@@ -1915,6 +1994,7 @@ impl<'a> Gen<'a> {
             return Err(std::mem::take(&mut self.errors));
         }
         defs.extend(std::mem::take(&mut self.extra_defs));
+        self.drop_unread_effect_vars(&mut defs);
         crate::dedupe::share_repeated_sequences(&mut defs, &mut || self.next_id());
         Ok(BuiltProgram {
             defs,
@@ -3182,9 +3262,8 @@ impl<'a> Gen<'a> {
             Stmt::Repeat { times, body } => {
                 let times_s = self.lower_ez(times, ctx);
                 let entry = track.clone();
-                let mut body_track = entry.clone();
                 let loop_ctx = ctx.loop_ctx();
-                let body_stmts = self.gen_stmts(body, &loop_ctx, &mut body_track);
+                let (body_stmts, body_track) = self.gen_loop_body(body, &loop_ctx, &entry);
                 *track = Track::merge(&entry, &body_track);
                 vec![SStmt::Repeat {
                     times: times_s,
@@ -3194,9 +3273,8 @@ impl<'a> Gen<'a> {
             Stmt::RepeatUntil { cond, body } => {
                 let cond_s = self.lower_ez(cond, ctx);
                 let entry = track.clone();
-                let mut body_track = entry.clone();
                 let loop_ctx = ctx.loop_ctx();
-                let body_stmts = self.gen_stmts(body, &loop_ctx, &mut body_track);
+                let (body_stmts, body_track) = self.gen_loop_body(body, &loop_ctx, &entry);
                 *track = Track::merge(&entry, &body_track);
                 vec![SStmt::RepeatUntil {
                     cond: cond_s,
@@ -3220,6 +3298,135 @@ impl<'a> Gen<'a> {
         out
     }
 
+    /// 繰り返しの中身を作る。2回目からは前の回の終わりの効果で始まるので、
+    /// 始まりで成り立っていたことが終わりでも成り立つようにそろえる。
+    fn gen_loop_body(
+        &mut self,
+        body: &[Block],
+        loop_ctx: &Ctx,
+        entry: &Track,
+    ) -> (Vec<SStmt>, Track) {
+        let mut writes = [false; 7];
+        scan_effect_writes(body, &mut writes);
+        let mut calls = Vec::new();
+        call_targets(body, &mut calls);
+        for name in &calls {
+            if let Some(&callee) = self.func_by_name.get(name) {
+                for (i, write) in writes.iter_mut().enumerate() {
+                    *write |= self.func_plans[callee].effect_writes[i];
+                }
+            }
+        }
+        let mut track = entry.clone();
+        for (i, write) in writes.iter().enumerate() {
+            if *write {
+                track.forget(i);
+            } else if !track.synced[i] {
+                track.emitted[i] = None;
+            }
+        }
+        let start = track.synced;
+        let mut stmts = self.gen_stmts(body, loop_ctx, &mut track);
+        let stale: Vec<usize> = (0..7).filter(|&i| start[i] && !track.synced[i]).collect();
+        stmts.extend(self.effect_catchup_only(loop_ctx, &mut track, &stale));
+        (stmts, track)
+    }
+
+    /// 色の効果の値。色相のカメラは描くときの値を足す。
+    pub(crate) fn color_effect(&self, color: SExpr) -> SExpr {
+        s_mod(
+            s_mul(s_add(color, self.camera_var_pub("hue")), SExpr::Num(2.0)),
+            SExpr::Num(200.0),
+        )
+    }
+
+    /// 色は `hue` が変わると、`ez` の式が同じでも値が変わる。
+    fn effect_is_stable(&self, i: usize) -> bool {
+        i != EFF_COLOR || self.camera_var_pub("hue").const_val().is_some()
+    }
+
+    fn prepare_effect_vars(&mut self, project: &Project, funcs: &[usize]) {
+        let mut writes = [false; 7];
+        scan_effect_writes(&project.init, &mut writes);
+        scan_effect_writes(&project.frame, &mut writes);
+        for &idx in funcs {
+            scan_effect_writes(&project.functions[idx].body, &mut writes);
+        }
+        let mut fx: [Option<SExpr>; 7] = std::array::from_fn(|_| None);
+        for (i, write) in writes.iter().enumerate() {
+            if *write {
+                let var = self.temp(&format!("fx_{i}"), &format!("~fx{i}"), false);
+                fx[i] = Some(if i == EFF_COLOR {
+                    self.color_effect(var)
+                } else {
+                    var
+                });
+            }
+        }
+        self.fx = Rc::new(fx);
+    }
+
+    /// Effect で書いた値を、一時変数にも残す。
+    pub(crate) fn store_effect_var(&mut self, i: usize, value: SExpr) -> Option<SStmt> {
+        self.fx[i].as_ref()?;
+        let var = self.temp(&format!("fx_{i}"), &format!("~fx{i}"), false);
+        Some(self.set_temp(&var, value))
+    }
+
+    fn effect_var_resets(&mut self) -> Vec<SStmt> {
+        (0..7)
+            .filter_map(|i| self.store_effect_var(i, SExpr::Num(0.0)))
+            .collect()
+    }
+
+    /// 効果は毎フレーム 0 から始まる。関数は、呼び出し側が効果をそろえてから呼ぶ。
+    fn entry_track(&self, in_function: bool) -> Track {
+        let zero = self.color_effect(SExpr::Num(0.0));
+        let mut track = Track {
+            ez: std::array::from_fn(|i| {
+                Some(if i == EFF_COLOR {
+                    zero.clone()
+                } else {
+                    SExpr::Num(0.0)
+                })
+            }),
+            emitted: [Some(0.0); 7],
+            synced: [true; 7],
+            fx: Rc::clone(&self.fx),
+        };
+        if !self.effect_is_stable(EFF_COLOR) {
+            track.synced[EFF_COLOR] = false;
+            if in_function {
+                track.emitted[EFF_COLOR] = None;
+            }
+        }
+        if in_function {
+            for (i, fx) in self.fx.iter().enumerate() {
+                if fx.is_some() {
+                    track.forget(i);
+                }
+            }
+        }
+        track
+    }
+
+    /// どこからも読まれない効果の一時変数を消す。
+    fn drop_unread_effect_vars(&mut self, defs: &mut [DefInfo]) {
+        let ids: Vec<String> = (0..7)
+            .filter_map(|i| self.temps.get(&format!("fx_{i}")))
+            .map(|(id, _, _)| id.clone())
+            .collect();
+        for id in ids {
+            if defs.iter().any(|def| stmts_read_var(&def.body, &id)) {
+                continue;
+            }
+            for def in defs.iter_mut() {
+                remove_var_writes(&mut def.body, &id);
+            }
+            self.scalars.retain(|(var, _)| *var != id);
+        }
+    }
+
     /// 効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
     pub(crate) fn effect_catchup_only(
         &mut self,
@@ -3237,7 +3444,8 @@ impl<'a> Gen<'a> {
                 Some(other) => Some(other.to_number()),
                 None => None,
             };
-            let skip = ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value;
+            let skip = (track.synced[i] && self.effect_is_stable(i))
+                || (ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value);
             if !skip {
                 out.push(SStmt::SetEffect {
                     effect: EFF_NAMES[i],
@@ -3245,6 +3453,7 @@ impl<'a> Gen<'a> {
                 });
             }
             track.emitted[i] = const_value;
+            track.synced[i] = true;
         }
         out
     }
@@ -3348,16 +3557,14 @@ impl<'a> Gen<'a> {
             out.append(&mut part);
         }
         // 関数の中で効果を書いたら、戻ったあとの状態は分からないことにする。
-        for i in 0..7 {
-            if plan.effect_writes[i] {
-                track.ez[i] = None;
-                track.emitted[i] = None;
+        for (i, write) in plan.effect_writes.iter().enumerate() {
+            if *write {
+                track.forget(i);
+                track.synced[i] = false;
             }
         }
         if plan.draw_writes {
-            for emitted in track.emitted.iter_mut().take(4) {
-                *emitted = None;
-            }
+            track.overwritten(0..4);
         }
         out
     }
@@ -3923,7 +4130,9 @@ impl<'a> Gen<'a> {
                 Some(other) => Some(other.to_number()),
                 None => None,
             };
-            let skip = ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value;
+            let same = track.ez[i].as_ref() == Some(&target);
+            let skip = (same && track.synced[i] && self.effect_is_stable(i))
+                || (ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value);
             if !skip {
                 out.push(SStmt::SetEffect {
                     effect: EFF_NAMES[i],
@@ -3931,6 +4140,7 @@ impl<'a> Gen<'a> {
                 });
             }
             track.emitted[i] = const_value;
+            track.synced[i] = same;
         }
         out.push(SStmt::SwitchCostume { costume });
         out.push(SStmt::Stamp);

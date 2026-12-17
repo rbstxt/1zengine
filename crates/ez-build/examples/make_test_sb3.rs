@@ -1523,6 +1523,172 @@ fn hsva_state_case() -> Project {
     project
 }
 
+/// 図形やHSVAが書き換えた効果を、関数や繰り返しの中でも次の描画の前に戻す。
+fn effect_state_case() -> Project {
+    let mut project = base_project("effectstate", vec![scalar("n")]);
+    // 細い輪は魚眼を使う。
+    let ring = |id: u32, x: f64| {
+        builtin(
+            id,
+            Builtin::Arc,
+            vec![
+                Some(num(x)),
+                Some(num(60.0)),
+                Some(num(0.0)),
+                Some(num(90.0)),
+                Some(num(60.0)),
+                Some(num(80.0)),
+                Some(num(20.0)),
+                Some(num(80.0)),
+                Some(num(90.0)),
+                Some(num(0.0)),
+                Some(boolean(false)),
+            ],
+            Vec::new(),
+        )
+    };
+    let hsva = |id: u32, h: Expr| {
+        builtin(
+            id,
+            Builtin::HsvaQueue,
+            vec![
+                Some(num(0.0)),
+                Some(num(0.0)),
+                Some(num(90.0)),
+                Some(num(40.0)),
+                Some(txt("Red")),
+                Some(boolean(true)),
+                Some(boolean(false)),
+                Some(h),
+                Some(num(70.0)),
+                Some(num(80.0)),
+                Some(num(10.0)),
+            ],
+            Vec::new(),
+        )
+    };
+    let plain = |id: u32, x: f64| {
+        queue(
+            id,
+            num(x),
+            num(0.0),
+            num(90.0),
+            num(50.0),
+            txt("Red"),
+            true,
+            false,
+        )
+    };
+    let line = |id: u32, width: f64| {
+        line_expr(
+            id,
+            num(-40.0),
+            num(0.0),
+            num(40.0),
+            num(0.0),
+            num(width),
+            false,
+            false,
+            false,
+        )
+    };
+    let effect = |id: u32, color: Expr, ghost: Expr, fisheye: Expr| {
+        builtin(
+            id,
+            Builtin::Effect,
+            vec![
+                Some(color),
+                Some(num(5.0)),
+                Some(ghost),
+                Some(fisheye),
+                Some(num(0.0)),
+                Some(num(0.0)),
+                Some(num(0.0)),
+            ],
+            Vec::new(),
+        )
+    };
+    let function = |name: &str, body: Vec<Block>| Function {
+        name: name.to_owned(),
+        params: Vec::new(),
+        template: None,
+        outputs: Vec::new(),
+        locals: Vec::new(),
+        body,
+        role: Default::default(),
+    };
+    let call = |id: u32, name: &str| {
+        blk(
+            id,
+            Stmt::Call {
+                function: name.to_owned(),
+                args: Vec::new(),
+                outputs: Vec::new(),
+            },
+        )
+    };
+    project.functions = vec![
+        function(
+            "shapes",
+            vec![
+                ring(1, -80.0),
+                hsva(2, num(30.0)),
+                ring(3, 80.0),
+                line(4, 6.0),
+                ring(5, 0.0),
+                hsva(6, read("n")),
+                plain(7, 100.0),
+                blk(
+                    8,
+                    Stmt::Repeat {
+                        times: num(2.0),
+                        body: vec![
+                            plain(9, 40.0),
+                            line(10, 9.0),
+                            hsva(11, num(60.0)),
+                            ring(12, 20.0),
+                        ],
+                    },
+                ),
+                plain(13, -100.0),
+            ],
+        ),
+        function(
+            "set effect",
+            vec![effect(14, read("n"), num(20.0), num(15.0))],
+        ),
+    ];
+    project.frame = vec![
+        assign(15, "n", Assign::Set, num(12.0)),
+        plain(16, -20.0),
+        call(17, "shapes"),
+        plain(18, 20.0),
+        // Effect のあとで変数を変えても、効果は変わらない。
+        effect(19, num(7.0), read("n"), num(0.0)),
+        assign(20, "n", Assign::Set, num(33.0)),
+        plain(21, 60.0),
+        call(22, "shapes"),
+        call(23, "set effect"),
+        assign(24, "hue", Assign::Set, num(9.0)),
+        plain(25, 80.0),
+        call(26, "shapes"),
+        blk(
+            27,
+            Stmt::Repeat {
+                times: num(3.0),
+                body: vec![
+                    plain(28, 10.0),
+                    effect(29, num(3.0), read("n"), num(4.0)),
+                    assign(30, "n", Assign::Add, num(1.0)),
+                    ring(31, 30.0),
+                ],
+            },
+        ),
+        plain(32, 90.0),
+    ];
+    project
+}
+
 fn hsva_alpha_text_case() -> Project {
     let mut project = base_project("hsvaalpha", vec![]);
     let hsva = |id: u32, x: f64, alpha: Expr| {
@@ -2391,9 +2557,16 @@ impl Interp {
             self.camera(x, y, dir, size)
         };
         let mut eff = self.effects;
-        if no_color {
-            eff[0] = 0.0;
-        }
+        eff[0] = if no_color {
+            0.0
+        } else {
+            let hue = self
+                .scalars
+                .get("hue")
+                .map(|v| v.to_number())
+                .unwrap_or(0.0);
+            scratch_mod((eff[0] + hue) * 2.0, 200.0)
+        };
         if let Some(v) = brightness_override {
             eff[1] = v;
         }
@@ -3025,12 +3198,7 @@ impl Interp {
                 }
             }
             Builtin::Effect | Builtin::Cbg => {
-                let hue = self
-                    .scalars
-                    .get("hue")
-                    .map(|v| v.to_number())
-                    .unwrap_or(0.0);
-                self.effects[0] = scratch_mod((num(0) + hue) * 2.0, 200.0);
+                self.effects[0] = num(0);
                 self.effects[1] = num(1);
                 self.effects[2] = num(2);
                 if builtin == Builtin::Effect {
@@ -3623,6 +3791,7 @@ fn main() {
         draw_edges_case(),
         camera_cache_case(),
         hsva_state_case(),
+        effect_state_case(),
         hsva_alpha_text_case(),
     ];
     for project in &cases {
