@@ -476,6 +476,8 @@ pub struct Editor {
     /// out around the removed stack's origin; `lib.rs` paints it shrinking and sliding down for
     /// 150 ms, exactly like the SVG clone the reference appends to the parent SVG.
     disposing: Vec<Disposing>,
+    /// 1z の関数出力名を手続きダイアログで編集する。
+    procedure_outputs_enabled: bool,
     /// `input.time` of the last `show`, so an interaction handler can stamp an animation start
     /// the way `new Date` does inside `BlockAnimations.disposeUiEffect`
     /// (scratch-blocks/core/block_animations.js:49).
@@ -642,6 +644,7 @@ impl Editor {
             ingest_notice_generation: None,
             bubble_raster: widgets::BubbleRaster::default(),
             disposing: Vec::new(),
+            procedure_outputs_enabled: false,
             last_time: 0.0,
         }
     }
@@ -684,6 +687,10 @@ impl Editor {
     /// 現在のワークスペース。埋め込み側からの読み取り専用。
     pub fn workspace(&self) -> &blocks_model::Workspace {
         &self.workspace
+    }
+
+    pub fn flyout_workspace(&self) -> &blocks_model::Workspace {
+        &self.flyout.workspace
     }
 
     /// 選択中のワークスペースブロック。
@@ -747,6 +754,32 @@ impl Editor {
     /// undo/redo を埋め込み側に任せる。キーは消費せず、右クリックの履歴項目も出さない。
     pub fn set_external_history(&mut self, external: bool) {
         self.external_history = external;
+    }
+
+    /// 手続きダイアログに 1z 固有の出力名欄を足す。
+    pub fn set_procedure_outputs_enabled(&mut self, enabled: bool) {
+        self.procedure_outputs_enabled = enabled;
+    }
+
+    /// 今のワークスペースにある定義の編集ダイアログを開く。
+    pub fn edit_procedure_definition(&mut self, id: &str) -> bool {
+        let mutation = self
+            .workspace
+            .blocks
+            .get(id)
+            .filter(|block| block.opcode == "procedures_definition")
+            .and_then(|block| block.inputs.get("custom_block"))
+            .and_then(|input| input.visible())
+            .and_then(|prototype| self.workspace.blocks.get(prototype))
+            .and_then(|prototype| prototype.mutation.clone());
+        if let Some(mutation) = mutation {
+            self.dialog = Some(widgets::Dialog::Procedure(
+                widgets::Procedure::from_mutation(&mutation),
+            ));
+            true
+        } else {
+            false
+        }
     }
 
     /// モデルを直接読むエディターでは、VM 用の XML と JSON の生成を省く。
@@ -5575,6 +5608,111 @@ mod tests {
             "expected VM field change event for s2_secret, got {:?}",
             rt.0
         );
+    }
+
+    #[test]
+    fn variable_dropdown_enter_creates_the_searched_name() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        install_test_addons(
+            &ctx,
+            r#"{"editor-searchable-dropdowns":{"enabled":true}}"#,
+        );
+        let mut editor = Editor::default();
+        let mut rt = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("s1".into()),
+            targets: vec![rw_core::Target {
+                id: "s1".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "s1".into(),
+            xml: r#"<xml><block id="b" type="data_setvariableto" x="40" y="40"><field name="VAR"></field><value name="VALUE"><shadow id="v" type="text"><field name="TEXT">0</field></shadow></value></block></xml>"#
+                .into(),
+        });
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
+        let run = |editor: &mut Editor,
+                   state: &mut AppState,
+                   rt: &mut RecordingRuntime,
+                   events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.show(ui, state, rt, &theme);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        run(&mut editor, &mut state, &mut rt, vec![]);
+        let placed = editor.layout.block("b").unwrap();
+        let var_hit = placed
+            .measure
+            .fields
+            .iter()
+            .find(|f| f.arg.name == "VAR")
+            .unwrap();
+        let click_pt = editor
+            .view(editor.workspace_rect)
+            .rect(var_hit.rect.translate(placed.at.to_vec2()))
+            .center();
+        let btn = |pressed| egui::Event::PointerButton {
+            pos: click_pt,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(
+            &mut editor,
+            &mut state,
+            &mut rt,
+            vec![egui::Event::PointerMoved(click_pt), btn(true)],
+        );
+        run(&mut editor, &mut state, &mut rt, vec![btn(false)]);
+        assert!(editor.field.is_some(), "VAR dropdown should open");
+        run(
+            &mut editor,
+            &mut state,
+            &mut rt,
+            vec![egui::Event::Text("newvar".into())],
+        );
+        run(&mut editor, &mut state, &mut rt, vec![]);
+        run(
+            &mut editor,
+            &mut state,
+            &mut rt,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            editor.field.is_none(),
+            "Enter should create and close, search={:?}",
+            editor.field.as_ref().map(|f| f.search.clone())
+        );
+        assert!(
+            editor
+                .workspace
+                .variables
+                .values()
+                .any(|var| var.name == "newvar"),
+            "newvar should be created: {:?}",
+            editor.workspace.variables.values().map(|v| &v.name).collect::<Vec<_>>()
+        );
+        assert_eq!(editor.workspace.blocks["b"].fields["VAR"].text, "newvar");
     }
 
     #[test]

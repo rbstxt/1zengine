@@ -4,8 +4,9 @@ use ez_core::{BinaryOp, Builtin, Function, Param, ParamKind, Project};
 use serde_json::{Map, Value, json};
 
 use crate::schema::{
-    OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_opcode, binary_opcode, builtin_opcode,
-    call_opcode, clock_key, color_bit, escape_message, is_color_start, is_time_pair, menu_bit,
+    OP_FRAME, OP_FUNCTION, OP_INIT, ProcPart, TIME_BIT, assign_opcode, binary_opcode,
+    builtin_opcode, call_opcode, clock_key, color_bit, escape_message, is_color_start,
+    is_time_pair, menu_bit, parse_proccode,
 };
 
 #[derive(Clone, Copy)]
@@ -78,8 +79,7 @@ fn add_section_definitions(definitions: &mut Vec<Value>) {
     ));
 }
 
-fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
-    let vars = variable_options(project, false);
+fn add_statement_definitions(definitions: &mut Vec<Value>, _project: &Project) {
     for (how, message, indexed_message) in [
         (
             ez_core::Assign::Set,
@@ -104,7 +104,7 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
     ] {
         definitions.push(definition(
             assign_opcode(how, false),
-            rows1(message, vec![dropdown("VAR", vars.clone()), input("VALUE")]),
+            rows1(message, vec![variable_dropdown("VAR", ""), input("VALUE")]),
             "data",
             Shape::Stack,
         ));
@@ -113,7 +113,7 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
             rows1(
                 indexed_message,
                 vec![
-                    dropdown("VAR", vars.clone()),
+                    variable_dropdown("VAR", "array"),
                     input("INDEX"),
                     input("VALUE"),
                 ],
@@ -126,14 +126,14 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
         "ez_push",
         rows1(
             "add %2 to %1",
-            vec![dropdown("LIST", vars.clone()), input("VALUE")],
+            vec![variable_dropdown("LIST", "list"), input("VALUE")],
         ),
         "data",
         Shape::Stack,
     ));
     definitions.push(definition(
         "ez_clear",
-        rows1("delete all of %1", vec![dropdown("LIST", vars)]),
+        rows1("delete all of %1", vec![variable_dropdown("LIST", "list")]),
         "data",
         Shape::Stack,
     ));
@@ -190,7 +190,6 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
 }
 
 fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
-    let vars = variable_options(project, false);
     let mut seen_params = std::collections::BTreeSet::new();
     let params: Vec<_> = project
         .functions
@@ -216,7 +215,7 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     ));
     definitions.push(definition(
         "ez_var",
-        rows1("%1", vec![dropdown("VAR", vars.clone())]),
+        rows1("%1", vec![variable_getter("VAR", "")]),
         "data",
         Shape::Round,
     ));
@@ -224,7 +223,7 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
         "ez_var_at",
         rows1(
             "item %2 of %1",
-            vec![dropdown("VAR", vars.clone()), input("INDEX")],
+            vec![variable_dropdown("VAR", "array"), input("INDEX")],
         ),
         "data",
         Shape::Round,
@@ -348,7 +347,7 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     ));
     definitions.push(definition(
         "ez_list_length",
-        rows1("length of %1", vec![dropdown("LIST", vars)]),
+        rows1("length of %1", vec![variable_dropdown("LIST", "list")]),
         "data",
         Shape::Round,
     ));
@@ -857,13 +856,38 @@ fn call_rows(
     function: &Function,
     variable_options: &[(String, String)],
 ) -> Vec<(String, Vec<Value>)> {
-    let mut message = escape_message(&function.name);
+    let mut message = String::new();
     let mut args = Vec::new();
-    for (index, param) in function.params.iter().enumerate() {
-        message.push(' ');
-        message.push_str(&escape_message(param));
-        message.push_str(&format!(" %{}", index + 1));
-        args.push(input(format!("ARG{index}")));
+    if let Some(template) = &function.template {
+        let mut input_index = 0;
+        for part in parse_proccode(template) {
+            if !message.is_empty() {
+                message.push(' ');
+            }
+            match part {
+                ProcPart::Label(label) => message.push_str(&escape_message(&label)),
+                ProcPart::Arg(_) => {
+                    message.push_str(&format!("%{}", input_index + 1));
+                    args.push(input(format!("ARG{input_index}")));
+                    input_index += 1;
+                }
+            }
+        }
+        // 古いデータや不正な template で足りない引数は、これまでどおり後ろへ並べる。
+        for (index, param) in function.params.iter().enumerate().skip(input_index) {
+            message.push(' ');
+            message.push_str(&escape_message(param));
+            message.push_str(&format!(" %{}", index + 1));
+            args.push(input(format!("ARG{index}")));
+        }
+    } else {
+        message = escape_message(&function.name);
+        for (index, param) in function.params.iter().enumerate() {
+            message.push(' ');
+            message.push_str(&escape_message(param));
+            message.push_str(&format!(" %{}", index + 1));
+            args.push(input(format!("ARG{index}")));
+        }
     }
     append_outputs(&mut message, &mut args, &function.outputs, variable_options);
     vec![(message, args)]
@@ -873,25 +897,25 @@ fn append_outputs(
     message: &mut String,
     args: &mut Vec<Value>,
     outputs: &[impl AsRef<str>],
-    variable_options: &[(String, String)],
+    _variable_options: &[(String, String)],
 ) {
     for (index, output) in outputs.iter().enumerate() {
         message.push(' ');
         message.push_str(&escape_message(output.as_ref()));
         message.push_str(&format!(
-            " の出力先 %{}、方法 %{}、番号 %{}",
+            " to %{} how %{} index %{}",
             args.len() + 1,
             args.len() + 2,
             args.len() + 3
         ));
-        args.push(dropdown(format!("OUT{index}"), variable_options.to_vec()));
+        args.push(variable_dropdown(format!("OUT{index}"), ""));
         args.push(dropdown(
             format!("OUTHOW{index}"),
             vec![
                 ("=".to_owned(), "set".to_owned()),
                 ("+=".to_owned(), "add".to_owned()),
                 ("*=".to_owned(), "mul".to_owned()),
-                ("つなぐ".to_owned(), "join".to_owned()),
+                ("append".to_owned(), "join".to_owned()),
             ],
         ));
         args.push(input(format!("OUTINDEX{index}")));
@@ -987,6 +1011,14 @@ fn boolean_input(name: impl Into<String>) -> Value {
 
 fn statement_input(name: impl Into<String>) -> Value {
     json!({"type":"input_statement","name":name.into()})
+}
+
+fn variable_dropdown(name: impl Into<String>, kind: &str) -> Value {
+    json!({"type":"field_variable","name":name.into(),"variableTypes":[kind]})
+}
+
+fn variable_getter(name: impl Into<String>, kind: &str) -> Value {
+    json!({"type":"field_variable_getter","name":name.into(),"variableType":kind})
 }
 
 fn dropdown(name: impl Into<String>, options: Vec<(String, String)>) -> Value {

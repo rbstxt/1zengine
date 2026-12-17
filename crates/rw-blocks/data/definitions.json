@@ -670,8 +670,7 @@
       "contextMenu_getListBlock",
       "colours_data_lists",
       "output_string"
-    ],
-    "checkboxInFlyout": true
+    ]
   },
   "data_listindexall": {
     "message0": "%1",
@@ -822,7 +821,6 @@
       }
     ],
     "category": "data",
-    "checkboxInFlyout": true,
     "extensions": [
       "contextMenu_getVariableBlock",
       "colours_data",
