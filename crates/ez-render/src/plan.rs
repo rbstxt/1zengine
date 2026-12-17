@@ -23,7 +23,7 @@ pub struct RasterKey {
 
 fn raster_key(source: &CostumeSource, rect: [f32; 4], out: [u32; 2]) -> RasterKey {
     RasterKey {
-        ptr: Arc::as_ptr(&source.bytes) as usize,
+        ptr: Arc::as_ptr(&source.bytes) as *const u8 as usize,
         len: source.bytes.len(),
         format: match source.format {
             super::CostumeFormat::Svg => 0,
@@ -86,26 +86,24 @@ fn cached_rasterize(
     Some(decoded)
 }
 
-impl Renderer {
-    fn rasterize_picture(
-        &self,
-        costume: &super::Costume,
-        rect: [f32; 4],
-        size: [u32; 2],
-    ) -> Option<Arc<raster::Decoded>> {
-        let image = costume.image.as_ref()?;
-        match &self.raster_cache {
-            Some(cache) => cached_rasterize(cache, raster_key(&costume.source, rect, size), || {
-                raster::rasterize(&costume.source, image, size[0], size[1], rect)
-            }),
-            None => Some(Arc::new(raster::rasterize(
-                &costume.source,
-                image,
-                size[0],
-                size[1],
-                rect,
-            )?)),
-        }
+fn rasterize_picture(
+    costume: &super::Costume,
+    cache: Option<&RasterCache>,
+    rect: [f32; 4],
+    size: [u32; 2],
+) -> Option<Arc<raster::Decoded>> {
+    let image = costume.image.as_ref()?;
+    match cache {
+        Some(cache) => cached_rasterize(cache, raster_key(&costume.source, rect, size), || {
+            raster::rasterize(&costume.source, image, size[0], size[1], rect)
+        }),
+        None => Some(Arc::new(raster::rasterize(
+            &costume.source,
+            image,
+            size[0],
+            size[1],
+            rect,
+        )?)),
     }
 }
 
@@ -486,8 +484,7 @@ impl Renderer {
                 let c = &self.costumes[pic.costume as usize];
                 let [x, y, w, h] = pic.rect;
                 let [cx, cy] = c.source.center;
-                let image = self
-                    .rasterize_picture(c, pic.rect, pic.size)
+                let image = rasterize_picture(c, self.raster_cache.as_ref(), pic.rect, pic.size)
                     .ok_or("素材を描けません")?;
                 let texture = self.atlas.texture().clone();
                 let slot = self
@@ -537,8 +534,7 @@ impl Renderer {
                 let c = &self.costumes[costume as usize];
                 let [x, y, w, h] = rect;
                 let [cx, cy] = c.source.center;
-                let image = self
-                    .rasterize_picture(c, rect, size)
+                let image = rasterize_picture(c, self.raster_cache.as_ref(), rect, size)
                     .ok_or("素材を描けません")?;
                 let slot = *p
                     .slots
