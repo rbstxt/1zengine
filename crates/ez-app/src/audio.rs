@@ -12,6 +12,96 @@ pub use crate::audio_web::AppAudio;
 /// 波形の一段目で1列が受け持つフレーム数。
 const BASE_FRAMES_PER_COLUMN: usize = 256;
 
+const AUDIO_CLOCK_CORRECTION_SECONDS: f64 = 0.2;
+const AUDIO_CLOCK_RESYNC_SECONDS: f64 = 0.25;
+const AUDIO_CLOCK_STARTUP_SECONDS: f64 = 1.0;
+const AUDIO_RAW_EPSILON_SECONDS: f64 = 0.0001;
+
+/// 音の測定値を、壁時計で補間しながらならす時計。
+pub struct AudioClock {
+    position: f64,
+    last_wall: f64,
+    started_wall: f64,
+    last_raw_position: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AudioClockReading {
+    pub position: f64,
+    /// 音と映像が大きく離れた。音を現在位置から鳴らし直す合図。
+    pub restart_audio: bool,
+}
+
+impl AudioClock {
+    pub fn new(position: f64, wall_now: f64) -> Self {
+        Self {
+            position,
+            last_wall: wall_now,
+            started_wall: wall_now,
+            last_raw_position: None,
+        }
+    }
+
+    pub fn reset(&mut self, position: f64, wall_now: f64) {
+        *self = Self::new(position, wall_now);
+    }
+
+    /// `raw_position` は遅延を引く前の音の位置。同じ値が続くときは壁時計だけで進める。
+    pub fn update(
+        &mut self,
+        wall_now: f64,
+        raw_position: Option<f64>,
+        latency: f64,
+    ) -> AudioClockReading {
+        let elapsed = if wall_now.is_finite() {
+            (wall_now - self.last_wall).max(0.0)
+        } else {
+            0.0
+        };
+        if wall_now.is_finite() {
+            self.last_wall = wall_now;
+        }
+        let previous = self.position;
+        let mut position = previous + elapsed;
+        let mut restart_audio = false;
+
+        if let Some(raw) = raw_position.filter(|raw| raw.is_finite()) {
+            let latency = if latency.is_finite() {
+                latency.max(0.0)
+            } else {
+                0.0
+            };
+            let corrected = raw - latency;
+            let fresh = self
+                .last_raw_position
+                .is_none_or(|last| (raw - last).abs() > AUDIO_RAW_EPSILON_SECONDS);
+            self.last_raw_position = Some(raw);
+            if fresh {
+                let error = corrected - position;
+                let started = wall_now - self.started_wall >= AUDIO_CLOCK_STARTUP_SECONDS;
+                if started && error.abs() >= AUDIO_CLOCK_RESYNC_SECONDS {
+                    restart_audio = true;
+                } else {
+                    let correction = if elapsed > 0.0 {
+                        1.0 - (-elapsed / AUDIO_CLOCK_CORRECTION_SECONDS).exp()
+                    } else {
+                        1.0
+                    };
+                    position += error * correction;
+                }
+            }
+        }
+
+        // 再生中の映像は戻らない。シークでは `reset` で明示的に戻す。
+        position = position.max(previous);
+        self.position = position;
+        AudioClockReading {
+            position,
+            restart_audio,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct WaveformLevel {
     frames_per_column: usize,
@@ -24,6 +114,141 @@ pub struct WaveformPeaks {
     duration_seconds: f64,
     sample_rate: u32,
     levels: Vec<WaveformLevel>,
+}
+
+/// 波形の0段目を少しずつ作る器。完了後に `finish` で段階表へする。
+pub struct WaveformPeaksBuilder {
+    sample_rate: u32,
+    frames: usize,
+    next_frame: usize,
+    columns: usize,
+    channel_count: usize,
+    levels: Vec<WaveformLevel>,
+}
+
+impl WaveformPeaksBuilder {
+    pub fn new(sample_rate: u32, channels: usize, frames: usize) -> Self {
+        let columns = frames.div_ceil(BASE_FRAMES_PER_COLUMN);
+        let channel_count = channels.min(2);
+        Self {
+            sample_rate: sample_rate.max(1),
+            frames,
+            next_frame: 0,
+            columns,
+            channel_count,
+            levels: vec![WaveformLevel {
+                frames_per_column: BASE_FRAMES_PER_COLUMN,
+                channels: (0..channel_count)
+                    .map(|_| Vec::with_capacity(columns))
+                    .collect(),
+            }],
+        }
+    }
+
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    pub fn next_frame(&self) -> usize {
+        self.next_frame
+    }
+
+    pub fn channel_count(&self) -> usize {
+        self.channel_count
+    }
+
+    fn append_peak(&mut self, level: usize, channel: usize, peak: (f32, f32)) {
+        while self.levels.len() <= level {
+            let frames_per_column = self.levels.last().map_or(BASE_FRAMES_PER_COLUMN, |level| {
+                level.frames_per_column.saturating_mul(2)
+            });
+            self.levels.push(WaveformLevel {
+                frames_per_column,
+                channels: vec![Vec::new(); self.channel_count],
+            });
+        }
+        let merged = {
+            let peaks = &mut self.levels[level].channels[channel];
+            peaks.push(peak);
+            if peaks.len() % 2 == 0 {
+                let first = peaks[peaks.len() - 2];
+                let second = peaks[peaks.len() - 1];
+                Some((first.0.min(second.0), first.1.max(second.1)))
+            } else {
+                None
+            }
+        };
+        if let Some(merged) = merged {
+            self.append_peak(level + 1, channel, merged);
+        }
+    }
+
+    fn push_column(&mut self, channel: usize, min: f32, max: f32) {
+        if channel < self.channel_count {
+            self.append_peak(0, channel, (min, max));
+        }
+    }
+
+    /// 列の境界に合ったPCMを追加する。長さが256の倍数でなくても最後の列にする。
+    pub fn push_frames(&mut self, channel: usize, samples: &[f32]) {
+        for column in samples.chunks(BASE_FRAMES_PER_COLUMN) {
+            let mut min = f32::INFINITY;
+            let mut max = f32::NEG_INFINITY;
+            for &sample in column {
+                let sample = sample.clamp(-1.0, 1.0);
+                min = min.min(sample);
+                max = max.max(sample);
+            }
+            self.push_column(channel, min, max);
+        }
+    }
+
+    pub fn advance_frames(&mut self, frames: usize) {
+        self.next_frame = (self.next_frame + frames).min(self.frames);
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.next_frame >= self.frames
+            && self.levels[0]
+                .channels
+                .iter()
+                .all(|channel| channel.len() == self.columns)
+    }
+
+    pub fn finish(mut self) -> Arc<WaveformPeaks> {
+        // 各段の最後に残った奇数列を、一段ずつ上へ送る。
+        let mut level = 0;
+        while level < self.levels.len() {
+            let max_len = self.levels[level]
+                .channels
+                .iter()
+                .map(Vec::len)
+                .max()
+                .unwrap_or(0);
+            if max_len <= 1 {
+                break;
+            }
+            for channel in 0..self.channel_count {
+                let odd_peak = {
+                    let peaks = &self.levels[level].channels[channel];
+                    if peaks.len() % 2 == 1 {
+                        peaks.last().copied()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(peak) = odd_peak {
+                    self.append_peak(level + 1, channel, peak);
+                }
+            }
+            level += 1;
+        }
+        Arc::new(WaveformPeaks {
+            duration_seconds: self.frames as f64 / f64::from(self.sample_rate),
+            sample_rate: self.sample_rate,
+            levels: self.levels,
+        })
+    }
 }
 
 /// 画面に出す範囲だけを切り出した波形。
@@ -81,9 +306,8 @@ impl WaveformPeaks {
         }
 
         let columns = frames.div_ceil(BASE_FRAMES_PER_COLUMN);
-        let mut level_channels = Vec::with_capacity(channels);
-        for channel in 0..channels {
-            let mut peaks = Vec::with_capacity(columns);
+        let mut builder = WaveformPeaksBuilder::new(sample_rate, channels, frames);
+        for channel in 0..channels.min(2) {
             for column in 0..columns {
                 let start = column * BASE_FRAMES_PER_COLUMN;
                 let end = (start + BASE_FRAMES_PER_COLUMN).min(frames);
@@ -94,52 +318,11 @@ impl WaveformPeaks {
                     min = min.min(sample);
                     max = max.max(sample);
                 }
-                peaks.push((min, max));
+                builder.push_column(channel, min, max);
             }
-            level_channels.push(peaks);
         }
-
-        let mut levels = Vec::new();
-        let mut current = WaveformLevel {
-            frames_per_column: BASE_FRAMES_PER_COLUMN,
-            channels: level_channels,
-        };
-        loop {
-            let len = current.channels.first().map_or(0, Vec::len);
-            if len <= 1 {
-                levels.push(current);
-                break;
-            }
-            let next = WaveformLevel {
-                frames_per_column: current.frames_per_column.saturating_mul(2),
-                channels: current
-                    .channels
-                    .iter()
-                    .map(|channel| {
-                        channel
-                            .chunks(2)
-                            .map(|pair| {
-                                let min =
-                                    pair.iter().map(|peak| peak.0).fold(f32::INFINITY, f32::min);
-                                let max = pair
-                                    .iter()
-                                    .map(|peak| peak.1)
-                                    .fold(f32::NEG_INFINITY, f32::max);
-                                (min, max)
-                            })
-                            .collect()
-                    })
-                    .collect(),
-            };
-            levels.push(current);
-            current = next;
-        }
-
-        Arc::new(Self {
-            duration_seconds,
-            sample_rate,
-            levels,
-        })
+        builder.advance_frames(frames);
+        builder.finish()
     }
 
     pub fn duration_seconds(&self) -> f64 {
@@ -271,6 +454,110 @@ mod tests {
         assert!(end_seconds > 4.0);
         assert!(sound_position_at(4.0, 4.0).is_none());
         assert!(sound_position_at(end_seconds, 4.0).is_none());
+    }
+
+    #[test]
+    fn stalled_audio_clock_uses_the_wall_clock() {
+        let mut clock = AudioClock::new(4.0, 10.0);
+        let first = clock.update(10.016, Some(4.06), 0.05);
+        let before = first.position;
+        let reading = clock.update(11.016, Some(4.06), 0.05);
+        assert_close(reading.position - before, 1.0);
+        assert!(!reading.restart_audio);
+    }
+
+    #[test]
+    fn latency_increase_does_not_move_the_clock_back() {
+        let mut clock = AudioClock::new(0.0, 0.0);
+        let mut raw = 0.05;
+        let mut previous = 0.0;
+        for frame in 0..=100 {
+            let now = frame as f64 * 0.016;
+            if frame > 0 {
+                raw += 0.016;
+            }
+            let latency = if frame < 25 { 0.05 } else { 0.15 };
+            let reading = clock.update(now, Some(raw), latency);
+            assert!(reading.position + 1e-9 >= previous);
+            assert!(!reading.restart_audio);
+            previous = reading.position;
+        }
+        assert!(previous > 1.2);
+    }
+
+    #[test]
+    fn latency_decrease_is_absorbed_gradually() {
+        let mut clock = AudioClock::new(0.0, 0.0);
+        let mut raw = 0.15;
+        let mut before = 0.0;
+        let mut jumped = 0.0;
+        for frame in 0..=31 {
+            let now = frame as f64 * 0.016;
+            if frame > 0 {
+                raw += 0.016;
+            }
+            let latency = if frame <= 30 { 0.15 } else { 0.05 };
+            let reading = clock.update(now, Some(raw), latency);
+            if frame == 30 {
+                before = reading.position;
+            }
+            if frame == 31 {
+                jumped = reading.position - before;
+            }
+        }
+        assert!(jumped > 0.0);
+        assert!(jumped < 0.08, "jumped {jumped}");
+    }
+
+    #[test]
+    fn large_audio_drift_asks_for_a_restart_without_a_time_jump() {
+        let mut clock = AudioClock::new(0.0, 0.0);
+        let mut raw = 0.02;
+        let mut position = 0.0;
+        for frame in 0..=80 {
+            let now = frame as f64 * 0.016;
+            if frame > 0 {
+                raw += 0.016;
+            }
+            position = clock.update(now, Some(raw), 0.02).position;
+        }
+        let now = 81.0 * 0.016;
+        raw += 0.516;
+        let ahead = clock.update(now, Some(raw), 0.02);
+        assert!(ahead.restart_audio);
+        assert!(ahead.position - position < 0.08);
+        assert!(ahead.position >= position);
+    }
+
+    #[test]
+    fn large_audio_delay_requests_a_restart_without_rewinding() {
+        let mut clock = AudioClock::new(0.0, 0.0);
+        let mut raw = 0.02;
+        let mut position = 0.0;
+        for frame in 0..=80 {
+            let now = frame as f64 * 0.016;
+            if frame > 0 {
+                raw += 0.016;
+            }
+            position = clock.update(now, Some(raw), 0.02).position;
+        }
+        raw -= 0.484;
+        let behind = clock.update(81.0 * 0.016, Some(raw), 0.02);
+        assert!(behind.restart_audio);
+        assert!(behind.position >= position);
+    }
+
+    #[test]
+    fn waveform_odd_columns_are_carried_to_upper_levels() {
+        let frames = BASE_FRAMES_PER_COLUMN * 5 + 1;
+        let mut samples = vec![0.0; frames];
+        samples[0] = -0.5;
+        samples[BASE_FRAMES_PER_COLUMN * 4] = 0.75;
+        let peaks = WaveformPeaks::from_interleaved(1, 1, &samples);
+        let slice = peaks.slice(0.0, frames as f64, 1).unwrap();
+        assert_eq!(slice.channels[0].len(), 1);
+        assert_close(f64::from(slice.channels[0][0].0), -0.5);
+        assert_close(f64::from(slice.channels[0][0].1), 0.75);
     }
 
     #[test]

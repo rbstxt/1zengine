@@ -838,7 +838,7 @@ impl eframe::App for EditorApp {
             self.document.assets(),
             self.document_generation,
         );
-        let audio_position = self.audio.project_position();
+        let audio_position = self.audio.project_position(now);
         self.transport.tick(
             &EguiClock {
                 now,

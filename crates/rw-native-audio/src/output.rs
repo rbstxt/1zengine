@@ -124,6 +124,7 @@ fn try_open_cpal_stream(
         const CHUNK_FRAMES: usize = 1024;
         let mut stereo_scratch = vec![0.0_f32; CHUNK_FRAMES * 2];
 
+        let output_sample_rate = config.sample_rate;
         let err_fn = |err| {
             log::error!("[rw-native-audio] cpal output stream error: {err}");
         };
@@ -133,10 +134,13 @@ fn try_open_cpal_stream(
                 config,
                 move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
                     let timestamp = info.timestamp();
+                    let total_frames = out.len() / channels;
+                    // voice の位置はバッファ末尾なので、先頭までの遅延にバッファ長を足す。
                     let output_latency = timestamp
                         .playback
                         .saturating_duration_since(timestamp.callback)
-                        .as_secs_f64();
+                        .as_secs_f64()
+                        + total_frames as f64 / f64::from(output_sample_rate.max(1));
                     latency.store(output_latency.to_bits(), Ordering::Release);
 
                     let Ok(mut guard) = mixer.try_lock() else {
@@ -148,7 +152,6 @@ fn try_open_cpal_stream(
 
                     commands.try_drain_into(&mut guard);
 
-                    let total_frames = out.len() / channels;
                     let mut rendered = 0usize;
                     while rendered < total_frames {
                         let frames_now = (total_frames - rendered).min(CHUNK_FRAMES);

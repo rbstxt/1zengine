@@ -7,7 +7,7 @@ use rw_native_audio::{AudioBackend, DecodedSound, NativeAudioEngine, VoiceId, de
 
 use crate::{
     archive::Assets,
-    audio::{WaveformPeaks, sound_position_at},
+    audio::{AudioClock, WaveformPeaks, sound_position_at},
     transport::Transport,
 };
 
@@ -27,7 +27,7 @@ struct DecodeResult {
 
 struct NativePlayback {
     voice: VoiceId,
-    start_project: f64,
+    clock: AudioClock,
 }
 
 pub struct AppAudio {
@@ -38,6 +38,8 @@ pub struct AppAudio {
     waveform: Option<Arc<WaveformPeaks>>,
     engine: Option<NativeAudioEngine>,
     playback: Option<NativePlayback>,
+    wall_now: f64,
+    restart_audio: bool,
     was_playing: bool,
     scrub_stopped: bool,
     start_blocked: bool,
@@ -56,6 +58,8 @@ impl AppAudio {
             waveform: None,
             engine: None,
             playback: None,
+            wall_now: 0.0,
+            restart_audio: false,
             was_playing: false,
             scrub_stopped: false,
             start_blocked: false,
@@ -180,16 +184,20 @@ impl AppAudio {
     /// ネイティブでは操作なしでも音を出せる。Webとの共通API。
     pub fn resume(&mut self) {}
 
-    /// 音の出力から見た作品時間。曲が鳴っていないときは `None`。
-    pub fn project_position(&self) -> Option<f64> {
-        let playback = self.playback.as_ref()?;
+    /// 音の出力から見た作品時間。音が止まっている間は壁時計で進める。
+    pub fn project_position(&mut self, wall_now: f64) -> Option<f64> {
+        self.wall_now = wall_now;
         let engine = self.engine.as_ref()?;
-        if !engine.is_hardware_active() {
-            return None;
-        }
-        let position = engine.voice_position_secs(playback.voice)?;
-        let audible = position - engine.output_latency_secs();
-        Some(audible.max(playback.start_project))
+        let playback = self.playback.as_mut()?;
+        let raw_position = if engine.is_hardware_active() {
+            engine.voice_position_secs(playback.voice)
+        } else {
+            None
+        };
+        let latency = engine.output_latency_secs();
+        let reading = playback.clock.update(wall_now, raw_position, latency);
+        self.restart_audio |= reading.restart_audio;
+        Some(reading.position)
     }
 
     /// 再生状態とシークに合わせて曲を動かす。
@@ -201,9 +209,13 @@ impl AppAudio {
         let seek = transport.take_seek_request();
         let playing = transport.is_playing();
 
+        let restart_audio = self.restart_audio && self.playback.is_some();
         let explicit_start = !self.was_playing || seek.is_some() || self.scrub_stopped;
         let decode_retry = self.playback.is_none() && !self.start_blocked;
-        if scrubbing && self.playback.is_some() {
+        if !scrubbing && playing && restart_audio {
+            self.start_blocked = false;
+            self.start(transport.seconds(), timeline);
+        } else if scrubbing && self.playback.is_some() {
             self.stop();
             self.scrub_stopped = true;
         } else if !scrubbing && playing && (explicit_start || decode_retry) {
@@ -244,7 +256,7 @@ impl AppAudio {
             Ok(voice) => {
                 self.playback = Some(NativePlayback {
                     voice,
-                    start_project: seconds,
+                    clock: AudioClock::new(seconds, self.wall_now),
                 });
             }
             Err(error) => {
@@ -258,6 +270,7 @@ impl AppAudio {
         if let (Some(engine), Some(playback)) = (self.engine.as_mut(), self.playback.take()) {
             engine.stop_voice(playback.voice);
         }
+        self.restart_audio = false;
     }
 
     pub fn take_error(&mut self) -> Option<String> {
