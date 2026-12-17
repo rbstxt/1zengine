@@ -558,8 +558,8 @@ mod tests {
         let original = clip(1_037);
         let mut edited = original.clone();
         for channel in edited.channels_mut() {
-            for frame in 100..500 {
-                channel[frame] *= -0.5;
+            for sample in &mut channel[100..500] {
+                *sample *= -0.5;
             }
         }
         let old_peaks = WaveformPeaks::from_clip(&original);

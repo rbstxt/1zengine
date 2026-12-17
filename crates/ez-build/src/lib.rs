@@ -202,6 +202,37 @@ struct RenderedSound {
     frames: usize,
 }
 
+fn wav_rate_and_count(bytes: &[u8]) -> Option<(u32, usize)> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut offset = 12usize;
+    let mut sample_rate = None;
+    let mut block_align = None;
+    let mut data_size = None;
+    while offset.checked_add(8)? <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().ok()?) as usize;
+        let data = offset.checked_add(8)?;
+        let end = data.checked_add(size)?;
+        if end > bytes.len() {
+            break;
+        }
+        if id == b"fmt " && size >= 16 {
+            sample_rate = Some(u32::from_le_bytes(
+                bytes[data + 4..data + 8].try_into().ok()?,
+            ));
+            block_align =
+                Some(u16::from_le_bytes(bytes[data + 12..data + 14].try_into().ok()?) as usize);
+        } else if id == b"data" {
+            data_size = Some(size);
+        }
+        offset = end.checked_add(size % 2)?;
+    }
+    let block_align = block_align?.max(1);
+    Some((sample_rate?, data_size? / block_align))
+}
+
 /// 編集済みの音は16bitステレオWAVにする。モノラルの入力は左右同じ音でステレオへそろえる。
 fn render_edited_sound(
     bytes: &[u8],
@@ -407,6 +438,11 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
                     continue;
                 }
             }
+        } else if format == "wav"
+            && let Some((wav_rate, wav_sample_count)) = wav_rate_and_count(&asset_bytes)
+        {
+            rate = wav_rate;
+            sample_count = wav_sample_count;
         }
         if asset_bytes.len() > 10_000_000 {
             warnings.push(format!(

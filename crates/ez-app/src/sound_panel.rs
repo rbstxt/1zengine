@@ -2299,7 +2299,8 @@ impl SoundPanel {
                     .normalized_selection(len)
                     .map_or(self.cursor.min(len), |(start, _)| start);
                 let count =
-                    seconds_frame(self.insert_silence_seconds.max(0.0), rate, usize::MAX / 2);
+                    seconds_frame(self.insert_silence_seconds.max(0.0), rate, usize::MAX / 2)
+                        .min(ez_audio::MAX_AUDIO_FRAMES.saturating_sub(len));
                 if count > 0 {
                     self.push_op(
                         ctx.document,
@@ -3091,7 +3092,7 @@ impl SoundPanel {
             self.selection = None;
         }
         if response.drag_started()
-            && let Some(pos) = response.press_origin()
+            && let Some(pos) = ui.input(|input| input.pointer.press_origin())
         {
             let frame = pointer_frame(pos, self);
             let mut mode = DragMode::Select;

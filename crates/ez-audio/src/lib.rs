@@ -1,6 +1,6 @@
 //! 画面を持たない音声編集の計算部。入力はモノラルかステレオのまま扱う。
 
-pub(crate) const MAX_AUDIO_FRAMES: usize = 32_000_000;
+pub const MAX_AUDIO_FRAMES: usize = 32_000_000;
 
 mod clip;
 mod decode;

@@ -364,7 +364,9 @@ impl ExportAudioPrep {
             .sounds
             .iter()
             .enumerate()
-            .filter(|(_, sound)| !sound.edits.is_empty())
+            .filter(|(index, sound)| {
+                !sound.edits.is_empty() && input.project.timeline.music == Some(*index)
+            })
             .map(|(index, sound)| ExportSoundTarget {
                 index,
                 edits: sound.edits.clone(),

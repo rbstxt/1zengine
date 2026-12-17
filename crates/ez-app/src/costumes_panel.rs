@@ -62,13 +62,6 @@ fn list_button(ui: &mut Ui, label: &str, theme: &rw_theme::Theme) -> bool {
     response.clicked()
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LeftTab {
-    #[default]
-    Code,
-    Costumes,
-}
-
 #[derive(Clone, PartialEq)]
 struct CostumeImageState {
     file: String,
