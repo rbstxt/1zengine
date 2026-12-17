@@ -177,6 +177,7 @@ pub struct StageRenderState {
     commands_version: u64,
     frame_seconds: f64,
     presented: Option<FrameBundle>,
+    raster_cache: ez_render::RasterCache,
 }
 
 fn renderer_with_paint_fonts(
@@ -212,6 +213,7 @@ impl StageRenderState {
             commands_version: 0,
             frame_seconds: 0.0,
             presented: None,
+            raster_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -278,6 +280,7 @@ impl StageRenderState {
                 Err(error) => return Some(Err(error)),
             };
             let mut renderer = renderer_with_paint_fonts(device, queue, format);
+            renderer.set_raster_cache(Arc::clone(&self.raster_cache));
             renderer.set_costumes(self.costume_sources.clone());
             let session = renderer.begin_plan(key.texture);
             let start_frame = if frames <= 1 {
@@ -502,7 +505,9 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
         if state.renderer.is_none()
             && let Some(format) = state.target_format
         {
-            state.renderer = Some(renderer_with_paint_fonts(device, queue, format));
+            let mut renderer = renderer_with_paint_fonts(device, queue, format);
+            renderer.set_raster_cache(Arc::clone(&state.raster_cache));
+            state.renderer = Some(renderer);
         }
         if state.surface.is_none()
             && let Some(format) = state.target_format

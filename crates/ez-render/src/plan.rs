@@ -1,8 +1,113 @@
 //! 同じ倍率帯で画面に入る部分をまとめ、実際の最大倍率で一度だけ描く。
 
-use super::{Renderer, geom, raster, textured, warped};
+use super::{CostumeSource, Renderer, geom, raster, textured, warped};
 use ez_core::{DrawCommand, DrawKind};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// 描き終えた絵の使い回し。計画ごとに新しい Renderer を作っても共有する。
+pub type RasterCache = Arc<Mutex<HashMap<RasterKey, Arc<raster::Decoded>>>>;
+
+const MAX_RASTER_CACHE: usize = 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RasterKey {
+    ptr: usize,
+    len: usize,
+    format: u8,
+    center: [u32; 2],
+    size: [u32; 2],
+    rect: [u32; 4],
+    out: [u32; 2],
+}
+
+fn raster_key(source: &CostumeSource, rect: [f32; 4], out: [u32; 2]) -> RasterKey {
+    RasterKey {
+        ptr: Arc::as_ptr(&source.bytes) as usize,
+        len: source.bytes.len(),
+        format: match source.format {
+            super::CostumeFormat::Svg => 0,
+            super::CostumeFormat::Png => 1,
+            super::CostumeFormat::Jpeg => 2,
+        },
+        center: source.center.map(f32::to_bits),
+        size: source.size.map(f32::to_bits),
+        rect: rect.map(f32::to_bits),
+        out,
+    }
+}
+
+fn same_source(a: &RasterKey, b: &RasterKey) -> bool {
+    a.ptr == b.ptr
+        && a.len == b.len
+        && a.format == b.format
+        && a.center == b.center
+        && a.size == b.size
+        && a.rect == b.rect
+}
+
+/// キャッシュにあれば再描画せず、必要解像度が下がっただけなら縮めて使う。
+fn cached_rasterize(
+    cache: &RasterCache,
+    key: RasterKey,
+    make: impl FnOnce() -> Option<raster::Decoded>,
+) -> Option<Arc<raster::Decoded>> {
+    let larger = {
+        let guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = guard.get(&key) {
+            return Some(Arc::clone(hit));
+        }
+        guard
+            .iter()
+            .filter(|(candidate, _)| {
+                same_source(candidate, &key)
+                    && candidate.out[0] >= key.out[0]
+                    && candidate.out[1] >= key.out[1]
+            })
+            .min_by_key(|(candidate, _)| candidate.out[0] * candidate.out[1])
+            .map(|(_, image)| Arc::clone(image))
+    };
+    if let Some(image) = larger {
+        let shrunk = Arc::new(image.downscale(key.out[0], key.out[1]));
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(key, Arc::clone(&shrunk));
+        }
+        return Some(shrunk);
+    }
+    let decoded = Arc::new(make()?);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_RASTER_CACHE {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&decoded));
+    }
+    Some(decoded)
+}
+
+impl Renderer {
+    fn rasterize_picture(
+        &self,
+        costume: &super::Costume,
+        rect: [f32; 4],
+        size: [u32; 2],
+    ) -> Option<Arc<raster::Decoded>> {
+        let image = costume.image.as_ref()?;
+        match &self.raster_cache {
+            Some(cache) => cached_rasterize(cache, raster_key(&costume.source, rect, size), || {
+                raster::rasterize(&costume.source, image, size[0], size[1], rect)
+            }),
+            None => Some(Arc::new(raster::rasterize(
+                &costume.source,
+                image,
+                size[0],
+                size[1],
+                rect,
+            )?)),
+        }
+    }
+}
 
 struct Picture {
     costume: u32,
@@ -381,14 +486,9 @@ impl Renderer {
                 let c = &self.costumes[pic.costume as usize];
                 let [x, y, w, h] = pic.rect;
                 let [cx, cy] = c.source.center;
-                let image = raster::rasterize(
-                    &c.source,
-                    c.image.as_ref().ok_or("素材がありません")?,
-                    pic.size[0],
-                    pic.size[1],
-                    pic.rect,
-                )
-                .ok_or("素材を描けません")?;
+                let image = self
+                    .rasterize_picture(c, pic.rect, pic.size)
+                    .ok_or("素材を描けません")?;
                 let texture = self.atlas.texture().clone();
                 let slot = self
                     .atlas
@@ -437,14 +537,9 @@ impl Renderer {
                 let c = &self.costumes[costume as usize];
                 let [x, y, w, h] = rect;
                 let [cx, cy] = c.source.center;
-                let image = raster::rasterize(
-                    &c.source,
-                    c.image.as_ref().ok_or("素材がありません")?,
-                    size[0],
-                    size[1],
-                    rect,
-                )
-                .ok_or("素材を描けません")?;
+                let image = self
+                    .rasterize_picture(c, rect, size)
+                    .ok_or("素材を描けません")?;
                 let slot = *p
                     .slots
                     .get(slot_index(costume, level, warp))
@@ -818,5 +913,65 @@ impl Renderer {
 
     pub fn images_created(&self) -> u64 {
         self.created
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn decoded(width: u32, height: u32) -> raster::Decoded {
+        raster::Decoded {
+            width,
+            height,
+            premul: vec![255; (width * height * 4) as usize],
+        }
+    }
+
+    #[test]
+    fn cached_pictures_are_not_rasterized_again() {
+        let cache: RasterCache = Arc::new(Mutex::new(HashMap::new()));
+        let calls = Cell::new(0usize);
+        let key = RasterKey {
+            ptr: 1,
+            len: 10,
+            format: 0,
+            center: [0; 2],
+            size: [0; 2],
+            rect: [0; 4],
+            out: [8, 8],
+        };
+        let first = cached_rasterize(&cache, key, || {
+            calls.set(calls.get() + 1);
+            Some(decoded(8, 8))
+        })
+        .expect("first");
+        assert_eq!((first.width, first.height), (8, 8));
+        // 編集1回分。同内容・同解像度なら再描画は起きない。
+        let again = cached_rasterize(&cache, key, || {
+            calls.set(calls.get() + 1);
+            Some(decoded(8, 8))
+        })
+        .expect("again");
+        assert_eq!(calls.get(), 1);
+        assert!(Arc::ptr_eq(&first, &again));
+        // 解像度が下がっただけなら縮めて使い、再描画しない。
+        let smaller_key = RasterKey { out: [4, 4], ..key };
+        let smaller = cached_rasterize(&cache, smaller_key, || {
+            calls.set(calls.get() + 1);
+            Some(decoded(4, 4))
+        })
+        .expect("smaller");
+        assert_eq!((smaller.width, smaller.height), (4, 4));
+        assert_eq!(calls.get(), 1);
+        // 中身が変われば作り直す。
+        let changed_key = RasterKey { ptr: 2, ..key };
+        let _ = cached_rasterize(&cache, changed_key, || {
+            calls.set(calls.get() + 1);
+            Some(decoded(8, 8))
+        })
+        .expect("changed");
+        assert_eq!(calls.get(), 2);
     }
 }

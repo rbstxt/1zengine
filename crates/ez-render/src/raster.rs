@@ -103,6 +103,30 @@ impl Image {
 }
 
 impl Decoded {
+    /// すでにある絵を縮める。SVG の再描画よりはるかに安い。
+    pub fn downscale(&self, width: u32, height: u32) -> Decoded {
+        if (width, height) == (self.width, self.height) {
+            return Decoded {
+                width: self.width,
+                height: self.height,
+                premul: self.premul.clone(),
+            };
+        }
+        let source = image::RgbaImage::from_raw(self.width, self.height, self.premul.clone())
+            .expect("premul size matches");
+        let resized = image::imageops::resize(
+            &source,
+            width.max(1),
+            height.max(1),
+            image::imageops::FilterType::Triangle,
+        );
+        Decoded {
+            width: resized.width(),
+            height: resized.height(),
+            premul: resized.into_raw(),
+        }
+    }
+
     pub fn crop(&self) -> [f32; 4] {
         let (w, h) = (self.width as usize, self.height as usize);
         let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
