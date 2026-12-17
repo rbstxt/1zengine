@@ -1,6 +1,27 @@
 //! ブラウザーでの起動。WebGPUだけを使い、使えない場合はHTML側が理由を示す。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use wasm_bindgen::{JsCast, JsValue};
+
+static UNSAVED_CHANGES: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_unsaved_changes(dirty: bool) {
+    UNSAVED_CHANGES.store(dirty, Ordering::Relaxed);
+}
+
+fn show_runtime_error(message: &str) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    if let Some(loading) = document.get_element_by_id("loading") {
+        let _ = loading.set_attribute("hidden", "");
+    }
+    if let Some(error) = document.get_element_by_id("error") {
+        error.set_text_content(Some(message));
+        let _ = error.remove_attribute("hidden");
+    }
+}
 
 pub(crate) fn web_options() -> eframe::WebOptions {
     let mut options = eframe::WebOptions::default();
@@ -15,6 +36,15 @@ fn prime_gpu_pipeline(cc: &eframe::CreationContext<'_>) {
         return;
     };
     let device = &render.device;
+    device.set_device_lost_callback(|reason, message| {
+        if reason == wgpu::DeviceLostReason::Destroyed {
+            return;
+        }
+        web_sys::console::error_1(&JsValue::from_str(&message));
+        show_runtime_error(
+            "GPUデバイスが失われました。ページを再読み込みしてください。繰り返すときは、ほかのGPUアプリを閉じてください。",
+        );
+    });
     let queue = &render.queue;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("1zengine GPU warm-up"),
@@ -111,6 +141,26 @@ fn install_shortcut_default_guard(window: &web_sys::Window) {
     on_keydown.forget();
 }
 
+fn install_beforeunload_guard(window: &web_sys::Window) {
+    use wasm_bindgen::closure::Closure;
+
+    let on_beforeunload = Closure::wrap(Box::new(move |event: web_sys::Event| {
+        if !UNSAVED_CHANGES.load(Ordering::Relaxed) {
+            return;
+        }
+        event.prevent_default();
+        let target: &JsValue = event.as_ref();
+        let _ = js_sys::Reflect::set(
+            target,
+            &JsValue::from_str("returnValue"),
+            &JsValue::from_str(""),
+        );
+    }) as Box<dyn FnMut(web_sys::Event)>);
+    let _ = window
+        .add_event_listener_with_callback("beforeunload", on_beforeunload.as_ref().unchecked_ref());
+    on_beforeunload.forget();
+}
+
 /// web/index.html から `start("ez-canvas")` で呼ぶ。
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn start(canvas_id: String) -> Result<(), JsValue> {
@@ -122,6 +172,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
         .ok_or_else(|| JsValue::from_str("canvasがありません"))?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
     install_shortcut_default_guard(&window);
+    install_beforeunload_guard(&window);
     let runner = eframe::WebRunner::new();
     register_pagehide_destroy(&runner);
     runner

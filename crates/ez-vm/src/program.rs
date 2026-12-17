@@ -149,6 +149,22 @@ impl Program {
             && (self.init_key == other.init_key || self.init_reuse_key == other.init_reuse_key)
     }
 
+    #[cfg(feature = "wasm")]
+    pub(crate) fn compile_wasm_code(&self, project: &Project) -> Option<Compiled> {
+        let sem = crate::analyze::analyze(project);
+        if !sem.diags.is_empty() || layout_key(&sem) != self.layout_key {
+            return None;
+        }
+        if init_key(project) != self.init_key {
+            return None;
+        }
+        let n_start = (usize::from(self.code.const_count) + self.code.num_reg_slots.len())
+            .min(usize::from(u16::MAX)) as u16;
+        let v_start = (usize::from(self.code.text_count) + self.code.val_reg_slots.len())
+            .min(usize::from(u16::MAX)) as u16;
+        crate::emit::emit_basic(project, &sem, n_start, v_start)
+    }
+
     pub fn compile(project: &Project) -> Result<Self, Vec<Diagnostic>> {
         Self::compile_inner(project, u16::MAX)
     }
