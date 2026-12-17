@@ -654,6 +654,8 @@ pub(crate) struct Compiled {
     pub consts: Vec<f64>,
     /// 先頭の定数レジスタの数。初期化の最初に一度だけ読み込む。
     pub const_count: u16,
+    /// wasm 用にループの外へ出した定数レジスタ。
+    pub const_holds: Vec<(u16, f64)>,
     /// 数値スロットから固定レジスタへの対応。配列の要素や置ききれない変数は `u16::MAX`。
     pub num_to_reg: Vec<u16>,
     /// 固定レジスタへ置いた数値スロットとレジスタ。フレームのたびに初期値へ戻す。
