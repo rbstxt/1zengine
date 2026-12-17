@@ -25,6 +25,8 @@ pub enum SoundIcon {
     Softer,
     Mute,
     AddSound,
+    Handle,
+    Sound,
 }
 
 impl SoundIcon {
@@ -48,6 +50,8 @@ impl SoundIcon {
             Self::Softer => "components/sound-editor/icon--softer.svg",
             Self::Mute => "components/sound-editor/icon--mute.svg",
             Self::AddSound => "components/asset-panel/icon--add-sound-lib.svg",
+            Self::Handle => "components/audio-trimmer/icon--handle.svg",
+            Self::Sound => "components/asset-panel/icon--sound.svg",
         }
     }
 
@@ -60,8 +64,18 @@ impl SoundIcon {
                 | Self::Paste
                 | Self::CopyToNew
                 | Self::Delete
-                | Self::Trim
+                | Self::Handle
+                | Self::Sound
         )
+    }
+
+    /// 塗り替える元の色。tw-recolor は `#855cd6` を置換するが、一覧のスピーカーだけは
+    /// `icon--sound.svg` の `#575E75` をアクセント色へ替える。
+    fn recolor_token(self) -> &'static str {
+        match self {
+            Self::Sound => "#575e75",
+            _ => "#855cd6",
+        }
     }
 
     fn bytes(self) -> &'static [u8] {
@@ -93,6 +107,8 @@ impl SoundIcon {
             Self::Softer => asset!("components/sound-editor/icon--softer.svg"),
             Self::Mute => asset!("components/sound-editor/icon--mute.svg"),
             Self::AddSound => asset!("components/asset-panel/icon--add-sound-lib.svg"),
+            Self::Handle => asset!("components/audio-trimmer/icon--handle.svg"),
+            Self::Sound => asset!("components/asset-panel/icon--sound.svg"),
         }
     }
 
@@ -110,14 +126,14 @@ pub struct SoundIcons {
 }
 
 impl SoundIcons {
-    fn source(&mut self, icon: SoundIcon, accent: Color32) -> egui::ImageSource<'static> {
+    pub fn source(&mut self, icon: SoundIcon, accent: Color32) -> egui::ImageSource<'static> {
         if !icon.recolor() {
             return icon.static_source();
         }
         let key = (icon.path(), accent.to_array());
         let (bytes, uri) = self.cache.entry(key).or_insert_with(|| {
             let text = std::str::from_utf8(icon.bytes()).unwrap_or_default();
-            let recolored = recolor_svg(text, accent);
+            let recolored = recolor_svg(text, accent, icon.recolor_token());
             let uri: &'static str = Box::leak(
                 format!(
                     "bytes://sound-icon/{}-{:02x}{:02x}{:02x}.svg",
@@ -143,11 +159,21 @@ impl SoundIcons {
         rect: egui::Rect,
         accent: Color32,
         opacity: f32,
+        flip_x: bool,
+        flip_y: bool,
     ) {
         let source = self.source(icon, accent);
         let mut image = egui::Image::new(source)
             .maintain_aspect_ratio(false)
             .fit_to_exact_size(rect.size());
+        let mut uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        if flip_x {
+            uv = egui::Rect::from_min_max(egui::pos2(1.0, uv.top()), egui::pos2(0.0, uv.bottom()));
+        }
+        if flip_y {
+            uv = egui::Rect::from_min_max(egui::pos2(uv.left(), 1.0), egui::pos2(uv.right(), 0.0));
+        }
+        image = image.uv(uv);
         if opacity < 1.0 {
             image = image.tint(Color32::from_white_alpha(
                 (opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -157,14 +183,14 @@ impl SoundIcons {
     }
 }
 
-fn recolor_svg(source: &str, accent: Color32) -> String {
+fn recolor_svg(source: &str, accent: Color32, token: &str) -> String {
     let accent = format!("#{:02x}{:02x}{:02x}", accent.r(), accent.g(), accent.b());
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
-    while let Some(index) = find_ignore_ascii_case(rest, "#855cd6") {
+    while let Some(index) = find_ignore_ascii_case(rest, token) {
         out.push_str(&rest[..index]);
         out.push_str(&accent);
-        rest = &rest[index + 7..];
+        rest = &rest[index + token.len()..];
     }
     out.push_str(rest);
     out
