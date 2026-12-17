@@ -23,6 +23,13 @@ const LAYOUT_KEY: &str = "ez-app/layout";
 const DARK_KEY: &str = "ez-app/dark";
 const VOLUME_KEY: &str = "ez-app/volume";
 const MUTED_KEY: &str = "ez-app/muted";
+const APP_TITLE: &str = concat!(
+    "1zengine v",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    " BETA"
+);
 
 struct EguiClock {
     now: f64,
@@ -588,6 +595,8 @@ impl EditorApp {
                 .layout(EguiLayout::left_to_right(egui::Align::Center)),
             |ui| {
                 ui.add_space(6.0);
+                Self::menu_label(ui, APP_TITLE, theme);
+                ui.add_space(4.0);
                 if Self::menu_button(ui, "開く", true, theme).clicked() {
                     open = true;
                 }
@@ -1033,6 +1042,8 @@ impl eframe::App for EditorApp {
         );
         self.handle_dropped_files(&ctx);
         self.handle_file_events();
+        #[cfg(target_arch = "wasm32")]
+        crate::web_runner::set_unsaved_changes(self.document.is_dirty());
         self.exporter.poll();
         self.handle_shortcuts(&ctx);
 
