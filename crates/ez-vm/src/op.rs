@@ -256,6 +256,13 @@ pub(crate) enum Op {
         a: u16,
         b: u16,
     },
+    /// `VJoin` の入力のうち、nums の bit に応じた側を数値レジスタから直接読む。
+    VJoinMixed {
+        dst: u16,
+        a: u16,
+        b: u16,
+        nums: u8,
+    },
     VCmp {
         kind: u8,
         dst: u16,
@@ -633,6 +640,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::VMulTo { .. } => "VMulTo",
         Op::VJoinTo { .. } => "VJoinTo",
         Op::VJoin { .. } => "VJoin",
+        Op::VJoinMixed { .. } => "VJoinMixed",
         Op::VCmp { .. } => "VCmp",
         Op::VTruth { .. } => "VTruth",
         Op::VLen { .. } => "VLen",

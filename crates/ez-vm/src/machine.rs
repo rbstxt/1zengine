@@ -632,6 +632,20 @@ impl Machine {
                 let joined = self.join_cached(&a, &b);
                 self.vw(dst, joined);
             }
+            Op::VJoinMixed { dst, a, b, nums } => {
+                let a = if nums & 1 != 0 {
+                    Cell::Num(self.nr(a))
+                } else {
+                    self.vr(a)
+                };
+                let b = if nums & 2 != 0 {
+                    Cell::Num(self.nr(b))
+                } else {
+                    self.vr(b)
+                };
+                let joined = self.join_cached(&a, &b);
+                self.vw(dst, joined);
+            }
             Op::VCmp { kind, dst, a, b } => {
                 let order = compare(self.vref(a), self.vref(b));
                 self.nw(dst, cmp_flag(kind, order));

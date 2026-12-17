@@ -651,10 +651,29 @@ impl<'a> Emit<'a> {
     fn emit_val_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
         match kind {
             BinaryOp::Join => {
-                let a = self.emit_val(a);
-                let b = self.emit_val(b);
+                let a_num = self.numish(a);
+                let b_num = self.numish(b);
+                let a = if a_num {
+                    self.emit_num(a)
+                } else {
+                    self.emit_val(a)
+                };
+                let b = if b_num {
+                    self.emit_num(b)
+                } else {
+                    self.emit_val(b)
+                };
                 let dst = self.alloc_v();
-                self.op(Op::VJoin { dst, a, b });
+                if a_num || b_num {
+                    self.op(Op::VJoinMixed {
+                        dst,
+                        a,
+                        b,
+                        nums: u8::from(a_num) | (u8::from(b_num) << 1),
+                    });
+                } else {
+                    self.op(Op::VJoin { dst, a, b });
+                }
                 dst
             }
             BinaryOp::LetterOf => {
