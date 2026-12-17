@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ez_core::builtin::DefaultValue;
+use ez_core::builtin::{DefaultValue, shockwave_default_length};
 use ez_core::{
     Assign, BinaryOp, Block, BlockId, Builtin, Clock, Expr, MathOp, Place, Project, Stmt,
 };
@@ -2598,10 +2598,14 @@ impl<'a> Emit<'a> {
         if let Some(Some(expr)) = args.get(index) {
             return self.emit_num(expr);
         }
-        let value = match builtin.params()[index].default {
-            DefaultValue::Num(value) => value,
-            DefaultValue::Flag(value) => f64::from(value),
-            DefaultValue::Text(value) => to_number(&Cell::text(value)),
+        let value = if builtin == Builtin::Shockwave && name == "length" {
+            shockwave_default_length(self.project.timeline.bpm)
+        } else {
+            match builtin.params()[index].default {
+                DefaultValue::Num(value) => value,
+                DefaultValue::Flag(value) => f64::from(value),
+                DefaultValue::Text(value) => to_number(&Cell::text(value)),
+            }
         };
         self.imm_n(value)
     }

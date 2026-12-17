@@ -2133,11 +2133,19 @@ impl Editor {
                 self.context_block.as_ref().and_then(|id| {
                     let block = self.layout.block(id)?;
                     let model_block = self.workspace.blocks.get(id)?;
+                    let local = self.context_at - block.at.to_vec2();
+                    let field = block
+                        .measure
+                        .fields
+                        .iter()
+                        .find(|field| field.rect.contains(local))
+                        .map(|field| field.arg.name.clone());
                     Some(BlockView {
                         id,
                         opcode: &model_block.opcode,
                         position: block.at,
                         screen_rect: self.view(workspace).rect(block.bounds),
+                        field,
                     })
                 })
             })
@@ -4398,19 +4406,27 @@ impl Editor {
                     } else if color {
                         ui.set_width(COLOUR_PICKER_WIDTH);
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        let mut rgb = definitions::parse_color(&edit.value).unwrap_or(Color32::RED);
+                        // 透明度を掛けた後のRGBからは、透明な色の明るさを復元できない。
+                        let rgba = definitions::parse_color(&edit.value).unwrap_or(Color32::RED);
+                        let mut rgb = edit
+                            .value
+                            .get(..7)
+                            .and_then(definitions::parse_color)
+                            .unwrap_or(rgba);
                         let mut hsv = edit.hsv.unwrap_or_else(|| {
-                            egui::ecolor::Hsva::from_rgb(
+                            let mut hsv = egui::ecolor::Hsva::from_rgb(
                                 [rgb.r(), rgb.g(), rgb.b()].map(|v| f32::from(v) / 255.0),
-                            )
+                            );
+                            hsv.a = f32::from(rgba.a()) / 255.0;
+                            hsv
                         });
-                        if color_sliders(ui, &mut hsv, palette) {
+                        if color_sliders(ui, &mut hsv, palette, edit.value.len() == 9) {
                             let [r, g, b, _] = hsv
                                 .to_rgba_unmultiplied()
                                 .map(|v| (v * 255.0).round() as u8);
                             rgb = Color32::from_rgb(r, g, b);
                             let alpha = if edit.value.len() == 9 {
-                                edit.value[7..9].to_owned()
+                                format!("{:02x}", (hsv.a * 255.0).round() as u8)
                             } else {
                                 String::new()
                             };
@@ -4832,6 +4848,24 @@ impl Editor {
             .get(&edit.block)
             .and_then(|block| block.fields.get(&name))
             .map(|field| field.text.clone());
+        if name == "F_shape"
+            && let Some(block) = self.workspace.blocks.get(&edit.block)
+            && block.opcode.starts_with("ez_builtin_shockwave_")
+            && let Some(id) = block
+                .inputs
+                .get("P_grid")
+                .and_then(|input| input.visible())
+                .cloned()
+            && let Some(width) = self.workspace.blocks.get_mut(&id)
+            && width.opcode == "math_number"
+            && let Some(field) = width.fields.get_mut("NUM")
+        {
+            if !value.starts_with("grid:") {
+                field.text = "0".into();
+            } else if field.text.parse::<f64>() == Ok(0.0) {
+                field.text = "10".into();
+            }
+        }
         if let Some(block) = self.workspace.blocks.get_mut(&edit.block) {
             if block.opcode == "control_stop" && name == "STOP_OPTION" {
                 let has_next = value.starts_with("other scripts");
@@ -5760,22 +5794,37 @@ fn extension_button_rects(extension: Rect) -> (Rect, Rect) {
 // scratch-blocks core/css.js:969-976 (150px track with 8px margins).
 const COLOUR_PICKER_WIDTH: f32 = 166.0;
 
-fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palette) -> bool {
+fn color_sliders(
+    ui: &mut egui::Ui,
+    hsv: &mut egui::ecolor::Hsva,
+    palette: Palette,
+    alpha: bool,
+) -> bool {
     let original = *hsv;
     let labels = [
         definitions::block_msg_or("COLOUR_HUE_LABEL", "Color"),
         definitions::block_msg_or("COLOUR_SATURATION_LABEL", "Saturation"),
         definitions::block_msg_or("COLOUR_BRIGHTNESS_LABEL", "Brightness"),
+        "Transparency".into(),
     ];
+    let labels = &labels[..if alpha { 4 } else { 3 }];
     for (index, label) in labels.iter().enumerate() {
-        let current = [hsv.h, hsv.s, hsv.v][index];
+        let current = if index == 3 {
+            1.0 - hsv.a
+        } else {
+            [hsv.h, hsv.s, hsv.v][index]
+        };
         let color = palette.get("valueReportForeground");
         // scratch-blocks core/css.js:1002-1014 (8px margins, 0.65rem, 10px gap).
         let readout_style =
             TextStyle::custom_family("\"Helvetica Neue\", Helvetica, sans-serif", 10.4);
         let label_style = readout_style.bold();
-        let label_layout =
-            rw_theme::text::layout(ui.ctx(), label, label_style, rw_theme::text::Overflow::Visible);
+        let label_layout = rw_theme::text::layout(
+            ui.ctx(),
+            label,
+            label_style,
+            rw_theme::text::Overflow::Visible,
+        );
         let readout = format!("{}", (current * 100.0).floor());
         let readout_layout = rw_theme::text::layout(
             ui.ctx(),
@@ -5787,9 +5836,14 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
         let descent = (label_layout.size.y - label_layout.baseline)
             .max(readout_layout.size.y - readout_layout.baseline);
         ui.add_space(8.0);
-        let (header, _) =
-            ui.allocate_exact_size(vec2(COLOUR_PICKER_WIDTH, baseline + descent), Sense::hover());
-        for (layout, x) in [(&label_layout, 8.0), (&readout_layout, 18.0 + label_layout.size.x)] {
+        let (header, _) = ui.allocate_exact_size(
+            vec2(COLOUR_PICKER_WIDTH, baseline + descent),
+            Sense::hover(),
+        );
+        for (layout, x) in [
+            (&label_layout, 8.0),
+            (&readout_layout, 18.0 + label_layout.size.x),
+        ] {
             let at = header.min + vec2(x, baseline - layout.baseline);
             // These inline spans share the label baseline (field_colour_slider.js:95-121).
             #[cfg(target_arch = "wasm32")]
@@ -5824,12 +5878,19 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
             match index {
                 0 => sample.h = fraction,
                 1 => sample.s = fraction,
-                _ => sample.v = fraction,
+                2 => sample.v = fraction,
+                _ => sample.a = 1.0 - fraction,
             }
             let [r, g, b, _] = sample
                 .to_rgba_unmultiplied()
                 .map(|v| (v * 255.0).round() as u8);
-            Color32::from_rgb(r, g, b)
+            let blend =
+                |channel: u8| egui::lerp(255.0..=f32::from(channel), sample.a).round() as u8;
+            if index == 3 {
+                Color32::from_rgb(blend(r), blend(g), blend(b))
+            } else {
+                Color32::from_rgb(r, g, b)
+            }
         };
         // field_colour_slider.js:130-167 puts 19 evenly spaced color stops
         // across the entire track. Add vertices in the caps to round the mesh.
@@ -5873,22 +5934,28 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
         let thumb = pos2(thumb_x, track.top() + thumb_radius - 1.0);
         ui.painter()
             .circle_filled(thumb, thumb_radius + 4.0, Color32::from_black_alpha(38));
-        ui.painter().circle_filled(thumb, thumb_radius, Color32::WHITE);
+        ui.painter()
+            .circle_filled(thumb, thumb_radius, Color32::WHITE);
         if let Some(pointer) = response
             .interact_pointer_pos()
             .filter(|_| response.dragged() || response.clicked())
         {
             let value = ((pointer.x - track.left() - thumb_radius)
                 / (track.width() - 2.0 * thumb_radius))
-            .clamp(0.0, 1.0);
+                .clamp(0.0, 1.0);
             match index {
                 0 => hsv.h = value,
                 1 => hsv.s = value,
-                _ => hsv.v = value,
+                2 => hsv.v = value,
+                _ => hsv.a = 1.0 - value,
             }
         }
         // The next label's 8px margin collapses into this 20px margin.
-        ui.add_space(if index == labels.len() - 1 { 20.0 } else { 12.0 });
+        ui.add_space(if index == labels.len() - 1 {
+            20.0
+        } else {
+            12.0
+        });
     }
     *hsv != original
 }

@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ez_core::{
-    Block as ProjectBlock, BlockId, Expr, Function, FunctionRole, Output, Place, Project, Stmt,
-    Var, VarKind,
+    Block as ProjectBlock, BlockId, Builtin, Expr, Function, FunctionRole, Output, ParamKind,
+    Place, Project, Stmt, Var, VarKind,
 };
 use rw_blocks::blocks_model::{Block as WorkspaceBlock, Workspace};
 
 use crate::BlockSection;
-use crate::definitions::{color_field_name, menu_field, param_input, time_field};
+use crate::definitions::{bool_field, color_field_name, menu_field, param_input, time_field};
 use crate::ops::function_used_in_blocks;
 use crate::schema::{
     OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_from_key, clock_from_key, color_bit, expr_key,
@@ -538,7 +538,7 @@ fn parse_stmt(
         "ez_clear" => Some(Stmt::Clear {
             list: field(block, "LIST").unwrap_or_default(),
         }),
-        "ez_if" => Some(Stmt::If {
+        "ez_if" | "ez_if_else" => Some(Stmt::If {
             cond: input_expr(workspace, block, "COND", Expr::Bool { value: false }),
             then: statement_chain(workspace, block, "THEN", renames, ids),
             otherwise: statement_chain(workspace, block, "ELSE", renames, ids),
@@ -607,9 +607,9 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
     let argc = attr(block, "ez_argc")
         .and_then(|count| count.parse::<usize>().ok())
         .unwrap_or(params.len());
-    let mut args = vec![None; argc];
+    let mut args = vec![None; params.len()];
     let mut index = 0;
-    while index < argc.min(params.len()) {
+    while index < params.len() {
         let param = &params[index];
         if bits & TIME_BIT != 0 && is_time_pair(params, index) {
             let (start, length) = parse_time_field(block, param);
@@ -639,7 +639,25 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
                 param.kind,
                 ez_core::ParamKind::Choice(_) | ez_core::ParamKind::Costume
             );
-        let value = if direct_menu {
+        let value = if param.kind == ParamKind::Flag {
+            if let Some(expr) = optional_input_expr(workspace, block, &param_input(param)) {
+                Some(expr)
+            } else if let Some(text) = field(block, &bool_field(param)) {
+                let unchanged_default = attr(block, &format!("ez_bool_none_{}", param.name))
+                    == Some("1")
+                    && attr(block, &format!("ez_bool_default_{}", param.name))
+                        == Some(text.as_str());
+                if unchanged_default {
+                    None
+                } else {
+                    Some(Expr::Bool {
+                        value: text == "true",
+                    })
+                }
+            } else {
+                None
+            }
+        } else if direct_menu {
             let text = field(block, &menu_field(param)).unwrap_or_default();
             let unchanged_default = attr(block, &format!("ez_menu_none_{}", param.name))
                 == Some("1")
@@ -647,17 +665,39 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
             if unchanged_default {
                 None
             } else {
+                let text = if builtin == Builtin::Shockwave && param.name == "shape" {
+                    text.strip_prefix("grid:")
+                        .map(str::to_owned)
+                        .unwrap_or(text)
+                } else {
+                    text
+                };
                 Some(Expr::Text { value: text })
             }
         } else {
             optional_input_expr(workspace, block, &param_input(param))
         };
+        let value = if builtin == Builtin::Shockwave
+            && param.name == "grid"
+            && let Some(shape) = field(block, "F_shape")
+        {
+            let grid_type = shape.starts_with("grid:");
+            match (grid_type, value) {
+                (true, None) => Some(Expr::Num { value: 10.0 }),
+                (true, Some(Expr::Num { value: 0.0 })) => Some(Expr::Num { value: 10.0 }),
+                (false, Some(Expr::Num { value })) if value != 0.0 => None,
+                (_, value) => value,
+            }
+        } else {
+            value
+        };
         set_arg(&mut args, index, value);
         index += 1;
     }
-    let outc = attr(block, "ez_outc")
-        .and_then(|count| count.parse::<usize>().ok())
-        .unwrap_or_else(|| builtin.outputs().len());
+    while args.len() > argc && args.last().is_some_and(Option::is_none) {
+        args.pop();
+    }
+    let outc = builtin.outputs().len();
     let outputs = (0..outc)
         .filter_map(|index| parse_output(workspace, block, index))
         .collect();
@@ -810,6 +850,7 @@ fn is_statement_opcode(opcode: &str) -> bool {
             "ez_push"
                 | "ez_clear"
                 | "ez_if"
+                | "ez_if_else"
                 | "ez_repeat"
                 | "ez_repeat_until"
                 | "ez_return"
@@ -908,6 +949,18 @@ fn parse_expr(workspace: &Workspace, block: &WorkspaceBlock) -> Expr {
                 .and_then(|value| clock_from_key(&value))
                 .unwrap_or(ez_core::Clock::Beat),
         },
+        "ez_clock_beat" => Expr::Clock {
+            clock: ez_core::Clock::Beat,
+        },
+        "ez_clock_seconds" => Expr::Clock {
+            clock: ez_core::Clock::Seconds,
+        },
+        "ez_clock_section" => Expr::Clock {
+            clock: ez_core::Clock::Section,
+        },
+        "ez_clock_lyric" => Expr::Clock {
+            clock: ez_core::Clock::Lyric,
+        },
         "ez_not" => Expr::Not {
             a: Box::new(input_expr(
                 workspace,
@@ -915,6 +968,10 @@ fn parse_expr(workspace: &Workspace, block: &WorkspaceBlock) -> Expr {
                 "A",
                 Expr::Bool { value: false },
             )),
+        },
+        "ez_round" => Expr::Math {
+            kind: ez_core::MathOp::Round,
+            a: Box::new(input_expr(workspace, block, "A", Expr::Num { value: 0.0 })),
         },
         "ez_math" => Expr::Math {
             kind: field(block, "KIND")

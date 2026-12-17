@@ -1090,7 +1090,7 @@ mod tests {
 
         let rows = collect_time_ranges(&project);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].label, "Queue 大きさ");
+        assert_eq!(rows[0].label, "Queue size");
     }
 
     #[test]
@@ -1158,7 +1158,11 @@ mod tests {
         let mut project = empty_project();
         project
             .frame
-            .push(builtin_block(30, Builtin::Shockwave, Vec::new()));
+            .push(builtin_block(29, Builtin::Shockwave, Vec::new()));
+        assert!(collect_time_ranges(&project).is_empty());
+        project
+            .frame
+            .push(builtin_block(30, Builtin::Easing, Vec::new()));
         let mut document = Document::new(project, Assets::default(), None);
         let id = TrackId {
             block: BlockId(30),

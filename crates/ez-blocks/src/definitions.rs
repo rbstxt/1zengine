@@ -5,8 +5,8 @@ use serde_json::{Map, Value, json};
 
 use crate::schema::{
     OP_FRAME, OP_FUNCTION, OP_INIT, ProcPart, TIME_BIT, assign_opcode, binary_opcode,
-    builtin_opcode, call_opcode, color_bit, escape_message, is_color_start, is_time_pair, menu_bit,
-    parse_proccode,
+    builtin_opcode, call_opcode, clock_key, color_bit, escape_message, is_color_start,
+    is_time_pair, menu_bit, parse_proccode,
 };
 
 #[derive(Clone, Copy)]
@@ -58,21 +58,21 @@ fn primitive_definitions() -> Vec<Value> {
 fn add_section_definitions(definitions: &mut Vec<Value>) {
     definitions.push(definition(
         OP_INIT,
-        rows1("初期化", Vec::new()),
+        rows1("init", Vec::new()),
         "control",
         Shape::Hat,
     ));
     definitions.push(definition(
         OP_FRAME,
-        rows1("毎フレーム", Vec::new()),
+        rows1("every frame", Vec::new()),
         "control",
         Shape::Hat,
     ));
     definitions.push(definition(
         OP_FUNCTION,
         rows1(
-            "関数 %1 %2",
-            vec![field_input("NAME", "名前"), field_label("PARAMS", "")],
+            "function %1 %2",
+            vec![field_input("NAME", "name"), field_label("PARAMS", "")],
         ),
         "more",
         Shape::Hat,
@@ -80,24 +80,31 @@ fn add_section_definitions(definitions: &mut Vec<Value>) {
 }
 
 fn add_statement_definitions(definitions: &mut Vec<Value>, _project: &Project) {
-    for (key, scalar_message, indexed_message) in [
-        ("set", "set %1 to %2", "set item %2 of %1 to %3"),
-        ("add", "change %1 by %2", "change item %2 of %1 by %3"),
-        ("mul", "multiply %1 by %2", "multiply item %2 of %1 by %3"),
-        ("join", "join %2 onto %1", "join %3 onto item %2 of %1"),
+    for (how, message, indexed_message) in [
+        (
+            ez_core::Assign::Set,
+            "set %1 to %2",
+            "set item %2 of %1 to %3",
+        ),
+        (
+            ez_core::Assign::Add,
+            "change %1 by %2",
+            "change item %2 of %1 by %3",
+        ),
+        (
+            ez_core::Assign::Mul,
+            "multiply %1 by %2",
+            "multiply item %2 of %1 by %3",
+        ),
+        (
+            ez_core::Assign::Join,
+            "append %2 to %1",
+            "append %3 to item %2 of %1",
+        ),
     ] {
-        let how = match key {
-            "set" => ez_core::Assign::Set,
-            "add" => ez_core::Assign::Add,
-            "mul" => ez_core::Assign::Mul,
-            _ => ez_core::Assign::Join,
-        };
         definitions.push(definition(
             assign_opcode(how, false),
-            rows1(
-                scalar_message,
-                vec![variable_dropdown("VAR", ""), input("VALUE")],
-            ),
+            rows1(message, vec![variable_dropdown("VAR", ""), input("VALUE")]),
             "data",
             Shape::Stack,
         ));
@@ -133,42 +140,50 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, _project: &Project) {
     definitions.push(definition(
         "ez_if",
         vec![
-            (
-                "もし %1 なら %2".to_owned(),
-                vec![boolean_input("COND"), statement_input("THEN")],
-            ),
-            ("でなければ %1".to_owned(), vec![statement_input("ELSE")]),
+            ("if %1 then".to_owned(), vec![boolean_input("COND")]),
+            ("%1".to_owned(), vec![statement_input("THEN")]),
+        ],
+        "control",
+        Shape::Stack,
+    ));
+    definitions.push(definition(
+        "ez_if_else",
+        vec![
+            ("if %1 then".to_owned(), vec![boolean_input("COND")]),
+            ("%1".to_owned(), vec![statement_input("THEN")]),
+            ("else".to_owned(), Vec::new()),
+            ("%1".to_owned(), vec![statement_input("ELSE")]),
         ],
         "control",
         Shape::Stack,
     ));
     definitions.push(definition(
         "ez_repeat",
-        rows1(
-            "%1 回くりかえす %2",
-            vec![input("TIMES"), statement_input("BODY")],
-        ),
+        vec![
+            ("repeat %1".to_owned(), vec![input("TIMES")]),
+            ("%1".to_owned(), vec![statement_input("BODY")]),
+        ],
         "control",
         Shape::Stack,
     ));
     definitions.push(definition(
         "ez_repeat_until",
-        rows1(
-            "%1 になるまでくりかえす %2",
-            vec![boolean_input("COND"), statement_input("BODY")],
-        ),
+        vec![
+            ("repeat until %1".to_owned(), vec![boolean_input("COND")]),
+            ("%1".to_owned(), vec![statement_input("BODY")]),
+        ],
         "control",
         Shape::Stack,
     ));
     definitions.push(definition(
         "ez_return",
-        rows1("戻る", Vec::new()),
+        rows1("stop this script", Vec::new()),
         "control",
         Shape::Cap,
     ));
     definitions.push(definition(
         "ez_comment",
-        rows1("コメント %1", vec![field_input("TEXT", "")]),
+        rows1("// %1", vec![field_input("TEXT", "")]),
         "control",
         Shape::Stack,
     ));
@@ -219,6 +234,19 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
         "more",
         Shape::Round,
     ));
+    for clock in [
+        ez_core::Clock::Beat,
+        ez_core::Clock::Seconds,
+        ez_core::Clock::Section,
+        ez_core::Clock::Lyric,
+    ] {
+        definitions.push(definition(
+            format!("ez_clock_{}", clock_key(clock)),
+            rows1(clock_key(clock), Vec::new()),
+            "sensing",
+            Shape::Round,
+        ));
+    }
     definitions.push(definition(
         "ez_clock",
         rows1(
@@ -226,14 +254,14 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
             vec![dropdown(
                 "CLOCK",
                 vec![
-                    ("拍".to_owned(), "beat".to_owned()),
-                    ("秒".to_owned(), "seconds".to_owned()),
-                    ("セクション".to_owned(), "section".to_owned()),
-                    ("歌詞".to_owned(), "lyric".to_owned()),
+                    ("beat".to_owned(), "beat".to_owned()),
+                    ("seconds".to_owned(), "seconds".to_owned()),
+                    ("section".to_owned(), "section".to_owned()),
+                    ("lyric".to_owned(), "lyric".to_owned()),
                 ],
             )],
         ),
-        "operators",
+        "sensing",
         Shape::Round,
     ));
     for (kind, message, boolean) in [
@@ -241,15 +269,15 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
         (BinaryOp::Sub, "%1 - %2", false),
         (BinaryOp::Mul, "%1 * %2", false),
         (BinaryOp::Div, "%1 / %2", false),
-        (BinaryOp::Mod, "%1 を %2 で割った余り", false),
+        (BinaryOp::Mod, "%1 mod %2", false),
         (BinaryOp::Lt, "%1 < %2", true),
         (BinaryOp::Gt, "%1 > %2", true),
         (BinaryOp::Eq, "%1 = %2", true),
-        (BinaryOp::And, "%1 かつ %2", true),
-        (BinaryOp::Or, "%1 または %2", true),
-        (BinaryOp::Join, "%1 と %2 をつなぐ", false),
-        (BinaryOp::Contains, "%1 に %2 が含まれる", true),
-        (BinaryOp::LetterOf, "%2 の %1 番目の文字", false),
+        (BinaryOp::And, "%1 and %2", true),
+        (BinaryOp::Or, "%1 or %2", true),
+        (BinaryOp::Join, "join %1 %2", false),
+        (BinaryOp::Contains, "%1 contains %2?", true),
+        (BinaryOp::LetterOf, "letter %1 of %2", false),
     ] {
         definitions.push(definition(
             binary_opcode(kind),
@@ -271,23 +299,28 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     }
     definitions.push(definition(
         "ez_not",
-        rows1("%1 ではない", vec![boolean_input("A")]),
+        rows1("not %1", vec![boolean_input("A")]),
         "operators",
         Shape::Boolean,
     ));
     definitions.push(definition(
+        "ez_round",
+        rows1("round %1", vec![input("A")]),
+        "operators",
+        Shape::Round,
+    ));
+    definitions.push(definition(
         "ez_math",
         rows1(
-            "%1 の %2",
+            "%1 of %2",
             vec![
                 dropdown(
                     "KIND",
                     vec![
-                        ("絶対値".to_owned(), "abs".to_owned()),
-                        ("切り下げ".to_owned(), "floor".to_owned()),
-                        ("切り上げ".to_owned(), "ceiling".to_owned()),
-                        ("四捨五入".to_owned(), "round".to_owned()),
-                        ("平方根".to_owned(), "sqrt".to_owned()),
+                        ("abs".to_owned(), "abs".to_owned()),
+                        ("floor".to_owned(), "floor".to_owned()),
+                        ("ceiling".to_owned(), "ceiling".to_owned()),
+                        ("sqrt".to_owned(), "sqrt".to_owned()),
                         ("sin".to_owned(), "sin".to_owned()),
                         ("cos".to_owned(), "cos".to_owned()),
                         ("tan".to_owned(), "tan".to_owned()),
@@ -296,8 +329,8 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
                         ("atan".to_owned(), "atan".to_owned()),
                         ("ln".to_owned(), "ln".to_owned()),
                         ("log".to_owned(), "log".to_owned()),
-                        ("e^x".to_owned(), "exp".to_owned()),
-                        ("10^x".to_owned(), "exp10".to_owned()),
+                        ("e ^".to_owned(), "exp".to_owned()),
+                        ("10 ^".to_owned(), "exp10".to_owned()),
                     ],
                 ),
                 input("A"),
@@ -308,7 +341,7 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     ));
     definitions.push(definition(
         "ez_length",
-        rows1("%1 の長さ", vec![input("A")]),
+        rows1("length of %1", vec![input("A")]),
         "operators",
         Shape::Round,
     ));
@@ -324,7 +357,8 @@ fn add_builtin_definitions(definitions: &mut Vec<Value>, project: &Project) {
     let variable_options = variable_options(project, true);
     let costume_options = costume_options(project);
     for builtin in Builtin::ALL {
-        for bits in 0..32 {
+        let available = crate::schema::builtin_features(builtin, &[]);
+        for bits in (0..32).filter(|bits| bits & !available == 0) {
             definitions.push(definition(
                 builtin_opcode(builtin, bits),
                 builtin_rows(builtin, bits, &variable_options, &costume_options),
@@ -372,52 +406,412 @@ fn builtin_rows(
     variable_options: &[(String, String)],
     costume_options: &[(String, String)],
 ) -> Vec<(String, Vec<Value>)> {
-    let params = builtin.params();
-    let mut message = escape_message(builtin.label());
-    let mut args = Vec::new();
-    let mut index = 0;
-    while index < params.len() {
-        let param = &params[index];
-        if bits & TIME_BIT != 0 && is_time_pair(params, index) {
-            args.push(field_input(time_field(param), "4 – 8"));
-            message.push_str(&format!(" 範囲 %{} 拍", args.len()));
-            index += 2;
-            continue;
+    let mut row = MessageRow::default();
+    match builtin {
+        Builtin::Queue => {
+            row.label("Queue ( x ");
+            param(&mut row, builtin, "x", bits, costume_options);
+            row.label(" , y ");
+            param(&mut row, builtin, "y", bits, costume_options);
+            row.label(" ) | dir ");
+            param(&mut row, builtin, "direction", bits, costume_options);
+            row.label(" ° | size ");
+            param(&mut row, builtin, "size", bits, costume_options);
+            row.label(" % | costume ");
+            param(&mut row, builtin, "costume", bits, costume_options);
+            row.label(" | NoCam ");
+            param(&mut row, builtin, "no_camera", bits, costume_options);
+            row.label(" | NoColor ");
+            param(&mut row, builtin, "no_color", bits, costume_options);
         }
-        if bits & color_bit(params, index) != 0 && is_color_start(params, index) {
-            args.push(color_field(color_field_name(param)));
-            message.push_str(&format!(" 色 %{}", args.len()));
-            index += 4;
-            continue;
+        Builtin::HsvaQueue => {
+            row.label("HSVA Queue ( x ");
+            param(&mut row, builtin, "x", bits, costume_options);
+            row.label(" , y ");
+            param(&mut row, builtin, "y", bits, costume_options);
+            row.label(" ) | dir ");
+            param(&mut row, builtin, "direction", bits, costume_options);
+            row.label(" ° | size ");
+            param(&mut row, builtin, "size", bits, costume_options);
+            row.label(" % | costume ");
+            param(&mut row, builtin, "costume", bits, costume_options);
+            row.label(" | NoCam ");
+            param(&mut row, builtin, "no_camera", bits, costume_options);
+            row.label(" | NoHue ");
+            param(&mut row, builtin, "no_hue", bits, costume_options);
+            row.label(" | ");
+            param(&mut row, builtin, "h", bits, costume_options);
         }
-        let direct_menu = bits & menu_bit(params, index) != 0
-            && matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume);
-        message.push(' ');
-        message.push_str(&escape_message(param.label));
-        message.push_str(&format!(" %{}", args.len() + 1));
-        if direct_menu {
-            let options = match param.kind {
-                ParamKind::Choice(choices) => choices
-                    .iter()
-                    .map(|choice| ((*choice).to_owned(), (*choice).to_owned()))
-                    .collect(),
-                ParamKind::Costume => costume_options.to_vec(),
-                _ => Vec::new(),
-            };
-            if param.kind == ParamKind::Costume {
-                args.push(search_dropdown(menu_field(param), options));
-            } else {
-                args.push(dropdown(menu_field(param), options));
-            }
-        } else if param.kind == ParamKind::Flag {
-            args.push(boolean_input(param_input(param)));
-        } else {
-            args.push(input(param_input(param)));
+        Builtin::Effect => {
+            row.label("Effect ( Color: ");
+            param(&mut row, builtin, "color", bits, costume_options);
+            row.label(" Brightness: ");
+            param(&mut row, builtin, "brightness", bits, costume_options);
+            row.label(" Ghost: ");
+            param(&mut row, builtin, "ghost", bits, costume_options);
+            row.label(" Fisheye: ");
+            param(&mut row, builtin, "fisheye", bits, costume_options);
+            row.label(" Swirl: ");
+            param(&mut row, builtin, "whirl", bits, costume_options);
+            row.label(" Pixel: ");
+            param(&mut row, builtin, "pixelate", bits, costume_options);
+            row.label(" Mosaic: ");
+            param(&mut row, builtin, "mosaic", bits, costume_options);
+            row.label(" )");
         }
-        index += 1;
+        Builtin::Cbg => {
+            row.label("CBG: ");
+            param(&mut row, builtin, "color", bits, costume_options);
+            row.label(" ");
+            param(&mut row, builtin, "brightness", bits, costume_options);
+            row.label(" ");
+            param(&mut row, builtin, "ghost", bits, costume_options);
+        }
+        Builtin::Easing => {
+            row.label("Easing ");
+            output_target(&mut row, 0, variable_options);
+            row.label(" ");
+            output_how(&mut row, 0);
+            row.label(" | ");
+            param(&mut row, builtin, "kind", bits, costume_options);
+            row.label(" | st + lt ");
+            param(&mut row, builtin, "start", bits, costume_options);
+            row.label(" | sv ");
+            param(&mut row, builtin, "from", bits, costume_options);
+            row.label(" ~ ev ");
+            param(&mut row, builtin, "to", bits, costume_options);
+            row.label(" | Offset: ");
+            param(&mut row, builtin, "offset", bits, costume_options);
+            row.label(" | ");
+            conditional_label(&mut row, "L_POWER", "Power: ");
+            param(&mut row, builtin, "power", bits, costume_options);
+            conditional_label(&mut row, "L_SPEED", "| Speed: ");
+            param(&mut row, builtin, "speed", bits, costume_options);
+        }
+        Builtin::BatchEasing => {
+            row.label("Batch Easing ");
+            output_target(&mut row, 0, variable_options);
+            row.label(" x ");
+            param(&mut row, builtin, "count", bits, costume_options);
+            row.label(" ");
+            output_how(&mut row, 0);
+            row.label(" | ");
+            param(&mut row, builtin, "kind", bits, costume_options);
+            row.label(" | st + lt ");
+            param(&mut row, builtin, "start", bits, costume_options);
+            row.label(" | sv ");
+            param(&mut row, builtin, "from", bits, costume_options);
+            row.label(" ~ ev ");
+            param(&mut row, builtin, "to", bits, costume_options);
+            row.label(" | Offset: ");
+            param(&mut row, builtin, "offset", bits, costume_options);
+            row.label(" | Step: ");
+            param(&mut row, builtin, "offset_step", bits, costume_options);
+            row.label(" | ");
+            conditional_label(&mut row, "L_POWER", "Power: ");
+            param(&mut row, builtin, "power", bits, costume_options);
+            conditional_label(&mut row, "L_SPEED", "| Speed: ");
+            param(&mut row, builtin, "speed", bits, costume_options);
+            row.label(" | ");
+            param(&mut row, builtin, "order", bits, costume_options);
+            row.label(" ");
+            conditional_label(&mut row, "L_OFFSET_POWER", "curve strength: ");
+            param(&mut row, builtin, "offset_power", bits, costume_options);
+        }
+        Builtin::Line => {
+            row.label("Line ( x1 ");
+            param(&mut row, builtin, "x1", bits, costume_options);
+            row.label(" , y1 ");
+            param(&mut row, builtin, "y1", bits, costume_options);
+            row.label(" ) ~ ( x2 ");
+            param(&mut row, builtin, "x2", bits, costume_options);
+            row.label(" , y2 ");
+            param(&mut row, builtin, "y2", bits, costume_options);
+            row.label(" ) | Width: ");
+            param(&mut row, builtin, "width", bits, costume_options);
+            row.label(" | ");
+            param(&mut row, builtin, "h", bits, costume_options);
+            row.label(" | Weighted ");
+            param(&mut row, builtin, "weighted", bits, costume_options);
+            row.label(" | Shadow ");
+            param(&mut row, builtin, "shadow", bits, costume_options);
+            row.label(" | NoCam ");
+            param(&mut row, builtin, "no_camera", bits, costume_options);
+        }
+        Builtin::Shape => {
+            row.label("Shape ");
+            param(&mut row, builtin, "shape", bits, costume_options);
+            row.label(" | ( x ");
+            param(&mut row, builtin, "x", bits, costume_options);
+            row.label(" , y ");
+            param(&mut row, builtin, "y", bits, costume_options);
+            row.label(" ) | inner ");
+            param(&mut row, builtin, "inner", bits, costume_options);
+            row.label(" % ~ outer ");
+            param(&mut row, builtin, "outer", bits, costume_options);
+            row.label(" % | dir ");
+            param(&mut row, builtin, "direction", bits, costume_options);
+            row.label(" ° | ");
+            param(&mut row, builtin, "h", bits, costume_options);
+            row.label(" | NoCam ");
+            param(&mut row, builtin, "no_camera", bits, costume_options);
+        }
+        Builtin::Arc => {
+            row.label("Arc ( x ");
+            param(&mut row, builtin, "x", bits, costume_options);
+            row.label(" , y ");
+            param(&mut row, builtin, "y", bits, costume_options);
+            row.label(" ) | start ");
+            param(&mut row, builtin, "start_angle", bits, costume_options);
+            row.label(" ° ~ end ");
+            param(&mut row, builtin, "end_angle", bits, costume_options);
+            row.label(" ° | inner ");
+            param(&mut row, builtin, "inner", bits, costume_options);
+            row.label(" % ~ outer ");
+            param(&mut row, builtin, "outer", bits, costume_options);
+            row.label(" % | ");
+            param(&mut row, builtin, "h", bits, costume_options);
+            row.label(" | NoCam ");
+            param(&mut row, builtin, "no_camera", bits, costume_options);
+        }
+        Builtin::Shockwave => {
+            row.label("SW ");
+            param(&mut row, builtin, "start", bits, costume_options);
+            row.label(" | ( x ");
+            param(&mut row, builtin, "x", bits, costume_options);
+            row.label(" , y ");
+            param(&mut row, builtin, "y", bits, costume_options);
+            row.label(" ) | dir ");
+            param(&mut row, builtin, "direction", bits, costume_options);
+            row.label(" ° | size ");
+            param(&mut row, builtin, "size", bits, costume_options);
+            row.label(" % | ");
+            param(&mut row, builtin, "shape", bits, costume_options);
+            row.label(" ");
+            param(&mut row, builtin, "grid", bits, costume_options);
+            conditional_label(&mut row, "L_GRID_PERCENT", "%");
+            row.label(" | ");
+            param(&mut row, builtin, "h", bits, costume_options);
+            row.label(" | NoShadow ");
+            param(&mut row, builtin, "no_shadow", bits, costume_options);
+            row.label(" | Stroke Width: ");
+            param(&mut row, builtin, "stroke_width", bits, costume_options);
+            row.label(" ");
+            param(&mut row, builtin, "stroke_h", bits, costume_options);
+            row.label(" | NoCam ");
+            param(&mut row, builtin, "no_camera", bits, costume_options);
+        }
+        Builtin::Rotate => {
+            row.label("Rotate2D ( ");
+            output_target(&mut row, 0, variable_options);
+            output_how(&mut row, 0);
+            row.label(" , ");
+            output_target(&mut row, 1, variable_options);
+            output_how(&mut row, 1);
+            row.label(" ) = ");
+            row.label(" ( x ");
+            param(&mut row, builtin, "x", bits, costume_options);
+            row.label(" , y ");
+            param(&mut row, builtin, "y", bits, costume_options);
+            row.label(" ) | angle ");
+            param(&mut row, builtin, "angle", bits, costume_options);
+            row.label(" ° , ");
+            param(&mut row, builtin, "scale", bits, costume_options);
+            row.label(" x scale");
+        }
+        Builtin::Distance => {
+            row.label("Distance2D ");
+            output_target(&mut row, 0, variable_options);
+            row.label(" ");
+            output_how(&mut row, 0);
+            row.label(" ( x1 ");
+            param(&mut row, builtin, "x1", bits, costume_options);
+            row.label(" , y1 ");
+            param(&mut row, builtin, "y1", bits, costume_options);
+            row.label(" ) , ( x2 ");
+            param(&mut row, builtin, "x2", bits, costume_options);
+            row.label(" , y2 ");
+            param(&mut row, builtin, "y2", bits, costume_options);
+            row.label(" )");
+        }
+        Builtin::Direction => {
+            row.label("Direction2D ");
+            output_target(&mut row, 0, variable_options);
+            row.label(" ");
+            output_how(&mut row, 0);
+            row.label(" ( x1 ");
+            param(&mut row, builtin, "x1", bits, costume_options);
+            row.label(" , y1 ");
+            param(&mut row, builtin, "y1", bits, costume_options);
+            row.label(" ) , ( x2 ");
+            param(&mut row, builtin, "x2", bits, costume_options);
+            row.label(" , y2 ");
+            param(&mut row, builtin, "y2", bits, costume_options);
+            row.label(" )");
+        }
+        Builtin::Clamp => {
+            row.label("Clamp ");
+            output_target(&mut row, 0, variable_options);
+            row.label(" ");
+            output_how(&mut row, 0);
+            row.label(" value ");
+            param(&mut row, builtin, "value", bits, costume_options);
+            row.label(" ( min ");
+            param(&mut row, builtin, "min", bits, costume_options);
+            row.label(" ~ max ");
+            param(&mut row, builtin, "max", bits, costume_options);
+            row.label(" )");
+        }
+        Builtin::Bezier => {
+            row.label("Bezier ( ");
+            output_target(&mut row, 0, variable_options);
+            output_how(&mut row, 0);
+            row.label(" , ");
+            output_target(&mut row, 1, variable_options);
+            output_how(&mut row, 1);
+            row.label(" ) = ");
+            row.label(" points ");
+            param(&mut row, builtin, "points", bits, costume_options);
+            row.label(" | t ");
+            param(&mut row, builtin, "t", bits, costume_options);
+        }
     }
-    append_outputs(&mut message, &mut args, builtin.outputs(), variable_options);
-    vec![(message, args)]
+    vec![(row.message, row.args)]
+}
+
+#[derive(Default)]
+struct MessageRow {
+    message: String,
+    args: Vec<Value>,
+}
+
+impl MessageRow {
+    fn label(&mut self, text: &str) {
+        self.message.push_str(&escape_message(text));
+    }
+
+    fn arg(&mut self, arg: Value) {
+        self.args.push(arg);
+        self.message.push_str(&format!("%{}", self.args.len()));
+    }
+}
+
+fn param(
+    row: &mut MessageRow,
+    builtin: Builtin,
+    name: &str,
+    bits: u8,
+    costume_options: &[(String, String)],
+) {
+    let params = builtin.params();
+    let Some(index) = builtin.param_index(name) else {
+        return;
+    };
+    let param = &params[index];
+    if is_time_pair(params, index) {
+        if bits & TIME_BIT != 0 {
+            row.arg(field_input(time_field(param), "4 – 8"));
+        } else {
+            row.arg(input(param_input(param)));
+            row.arg(input(param_input(&params[index + 1])));
+        }
+        return;
+    }
+    if is_color_start(params, index) {
+        if bits & color_bit(params, index) != 0 {
+            row.arg(color_field(color_field_name(param)));
+        } else {
+            row.arg(field_label(format!("L_HSVA_{}", param.name), "HSVA: "));
+            for offset in 0..4 {
+                row.arg(input(param_input(&params[index + offset])));
+            }
+        }
+        return;
+    }
+    let direct_menu = bits & menu_bit(params, index) != 0
+        && matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume);
+    if direct_menu {
+        let options = match param.kind {
+            ParamKind::Choice(choices) => choices
+                .iter()
+                .map(|choice| (choice_label(builtin, choice), (*choice).to_owned()))
+                .collect(),
+            ParamKind::Costume => costume_options.to_vec(),
+            _ => Vec::new(),
+        };
+        let options = if builtin == Builtin::Shockwave && param.name == "shape" {
+            let mut with_grid = options.clone();
+            with_grid.extend(
+                options
+                    .iter()
+                    .map(|(label, value)| (format!("Grid {label}"), format!("grid:{value}"))),
+            );
+            with_grid
+        } else {
+            options
+        };
+        if param.kind == ParamKind::Costume {
+            row.arg(search_dropdown(menu_field(param), options));
+        } else {
+            row.arg(dropdown(menu_field(param), options));
+        }
+    } else if param.kind == ParamKind::Flag {
+        row.arg(boolean_input(param_input(param)));
+    } else {
+        row.arg(input(param_input(param)));
+    }
+}
+
+fn choice_label(builtin: Builtin, value: &str) -> String {
+    match builtin {
+        Builtin::Shape => match value {
+            "StarA" => "Star A".to_owned(),
+            "StarB" => "Star B".to_owned(),
+            _ => value.to_owned(),
+        },
+        Builtin::Shockwave => match value {
+            "Circle" => "SW".to_owned(),
+            "Half" => "1/2 SW".to_owned(),
+            "Quarter" => "1/4 SW".to_owned(),
+            "Eighth" => "1/8 SW".to_owned(),
+            "Rect" => "RW".to_owned(),
+            "Hex" => "HW".to_owned(),
+            "StarA" => "Star A".to_owned(),
+            "StarB" => "Star B".to_owned(),
+            _ => value.to_owned(),
+        },
+        Builtin::BatchEasing => match value {
+            "forward" => "Forward".to_owned(),
+            "backward" => "Backward".to_owned(),
+            "curve_in" => "Curve In".to_owned(),
+            "curve_out" => "Curve Out".to_owned(),
+            _ => value.to_owned(),
+        },
+        _ => value.to_owned(),
+    }
+}
+
+fn output_target(row: &mut MessageRow, index: usize, variable_options: &[(String, String)]) {
+    row.arg(dropdown(format!("OUT{index}"), variable_options.to_vec()));
+    row.arg(field_label(format!("OUTIDXOPEN{index}"), "("));
+    row.arg(input(format!("OUTINDEX{index}")));
+    row.arg(field_label(format!("OUTIDXCLOSE{index}"), ")"));
+}
+
+fn output_how(row: &mut MessageRow, index: usize) {
+    row.arg(dropdown(
+        format!("OUTHOW{index}"),
+        vec![
+            ("=".to_owned(), "set".to_owned()),
+            ("+=".to_owned(), "add".to_owned()),
+            ("*=".to_owned(), "mul".to_owned()),
+            ("append".to_owned(), "join".to_owned()),
+        ],
+    ));
+}
+
+fn conditional_label(row: &mut MessageRow, name: &str, text: &str) {
+    row.arg(field_label(name, text));
 }
 
 fn call_rows(
@@ -535,6 +929,10 @@ pub(crate) fn time_field(param: &Param) -> String {
 
 pub(crate) fn color_field_name(param: &Param) -> String {
     format!("C_{}", param.name)
+}
+
+pub(crate) fn bool_field(param: &Param) -> String {
+    format!("B_{}", param.name)
 }
 
 fn rows1(message: impl Into<String>, args: Vec<Value>) -> Vec<(String, Vec<Value>)> {

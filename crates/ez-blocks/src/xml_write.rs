@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use ez_core::builtin::DefaultValue;
 use ez_core::{
     Assign, BinaryOp, Block as ProjectBlock, BlockId, Builtin, Clock, Expr, FunctionRole, MathOp,
     Output, Param, ParamKind, Place, Project, Stmt, VarKind,
 };
 
 use crate::BlockSection;
-use crate::definitions::{color_field_name, menu_field, param_input, time_field};
+use crate::definitions::{bool_field, color_field_name, menu_field, param_input, time_field};
 use crate::schema::{
     OP_FRAME, OP_INIT, ProcPart, ROOT_FRAME, ROOT_INIT, TIME_BIT, assign_key, assign_opcode,
     binary_opcode, block_ref, builtin_features, builtin_opcode, call_opcode, clock_key, color_bit,
@@ -381,12 +382,36 @@ impl Writer<'_> {
             let direct_menu = bits & menu_bit(params, index) != 0
                 && matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume);
             let value = args.get(index).and_then(Option::as_ref);
+            if param.kind == ParamKind::Flag {
+                let default = matches!(param.default, DefaultValue::Flag(true));
+                let checked = match value {
+                    Some(Expr::Bool { value }) => *value,
+                    _ => default,
+                };
+                self.write_field(&bool_field(param), if checked { "true" } else { "false" });
+                if let Some(expr) = value
+                    && !matches!(*expr, Expr::Bool { .. })
+                {
+                    self.write_required_input(id, &param_input(param), expr);
+                }
+                index += 1;
+                continue;
+            }
             if direct_menu {
-                let text = value
+                let mut text = value
                     .and_then(expr_text)
                     .map(str::to_owned)
                     .or_else(|| effective_text(args, params, index))
                     .unwrap_or_default();
+                if builtin == Builtin::Shockwave && param.name == "shape" {
+                    let grid = builtin
+                        .param_index("grid")
+                        .and_then(|grid| effective_num(args, params, grid))
+                        .unwrap_or(0.0);
+                    if grid != 0.0 {
+                        text = format!("grid:{text}");
+                    }
+                }
                 self.write_field(&menu_field(param), &text);
             } else {
                 self.write_optional_input(id, &param_input(param), value, param);
@@ -553,7 +578,14 @@ fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(S
         Stmt::Assign { how, to, .. } => (assign_opcode(*how, to.index.is_some()), Vec::new()),
         Stmt::Push { .. } => ("ez_push".to_owned(), Vec::new()),
         Stmt::Clear { .. } => ("ez_clear".to_owned(), Vec::new()),
-        Stmt::If { .. } => ("ez_if".to_owned(), Vec::new()),
+        Stmt::If { otherwise, .. } => (
+            if otherwise.is_empty() {
+                "ez_if".to_owned()
+            } else {
+                "ez_if_else".to_owned()
+            },
+            Vec::new(),
+        ),
         Stmt::Repeat { .. } => ("ez_repeat".to_owned(), Vec::new()),
         Stmt::RepeatUntil { .. } => ("ez_repeat_until".to_owned(), Vec::new()),
         Stmt::Return => ("ez_return".to_owned(), Vec::new()),
@@ -645,10 +677,31 @@ fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(S
                 if matches!(param.kind, ParamKind::Choice(_) | ParamKind::Costume)
                     && bits & menu_bit(params, index) != 0
                     && args.get(index).and_then(Option::as_ref).is_none()
-                    && let Some(text) = effective_text(args, params, index)
+                    && let Some(mut text) = effective_text(args, params, index)
                 {
+                    if *builtin == Builtin::Shockwave && param.name == "shape" {
+                        let grid = builtin
+                            .param_index("grid")
+                            .and_then(|grid| effective_num(args, params, grid))
+                            .unwrap_or(0.0);
+                        if grid != 0.0 {
+                            text = format!("grid:{text}");
+                        }
+                    }
                     attrs.push((format!("ez_menu_none_{}", param.name), "1".to_owned()));
                     attrs.push((format!("ez_menu_default_{}", param.name), text));
+                }
+            }
+            for (index, param) in params.iter().enumerate() {
+                if param.kind == ParamKind::Flag
+                    && args.get(index).and_then(Option::as_ref).is_none()
+                {
+                    let default = matches!(param.default, DefaultValue::Flag(true));
+                    attrs.push((format!("ez_bool_none_{}", param.name), "1".to_owned()));
+                    attrs.push((
+                        format!("ez_bool_default_{}", param.name),
+                        if default { "true" } else { "false" }.to_owned(),
+                    ));
                 }
             }
             (builtin_opcode(*builtin, bits), attrs)
@@ -673,9 +726,13 @@ fn expr_opcode(project: Option<&Project>, expr: &Expr) -> String {
             }
         }
         Expr::Arg { .. } => "argument_reporter_string_number".to_owned(),
-        Expr::Clock { .. } => "ez_clock".to_owned(),
+        Expr::Clock { clock } => format!("ez_clock_{}", clock_key(*clock)),
         Expr::Binary { kind, .. } => binary_opcode(*kind),
         Expr::Not { .. } => "ez_not".to_owned(),
+        Expr::Math {
+            kind: MathOp::Round,
+            ..
+        } => "ez_round".to_owned(),
         Expr::Math { .. } => "ez_math".to_owned(),
         Expr::Length { .. } => "ez_length".to_owned(),
         Expr::ListLength { .. } => "ez_list_length".to_owned(),
@@ -809,12 +866,16 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
         sampler.builtin(Builtin::Clamp),
         sampler.builtin(Builtin::Bezier),
     ];
+    let if_block = || Stmt::If {
+        cond: Expr::Bool { value: true },
+        then: Vec::new(),
+        otherwise: Vec::new(),
+    };
     let control = [
-        sampler.stmt(Stmt::If {
-            cond: Expr::Bool { value: true },
-            then: Vec::new(),
-            otherwise: Vec::new(),
-        }),
+        sampler.stmt(if_block()),
+        sampler
+            .stmt(if_block())
+            .replacen(r#"type="ez_if""#, r#"type="ez_if_else""#, 1),
         sampler.stmt(Stmt::Repeat {
             times: Expr::Num { value: 10.0 },
             body: Vec::new(),
@@ -918,9 +979,12 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
         }));
     }
     for expr in [
-        Expr::Bool { value: false },
         Expr::Not {
             a: Box::new(Expr::Bool { value: false }),
+        },
+        Expr::Math {
+            kind: MathOp::Round,
+            a: Box::new(Expr::Num { value: 0.0 }),
         },
         Expr::Math {
             kind: MathOp::Abs,
@@ -931,10 +995,13 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
                 value: String::new(),
             }),
         },
-        Expr::Clock { clock: Clock::Beat },
     ] {
         operators.push(sampler.expr(expr));
     }
+    let sensing = [Clock::Beat, Clock::Seconds, Clock::Section]
+        .into_iter()
+        .map(|clock| sampler.expr(Expr::Clock { clock }))
+        .collect::<Vec<_>>();
 
     let first_var = project
         .vars
@@ -1042,11 +1109,12 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
         }));
     }
     let mut xml = String::from("<xml>");
-    push_category(&mut xml, "looks", "イージング", &easing, &[]);
-    push_category(&mut xml, "pen", "描画", &drawing, &[]);
-    push_category(&mut xml, "motion", "動き（座標の計算）", &motion, &[]);
-    push_category(&mut xml, "control", "制御", &control, &[]);
-    push_category(&mut xml, "operators", "演算", &operators, &[]);
+    push_category(&mut xml, "looks", "Easing", &easing, &[]);
+    push_category(&mut xml, "pen", "Drawing", &drawing, &[]);
+    push_category(&mut xml, "motion", "Motion", &motion, &[]);
+    push_category(&mut xml, "control", "Control", &control, &[]);
+    push_category(&mut xml, "sensing", "Sensing", &sensing, &[]);
+    push_category(&mut xml, "operators", "Operators", &operators, &[]);
     push_category(&mut xml, "data", "Variables", &variables, &[]);
     push_category(
         &mut xml,

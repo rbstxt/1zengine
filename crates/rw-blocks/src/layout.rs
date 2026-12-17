@@ -43,6 +43,16 @@ pub(crate) enum Visual {
         fill: Color32,
         border: Color32,
     },
+    ColorSwatch {
+        rect: Rect,
+        color: Color32,
+        border: Color32,
+    },
+    Checkbox {
+        rect: Rect,
+        fill: Color32,
+        border: Color32,
+    },
     Matrix {
         at: Pos2,
         cells: [bool; 25],
@@ -263,7 +273,9 @@ impl Measure {
                 }
                 Visual::Image { rect, .. }
                 | Visual::Separator { rect, .. }
-                | Visual::DropdownBox { rect, .. } => ink = ink.union(*rect),
+                | Visual::DropdownBox { rect, .. }
+                | Visual::ColorSwatch { rect, .. }
+                | Visual::Checkbox { rect, .. } => ink = ink.union(*rect),
                 Visual::Matrix { at: pos, .. } => {
                     ink = ink.union(Rect::from_min_size(
                         *pos,
@@ -656,7 +668,11 @@ impl Layout {
                         match decoration {
                             Visual::Separator { color, .. } => *color = shade(*color),
                             Visual::Matrix { off, .. } => *off = shade(*off),
-                            Visual::DropdownBox { fill, border, .. } => {
+                            Visual::DropdownBox { fill, border, .. }
+                            | Visual::ColorSwatch {
+                                color: fill, border, ..
+                            }
+                            | Visual::Checkbox { fill, border, .. } => {
                                 *fill = shade(*fill);
                                 *border = shade(*border);
                             }
@@ -785,6 +801,30 @@ impl Layout {
                                 &mut solid.indices,
                                 rect.translate(at.to_vec2()),
                                 CORNER, // scratch-blocks/core/field_dropdown.js:142-143 (rx = ry = CORNER_RADIUS)
+                                *fill,
+                                Stroke::new(1.0, *border),
+                                &mut scratch,
+                                flatten,
+                            );
+                        }
+                        Visual::ColorSwatch { rect, color, border } => {
+                            push_rounded_rect(
+                                &mut solid.vertices,
+                                &mut solid.indices,
+                                rect.translate(at.to_vec2()),
+                                rect.height() * 0.5,
+                                *color,
+                                Stroke::new(1.0, *border),
+                                &mut scratch,
+                                flatten,
+                            );
+                        }
+                        Visual::Checkbox { rect, fill, border } => {
+                            push_rounded_rect(
+                                &mut solid.vertices,
+                                &mut solid.indices,
+                                rect.translate(at.to_vec2()),
+                                2.0,
                                 *fill,
                                 Stroke::new(1.0, *border),
                                 &mut scratch,
@@ -1053,7 +1093,121 @@ fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
     tokens
 }
 
-fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
+fn output_index_label_number(name: &str) -> Option<usize> {
+    for prefix in ["OUTIDXOPEN", "OUTIDXCLOSE", "OUTINDEX"] {
+        if let Some(rest) = name.strip_prefix(prefix)
+            && !rest.is_empty()
+            && rest.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return rest.parse().ok();
+        }
+    }
+    None
+}
+
+fn output_target_is_indexed(block: &Block, workspace: &Workspace, index: usize) -> bool {
+    let Some(variable) = block.fields.get(&format!("OUT{index}")) else {
+        return false;
+    };
+    workspace
+        .variables
+        .values()
+        .find(|candidate| candidate.name == variable.text)
+        .is_some_and(|candidate| candidate.kind == "list" || candidate.kind.starts_with("array:"))
+}
+
+fn ez_checkbox_input(block: &Block, arg: &Arg) -> bool {
+    block.opcode.starts_with("ez_builtin_")
+        && arg.kind == "input_value"
+        && permits_boolean_only(&arg.check)
+        && arg.name.starts_with("P_")
+}
+
+fn ez_checkbox_field(input_name: &str) -> String {
+    let name = input_name.strip_prefix("P_").unwrap_or(input_name);
+    format!("B_{name}")
+}
+
+fn ez_checkbox_checked(workspace: &Workspace, block: &Block, input_name: &str) -> bool {
+    let field = ez_checkbox_field(input_name);
+    if let Some(field) = block.fields.get(&field) {
+        return field.text == "true";
+    }
+    block
+        .inputs
+        .get(input_name)
+        .and_then(|input| input.shadow.as_ref())
+        .and_then(|shadow| workspace.blocks.get(shadow))
+        .and_then(|shadow| shadow.fields.get("VALUE"))
+        .is_some_and(|field| field.text == "true")
+}
+
+fn non_default_number(block: &Block, workspace: &Workspace, name: &str, default: f64) -> bool {
+    block
+        .inputs
+        .get(name)
+        .and_then(|input| input.visible())
+        .and_then(|id| workspace.blocks.get(id))
+        .is_some_and(|input| {
+            input.opcode != "math_number"
+                || input
+                    .fields
+                    .get("NUM")
+                    .and_then(|field| field.text.parse::<f64>().ok())
+                    != Some(default)
+        })
+}
+
+fn hide_ez_arg(block: &Block, workspace: &Workspace, arg: &Arg) -> bool {
+    if let Some(index) = output_index_label_number(&arg.name) {
+        return !output_target_is_indexed(block, workspace, index);
+    }
+    if let Some(rest) = arg.name.strip_prefix("OUTHOW")
+        && !rest.is_empty()
+        && rest.bytes().all(|byte| byte.is_ascii_digit())
+        && (block.opcode.starts_with("ez_builtin_rotate_")
+            || block.opcode.starts_with("ez_builtin_bezier_"))
+    {
+        return block
+            .fields
+            .get(&arg.name)
+            .is_none_or(|field| field.text == "set");
+    }
+    if matches!(arg.name.as_str(), "P_speed" | "L_SPEED")
+        && (block.opcode.starts_with("ez_builtin_easing_")
+            || block.opcode.starts_with("ez_builtin_batch_easing_"))
+    {
+        return !non_default_number(block, workspace, "P_speed", 1.0)
+            && block
+                .fields
+                .get("F_kind")
+                .is_some_and(|field| field.text != "Elastic");
+    }
+    if arg.name == "P_length" && block.opcode.starts_with("ez_builtin_shockwave_") {
+        return true;
+    }
+    if matches!(arg.name.as_str(), "P_grid" | "L_GRID_PERCENT")
+        && block.opcode.starts_with("ez_builtin_shockwave_")
+    {
+        return !non_default_number(block, workspace, "P_grid", 0.0)
+            && block
+                .fields
+                .get("F_shape")
+                .is_some_and(|field| !field.text.starts_with("grid:"));
+    }
+    if matches!(arg.name.as_str(), "P_offset_power" | "L_OFFSET_POWER")
+        && block.opcode.starts_with("ez_builtin_batch_easing_")
+    {
+        return !non_default_number(block, workspace, "P_offset_power", 1.0)
+            && block
+                .fields
+                .get("F_order")
+                .is_some_and(|field| !matches!(field.text.as_str(), "curve_in" | "curve_out"));
+    }
+    false
+}
+
+fn rows(block: &Block, def: &Definition, workspace: &Workspace, debugger_blocks: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut inline = Vec::new();
     let mut tokens: Vec<(Token, RowAlign)> = Vec::new();
@@ -1115,28 +1269,32 @@ fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
         for (raw_msg, args, align) in &def.rows {
             let resolved = message(raw_msg);
             for token in interpolate(&resolved, args) {
+                if matches!(&token, Token::Arg(arg) if hide_ez_arg(block, workspace, arg)) {
+                    continue;
+                }
                 tokens.push((token, *align));
             }
         }
     }
     for name in block.inputs.keys() {
+        let fallback = Arg {
+            name: name.clone(),
+            kind: if block.inputs[name].statement {
+                "input_statement"
+            } else {
+                "input_value"
+            }
+            .into(),
+            ..Arg::default()
+        };
+        if hide_ez_arg(block, workspace, &fallback) {
+            continue;
+        }
         if !tokens
             .iter()
             .any(|(token, _)| matches!(token, Token::Arg(arg) if arg.name == *name))
         {
-            tokens.push((
-                Token::Arg(Box::new(Arg {
-                    name: name.clone(),
-                    kind: if block.inputs[name].statement {
-                        "input_statement"
-                    } else {
-                        "input_value"
-                    }
-                    .into(),
-                    ..Arg::default()
-                })),
-                RowAlign::Left,
-            ));
+            tokens.push((Token::Arg(Box::new(fallback)), RowAlign::Left));
         }
     }
     let mut row_align = RowAlign::Left;
@@ -1492,7 +1650,7 @@ impl Measure {
         } else {
             colors[0]
         };
-        let rows = rows(block, def, debugger_blocks);
+        let rows = rows(block, def, workspace, debugger_blocks);
         let has_mouth = rows.iter().any(|row| row.statement.is_some());
         // Block labels live in Scratch Blocks' RTL block, so they take the block's own direction
         // (a plain `\u202B` RTL embedding covers them; only editable `math_number` fields get the
@@ -1765,32 +1923,66 @@ impl Measure {
                             // scratch-blocks/core/block_render_svg_vertical.js:409,901
                             x = x.max(m.input_and_field_min_x);
                         }
-                        let (child, slot_shape, size) = input(arg);
+                        let checkbox = ez_checkbox_input(block, arg)
+                            && block
+                                .inputs
+                                .get(&arg.name)
+                                .and_then(|input| input.active.as_ref())
+                                .is_none();
                         ports.push(Port {
                             socket: Socket::Input(id.to_owned(), arg.name.clone()),
                             at: pos2(x, cy),
                             statement: false,
                             check: arg.check.clone(),
                         });
-                        let offset = vec2(x, cy - size.y / 2.0);
-                        if let Some((child, _)) = child {
-                            children.push((child.clone(), offset));
+                        if checkbox {
+                            const CHECKBOX_SIDE: f32 = 12.0;
+                            let rect = Rect::from_center_size(
+                                pos2(x + CHECKBOX_SIDE * 0.5, cy),
+                                Vec2::splat(CHECKBOX_SIDE),
+                            );
+                            let checked = ez_checkbox_checked(workspace, block, &arg.name);
+                            decorations.push(Visual::Checkbox {
+                                rect,
+                                fill: if checked { colors[2] } else { Color32::WHITE },
+                                border: colors[2],
+                            });
+                            if checked {
+                                decorations.push(Visual::Text {
+                                    text: "✓".to_owned(),
+                                    at: pos2(rect.left() + 1.5, cy + FIELD_TOP_PADDING),
+                                    size: text_style.size,
+                                    color: Color32::WHITE,
+                                    direction: label_direction,
+                                });
+                            }
+                            let mut hit = arg.as_ref().clone();
+                            hit.kind = "field_checkbox".to_owned();
+                            hit.name = ez_checkbox_field(&arg.name);
+                            fields.push(FieldHit { arg: hit, rect });
+                            x += CHECKBOX_SIDE + 2.0;
                         } else {
-                            empty.push((
-                                Outline {
-                                    size,
-                                    shape: slot_shape,
-                                    mouths: Vec::new(),
-                                    define_hat: false,
-                                    rtl,
-                                    scale: shape_scale,
-                                    cat_ears: None,
-                                    flatten,
-                                },
-                                offset,
-                            ));
+                            let (child, slot_shape, size) = input(arg);
+                            let offset = vec2(x, cy - size.y / 2.0);
+                            if let Some((child, _)) = child {
+                                children.push((child.clone(), offset));
+                            } else {
+                                empty.push((
+                                    Outline {
+                                        size,
+                                        shape: slot_shape,
+                                        mouths: Vec::new(),
+                                        define_hat: false,
+                                        rtl,
+                                        scale: shape_scale,
+                                        cat_ears: None,
+                                        flatten,
+                                    },
+                                    offset,
+                                ));
+                            }
+                            x += size.x;
                         }
-                        x += size.x;
                     }
                     Token::Arg(arg) if arg.kind == "field_image" => {
                         let size = vec2(arg.width, arg.height);
@@ -1948,6 +2140,17 @@ impl Measure {
                                 border: colors[2],
                             });
                         }
+                        if color {
+                            let side = (FIELD_HEIGHT - 4.0).min(field_width);
+                            decorations.push(Visual::ColorSwatch {
+                                rect: Rect::from_center_size(
+                                    pos2(field_left + field_width * 0.5, cy),
+                                    Vec2::splat(side),
+                                ),
+                                color: parse_color(&text).unwrap_or(Color32::RED),
+                                border: colors[2],
+                            });
+                        }
                         let dimmed_default = block.attrs.contains_key("ez_none")
                             || arg
                                 .name
@@ -2094,7 +2297,9 @@ impl Measure {
                         Visual::Text { at, .. } | Visual::Matrix { at, .. } => *at += shift,
                         Visual::Image { rect, .. }
                         | Visual::Separator { rect, .. }
-                        | Visual::DropdownBox { rect, .. } => *rect = rect.translate(shift),
+                        | Visual::DropdownBox { rect, .. }
+                        | Visual::ColorSwatch { rect, .. }
+                        | Visual::Checkbox { rect, .. } => *rect = rect.translate(shift),
                     }
                 }
                 for field in &mut fields[aligned.fields] {
@@ -2148,7 +2353,9 @@ impl Measure {
                     }
                     Visual::Image { rect, .. }
                     | Visual::Separator { rect, .. }
-                    | Visual::DropdownBox { rect, .. } => *rect = mirror_rect(*rect),
+                    | Visual::DropdownBox { rect, .. }
+                    | Visual::ColorSwatch { rect, .. }
+                    | Visual::Checkbox { rect, .. } => *rect = mirror_rect(*rect),
                     Visual::Matrix { at, .. } => at.x = width - (at.x + 26.0),
                 }
             }

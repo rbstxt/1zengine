@@ -30,10 +30,10 @@ pub use ops::{
 pub use schema::{format_time_range, hsva_to_hex, parse_time_range};
 
 use convert::root_positions;
-use definitions::{param_input, time_field};
+use definitions::{color_field_name, param_input, time_field};
 use schema::{
-    TIME_BIT, block_ref, builtin_features, is_time_pair, number_text, parse_block_ref,
-    parse_builtin_opcode, parse_call_opcode,
+    TIME_BIT, block_ref, builtin_features, color_bit, is_color_start, is_time_pair, number_text,
+    parse_block_ref, parse_builtin_opcode, parse_call_opcode,
 };
 use xml_write::toolbox_xml_with_tmp;
 
@@ -342,7 +342,17 @@ impl BlocksEditor {
                         self.open_function(index, false);
                     }
                 }
-                _ => {}
+                _ => {
+                    if let Some(color) = id.strip_prefix("ez_expand_color:")
+                        && let Some(block_id) = block_id
+                    {
+                        self.change_color_input(&block_id, color, true);
+                    } else if let Some(color) = id.strip_prefix("ez_collapse_color:")
+                        && let Some(block_id) = block_id
+                    {
+                        self.change_color_input(&block_id, color, false);
+                    }
+                }
             }
         }
 
@@ -446,6 +456,36 @@ impl BlocksEditor {
                     expanded = expand::expand_builtin_inputs(workspace, &project, internal, block);
                 });
             expanded
+        };
+        if changed {
+            let (project, id_map) = project_from_section_workspace(
+                self.editor.workspace(),
+                &self.project,
+                &self.workspace_to_block,
+                self.section,
+            );
+            self.project = project;
+            self.workspace_to_block = id_map;
+            self.pending_events.push(BlocksEvent::Edited);
+        }
+    }
+
+    fn change_color_input(&mut self, internal: &str, color: &str, expand: bool) {
+        let Some(block) = self.project_block_id(internal) else {
+            return;
+        };
+        let changed = {
+            let project = self.project.clone();
+            let mut changed = false;
+            self.editor
+                .update_workspace(&mut self.runtime, |workspace| {
+                    changed = if expand {
+                        expand::expand_builtin_color(workspace, &project, internal, block, color)
+                    } else {
+                        expand::collapse_builtin_color(workspace, &project, internal, block, color)
+                    };
+                });
+            changed
         };
         if changed {
             let (project, id_map) = project_from_section_workspace(
@@ -684,14 +724,47 @@ struct EzHooks;
 
 impl Hooks for EzHooks {
     fn context_menu(&self, block: Option<BlockView<'_>>, items: &mut Vec<MenuItem>) {
-        if block.is_some_and(|block| {
-            parse_builtin_opcode(block.opcode).is_some_and(|(_, bits)| bits != 0)
-        }) {
-            items.push(MenuItem {
-                id: "ez_expand_inputs".to_owned(),
-                label: "Expand inputs".to_owned(),
-                enabled: true,
+        if let Some(block) = block
+            && let Some((builtin, bits)) = parse_builtin_opcode(block.opcode)
+        {
+            let params = builtin.params();
+            let color_field_clicked = block.field.as_deref().is_some_and(|field| {
+                field.strip_prefix("C_").is_some_and(|color| {
+                    builtin
+                        .param_index(color)
+                        .is_some_and(|index| is_color_start(params, index))
+                })
             });
+            if bits != 0 && !color_field_clicked {
+                items.push(MenuItem {
+                    id: "ez_expand_inputs".to_owned(),
+                    label: "Use separate inputs".to_owned(),
+                    enabled: true,
+                });
+            }
+            for (index, param) in params.iter().enumerate() {
+                if !is_color_start(params, index) {
+                    continue;
+                }
+                let bit = color_bit(params, index);
+                let color = param.name;
+                if bits & bit != 0 {
+                    let field_name = color_field_name(param);
+                    if block.field.as_deref() == Some(field_name.as_str()) {
+                        items.push(MenuItem {
+                            id: format!("ez_expand_color:{color}"),
+                            label: "Use separate inputs".to_owned(),
+                            enabled: true,
+                        });
+                    }
+                } else {
+                    items.push(MenuItem {
+                        id: format!("ez_collapse_color:{color}"),
+                        label: "Use color picker".to_owned(),
+                        enabled: true,
+                    });
+                }
+            }
         }
         if block.is_some_and(|block| parse_call_opcode(block.opcode).is_some()) {
             items.push(MenuItem {
