@@ -162,7 +162,7 @@ impl<'a> Oracle<'a> {
         self.out.clear();
         let frame_blocks: &'a [Block] = &self.project.frame;
         self.exec_blocks(frame_blocks, &mut Frame::new())?;
-        out.extend(self.out.drain(..));
+        out.append(&mut self.out);
         Ok(())
     }
 
