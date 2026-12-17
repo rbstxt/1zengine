@@ -1398,6 +1398,23 @@ mod tests {
     }
 
     #[test]
+    fn range_preview_falls_back_when_inputs_are_expanded() {
+        let (project, id) = reveal_test_project();
+        let mut editor = BlocksEditor::new(project.clone(), None);
+        editor.editor.patch_workspace(|workspace| {
+            workspace.blocks.insert(
+                block_ref(id),
+                rw_blocks::blocks_model::Block {
+                    opcode: builtin_opcode(Builtin::Easing, 0),
+                    ..Default::default()
+                },
+            );
+        });
+        let param = Builtin::Easing.param_index("start").unwrap();
+        assert!(!editor.preview_time_range(&project, id, param));
+    }
+
+    #[test]
     fn reveal_after_switching_tabs_places_the_block_start_in_the_code_area() {
         let ctx = Context::default();
         let theme = Theme::default();

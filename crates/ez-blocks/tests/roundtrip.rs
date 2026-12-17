@@ -601,6 +601,80 @@ fn grid_shape_choice_preserves_grid_width() {
 }
 
 #[test]
+fn grid_expression_shows_grid_and_survives_shape_change() {
+    let builtin = Builtin::Shockwave;
+    let project = single_builtin_project(
+        builtin,
+        builtin_args(
+            builtin,
+            &[("shape", text("Circle")), ("grid", read("score"))],
+        ),
+    );
+    let (saved, _, workspace) = roundtrip(&project);
+    assert_eq!(saved, project);
+    let block = workspace
+        .blocks
+        .values()
+        .find(|block| block.opcode.starts_with("ez_builtin_shockwave_"))
+        .expect("SW がある");
+    assert_eq!(
+        block.fields.get("F_shape").map(|field| field.text.as_str()),
+        Some("grid:Circle")
+    );
+
+    let (_, _, mut changed) = roundtrip(&project);
+    changed
+        .blocks
+        .get_mut("b1")
+        .unwrap()
+        .fields
+        .get_mut("F_shape")
+        .unwrap()
+        .text = "Circle".into();
+    let (saved, _) = project_from_workspace(&changed, &project, &BTreeMap::new());
+    let Stmt::Builtin { args, .. } = &saved.frame[0].stmt else {
+        unreachable!();
+    };
+    assert_eq!(
+        args[builtin.param_index("grid").unwrap()],
+        Some(read("score")),
+        "式を捨てない"
+    );
+    assert_eq!(
+        args[builtin.param_index("shape").unwrap()],
+        Some(text("Circle"))
+    );
+}
+
+#[test]
+fn pasted_builtin_form_gets_a_definition() {
+    let donor_builtin = Builtin::Shockwave;
+    let donor = single_builtin_project(
+        donor_builtin,
+        builtin_args(
+            donor_builtin,
+            &[("shape", text("Circle")), ("grid", read("score"))],
+        ),
+    );
+    let (_, _, donor_workspace) = roundtrip(&donor);
+    let donor_opcode = donor_workspace
+        .blocks
+        .values()
+        .find(|block| block.opcode.starts_with("ez_builtin_shockwave_"))
+        .expect("SW がある")
+        .opcode
+        .clone();
+    let mut base =
+        single_builtin_project(Builtin::Queue, vec![None; Builtin::Queue.params().len()]);
+    let base_document = document_for_project(&base, &BTreeMap::new());
+    assert!(!base_document.definitions_json.contains(&donor_opcode));
+    // 貼り付けで作品に入った形の定義が送られる。
+    base.frame.push(donor.frame[0].clone());
+    let pasted = document_for_project(&base, &BTreeMap::new());
+    assert!(pasted.definitions_json.contains(&donor_opcode));
+}
+
+#[test]
 fn clocks_are_separate_blocks_and_lyric_stays_out_of_the_palette() {
     let project = sample_project();
     let document = document_for_project(&project, &BTreeMap::new());

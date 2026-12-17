@@ -351,14 +351,11 @@ impl Writer<'_> {
                     .map(str::to_owned)
                     .or_else(|| effective_text(args, params, index))
                     .unwrap_or_default();
-                if builtin == Builtin::Shockwave && param.name == "shape" {
-                    let grid = builtin
-                        .param_index("grid")
-                        .and_then(|grid| effective_num(args, params, grid))
-                        .unwrap_or(0.0);
-                    if grid != 0.0 {
-                        text = format!("grid:{text}");
-                    }
+                if builtin == Builtin::Shockwave
+                    && param.name == "shape"
+                    && shockwave_grid_on(args, params)
+                {
+                    text = format!("grid:{text}");
                 }
                 self.write_field(&menu_field(param), &text);
             } else {
@@ -603,14 +600,11 @@ fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(S
                     && args.get(index).and_then(Option::as_ref).is_none()
                     && let Some(mut text) = effective_text(args, params, index)
                 {
-                    if *builtin == Builtin::Shockwave && param.name == "shape" {
-                        let grid = builtin
-                            .param_index("grid")
-                            .and_then(|grid| effective_num(args, params, grid))
-                            .unwrap_or(0.0);
-                        if grid != 0.0 {
-                            text = format!("grid:{text}");
-                        }
+                    if *builtin == Builtin::Shockwave
+                        && param.name == "shape"
+                        && shockwave_grid_on(args, params)
+                    {
+                        text = format!("grid:{text}");
                     }
                     attrs.push((format!("ez_menu_none_{}", param.name), "1".to_owned()));
                     attrs.push((format!("ez_menu_default_{}", param.name), text));
@@ -630,6 +624,18 @@ fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(S
             }
             (builtin_opcode(*builtin, bits), attrs)
         }
+    }
+}
+
+/// 式が入った grid も Grid 表示にする。値が読めない式は捨てない。
+fn shockwave_grid_on(args: &[Option<Expr>], params: &[Param]) -> bool {
+    let Some(grid) = Builtin::Shockwave.param_index("grid") else {
+        return false;
+    };
+    match args.get(grid).and_then(Option::as_ref) {
+        Some(Expr::Num { value }) => *value != 0.0,
+        Some(_) => true,
+        None => effective_num(args, params, grid).is_some_and(|value| value != 0.0),
     }
 }
 

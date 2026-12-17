@@ -4792,9 +4792,8 @@ impl Editor {
             && width.opcode == "math_number"
             && let Some(field) = width.fields.get_mut("NUM")
         {
-            if !value.starts_with("grid:") {
-                field.text = "0".into();
-            } else if field.text.parse::<f64>() == Ok(0.0) {
+            // 形を変えても grid 幅の式は捨てない。
+            if value.starts_with("grid:") && field.text.parse::<f64>() == Ok(0.0) {
                 field.text = "10".into();
             }
         }
