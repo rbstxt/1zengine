@@ -267,7 +267,7 @@ impl EditorApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let actions = shortcuts::consume(ctx);
+        let actions = shortcuts::consume(ctx, self.left_tab == LeftTab::Costumes);
         let end_seconds = self.end_seconds();
         if actions.toggle_play {
             self.transport.toggle(end_seconds);
