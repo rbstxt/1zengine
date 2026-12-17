@@ -33,7 +33,7 @@ fn clamp_list_width(total: f32, width: f32) -> f32 {
 }
 
 fn list_button(ui: &mut Ui, label: &str, theme: &rw_theme::Theme) -> bool {
-    let width = (text::width(ui.ctx(), label, text::NORMAL, false) + 18.0).max(36.0);
+    let width = (text::width(ui.ctx(), label, text::NORMAL, false) + 12.0).max(36.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
