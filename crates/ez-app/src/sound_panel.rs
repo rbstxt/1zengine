@@ -301,7 +301,7 @@ impl DisplaySound {
 
     fn clip(&self) -> Option<&AudioClip> {
         match self {
-            Self::Ready(ready) => Some(&ready.clip),
+            Self::Ready(ready) => Some(ready.clip.as_ref()),
             Self::Peaks(_) => None,
         }
     }
