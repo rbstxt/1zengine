@@ -1,5 +1,7 @@
 //! 基本命令から、関数ごとに wasm のブロックとループを組み立てる。
-use crate::op::{Compiled, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, Op};
+use crate::op::{
+    Compiled, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, Op,
+};
 use crate::value::{BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT, num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -867,8 +869,16 @@ impl Body<'_> {
                 w.int(index.into());
                 let inst = code.draws.get(index as usize).copied()?;
                 let len = draw_len(inst.op);
+                let costume_num = match inst.costume {
+                    CostumeSrc::Prefix { num, .. } => Some(num),
+                    _ => None,
+                };
                 for (i, r) in inst.r.into_iter().enumerate() {
-                    if i < len {
+                    if i == 10
+                        && let Some(num) = costume_num
+                    {
+                        w.raw_operand(num, const_reg(code, num));
+                    } else if i < len {
                         w.raw_operand(r, const_reg(code, r));
                     } else {
                         w.float(0.0);

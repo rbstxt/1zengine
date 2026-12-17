@@ -1380,6 +1380,9 @@ impl Machine {
         for i in 0..len {
             r[i] = self.nr(inst.r[i]);
         }
+        if let CostumeSrc::Prefix { num, .. } = inst.costume {
+            r[10] = self.nr(num);
+        }
         self.exec_draw_values(inst, out, r);
     }
 
@@ -1394,7 +1397,7 @@ impl Machine {
     }
 
     fn draw_costume(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: &[f64; 12]) {
-        let Some(costume) = self.costume_of(inst.costume, inst.block) else {
+        let Some(costume) = self.costume_of(inst.costume, inst.block, r[10]) else {
             return;
         };
         let no_camera = truth_num(r[4]);
@@ -1882,7 +1885,7 @@ impl Machine {
         num(self.get_num(self.program.camera.hue))
     }
 
-    fn costume_of(&mut self, src: CostumeSrc, block: u32) -> Option<u32> {
+    fn costume_of(&mut self, src: CostumeSrc, block: u32, prefix_num: f64) -> Option<u32> {
         match src {
             CostumeSrc::Index(index) => Some(index),
             CostumeSrc::Missing(index) => {
@@ -1930,8 +1933,8 @@ impl Machine {
                     None
                 }
             }
-            CostumeSrc::Prefix { prefix, num: reg } => {
-                let number = self.nr(reg);
+            CostumeSrc::Prefix { prefix, .. } => {
+                let number = prefix_num;
                 let found = {
                     let program = &self.program;
                     let key = self

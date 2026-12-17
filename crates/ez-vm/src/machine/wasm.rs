@@ -5,7 +5,7 @@ mod locals;
 
 use super::{DrawCommand, Machine, Program, RuntimeError};
 use crate::easing::EaseIn;
-use crate::op::{Compiled, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE};
+use crate::op::{Compiled, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE};
 use crate::value::{BIN_MOD, bin_num, cmp_flag, compare_nums, un_num};
 use ez_core::Project;
 use js_sys::{Function, Object, Reflect, WebAssembly};
@@ -332,6 +332,9 @@ extern "C" fn draw(
         };
         for (reg, value) in inst.r.into_iter().zip(r).take(len) {
             machine.nw(reg, value);
+        }
+        if let CostumeSrc::Prefix { num, .. } = inst.costume {
+            machine.nw(num, r[10]);
         }
         return 1;
     }

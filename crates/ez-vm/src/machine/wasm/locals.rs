@@ -1,5 +1,5 @@
 //! 本体の関数と受け渡さない数値レジスタだけを wasm の局所変数にする。
-use crate::op::{Compiled, CostumeSrc, Dest, Op};
+use crate::op::{Compiled, Dest, Op};
 use std::collections::BTreeSet;
 
 pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
@@ -41,12 +41,7 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
             | Op::LStore { idx, .. }
             | Op::LJoin { idx, .. } => shared.extend([idx]),
             Op::Effect { r, .. } => shared.extend(r),
-            Op::Draw(i) => {
-                let d = code.draws[i as usize];
-                if let CostumeSrc::Prefix { num, .. } = d.costume {
-                    shared.insert(num);
-                }
-            }
+            Op::Draw(_) => {}
             Op::Ease(i) => {
                 let e = code.eases[i as usize];
                 if !matches!(e.dest, Dest::Num(_) | Dest::Val(_)) {
