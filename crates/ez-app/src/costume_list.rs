@@ -1,8 +1,8 @@
 //! コスチューム一覧。見た目は scratch-gui の asset-panel/selector に合わせる。
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    sync::Arc,
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    sync::{Arc, mpsc},
 };
 
 use egui::load::SizedTexture;
@@ -28,6 +28,7 @@ const TILE_STRIDE: f32 = TILE_SIZE + TILE_MARGIN_Y * 2.0;
 const THUMBNAIL_SIDE: u32 = 64;
 const THUMBNAIL_BUDGET_SECONDS: f64 = 0.004;
 const MAX_THUMBNAILS: usize = 512;
+const MAX_THUMB_THREADS: usize = 2;
 const MAIN_BUTTON: f32 = 44.0;
 const NEW_BUTTONS_PADDING: f32 = 12.0;
 
@@ -99,17 +100,105 @@ enum Thumb {
     Failed,
 }
 
-/// 縮小版の生成を時間 budget つきで行う cache。原本は毎フレーム decode しない。
+struct ThumbJob {
+    file: String,
+    bytes: Arc<[u8]>,
+    format: CostumeFormat,
+}
+
+/// 縮小版の cache。ネイティブでは生成を別スレッドへ出すため、
+/// 1枚の decode がフレームを止めない。用意できるまでは空の枠になる。
+/// wasm ではスレッドを使えないため、時間 budget の中だけで同期生成する。
 #[derive(Default)]
 pub struct CostumeThumbnails {
     thumbnails: HashMap<String, Thumb>,
     thumbnail_hold: HashMap<String, (String, f64)>,
+    pending: HashSet<String>,
+    queue: VecDeque<ThumbJob>,
+    in_flight: usize,
+    thumb_sender: Option<mpsc::Sender<(String, Option<ez_render::FrameRgba>)>>,
+    thumb_receiver: Option<mpsc::Receiver<(String, Option<ez_render::FrameRgba>)>>,
 }
 
 impl CostumeThumbnails {
     pub fn clear(&mut self) {
         self.thumbnails.clear();
         self.thumbnail_hold.clear();
+        self.pending.clear();
+        self.queue.clear();
+        self.in_flight = 0;
+    }
+
+    fn intern(
+        &mut self,
+        ctx: &egui::Context,
+        file: &str,
+        decoded: Option<ez_render::FrameRgba>,
+    ) -> Option<TextureHandle> {
+        let thumb = match decoded {
+            Some(mut image) => {
+                unpremultiply(&mut image.pixels);
+                let color = egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width as usize, image.height as usize],
+                    &image.pixels,
+                );
+                let texture = ctx.load_texture(
+                    format!("costume-thumb/{file}"),
+                    color,
+                    TextureOptions::LINEAR,
+                );
+                Thumb::Ready(texture)
+            }
+            None => Thumb::Failed,
+        };
+        if self.thumbnails.len() >= MAX_THUMBNAILS {
+            self.thumbnails.clear();
+        }
+        let ready = match &thumb {
+            Thumb::Ready(texture) => Some(texture.clone()),
+            Thumb::Failed => None,
+        };
+        self.thumbnails.insert(file.to_owned(), thumb);
+        ctx.request_repaint();
+        ready
+    }
+
+    /// 別スレッドの結果を取り込み、空いた枠へ次の仕事を出す。
+    fn poll_thumbnails(&mut self, ctx: &egui::Context) {
+        let mut results = Vec::new();
+        if let Some(receiver) = &self.thumb_receiver {
+            while let Ok(result) = receiver.try_recv() {
+                results.push(result);
+            }
+        }
+        for (file, decoded) in results {
+            self.pending.remove(&file);
+            self.in_flight = self.in_flight.saturating_sub(1);
+            self.intern(ctx, &file, decoded);
+        }
+        self.start_thumbs();
+    }
+
+    fn start_thumbs(&mut self) {
+        while self.in_flight < MAX_THUMB_THREADS
+            && let Some(job) = self.queue.pop_front()
+        {
+            if self.thumb_receiver.is_none() {
+                let (sender, receiver) = mpsc::channel();
+                self.thumb_sender = Some(sender);
+                self.thumb_receiver = Some(receiver);
+            }
+            let Some(sender) = self.thumb_sender.clone() else {
+                break;
+            };
+            self.in_flight += 1;
+            std::thread::spawn(move || {
+                let options = rw_paint::paint_svg_options();
+                let decoded =
+                    ez_render::costume_preview(job.bytes, job.format, THUMBNAIL_SIDE, &options);
+                let _ = sender.send((job.file, decoded));
+            });
+        }
     }
 
     /// 編集で素材が入れ替わった直後は、古い絵を短時間だけ表示してちらつきを避ける。
@@ -137,6 +226,7 @@ impl CostumeThumbnails {
         options: &resvg::usvg::Options,
         deadline: f64,
     ) -> Option<TextureHandle> {
+        self.poll_thumbnails(ctx);
         if let Some((origin, until)) = self.thumbnail_hold.get(file).cloned() {
             let now = now_seconds();
             if now < until {
@@ -157,35 +247,28 @@ impl CostumeThumbnails {
                 Thumb::Failed => None,
             };
         }
-        if now_seconds() > deadline {
-            return None;
-        }
-        let thumb = match ez_render::costume_preview(bytes, format, THUMBNAIL_SIDE, options) {
-            Some(mut image) => {
-                unpremultiply(&mut image.pixels);
-                let color = egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width as usize, image.height as usize],
-                    &image.pixels,
-                );
-                let texture = ctx.load_texture(
-                    format!("costume-thumb/{file}"),
-                    color,
-                    TextureOptions::LINEAR,
-                );
-                Thumb::Ready(texture)
+        if cfg!(target_arch = "wasm32") {
+            // wasm では別スレッドにできないため、budget を過ぎていたら空の枠でよい。
+            if now_seconds() > deadline {
+                return None;
             }
-            None => Thumb::Failed,
-        };
-        if self.thumbnails.len() >= MAX_THUMBNAILS {
-            self.thumbnails.clear();
+            let decoded = ez_render::costume_preview(bytes, format, THUMBNAIL_SIDE, options);
+            self.intern(ctx, file, decoded)
+        } else {
+            if self.pending.contains(file) || self.pending.len() >= MAX_THUMBNAILS {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                return None;
+            }
+            self.pending.insert(file.to_owned());
+            self.queue.push_back(ThumbJob {
+                file: file.to_owned(),
+                bytes,
+                format,
+            });
+            self.start_thumbs();
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            None
         }
-        let ready = match &thumb {
-            Thumb::Ready(texture) => Some(texture.clone()),
-            Thumb::Failed => None,
-        };
-        self.thumbnails.insert(file.to_owned(), thumb);
-        ctx.request_repaint();
-        ready
     }
 }
 
