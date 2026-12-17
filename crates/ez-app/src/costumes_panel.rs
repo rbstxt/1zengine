@@ -7,8 +7,8 @@ use std::{
 };
 
 use egui::{
-    Align2, Color32, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder,
-    pos2, vec2,
+    Align2, Color32, CursorIcon, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions,
+    Ui, UiBuilder, pos2, vec2,
 };
 use ez_core::{Block, Builtin, Costume, Expr, ParamKind, Project, Stmt};
 use ez_render::CostumeFormat;
@@ -25,6 +25,39 @@ const ROW_HEIGHT: f32 = 38.0;
 const THUMBNAIL_SIDE: u32 = 64;
 const THUMBNAIL_BUDGET_SECONDS: f64 = 0.004;
 const MAX_THUMBNAILS: usize = 512;
+
+fn clamp_list_width(total: f32, width: f32) -> f32 {
+    let min = 140.0;
+    let max = (total - 320.0).max(min);
+    width.clamp(min, max)
+}
+
+fn list_button(ui: &mut Ui, label: &str, theme: &rw_theme::Theme) -> bool {
+    let width = (text::width(ui.ctx(), label, text::NORMAL, false) + 18.0).max(36.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+    let fill = if response.hovered() {
+        theme.ui_tertiary
+    } else {
+        theme.input_background
+    };
+    ui.painter().rect(
+        rect,
+        4.0,
+        fill,
+        Stroke::new(1.0, theme.ui_black_transparent),
+        StrokeKind::Inside,
+    );
+    text::paint(
+        ui.painter(),
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        text::NORMAL,
+        false,
+        theme.text_primary,
+    );
+    response.clicked()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LeftTab {
@@ -126,6 +159,8 @@ pub struct CostumesPanel {
     pending_delete: Option<usize>,
     drag_from: Option<usize>,
     drag_target: Option<usize>,
+    reveal_selected: bool,
+    list_width: Option<f32>,
     error: Option<String>,
     empty_bytes: Arc<[u8]>,
 }
@@ -143,6 +178,8 @@ impl Default for CostumesPanel {
             pending_delete: None,
             drag_from: None,
             drag_target: None,
+            reveal_selected: false,
+            list_width: None,
             error: None,
             empty_bytes: Arc::from(Vec::<u8>::new().into_boxed_slice()),
         }
@@ -531,6 +568,7 @@ impl CostumesPanel {
         let index = project.costumes.len() - 1;
         commit_costumes(document, project, assets, None);
         self.selected = Some(index);
+        self.reveal_selected = true;
         self.error = None;
     }
 
@@ -545,6 +583,7 @@ impl CostumesPanel {
         let assets = document.assets().clone();
         commit_costumes(document, project, assets, None);
         self.selected = Some(index + 1);
+        self.reveal_selected = true;
     }
 
     fn delete(&mut self, document: &mut Document, index: usize) {
@@ -679,10 +718,11 @@ impl CostumesPanel {
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_space(6.0);
-            add = ui.button("追加").clicked();
-            duplicate = ui.button("複製").clicked();
-            delete = ui.button("削除").clicked();
+            add = list_button(ui, "追加", theme);
+            duplicate = list_button(ui, "複製", theme);
+            delete = list_button(ui, "削除", theme);
         });
         ui.add_space(4.0);
         ui.painter().line_segment(
@@ -702,77 +742,88 @@ impl CostumesPanel {
                 query.is_empty() || project.costumes[index].name.to_lowercase().contains(&query)
             })
             .collect();
-        egui::ScrollArea::vertical()
+        let mut scroll = egui::ScrollArea::vertical()
             .id_salt("costume-list")
-            .auto_shrink([false, false])
-            .show_rows(ui, ROW_HEIGHT, filtered.len(), |ui, range| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                for row in range {
-                    let index = filtered[row];
-                    let costume = &project.costumes[index];
-                    let width = ui.available_width();
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click_and_drag());
-                    if response.drag_started() {
-                        self.drag_from = Some(index);
-                        self.drag_target = Some(index);
-                    }
-                    if self.drag_from.is_some() && response.hovered() {
-                        self.drag_target = Some(index);
-                    }
-                    if response.clicked() {
-                        selected = Some(index);
-                    }
-                    let is_selected = self.selected == Some(index);
-                    if is_selected || response.hovered() {
-                        ui.painter().rect_filled(
-                            rect,
-                            3.0,
-                            if is_selected {
-                                theme.looks_transparent
-                            } else {
-                                theme.ui_black_transparent
-                            },
-                        );
-                    }
-                    let image_rect = Rect::from_center_size(
-                        pos2(rect.left() + 23.0, rect.center().y),
-                        vec2(30.0, 30.0),
-                    );
-                    ui.painter().rect(
-                        image_rect,
-                        2.0,
-                        theme.input_background,
-                        Stroke::new(1.0, theme.ui_black_transparent),
-                        StrokeKind::Inside,
-                    );
-                    let bytes = assets
-                        .get(&costume.file)
-                        .cloned()
-                        .unwrap_or_else(|| self.empty_bytes.clone());
-                    let format = costume_format(&costume.file, &bytes);
-                    self.measurement_thumb(
-                        ui,
-                        image_rect.shrink(1.0),
-                        ThumbSource {
-                            file: &costume.file,
-                            bytes: bytes.clone(),
-                            format,
+            .auto_shrink([false, false]);
+        if self.reveal_selected {
+            if let Some(row) = self
+                .selected
+                .and_then(|selected| filtered.iter().position(|&index| index == selected))
+            {
+                let center = (ui.available_height() - ROW_HEIGHT).max(0.0) * 0.5;
+                let offset = (row as f32 * ROW_HEIGHT - center).max(0.0);
+                scroll = scroll.vertical_scroll_offset(offset);
+            }
+            self.reveal_selected = false;
+        }
+        scroll.show_rows(ui, ROW_HEIGHT, filtered.len(), |ui, range| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for row in range {
+                let index = filtered[row];
+                let costume = &project.costumes[index];
+                let width = ui.available_width();
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click_and_drag());
+                if response.drag_started() {
+                    self.drag_from = Some(index);
+                    self.drag_target = Some(index);
+                }
+                if self.drag_from.is_some() && response.hovered() {
+                    self.drag_target = Some(index);
+                }
+                if response.clicked() {
+                    selected = Some(index);
+                }
+                let is_selected = self.selected == Some(index);
+                if is_selected || response.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        3.0,
+                        if is_selected {
+                            theme.looks_transparent
+                        } else {
+                            theme.ui_black_transparent
                         },
-                        &options,
-                        deadline,
-                    );
-                    text::paint(
-                        ui.painter(),
-                        pos2(rect.left() + 44.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        &costume.name,
-                        text::NORMAL,
-                        false,
-                        theme.text_primary,
                     );
                 }
-            });
+                let image_rect = Rect::from_center_size(
+                    pos2(rect.left() + 23.0, rect.center().y),
+                    vec2(30.0, 30.0),
+                );
+                ui.painter().rect(
+                    image_rect,
+                    2.0,
+                    theme.input_background,
+                    Stroke::new(1.0, theme.ui_black_transparent),
+                    StrokeKind::Inside,
+                );
+                let bytes = assets
+                    .get(&costume.file)
+                    .cloned()
+                    .unwrap_or_else(|| self.empty_bytes.clone());
+                let format = costume_format(&costume.file, &bytes);
+                self.measurement_thumb(
+                    ui,
+                    image_rect.shrink(1.0),
+                    ThumbSource {
+                        file: &costume.file,
+                        bytes: bytes.clone(),
+                        format,
+                    },
+                    &options,
+                    deadline,
+                );
+                text::paint(
+                    ui.painter(),
+                    pos2(rect.left() + 44.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &costume.name,
+                    text::NORMAL,
+                    false,
+                    theme.text_primary,
+                );
+            }
+        });
         (
             selected,
             if add { Some(0) } else { None },
@@ -808,14 +859,27 @@ impl Panel for CostumesPanel {
             self.selected = visible.first().copied();
         }
 
-        let left_width = (rect.width() * 0.3)
-            .clamp(132.0, 210.0)
-            .min(rect.width() - 160.0);
-        let left_width = if left_width.is_finite() && left_width > 96.0 {
-            left_width
-        } else {
-            96.0
-        };
+        let default_width = (rect.width() * 0.3).clamp(140.0, 180.0);
+        let mut left_width =
+            clamp_list_width(rect.width(), self.list_width.unwrap_or(default_width));
+        let splitter = Rect::from_center_size(
+            pos2(rect.left() + left_width, rect.center().y),
+            vec2(7.0, rect.height()),
+        );
+        let splitter_response = ui.interact(
+            splitter,
+            egui::Id::new("costume-list-splitter"),
+            Sense::drag(),
+        );
+        if splitter_response.hovered() || splitter_response.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if splitter_response.dragged()
+            && let Some(pointer) = ui.ctx().pointer_interact_pos()
+        {
+            left_width = clamp_list_width(rect.width(), pointer.x - rect.left());
+            self.list_width = Some(left_width);
+        }
         let list_rect = Rect::from_min_size(rect.min, vec2(left_width, rect.height()));
         let editor_rect =
             Rect::from_min_max(pos2(rect.left() + left_width + 1.0, rect.top()), rect.max);

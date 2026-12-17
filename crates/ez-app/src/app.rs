@@ -53,8 +53,21 @@ pub struct EditorApp {
     pending_open: Option<Loaded>,
 }
 
+fn install_editor_language() {
+    #[cfg(target_arch = "wasm32")]
+    rw_i18n::install_locale_pack(
+        "ja",
+        include_bytes!("../../rw-i18n/data/gui/ja.bin").to_vec(),
+        include_bytes!("../../rw-i18n/data/blocks/ja.bin").to_vec(),
+        include_bytes!("../../rw-i18n/data/addons/ja.bin").to_vec(),
+    );
+    rw_i18n::init_locale_code("ja");
+}
+
 impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        install_editor_language();
         install_paint_fonts();
         let layout: Layout = cc
             .storage

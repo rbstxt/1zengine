@@ -14,7 +14,8 @@ use crate::{
     geometry, text_raster, vector, workspace,
 };
 
-const MIN_ZOOM: f64 = 0.333; // scratch-paint helper/view.js:21 (OUTERMOST_ZOOM_LEVEL = 0.333)
+const MIN_ZOOM: f64 = 0.05;
+const STANDARD_MIN_ZOOM: f64 = 0.333; // scratch-paint helper/view.js:21 (OUTERMOST_ZOOM_LEVEL = 0.333)
 const ZOOM_INCREMENT: f64 = 0.5; // scratch-paint containers/paint-editor.jsx:76-78 (ZOOM_INCREMENT = 0.5)
 const WHEEL_ZOOM_DIVISOR: f32 = 500.0; // scratch-paint containers/scrollable-canvas.jsx:147 (-deltaY / 500)
 const DOUBLE_CLICK_SECONDS: f64 = 0.25; // scratch-paint helper/selection-tools/select-tool.js:23-25 (DOUBLE_CLICK_MILLIS = 250)
@@ -117,9 +118,17 @@ pub(crate) fn zoom(editor: &mut Editor, step: i8) {
         editor.view.zoom = DEFAULT_ZOOM;
         return;
     }
-    // scratch-paint containers/paint-editor.jsx:234-237 (step from OUTERMOST_ZOOM_LEVEL lands on 0.5)
-    let next = if step == 1 && editor.view.zoom == MIN_ZOOM {
-        DEFAULT_ZOOM
+    // scratch-paint containers/paint-editor.jsx:234-237 (step from OUTERMOST_ZOOM_LEVEL lands on 0.5).
+    // 大きいステージに合わせた倍率からは、逆方向へ飛ばないように少しずつ戻す。
+    let next = if step == 1 && editor.view.zoom <= STANDARD_MIN_ZOOM {
+        let finer = editor.view.zoom * 1.5;
+        if editor.view.zoom == STANDARD_MIN_ZOOM || finer >= STANDARD_MIN_ZOOM {
+            DEFAULT_ZOOM
+        } else {
+            finer
+        }
+    } else if step == -1 && editor.view.zoom <= STANDARD_MIN_ZOOM {
+        editor.view.zoom / 1.5
     } else {
         editor.view.zoom + f64::from(step) * ZOOM_INCREMENT
     };
@@ -972,6 +981,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn low_fit_zoom_steps_out_without_jumping_in() {
+        let mut editor = Editor::default();
+        editor.view.zoom = 0.1;
+        zoom(&mut editor, -1);
+        assert!(editor.view.zoom < 0.1);
+        for _ in 0..20 {
+            zoom(&mut editor, -1);
+        }
+        assert_eq!(editor.view.zoom, MIN_ZOOM);
+        zoom(&mut editor, 1);
+        assert!(editor.view.zoom > MIN_ZOOM);
+    }
 
     #[test]
     fn checker_key_ignores_the_canvas_origin() {

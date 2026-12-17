@@ -2715,9 +2715,14 @@ impl Editor {
         let bounds = conversion_bounds.or_else(|| match &self.document {
             Document::Vector(vector) => {
                 let tree = self.scene.as_deref()?;
-                // scratch-paint helper/view.js:187-195 fits the geometry of root items.
                 vector::union_bounds((0..vector.items.len()).filter_map(|index| {
-                    vector.item_bounds_indexed(tree, &self.scene_bounds, index)
+                    let text = vector
+                        .items
+                        .get(index)
+                        .and_then(|item| item.text_bounds(tree, index));
+                    let visual = self.scene_bounds.visual.get(index).copied().flatten();
+                    let geometry = vector.item_bounds_indexed(tree, &self.scene_bounds, index);
+                    vector::union_bounds(text.into_iter().chain(visual).chain(geometry))
                 }))
             }
             Document::Bitmap(bitmap) => {
@@ -2730,12 +2735,10 @@ impl Editor {
             let ratio = (DEFAULT_ZOOM * ZOOM_FIT_PADDING
                 * (bounds.width() / f64::from(canvas.width()))
                     .max(bounds.height() / (f64::from(canvas.height()) - height_change).max(1.0)))
-            .clamp(ZOOM_FIT_MIN_RATIO, 1.0);
-            if ratio < 1.0 {
-                self.view.zoom = DEFAULT_ZOOM / ratio;
-                self.view.center =
-                    bounds.center() + Vec2::new(0.0, height_change / (2.0 * self.view.zoom));
-            }
+            .max(ZOOM_FIT_MIN_RATIO);
+            self.view.zoom = DEFAULT_ZOOM / ratio;
+            self.view.center =
+                bounds.center() + Vec2::new(0.0, height_change / (2.0 * self.view.zoom));
         }
     }
 
@@ -5005,6 +5008,46 @@ mod tests {
         assert!((editor.view.zoom * artwork_height - expected_height).abs() < 0.001);
         assert!(editor.view.center.distance(ARTBOARD.center()) < 0.001);
         assert!(!editor.fit_next);
+    }
+
+    #[test]
+    fn first_view_zooms_out_until_large_artwork_fits() {
+        let svg = concat!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 960 720'>",
+            "<rect width='960' height='720' fill='#4c97ff'/>",
+            "</svg>",
+        );
+        let mut editor = Editor::default();
+        let mut runtime = TestRuntime::default();
+        let costume = Costume {
+            asset_id: "large".into(),
+            data_format: "svg".into(),
+            rotation_center_x: 480.0,
+            rotation_center_y: 360.0,
+            ..Default::default()
+        };
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 395.0));
+        editor.sync(Some(("sprite", 0, &costume)), &mut runtime);
+        editor.on_event(&Event::CostumeAsset {
+            target: "sprite".into(),
+            index: 0,
+            asset_id: costume.asset_id.clone(),
+            data_url: format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg)),
+        });
+        editor.sync(Some(("sprite", 0, &costume)), &mut runtime);
+        editor.fit(canvas);
+
+        let bounds = editor.vector_artwork_bounds().unwrap();
+        assert!(editor.view.zoom < 0.5);
+        assert!(
+            editor.view.zoom * bounds.width()
+                <= f64::from(canvas.width()) / ZOOM_FIT_PADDING + 0.001
+        );
+        assert!(
+            editor.view.zoom * bounds.height()
+                <= f64::from(canvas.height()) / ZOOM_FIT_PADDING + 0.001
+        );
+        assert!(editor.view.center.distance(bounds.center()) < 0.001);
     }
 
     #[test]
