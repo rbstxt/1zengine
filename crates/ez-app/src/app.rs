@@ -357,9 +357,27 @@ impl EditorApp {
         let mut stop = false;
         let mut toggle_theme = false;
 
+        let right_rect = ui
+            .scope_builder(
+                UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(EguiLayout::right_to_left(egui::Align::Center)),
+                |ui| {
+                    ui.add_space(8.0);
+                    let label = if self.dark { "明るく" } else { "暗く" };
+                    if Self::menu_button(ui, label, true, theme).clicked() {
+                        toggle_theme = true;
+                    }
+                },
+            )
+            .response
+            .rect;
+        let left_right = (right_rect.left() - 8.0).max(rect.left());
+        let left_rect = Rect::from_min_max(rect.min, pos2(left_right, rect.bottom()));
+
         ui.scope_builder(
             UiBuilder::new()
-                .max_rect(rect)
+                .max_rect(left_rect)
                 .layout(EguiLayout::left_to_right(egui::Align::Center)),
             |ui| {
                 ui.add_space(6.0);
@@ -402,15 +420,11 @@ impl EditorApp {
                 if self.document.is_dirty() {
                     title.push('*');
                 }
-                Self::menu_label(ui, &title, theme);
-
-                ui.with_layout(EguiLayout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(8.0);
-                    let label = if self.dark { "明るく" } else { "暗く" };
-                    if Self::menu_button(ui, label, true, theme).clicked() {
-                        toggle_theme = true;
-                    }
-                });
+                let title_width = (ui.max_rect().right() - ui.cursor().left() - 4.0).max(0.0);
+                let title = Self::fit_text(ui.ctx(), &title, title_width, text::NORMAL, false);
+                if !title.is_empty() {
+                    Self::menu_label(ui, &title, theme);
+                }
             },
         );
 
@@ -521,16 +535,22 @@ impl EditorApp {
         }
     }
 
-    fn fit_notice_line(ctx: &egui::Context, value: &str, width: f32) -> String {
-        if text::width(ctx, value, text::SMALL, false) <= width {
+    fn fit_text(ctx: &egui::Context, value: &str, width: f32, size: f32, bold: bool) -> String {
+        if width <= 0.0 {
+            return String::new();
+        }
+        if text::width(ctx, value, size, bold) <= width {
             return value.to_owned();
+        }
+        if text::width(ctx, "…", size, bold) > width {
+            return String::new();
         }
         let mut out = String::new();
         for ch in value.chars() {
             let mut candidate = out.clone();
             candidate.push(ch);
             candidate.push('…');
-            if text::width(ctx, &candidate, text::SMALL, false) > width {
+            if text::width(ctx, &candidate, size, bold) > width {
                 break;
             }
             out.push(ch);
@@ -577,7 +597,7 @@ impl EditorApp {
         );
         let line_width = width - 28.0;
         for (index, line) in notice.lines.iter().take(rows).enumerate() {
-            let line = Self::fit_notice_line(ui.ctx(), line, line_width);
+            let line = Self::fit_text(ui.ctx(), line, line_width, text::SMALL, false);
             text::paint(
                 ui.painter(),
                 pos2(
