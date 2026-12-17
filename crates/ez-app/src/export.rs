@@ -330,7 +330,7 @@ impl ExportExtract {
         let frames = buffer.length() as usize;
         let channels = buffer.number_of_channels().clamp(1, 2) as usize;
         Self {
-            planar: vec![vec![0.0; frames]; channels],
+            planar: (0..channels).map(|_| Vec::with_capacity(frames)).collect(),
             frames,
             next_frame: 0,
         }
@@ -342,10 +342,14 @@ impl ExportExtract {
         }
         let start = self.next_frame;
         let len = (self.frames - start).min(1_048_576);
+        let end = start + len;
         for (index, channel) in self.planar.iter_mut().enumerate() {
+            if channel.len() < end {
+                channel.resize(end, 0.0);
+            }
             buffer
                 .copy_from_channel_with_start_in_channel(
-                    &mut channel[start..start + len],
+                    &mut channel[start..end],
                     index as i32,
                     start as u32,
                 )
@@ -452,9 +456,11 @@ impl ExportSoundWork {
                         target,
                     }));
                 }
-                let clip =
-                    ez_audio::AudioClip::new(buffer.sample_rate().max(1.0) as u32, extract.planar)
-                        .map_err(|error| error.to_string())?;
+                let clip = ez_audio::AudioClip::new_presuming_finite(
+                    buffer.sample_rate().max(1.0) as u32,
+                    extract.planar,
+                )
+                .map_err(|error| error.to_string())?;
                 Ok(ExportSoundStep::Working(Self::Rendering {
                     job: ez_audio::RenderJob::new_owned(clip, target.edits.clone()),
                     target,

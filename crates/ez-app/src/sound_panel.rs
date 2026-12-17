@@ -571,7 +571,7 @@ impl WebExtract {
             sample_rate: buffer.sample_rate() as u32,
             frames,
             next_frame: 0,
-            channels: (0..channels).map(|_| vec![0.0; frames]).collect(),
+            channels: (0..channels).map(|_| Vec::with_capacity(frames)).collect(),
         }
     }
 
@@ -581,9 +581,13 @@ impl WebExtract {
         if len == 0 {
             return Ok(true);
         }
+        let end = start + len;
         for (index, channel) in self.channels.iter_mut().enumerate() {
+            if channel.len() < end {
+                channel.resize(end, 0.0);
+            }
             buffer.copy_from_channel_with_start_in_channel(
-                &mut channel[start..start + len],
+                &mut channel[start..end],
                 index as i32,
                 start as u32,
             )?;
@@ -593,7 +597,8 @@ impl WebExtract {
     }
 
     fn finish(self) -> Result<AudioClip, String> {
-        AudioClip::new(self.sample_rate, self.channels).map_err(|error| error.to_string())
+        AudioClip::new_presuming_finite(self.sample_rate, self.channels)
+            .map_err(|error| error.to_string())
     }
 }
 

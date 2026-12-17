@@ -112,7 +112,7 @@ impl EditExtract {
         let frames = buffer.length() as usize;
         let channels = buffer.number_of_channels().clamp(1, 2) as usize;
         Self {
-            planar: vec![vec![0.0; frames]; channels],
+            planar: (0..channels).map(|_| Vec::with_capacity(frames)).collect(),
             frames,
             next_frame: 0,
         }
@@ -125,9 +125,13 @@ impl EditExtract {
             }
             let start = self.next_frame;
             let len = (self.frames - start).min(EDIT_COPY_FRAMES);
+            let end = start + len;
             for (channel_index, channel) in self.planar.iter_mut().enumerate() {
+                if channel.len() < end {
+                    channel.resize(end, 0.0);
+                }
                 buffer.copy_from_channel_with_start_in_channel(
-                    &mut channel[start..start + len],
+                    &mut channel[start..end],
                     channel_index as i32,
                     start as u32,
                 )?;
@@ -227,7 +231,7 @@ impl EditWork {
                     .poll(&source, performance_now())
                     .map_err(|error| format!("曲の音声を読めませんでした: {error:?}"))?;
                 if complete {
-                    let clip = ez_audio::AudioClip::new(
+                    let clip = ez_audio::AudioClip::new_presuming_finite(
                         source.sample_rate().max(1.0) as u32,
                         extract.planar,
                     )
