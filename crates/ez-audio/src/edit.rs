@@ -874,6 +874,37 @@ mod tests {
     }
 
     #[test]
+    fn trim_and_insert_silence_keep_channel_order() {
+        let source = stereo();
+        let edits = EditList {
+            ops: vec![
+                EditOp::Trim { start: 1, end: 3 },
+                EditOp::InsertSilence { at: 1, len: 2 },
+            ],
+        };
+        let out = render(&source, &edits).unwrap();
+        assert_eq!(out.channel(0), Some(&[0.2, 0.0, 0.0, 0.3][..]));
+        assert_eq!(out.channel(1), Some(&[-0.2, 0.0, 0.0, -0.3][..]));
+        assert_eq!(source.frame_count(), 4);
+    }
+
+    #[test]
+    fn empty_clip_accepts_empty_operations() {
+        let source = AudioClip::empty(48_000, 2).unwrap();
+        let edits = EditList {
+            ops: vec![
+                EditOp::Trim { start: 0, end: 100 },
+                EditOp::Silence { start: 0, end: 100 },
+                EditOp::Normalize { start: 0, end: 100 },
+                EditOp::Reverse { start: 0, end: 100 },
+            ],
+        };
+        let out = render(&source, &edits).unwrap();
+        assert_eq!(out.frame_count(), 0);
+        assert_eq!(out.channel_count(), 2);
+    }
+
+    #[test]
     fn invalid_numbers_and_ranges_do_not_panic() {
         let source = stereo();
         assert!(
