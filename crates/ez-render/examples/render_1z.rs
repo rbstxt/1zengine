@@ -120,7 +120,7 @@ fn run() -> Result<(), String> {
 /// 乗算済みの絵を白地に重ねる。TurboWarp 側も白いステージの上に描かれる。
 fn over_white(frame: FrameRgba) -> RgbaImage {
     let mut pixels = frame.pixels;
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         let rest = 255 - u16::from(px[3]);
         for channel in &mut px[..3] {
             *channel = (u16::from(*channel) + rest).min(255) as u8;
