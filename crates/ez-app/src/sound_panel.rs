@@ -26,6 +26,7 @@ use rw_theme::{
 
 use crate::{
     archive::Assets,
+    dialog::{self, Answer, Dialog},
     document::{Document, Edit},
     panels::{Panel, PanelContext},
     sound_icons::{SoundIcon, SoundIcons},
@@ -5679,103 +5680,34 @@ impl SoundPanel {
         let Some(index) = self.pending_delete else {
             return;
         };
-        let Some((name, used)) = ctx.document.project().sounds.get(index).map(|sound| {
-            (
-                sound.name.clone(),
-                ctx.document.project().timeline.music == Some(index),
-            )
-        }) else {
+        let project = ctx.document.project();
+        let Some(sound) = project.sounds.get(index) else {
             self.pending_delete = None;
             return;
         };
-        let theme = ctx.theme.clone();
-        let panel_rect = ui.max_rect();
-        let egui_ctx = ui.ctx().clone();
-        let mut cancel = false;
-        let mut confirm = false;
-        egui::Area::new(Id::unique("sound-delete-modal"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(panel_rect.min)
-            .show(&egui_ctx, |ui| {
-                let (bg, _) = ui.allocate_exact_size(panel_rect.size(), Sense::click());
-                let painter = ui.painter().clone();
-                painter.rect_filled(bg, 0.0, theme.ui_modal_overlay);
-                let modal = Rect::from_center_size(bg.center(), vec2(360.0, 150.0));
-                painter.rect(
-                    modal,
-                    CornerRadius::same(8),
-                    theme.ui_modal_background,
-                    Stroke::new(1.0, theme.ui_black_transparent),
-                    StrokeKind::Inside,
-                );
-                text::paint_aligned(
-                    &painter,
-                    pos2(modal.left() + 16.0, modal.top() + 20.0),
-                    Align2::LEFT_CENTER,
-                    "Delete Sound",
-                    FONT_BODY.bold(),
-                    theme.ui_modal_foreground,
-                );
-                let message = if used {
-                    format!(
-                        "This sound is used as the project music. Deleting it will unset the music.\nDelete {name}?"
-                    )
-                } else {
-                    format!("Delete {name}?")
-                };
-                let layout = text::layout(
-                    &egui_ctx,
-                    message.as_str(),
-                    FONT_BODY,
-                    Overflow::Wrap(modal.width() - 32.0),
-                );
-                layout.paint(
-                    &painter,
-                    pos2(modal.left() + 16.0, modal.top() + 40.0),
-                    theme.ui_modal_foreground,
-                );
-                let button_h = 28.0;
-                let delete_w = (text::measure_width(&egui_ctx, "Delete", FONT_BODY) + 24.0).max(64.0);
-                let cancel_w = (text::measure_width(&egui_ctx, "Cancel", FONT_BODY) + 24.0).max(64.0);
-                let button_y = modal.bottom() - 16.0 - button_h;
-                let delete_rect = Rect::from_min_size(
-                    pos2(modal.right() - 16.0 - delete_w, button_y),
-                    vec2(delete_w, button_h),
-                );
-                let cancel_rect = Rect::from_min_size(
-                    pos2(delete_rect.left() - 8.0 - cancel_w, button_y),
-                    vec2(cancel_w, button_h),
-                );
-                if draw_small_button(
-                    ui,
-                    cancel_rect,
-                    "Cancel",
-                    true,
-                    false,
-                    &theme,
-                    Id::unique("sound-delete-cancel"),
-                ) {
-                    cancel = true;
-                }
-                if draw_small_button(
-                    ui,
-                    delete_rect,
-                    "Delete",
-                    true,
-                    true,
-                    &theme,
-                    Id::unique("sound-delete-confirm"),
-                ) {
-                    confirm = true;
-                }
-            });
-        if egui_ctx.input(|input| input.key_pressed(Key::Escape)) {
-            cancel = true;
-        }
-        if confirm {
-            self.delete_sound(ctx.document, index);
-        } else if cancel {
-            self.pending_delete = None;
+        let message = if project.timeline.music == Some(index) {
+            format!("\"{}\" is the project music. Delete it?", sound.name)
+        } else {
+            format!("Delete \"{}\"?", sound.name)
+        };
+        let answer = dialog::show(
+            ui.ctx(),
+            ctx.theme,
+            &Dialog {
+                id: "delete-sound",
+                title: "Delete Sound",
+                confirm: "Delete",
+                cancel: true,
+            },
+            |body| {
+                body.text(&message);
+                true
+            },
+        );
+        match answer {
+            Some(Answer::Confirm) => self.delete_sound(ctx.document, index),
+            Some(Answer::Cancel) => self.pending_delete = None,
+            None => {}
         }
     }
 }
