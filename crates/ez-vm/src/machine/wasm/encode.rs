@@ -244,6 +244,7 @@ impl Bytes {
             }
             // 丸めて戻った値が等しく、整数が0でなければ正の整数。
             self.local_get(local);
+            self.put(&[0x45, 0x45]);
             self.local_get(local);
             self.put(&[0xb8]);
             self.reg(r);
@@ -441,7 +442,8 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
                     if repeat
                         && let Some(counter) = fast_repeat_counter(code, &range, start, pc, target)
                     {
-                        body.fast_counters.insert(counter);
+                        body.fast_counters.insert((start + 1, counter));
+                        body.fast_counters.insert((pc - 1, counter));
                     }
                 }
             }
@@ -509,7 +511,7 @@ struct Body<'a> {
     layout: &'a Compiled,
     writes: &'a mut BTreeSet<u32>,
     loops: BTreeMap<u32, (u32, bool)>,
-    fast_counters: BTreeSet<u16>,
+    fast_counters: BTreeSet<(u32, u16)>,
     labels: Vec<u32>,
     bytes: Bytes,
 }
@@ -920,7 +922,7 @@ impl Body<'_> {
                         a,
                         b,
                     } => {
-                        if kind == BIN_ADD && dst == a && self.fast_counters.contains(&dst) {
+                        if kind == BIN_ADD && dst == a && self.fast_counters.contains(&(pc, dst)) {
                             w.reg(a);
                             w.float(1.0);
                             w.put(&[0xa0]);
@@ -952,7 +954,7 @@ impl Body<'_> {
                         w.put(&[0x10, 2]);
                     }
                     Op::NCmp { kind, a, b, .. } => {
-                        if kind == CMP_LT && self.fast_counters.contains(&a) {
+                        if kind == CMP_LT && self.fast_counters.contains(&(pc, a)) {
                             w.reg(a);
                             w.reg(b);
                             w.put(&[0x63, 0xb7]);

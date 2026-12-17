@@ -2247,7 +2247,7 @@ impl<'a> Emit<'a> {
                 continue;
             };
             if self.basic {
-                let numeric = is_num_slot(slot) && self.numish(arg);
+                let numeric = matches!(slot, Slot::Num(_) | Slot::Val(_)) && self.numish(arg);
                 let src = if numeric {
                     self.emit_num(arg)
                 } else {
