@@ -374,21 +374,12 @@ impl<'a> Emit<'a> {
                     }
                     return;
                 }
-                let else_at = if let Some((kind, a, b)) = self.cmp_branch(cond) {
-                    let at = self.code.ops.len();
-                    self.op(Op::JumpCmpIfNot { kind, a, b, ip: 0 });
-                    at
-                } else if let Some(cond) = self.val_branch(cond) {
-                    let at = self.code.ops.len();
-                    self.op(Op::JumpVIfNot { r: cond, ip: 0 });
-                    at
-                } else {
-                    let cond = self.emit_cond(cond);
-                    self.jump_if_not(cond)
-                };
+                let else_jumps = self.emit_false_jumps(cond);
                 self.emit_blocks(then);
                 let end_at = self.jump();
-                self.patch(else_at);
+                for at in else_jumps {
+                    self.patch(at);
+                }
                 self.emit_blocks(otherwise);
                 self.patch(end_at);
             }
@@ -396,21 +387,12 @@ impl<'a> Emit<'a> {
             Stmt::RepeatUntil { cond, body } => {
                 let loop_ip = self.code.ops.len() as u32;
                 self.mark_block(id.0);
-                let end_at = if let Some((kind, a, b)) = self.cmp_branch(cond) {
-                    let at = self.code.ops.len();
-                    self.op(Op::JumpCmpIf { kind, a, b, ip: 0 });
-                    at
-                } else if let Some(cond) = self.val_branch(cond) {
-                    let at = self.code.ops.len();
-                    self.op(Op::JumpVIf { r: cond, ip: 0 });
-                    at
-                } else {
-                    let cond = self.emit_cond(cond);
-                    self.jump_if(cond)
-                };
+                let end_jumps = self.emit_true_jumps(cond);
                 self.emit_blocks(body);
                 self.op(Op::Jump(loop_ip));
-                self.patch(end_at);
+                for at in end_jumps {
+                    self.patch(at);
+                }
             }
             Stmt::Call {
                 function,
@@ -785,6 +767,100 @@ impl<'a> Emit<'a> {
         let a = self.emit_num(a);
         let b = self.emit_num(b);
         Some((kind, a, b))
+    }
+
+    fn emit_false_jumps(&mut self, expr: &Expr) -> Vec<usize> {
+        if let Some(value) = self.const_cond(expr) {
+            if value {
+                return Vec::new();
+            }
+            return vec![self.jump()];
+        }
+        match expr {
+            Expr::Binary {
+                kind: BinaryOp::And,
+                a,
+                b,
+            } => {
+                let mut out = self.emit_false_jumps(a);
+                out.extend(self.emit_false_jumps(b));
+                out
+            }
+            Expr::Binary {
+                kind: BinaryOp::Or,
+                a,
+                b,
+            } => {
+                let true_jumps = self.emit_true_jumps(a);
+                let out = self.emit_false_jumps(b);
+                let end = self.code.ops.len() as u32;
+                for at in true_jumps {
+                    self.patch_to(at, end);
+                }
+                out
+            }
+            _ => vec![self.emit_simple_jump(expr, false)],
+        }
+    }
+
+    fn emit_true_jumps(&mut self, expr: &Expr) -> Vec<usize> {
+        if let Some(value) = self.const_cond(expr) {
+            if value {
+                return vec![self.jump()];
+            }
+            return Vec::new();
+        }
+        match expr {
+            Expr::Binary {
+                kind: BinaryOp::Or,
+                a,
+                b,
+            } => {
+                let mut out = self.emit_true_jumps(a);
+                out.extend(self.emit_true_jumps(b));
+                out
+            }
+            Expr::Binary {
+                kind: BinaryOp::And,
+                a,
+                b,
+            } => {
+                let false_jumps = self.emit_false_jumps(a);
+                let out = self.emit_true_jumps(b);
+                let end = self.code.ops.len() as u32;
+                for at in false_jumps {
+                    self.patch_to(at, end);
+                }
+                out
+            }
+            _ => vec![self.emit_simple_jump(expr, true)],
+        }
+    }
+
+    fn emit_simple_jump(&mut self, expr: &Expr, on_true: bool) -> usize {
+        let at = self.code.ops.len();
+        if let Some((kind, a, b)) = self.cmp_branch(expr) {
+            if on_true {
+                self.op(Op::JumpCmpIf { kind, a, b, ip: 0 });
+            } else {
+                self.op(Op::JumpCmpIfNot { kind, a, b, ip: 0 });
+            }
+            return at;
+        }
+        if let Some(cond) = self.val_branch(expr) {
+            if on_true {
+                self.op(Op::JumpVIf { r: cond, ip: 0 });
+            } else {
+                self.op(Op::JumpVIfNot { r: cond, ip: 0 });
+            }
+            return at;
+        }
+        let cond = self.emit_cond(expr);
+        if on_true {
+            self.jump_if(cond)
+        } else {
+            self.jump_if_not(cond)
+        }
     }
 
     fn val_branch(&mut self, expr: &Expr) -> Option<u16> {
