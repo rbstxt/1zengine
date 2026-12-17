@@ -569,15 +569,7 @@ impl<'a> Emit<'a> {
 
     fn emit_bin3(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> Option<u16> {
         let outer = arithmetic_kind(kind)?;
-        if let Expr::Binary {
-            kind: inner_kind,
-            a: inner_a,
-            b: inner_b,
-        } = a
-        {
-            let Some(inner) = arithmetic_kind(*inner_kind) else {
-                return None;
-            };
+        if let Some((inner, inner_a, inner_b)) = arithmetic_inner(a) {
             if self.const_num(a).is_none() {
                 let x = self.emit_num(inner_a);
                 let y = self.emit_num(inner_b);
@@ -595,15 +587,7 @@ impl<'a> Emit<'a> {
                 return Some(dst);
             }
         }
-        if let Expr::Binary {
-            kind: inner_kind,
-            a: inner_a,
-            b: inner_b,
-        } = b
-        {
-            let Some(inner) = arithmetic_kind(*inner_kind) else {
-                return None;
-            };
+        if let Some((inner, inner_a, inner_b)) = arithmetic_inner(b) {
             if self.const_num(b).is_none() {
                 let z = self.emit_num(a);
                 let x = self.emit_num(inner_a);
@@ -1904,6 +1888,13 @@ impl<'a> Emit<'a> {
             _ => TextArg::Const(default.to_string()),
         }
     }
+}
+
+fn arithmetic_inner(expr: &Expr) -> Option<(u8, &Expr, &Expr)> {
+    let Expr::Binary { kind, a, b } = expr else {
+        return None;
+    };
+    arithmetic_kind(*kind).map(|kind| (kind, a.as_ref(), b.as_ref()))
 }
 
 fn arithmetic_kind(kind: BinaryOp) -> Option<u8> {
