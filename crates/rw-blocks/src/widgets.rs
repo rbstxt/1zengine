@@ -1373,10 +1373,12 @@ impl Editor {
                     let whole_px = drag.layout.bounds.map_or(vec2(0.0, 0.0), |b| {
                         (b.size() + vec2(64.0, 64.0)) * view.zoom * ppp
                     });
+                    // 画面より高い塊は、見えている小分けだけを作る。
                     let whole_fits = drag.layout.bounds.is_some()
                         && whole_px.x * whole_px.y <= 1024.0 * 1024.0
                         && whole_px.x <= texture_limit
-                        && whole_px.y <= texture_limit;
+                        && whole_px.y <= texture_limit
+                        && whole_px.y <= editor_rect.height() * ppp;
                     if whole_fits {
                         let cached_shadow = self.drag_shadow_texture.as_mut().and_then(|shadow| {
                             shadow.translated_drag_shape(&shadow_painter, drag_view, color)

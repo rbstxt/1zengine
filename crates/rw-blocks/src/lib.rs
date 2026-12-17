@@ -2247,11 +2247,7 @@ impl Editor {
                 self.heal_next(&id);
             }
             let ids = self.workspace.descendants(&id);
-            for desc_id in &ids {
-                if let Some(b) = self.workspace.blocks.get(*desc_id) {
-                    floating.blocks.insert((*desc_id).to_owned(), b.clone());
-                }
-            }
+            let ids_len = ids.len();
             let comment_source: &Workspace = if patch_mode { &self.workspace } else { &source };
             floating.comments.extend(
                 comment_source
@@ -2261,21 +2257,78 @@ impl Editor {
                     .map(|(cid, c)| (cid.clone(), c.clone())),
             );
             floating.roots.push(id.clone());
+            // 塊が今の配置で連続していれば、頂点を共有して切り出す。
+            let sliced = if single {
+                None
+            } else {
+                let opacity = self
+                    .addon_settings
+                    .as_deref()
+                    .map_or(1.0, |s| {
+                        s.block_opacity(rw_addons::theme::StackAppearance::Dragging)
+                    });
+                if opacity < 1.0 {
+                    None
+                } else if let Some(script_idx) = self.layout.script_index_of(&id)
+                    && let Some(&(_, root_idx)) = self.layout.block_index.get(&id)
+                {
+                    let range = root_idx..root_idx + ids_len;
+                    let script = &self.layout.scripts[script_idx];
+                    if range.end <= script.blocks.len()
+                        && script.blocks[range.clone()]
+                            .iter()
+                            .all(|b| ids.contains(b.id.as_str()))
+                    {
+                        self.layout.slice_script(
+                            script_idx,
+                            range,
+                            -origin_at.to_vec2(),
+                            opacity,
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if patch_mode {
+                // 差分だけ持つときは複製せず、塊をそのまま外へ移す。
+                let owned: Vec<Id> = ids.iter().map(|id| (*id).to_owned()).collect();
+                for desc_id in &owned {
+                    if let Some(b) = self.workspace.blocks.remove(desc_id.as_str()) {
+                        floating.blocks.insert(desc_id.clone(), b);
+                    }
+                }
+                self.workspace.comments.retain(|_, c| {
+                    c.block
+                        .as_deref()
+                        .is_none_or(|cid| !owned.iter().any(|o| o == cid))
+                });
+            } else {
+                for desc_id in &ids {
+                    if let Some(b) = self.workspace.blocks.get(*desc_id) {
+                        floating.blocks.insert((*desc_id).to_owned(), b.clone());
+                    }
+                }
+            }
             if let Some(root_block) = floating.blocks.get_mut(&id) {
                 root_block.at = Pos2::ZERO;
             }
             // 塊の配置は、残り側を作り直す前に今の配置から作り置く。
-            let drag_layout = Layout::build_reusing(
-                ctx,
-                &floating,
-                &self.definitions,
-                palette,
-                Some(rw_addons::theme::StackAppearance::Dragging),
-                |b, a| toolbox::menu_options(&self.workspace, state, b, a),
-                None,
-                self.flatten,
-                Some((&self.layout, [self.layout.script_index_of(&id), None])),
-            );
+            let drag_layout = sliced.unwrap_or_else(|| {
+                Layout::build_reusing(
+                    ctx,
+                    &floating,
+                    &self.definitions,
+                    palette,
+                    Some(rw_addons::theme::StackAppearance::Dragging),
+                    |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+                    None,
+                    self.flatten,
+                    Some((&self.layout, [self.layout.script_index_of(&id), None])),
+                )
+            });
             self.workspace.remove_tree(&id);
             if root_script.is_none() {
                 if self.local_edit.is_some() {
