@@ -9,6 +9,7 @@ use crate::ir::{DefInfo, SExpr, SStmt, format_num};
 enum ExprVal {
     Lit(String, bool),
     Block(String),
+    Var { id: String, name: String },
 }
 
 pub struct Lowerer {
@@ -38,9 +39,13 @@ impl Lowerer {
         let id = self.next_id();
         let mut block = Map::new();
         block.insert("opcode".to_owned(), Value::String(opcode.to_owned()));
-        if let Some(parent) = parent {
-            block.insert("parent".to_owned(), Value::String(parent.to_owned()));
-        }
+        block.insert("next".to_owned(), Value::Null);
+        block.insert(
+            "parent".to_owned(),
+            parent
+                .map(|p| Value::String(p.to_owned()))
+                .unwrap_or(Value::Null),
+        );
         if shadow {
             block.insert("shadow".to_owned(), Value::Bool(true));
         }
@@ -56,12 +61,10 @@ impl Lowerer {
     }
 
     fn set_next(&mut self, id: &str, next: Option<&str>) {
-        let block = self.block_mut(id);
-        if let Some(next) = next {
-            block.insert("next".to_owned(), Value::String(next.to_owned()));
-        } else {
-            block.remove("next");
-        }
+        let value = next
+            .map(|n| Value::String(n.to_owned()))
+            .unwrap_or(Value::Null);
+        self.block_mut(id).insert("next".to_owned(), value);
     }
 
     fn set_parent(&mut self, id: &str, parent: &str) {
@@ -325,6 +328,16 @@ impl Lowerer {
         }
     }
 
+    fn var_primitive(id: &str, name: &str) -> Value {
+        json!([12, name, id])
+    }
+
+    fn var_block(&mut self, id: &str, name: &str, parent: &str) -> String {
+        let block = self.add_block("data_variable", Some(parent), false);
+        self.set_field(&block, "VARIABLE", json!([name, id]));
+        block
+    }
+
     fn input_num(&mut self, expr: &SExpr, parent: &str) -> Value {
         match self.expr_val(expr, parent) {
             ExprVal::Lit(text, is_number) => {
@@ -335,6 +348,10 @@ impl Lowerer {
                 }
             }
             ExprVal::Block(id) => json!([3, id, [4, ""]]),
+            ExprVal::Var { id, name } => {
+                let var = Self::var_primitive(&id, &name);
+                json!([3, var, [4, ""]])
+            }
         }
     }
 
@@ -342,6 +359,10 @@ impl Lowerer {
         match self.expr_val(expr, parent) {
             ExprVal::Lit(text, _) => json!([1, [10, text]]),
             ExprVal::Block(id) => json!([3, id, [10, ""]]),
+            ExprVal::Var { id, name } => {
+                let var = Self::var_primitive(&id, &name);
+                json!([3, var, [10, ""]])
+            }
         }
     }
 
@@ -349,6 +370,10 @@ impl Lowerer {
         match self.expr_val(expr, parent) {
             ExprVal::Lit(text, _) => json!([1, [7, text]]),
             ExprVal::Block(id) => json!([3, id, [7, "1"]]),
+            ExprVal::Var { id, name } => {
+                let var = Self::var_primitive(&id, &name);
+                json!([3, var, [7, "1"]])
+            }
         }
     }
 
@@ -356,6 +381,10 @@ impl Lowerer {
         match self.expr_val(expr, parent) {
             ExprVal::Lit(text, _) => json!([1, [6, text]]),
             ExprVal::Block(id) => json!([3, id, [6, shadow]]),
+            ExprVal::Var { id, name } => {
+                let var = Self::var_primitive(&id, &name);
+                json!([3, var, [6, shadow]])
+            }
         }
     }
 
@@ -387,6 +416,10 @@ impl Lowerer {
                 match value {
                     ExprVal::Block(id) => json!([3, id, shadow]),
                     ExprVal::Lit(text, _) => json!([1, [11, text]]),
+                    ExprVal::Var { id, name } => {
+                        let var = Self::var_primitive(&id, &name);
+                        json!([3, var, shadow])
+                    }
                 }
             }
         }
@@ -410,6 +443,10 @@ impl Lowerer {
                 match value {
                     ExprVal::Block(id) => json!([3, id, shadow]),
                     ExprVal::Lit(text, _) => json!([1, [12, text, ""]]),
+                    ExprVal::Var { id, name } => {
+                        let var = Self::var_primitive(&id, &name);
+                        json!([3, var, shadow])
+                    }
                 }
             }
         }
@@ -445,6 +482,7 @@ impl Lowerer {
             }
             SExpr::ListContains { .. } => match self.expr_val(expr, parent) {
                 ExprVal::Block(id) => id,
+                ExprVal::Var { id, name } => self.var_block(&id, &name, parent),
                 ExprVal::Lit(_, _) => {
                     let block = self.add_block("operator_equals", Some(parent), false);
                     self.set_input(&block, "OPERAND1", json!([1, [10, "1"]]));
@@ -457,6 +495,7 @@ impl Lowerer {
                 ..
             } => match self.expr_val(expr, parent) {
                 ExprVal::Block(id) => id,
+                ExprVal::Var { id, name } => self.var_block(&id, &name, parent),
                 ExprVal::Lit(_, _) => {
                     let block = self.add_block("operator_equals", Some(parent), false);
                     self.set_input(&block, "OPERAND1", json!([1, [10, "1"]]));
@@ -468,6 +507,7 @@ impl Lowerer {
                 // 条件ブロックが真偽値へ直す規則を使うため、値はそのまま渡す。
                 match self.expr_val(expr, parent) {
                     ExprVal::Block(id) => id,
+                    ExprVal::Var { id, name } => self.var_block(&id, &name, parent),
                     ExprVal::Lit(_, _) => {
                         let value = expr.const_val().is_some_and(|value| value.to_bool());
                         let block = self.add_block("operator_equals", Some(parent), false);
@@ -487,11 +527,10 @@ impl Lowerer {
             SExpr::Text(s) => ExprVal::Lit(s.clone(), false),
             SExpr::Bool(_) => ExprVal::Block(self.bool_block(expr, parent)),
             SExpr::Timer => ExprVal::Block(self.add_block("sensing_timer", Some(parent), false)),
-            SExpr::Var { id, name, .. } => {
-                let block = self.add_block("data_variable", Some(parent), false);
-                self.set_field(&block, "VARIABLE", json!([name, id]));
-                ExprVal::Block(block)
-            }
+            SExpr::Var { id, name, .. } => ExprVal::Var {
+                id: id.clone(),
+                name: name.clone(),
+            },
             SExpr::Arg { name } => {
                 let block = self.add_block("argument_reporter_string_number", Some(parent), true);
                 self.set_field(&block, "VALUE", json!([name, null]));
