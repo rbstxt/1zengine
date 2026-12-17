@@ -135,8 +135,10 @@ pub fn layout_report(
                 Visual::Matrix { .. } => {}
             }
         }
-        let link =
-            |id: &Option<String>| id.as_ref().filter(|id| workspace.blocks.contains_key(*id));
+        let next = block
+            .next
+            .as_ref()
+            .filter(|id| workspace.blocks.contains_key(*id));
         let inputs: serde_json::Map<String, Value> = block
             .inputs
             .iter()
@@ -160,7 +162,7 @@ pub fn layout_report(
                 .collect::<serde_json::Map<_, _>>(),
             "rows": tokens,
             "inputs": inputs,
-            "next": link(&block.next),
+            "next": next,
             "at": [placed.at.x, placed.at.y],
             "size": [measure.outline.size.x, measure.outline.size.y],
             "fill": hex(measure.colors[0]),
