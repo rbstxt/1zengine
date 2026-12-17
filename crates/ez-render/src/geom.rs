@@ -41,10 +41,9 @@ impl Aabb {
             && self.min[1] <= STAGE_H * 0.5
     }
 
-    fn max_extent_px(self, pixel: [f32; 2]) -> f32 {
-        let w = (self.max[0] - self.min[0]).max(0.0) / pixel[0];
-        let h = (self.max[1] - self.min[1]).max(0.0) / pixel[1];
-        w.max(h)
+    #[inline]
+    fn is_tiny(self, min_w: f32, min_h: f32) -> bool {
+        (self.max[0] - self.min[0]) < min_w && (self.max[1] - self.min[1]) < min_h
     }
 }
 
@@ -62,15 +61,84 @@ pub fn costume_radius(center: [f32; 2], size: [f32; 2]) -> f32 {
 }
 
 /// 描かない命令なら `true`。`radius` は、コスチュームを使う命令なら [`costume_radius`]。
+#[inline]
 pub fn discard(cmd: &DrawCommand, radius: f32, pixel: [f32; 2]) -> bool {
-    if !finite(cmd) || cmd.is_transparent() {
+    if cmd.is_transparent() || !finite(cmd) {
         return true;
     }
     let px = pixel[0].max(pixel[1]);
+    let min_w = 0.1 * pixel[0];
+    let min_h = 0.1 * pixel[1];
+    let kind = cmd.kind;
+    if kind == DrawKind::Costume as u32 || kind == DrawKind::Tint as u32 {
+        let reach = cmd.a[2].abs() / 100.0 * radius;
+        if reach <= 0.0 || reach.is_nan() {
+            return true;
+        }
+        let x = cmd.a[0];
+        let y = cmd.a[1];
+        let min_x = x - reach;
+        if !min_x.is_finite() {
+            return true;
+        }
+        let max_x = x + reach;
+        let min_y = y - reach;
+        let max_y = y + reach;
+        if (max_x - min_x) < min_w && (max_y - min_y) < min_h {
+            return true;
+        }
+        let m = reach + px;
+        return !(x + m >= -STAGE_W * 0.5
+            && x - m <= STAGE_W * 0.5
+            && y + m >= -STAGE_H * 0.5
+            && y - m <= STAGE_H * 0.5);
+    }
+    if kind == DrawKind::Shape as u32 {
+        let (inner, outer) = ordered_radii(cmd.a[2], cmd.a[3]);
+        if outer <= 0.0 || (outer - inner) <= 1e-4 {
+            return true;
+        }
+        let Some(sk) = shape_kind(cmd.b[1]) else {
+            return true;
+        };
+        let x = cmd.a[0];
+        let y = cmd.a[1];
+        // 全ての ShapeKind は原点を含み、回転角によらず直径 >= 2.0 * outer、最大半径 <= 2.0 * outer。
+        if x.abs() <= STAGE_W * 0.5
+            && y.abs() <= STAGE_H * 0.5
+            && outer < 1e30
+            && outer * 1.4 >= 0.1 * px
+        {
+            return false;
+        }
+        let bound = outer * 2.0 + px;
+        if x + bound < -STAGE_W * 0.5
+            || x - bound > STAGE_W * 0.5
+            || y + bound < -STAGE_H * 0.5
+            || y - bound > STAGE_H * 0.5
+        {
+            return true;
+        }
+        let points = sk.points();
+        let (sn, cs) = (cmd.b[0] - 90.0).to_radians().sin_cos();
+        let first = points[0];
+        let ox = first[0] * outer;
+        let oy = -first[1] * outer;
+        let mut core = Aabb::point([x + (ox * cs + oy * sn), y + (oy * cs - ox * sn)]);
+        for p in &points[1..] {
+            let ox = p[0] * outer;
+            let oy = -p[1] * outer;
+            core.add([x + (ox * cs + oy * sn), y + (oy * cs - ox * sn)]);
+        }
+        if !core.min[0].is_finite() || core.is_tiny(min_w, min_h) {
+            return true;
+        }
+        return !core.inflate(px).overlaps_stage();
+    }
     let Some(core) = core_bounds(cmd, radius) else {
         return true;
     };
-    if !core.min[0].is_finite() || core.max_extent_px(pixel) < 0.1 {
+    if !core.min[0].is_finite() || core.is_tiny(min_w, min_h) {
         return true;
     }
     !core.inflate(px).overlaps_stage()
@@ -149,12 +217,29 @@ fn band_area(cmd: &DrawCommand, pixel: f32) -> f32 {
     area.abs() * 0.5 * ((outer + pad).powi(2) - hole * hole)
 }
 
-fn finite(cmd: &DrawCommand) -> bool {
-    cmd.a
-        .iter()
-        .chain(cmd.b.iter())
-        .chain(cmd.c.iter())
-        .all(|v| v.is_finite())
+#[inline]
+pub(crate) fn finite(cmd: &DrawCommand) -> bool {
+    let s0 = cmd.a[0] + cmd.b[0] + cmd.c[0];
+    let s1 = cmd.a[1] + cmd.b[1] + cmd.c[1];
+    let s2 = cmd.a[2] + cmd.b[2] + cmd.c[2];
+    let s3 = cmd.a[3] + cmd.b[3] + cmd.c[3];
+    if ((s0 + s1) + (s2 + s3)).is_finite() {
+        return true;
+    }
+    finite_exact(cmd)
+}
+
+#[cold]
+fn finite_exact(cmd: &DrawCommand) -> bool {
+    (cmd.a[0].is_finite() & cmd.a[1].is_finite() & cmd.a[2].is_finite() & cmd.a[3].is_finite())
+        & (cmd.b[0].is_finite()
+            & cmd.b[1].is_finite()
+            & cmd.b[2].is_finite()
+            & cmd.b[3].is_finite())
+        & (cmd.c[0].is_finite()
+            & cmd.c[1].is_finite()
+            & cmd.c[2].is_finite()
+            & cmd.c[3].is_finite())
 }
 
 fn core_bounds(cmd: &DrawCommand, radius: f32) -> Option<Aabb> {
@@ -166,7 +251,6 @@ fn core_bounds(cmd: &DrawCommand, radius: f32) -> Option<Aabb> {
     if kind == DrawKind::Line as u32 || kind == DrawKind::SoftLine as u32 {
         let p1 = [cmd.a[0], cmd.a[1]];
         let p2 = [cmd.a[2], cmd.a[3]];
-        let len = dist(p1, p2);
         let width = cmd.b[0].abs();
         let radius = if kind == DrawKind::SoftLine as u32 {
             let r = cmd.b[1].abs();
@@ -174,7 +258,7 @@ fn core_bounds(cmd: &DrawCommand, radius: f32) -> Option<Aabb> {
         } else {
             width * 0.5
         };
-        if len < 1e-4 && radius < 1e-4 {
+        if radius < 1e-4 && dist(p1, p2) < 1e-4 {
             return None;
         }
         let reach = radius.max(width * 0.5);
@@ -197,33 +281,22 @@ fn core_bounds(cmd: &DrawCommand, radius: f32) -> Option<Aabb> {
             return None;
         }
         let kind = shape_kind(cmd.b[1])?;
-        let mut aabb: Option<Aabb> = None;
-        for p in kind.points() {
-            let w = shape_point_stage(*p, [cmd.a[0], cmd.a[1]], cmd.b[0], outer);
-            aabb = Some(match aabb {
-                None => Aabb::point(w),
-                Some(mut a) => {
-                    a.add(w);
-                    a
-                }
-            });
+        let points = kind.points();
+        let (sn, cs) = (cmd.b[0] - 90.0).to_radians().sin_cos();
+        let px = cmd.a[0];
+        let py = cmd.a[1];
+        let first = points[0];
+        let ox = first[0] * outer;
+        let oy = -first[1] * outer;
+        let mut aabb = Aabb::point([px + (ox * cs + oy * sn), py + (oy * cs - ox * sn)]);
+        for p in &points[1..] {
+            let ox = p[0] * outer;
+            let oy = -p[1] * outer;
+            aabb.add([px + (ox * cs + oy * sn), py + (oy * cs - ox * sn)]);
         }
-        return aabb;
+        return Some(aabb);
     }
     None
-}
-
-fn shape_point_stage(p: [f32; 2], pos: [f32; 2], direction: f32, mul: f32) -> [f32; 2] {
-    let ox = p[0] * mul;
-    let oy = -p[1] * mul;
-    let (rx, ry) = rotate_cw(ox, oy, direction - 90.0);
-    [pos[0] + rx, pos[1] + ry]
-}
-
-fn rotate_cw(x: f32, y: f32, degrees: f32) -> (f32, f32) {
-    let rad = degrees.to_radians();
-    let (sn, cs) = rad.sin_cos();
-    (x * cs + y * sn, y * cs - x * sn)
 }
 
 fn ordered_radii(a: f32, b: f32) -> (f32, f32) {
@@ -259,12 +332,24 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     dx.hypot(dy)
 }
 
+/// 画面上の倍率から段を求める。IEEE 754 の指数部と仮数部から ceil(log2(s)) を直接計算する。
+#[inline]
+pub(crate) fn mip_bucket_scale(screen: f32) -> i16 {
+    let s = screen.max(1.0 / 64.0);
+    if !s.is_finite() {
+        return 20;
+    }
+    let bits = s.to_bits();
+    let exp = ((bits >> 23) as i32) - 127 + i32::from((bits & 0x7F_FFFF) != 0);
+    exp.clamp(-6, 20) as i16
+}
+
 /// SVG を作り直す段。0 がステージ座標の 1 を 1 画素にする大きさで、1 増えるごとに 2 倍になる。
+#[inline]
 pub fn mip_bucket(draw_scale_percent: f32, pixel: [f32; 2]) -> i16 {
     let unit = pixel[0].min(pixel[1]);
     let screen = (draw_scale_percent.abs() / 100.0) / unit.max(1e-6);
-    let s = screen.max(1.0 / 64.0);
-    s.log2().ceil().clamp(-6.0, 20.0) as i16
+    mip_bucket_scale(screen)
 }
 
 /// 画面を覆う範囲を効果の順に変換する。回転と魚眼では円で誤差を包む。
@@ -339,6 +424,16 @@ mod tests {
         assert_eq!(mip_bucket(100.0, pixel_stage([480, 360])), 0);
         assert_eq!(mip_bucket(200.0, pixel_stage([480, 360])), 1);
         assert_eq!(mip_bucket(100.0, pixel_stage([960, 720])), 1);
+        for exp in -6..=15 {
+            let p = 2.0_f32.powi(exp);
+            assert_eq!(mip_bucket_scale(p), exp as i16);
+            assert_eq!(mip_bucket_scale(p * 1.001), (exp + 1).min(20) as i16);
+            assert_eq!(mip_bucket_scale(p * 0.999), exp.max(-6) as i16);
+        }
+        assert_eq!(mip_bucket_scale(0.0), -6);
+        assert_eq!(mip_bucket_scale(f32::NAN), -6);
+        assert_eq!(mip_bucket_scale(f32::INFINITY), 20);
+        assert_eq!(mip_bucket_scale(1e20), 20);
     }
 
     #[test]
