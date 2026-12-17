@@ -105,6 +105,9 @@ fn measure(name: &str, project: &Project) {
         out_value(&machine),
     );
     println!("{name} diagnostics={}", machine.diagnostics().len());
+    for diagnostic in machine.diagnostics().iter().take(3) {
+        println!("{name} diagnostic={}", diagnostic.message);
+    }
 }
 
 fn synthetic_project() -> Project {
