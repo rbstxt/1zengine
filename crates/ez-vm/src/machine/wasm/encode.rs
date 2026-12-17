@@ -1,6 +1,6 @@
 //! 基本命令から、関数ごとに wasm のブロックとループを組み立てる。
 use crate::easing::DYN;
-use crate::op::{Compiled, Dest, Op};
+use crate::op::{Compiled, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, Op};
 use crate::value::{BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT, num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -275,9 +275,10 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
     bytes.put(b"\0asm\x01\0\0\0");
     let mut types = Bytes::default();
     types.put(&[
-        7, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
+        8, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
         F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0, 0x60, 4, I32, I32, I32, I32, 1, I32, 0x60,
-        2, I32, I32, 1, I32, 0x60, 9, I32, I32, F64, F64, F64, F64, F64, F64, F64, 1, I32,
+        2, I32, I32, 1, I32, 0x60, 9, I32, I32, F64, F64, F64, F64, F64, F64, F64, 1, I32, 0x60,
+        15, I32, I32, I32, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, 1, I32,
     ]);
     bytes.section(1, &types);
 
@@ -291,7 +292,7 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
         ("exec_many", 4),
         ("ease", 5),
         ("ease_values", 6),
-        ("draw", 0),
+        ("draw", 7),
         ("memory", 3),
     ] {
         imports.blob(b"vm");
@@ -402,6 +403,16 @@ fn direct_ease(inst: crate::op::EaseInst) -> bool {
     inst.kind != DYN && matches!(inst.dest, Dest::Num(_) | Dest::Val(_))
 }
 
+fn draw_len(op: u8) -> usize {
+    match op {
+        DRAW_QUEUE => 6,
+        DRAW_HSVA | DRAW_SHAPE => 10,
+        DRAW_LINE => 12,
+        DRAW_ARC => 11,
+        _ => 0,
+    }
+}
+
 // プログラムカウンタと残り回数を外から変えない、ホストへ任せる描画と変形の命令。
 fn host_group(op: Op) -> bool {
     matches!(
@@ -411,7 +422,6 @@ fn host_group(op: Op) -> bool {
             | Op::Distance(_)
             | Op::Direction(_)
             | Op::ClampB(_)
-            | Op::Draw(_)
             | Op::Shock(_)
             | Op::Effect { .. }
     )
@@ -780,6 +790,15 @@ impl Body<'_> {
             Op::Draw(index) => {
                 w.put(&[0x20, 0, 0x20, 1]);
                 w.int(index.into());
+                let inst = code.draws.get(index as usize).copied()?;
+                let len = draw_len(inst.op);
+                for (i, r) in inst.r.into_iter().enumerate() {
+                    if i < len {
+                        w.raw_operand(r, const_reg(code, r));
+                    } else {
+                        w.float(0.0);
+                    }
+                }
                 w.put(&[0x10, DRAW]);
                 w.trap_if();
             }

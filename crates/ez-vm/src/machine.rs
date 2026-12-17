@@ -1369,23 +1369,38 @@ impl Machine {
     }
 
     fn exec_draw(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
+        let len = match inst.op {
+            DRAW_QUEUE => 6,
+            DRAW_HSVA | DRAW_SHAPE => 10,
+            DRAW_LINE => 12,
+            DRAW_ARC => 11,
+            _ => 0,
+        };
+        let mut r = [0.0; 12];
+        for i in 0..len {
+            r[i] = self.nr(inst.r[i]);
+        }
+        self.exec_draw_values(inst, out, r);
+    }
+
+    fn exec_draw_values(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: [f64; 12]) {
         match inst.op {
-            DRAW_QUEUE | DRAW_HSVA => self.draw_costume(inst, out),
-            DRAW_LINE => self.draw_line(inst, out),
-            DRAW_ARC => self.draw_arc(inst, out),
-            DRAW_SHAPE => self.draw_shape(inst, out),
+            DRAW_QUEUE | DRAW_HSVA => self.draw_costume(inst, out, &r),
+            DRAW_LINE => self.draw_line(inst, out, &r),
+            DRAW_ARC => self.draw_arc(inst, out, &r),
+            DRAW_SHAPE => self.draw_shape(inst, out, &r),
             _ => {}
         }
     }
 
-    fn draw_costume(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
+    fn draw_costume(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: &[f64; 12]) {
         let Some(costume) = self.costume_of(inst.costume, inst.block) else {
             return;
         };
-        let no_camera = truth_num(self.nr(inst.r[4]));
-        let (x, y, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
-        let size = num(self.nr(inst.r[3])) * scale;
-        let mut direction = num(self.nr(inst.r[2]));
+        let no_camera = truth_num(r[4]);
+        let (x, y, scale) = self.map_xy(r[0], r[1], no_camera);
+        let size = num(r[3]) * scale;
+        let mut direction = num(r[2]);
         if !no_camera {
             let cam = self.cam();
             direction += cam.direction + cam.sdir;
@@ -1395,17 +1410,17 @@ impl Machine {
         }
         let hsva = inst.op == DRAW_HSVA;
         let (_, b, c) = if hsva {
-            let no_hue = truth_num(self.nr(inst.r[5]));
+            let no_hue = truth_num(r[5]);
             let hue = if no_hue { 0.0 } else { self.hue() };
             let rgb = hsv_to_rgb(
-                (num(self.nr(inst.r[6])) + hue) * 3.6,
-                num(self.nr(inst.r[7])) / 100.0,
-                num(self.nr(inst.r[8])) / 100.0,
+                (num(r[6]) + hue) * 3.6,
+                num(r[7]) / 100.0,
+                num(r[8]) / 100.0,
             );
-            let alpha = (100.0 - num(self.nr(inst.r[9]))) / 100.0;
+            let alpha = (100.0 - num(r[9])) / 100.0;
             (rgb, [0.0, 0.0, 0.0, 0.0], [rgb[0], rgb[1], rgb[2], alpha])
         } else {
-            let no_color = truth_num(self.nr(inst.r[5]));
+            let no_color = truth_num(r[5]);
             let color = if no_color {
                 0.0
             } else {
@@ -1445,16 +1460,16 @@ impl Machine {
         );
     }
 
-    fn draw_line(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
-        let width0 = num(self.nr(inst.r[4]));
+    fn draw_line(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: &[f64; 12]) {
+        let width0 = num(r[4]);
         if width0 <= 0.0 {
             return;
         }
-        let no_camera = truth_num(self.nr(inst.r[11]));
-        let raw_x1 = num(self.nr(inst.r[0]));
-        let raw_y1 = num(self.nr(inst.r[1]));
-        let raw_x2 = num(self.nr(inst.r[2]));
-        let raw_y2 = num(self.nr(inst.r[3]));
+        let no_camera = truth_num(r[11]);
+        let raw_x1 = num(r[0]);
+        let raw_y1 = num(r[1]);
+        let raw_x2 = num(r[2]);
+        let raw_y2 = num(r[3]);
         let (x1, y1, scale) = self.map_xy(raw_x1, raw_y1, no_camera);
         let (x2, y2, _) = self.map_xy(raw_x2, raw_y2, no_camera);
         let len = distance(raw_x1, raw_y1, raw_x2, raw_y2);
@@ -1462,15 +1477,10 @@ impl Machine {
             return;
         }
         let width = width0 * scale;
-        let shadow = truth_num(self.nr(inst.r[10]));
-        let weighted = truth_num(self.nr(inst.r[9]));
+        let shadow = truth_num(r[10]);
+        let weighted = truth_num(r[9]);
         if weighted {
-            let Some(color) = self.rgba(
-                self.nr(inst.r[5]),
-                self.nr(inst.r[6]),
-                self.nr(inst.r[7]),
-                self.nr(inst.r[8]),
-            ) else {
+            let Some(color) = self.rgba(r[5], r[6], r[7], r[8]) else {
                 return;
             };
             let open = scratch_atan_deg(width0 / len);
@@ -1515,12 +1525,7 @@ impl Machine {
                 },
             );
         } else {
-            let Some(color) = self.rgba(
-                self.nr(inst.r[5]),
-                self.nr(inst.r[6]),
-                self.nr(inst.r[7]),
-                self.nr(inst.r[8]),
-            ) else {
+            let Some(color) = self.rgba(r[5], r[6], r[7], r[8]) else {
                 return;
             };
             self.push_draw(
@@ -1537,16 +1542,16 @@ impl Machine {
         }
     }
 
-    fn draw_arc(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
-        let no_camera = truth_num(self.nr(inst.r[10]));
-        let (x, y, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
-        let (inner, outer) = nonneg_pair(num(self.nr(inst.r[4])), num(self.nr(inst.r[5])));
+    fn draw_arc(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: &[f64; 12]) {
+        let no_camera = truth_num(r[10]);
+        let (x, y, scale) = self.map_xy(r[0], r[1], no_camera);
+        let (inner, outer) = nonneg_pair(num(r[4]), num(r[5]));
         let inner = inner / 2.0 * scale;
         let outer = outer / 2.0 * scale;
         if inner == outer {
             return;
         }
-        let (mut start, mut end) = ordered(num(self.nr(inst.r[2])), num(self.nr(inst.r[3])));
+        let (mut start, mut end) = ordered(num(r[2]), num(r[3]));
         if end - start > 360.0 {
             start = 0.0;
             end = 360.0;
@@ -1556,12 +1561,7 @@ impl Machine {
             start += cam.direction + cam.sdir;
             end += cam.direction + cam.sdir;
         }
-        let Some(color) = self.rgba(
-            self.nr(inst.r[6]),
-            self.nr(inst.r[7]),
-            self.nr(inst.r[8]),
-            self.nr(inst.r[9]),
-        ) else {
+        let Some(color) = self.rgba(r[6], r[7], r[8], r[9]) else {
             return;
         };
         self.push_arc(
@@ -1573,7 +1573,7 @@ impl Machine {
         );
     }
 
-    fn draw_shape(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>) {
+    fn draw_shape(&mut self, inst: DrawInst, out: &mut Vec<DrawCommand>, r: &[f64; 12]) {
         let kind = if inst.shape == DYN {
             let Some(kind) = with_cell_str(self.vref(inst.shape_reg), shape_kind) else {
                 return;
@@ -1582,25 +1582,20 @@ impl Machine {
         } else {
             u32::from(inst.shape)
         };
-        let no_camera = truth_num(self.nr(inst.r[9]));
-        let (x, y, scale) = self.map_xy(self.nr(inst.r[0]), self.nr(inst.r[1]), no_camera);
-        let (inner, outer) = nonneg_pair(num(self.nr(inst.r[2])), num(self.nr(inst.r[3])));
+        let no_camera = truth_num(r[9]);
+        let (x, y, scale) = self.map_xy(r[0], r[1], no_camera);
+        let (inner, outer) = nonneg_pair(num(r[2]), num(r[3]));
         let inner = inner / 2.0 * scale;
         let outer = outer / 2.0 * scale;
         if inner == outer {
             return;
         }
-        let mut direction = num(self.nr(inst.r[4]));
+        let mut direction = num(r[4]);
         if !no_camera {
             let cam = self.cam();
             direction += cam.direction + cam.sdir;
         }
-        let Some(color) = self.rgba(
-            self.nr(inst.r[5]),
-            self.nr(inst.r[6]),
-            self.nr(inst.r[7]),
-            self.nr(inst.r[8]),
-        ) else {
+        let Some(color) = self.rgba(r[5], r[6], r[7], r[8]) else {
             return;
         };
         self.push_draw(

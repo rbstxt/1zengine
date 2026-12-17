@@ -44,7 +44,6 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
             Op::Effect { r, .. } => shared.extend(r),
             Op::Draw(i) => {
                 let d = code.draws[i as usize];
-                shared.extend(d.r);
                 if let CostumeSrc::Prefix { num, .. } = d.costume {
                     shared.insert(num);
                 }

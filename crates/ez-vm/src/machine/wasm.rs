@@ -5,7 +5,7 @@ mod locals;
 
 use super::{DrawCommand, Machine, Program, RuntimeError};
 use crate::easing::EaseIn;
-use crate::op::Compiled;
+use crate::op::{Compiled, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE};
 use crate::value::{BIN_MOD, bin_num, cmp_flag, compare_nums, un_num};
 use ez_core::Project;
 use js_sys::{Function, Object, Reflect, WebAssembly};
@@ -269,12 +269,23 @@ extern "C" fn ease_values(
     power: f64,
     speed: f64,
 ) -> u32 {
-    if fail_exec() {
-        return 1;
-    }
     let Some(inst) = machine.exec_code().eases.get(index as usize).copied() else {
         return 1;
     };
+    if fail_exec() {
+        for (reg, value) in [
+            (inst.start, start),
+            (inst.length, length),
+            (inst.from, from),
+            (inst.to, to),
+            (inst.offset, offset),
+            (inst.power, power),
+            (inst.speed, speed),
+        ] {
+            machine.nw(reg, value);
+        }
+        return 1;
+    }
     let input = EaseIn {
         beat: machine.clock.beat,
         start,
@@ -289,14 +300,42 @@ extern "C" fn ease_values(
     0
 }
 
-extern "C" fn draw(machine: &mut Machine, out: &mut Vec<DrawCommand>, index: u32) -> u32 {
-    if fail_exec() {
-        return 1;
-    }
+#[allow(clippy::too_many_arguments)]
+extern "C" fn draw(
+    machine: &mut Machine,
+    out: &mut Vec<DrawCommand>,
+    index: u32,
+    r0: f64,
+    r1: f64,
+    r2: f64,
+    r3: f64,
+    r4: f64,
+    r5: f64,
+    r6: f64,
+    r7: f64,
+    r8: f64,
+    r9: f64,
+    r10: f64,
+    r11: f64,
+) -> u32 {
     let Some(inst) = machine.exec_code().draws.get(index as usize).copied() else {
         return 1;
     };
-    machine.exec_draw(inst, out);
+    let r = [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11];
+    if fail_exec() {
+        let len = match inst.op {
+            DRAW_QUEUE => 6,
+            DRAW_HSVA | DRAW_SHAPE => 10,
+            DRAW_LINE => 12,
+            DRAW_ARC => 11,
+            _ => 0,
+        };
+        for (reg, value) in inst.r.into_iter().zip(r).take(len) {
+            machine.nw(reg, value);
+        }
+        return 1;
+    }
+    machine.exec_draw_values(inst, out, r);
     0
 }
 
