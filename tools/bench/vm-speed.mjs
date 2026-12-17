@@ -8,7 +8,7 @@ const outDir = resolve(process.argv[2] ?? 'out');
 const label = process.argv[3] ?? 'current';
 const workloadsDir = process.argv[4] ?? 'workloads';
 const frames = Number(process.env.VM_SPEED_FRAMES ?? 90);
-const reps = Number(process.env.VM_SPEED_REPS ?? 3);
+const reps = Number(process.env.VM_SPEED_REPS ?? 7);
 const warm = 5;
 const fps = 60;
 
