@@ -17,6 +17,7 @@ pub(super) enum Shader {
     Fish,
     Solid,
     Bright,
+    Band,
 }
 
 pub(super) struct Batch {
@@ -26,7 +27,7 @@ pub(super) struct Batch {
 
 pub(super) struct Coverage {
     solid: Option<[u8; 4]>,
-    opaque: bool,
+    opaque: Option<[f32; 4]>,
     strips: Vec<[f32; 4]>,
     outer: f32,
     core: Option<(f32, [u8; 4])>,
@@ -120,12 +121,50 @@ impl Coverage {
         }
         Self {
             solid,
-            opaque,
+            opaque: if opaque {
+                Some(crop)
+            } else {
+                opaque_rect(pixels, w, h, crop)
+            },
             strips,
             outer: 2.,
             core: None,
         }
     }
+}
+
+// 中央の行から上下へ広げ、全行で共通する不透明な幅を残す。
+fn opaque_rect(pixels: &[[u8; 4]], w: usize, h: usize, crop: [f32; 4]) -> Option<[f32; 4]> {
+    let (mut left, mut right) = (0, w);
+    let (mut best, mut area) = (None, 0);
+    let mid = w / 2;
+    for n in 0..h.div_ceil(2) {
+        let top = (h - 1) / 2 - n;
+        let bottom = h - top;
+        for y in [top, bottom - 1] {
+            let row = &pixels[y * w..(y + 1) * w];
+            if row[mid][3] != 255 {
+                return best;
+            }
+            if let Some(x) = row[left..mid].iter().rposition(|p| p[3] != 255) {
+                left += x + 1;
+            }
+            if let Some(x) = row[mid..right].iter().position(|p| p[3] != 255) {
+                right = mid + x;
+            }
+        }
+        // 線形補間が半透明な隣の画素に届かないようにする。
+        if right - left > 2 && bottom - top > 2 && (right - left - 2) * (bottom - top - 2) > area {
+            area = (right - left - 2) * (bottom - top - 2);
+            best = Some([
+                crop[0].max((left + 1) as f32 / w as f32),
+                crop[1].max((top + 1) as f32 / h as f32),
+                crop[2].min((right - 1) as f32 / w as f32),
+                crop[3].min((bottom - 1) as f32 / h as f32),
+            ]);
+        }
+    }
+    best
 }
 
 fn image(c: &DrawCommand) -> bool {
@@ -137,17 +176,29 @@ fn simple(c: &DrawCommand) -> bool {
 }
 
 fn covers(atlas: &Atlas, c: &DrawCommand) -> bool {
-    if !simple(c) || c.c[2] > 0. || c.a[3] != 90. || !atlas.coverage(c.costume).opaque {
+    if c.c[2] > 0. || !image(c) || c.a[3].abs() > 3600. {
         return false;
     }
     let item = atlas.items()[c.costume as usize];
     let [cx, cy, w, h] = item.center_size;
-    let [l, t, r, b] = item.crop;
-    let [x, y, size, _] = c.a;
+    let Some([l, t, r, b]) = atlas.coverage(c.costume).opaque else {
+        return false;
+    };
+    let [mut x, mut y, size, angle] = c.a;
+    let (dx, dy) = if angle == 90. {
+        (240., 180.)
+    } else {
+        let (sn, cs) = (angle - 90.).to_radians().sin_cos();
+        (x, y) = (cs * x - sn * y, sn * x + cs * y);
+        (
+            240. * cs.abs() + 180. * sn.abs(),
+            240. * sn.abs() + 180. * cs.abs(),
+        )
+    };
     let s = size / 100.;
     let axis = |p: f32, q: f32, extent: f32| p.min(q) < -extent - 0.01 && p.max(q) > extent + 0.01;
-    axis(x + (l * w - cx) * s, x + (r * w - cx) * s, 240.)
-        && axis(y + (cy - t * h) * s, y + (cy - b * h) * s, 180.)
+    axis(x + (l * w - cx) * s, x + (r * w - cx) * s, dx)
+        && axis(y + (cy - t * h) * s, y + (cy - b * h) * s, dy)
 }
 
 fn fish(c: &DrawCommand) -> bool {
@@ -234,7 +285,13 @@ pub(super) fn compile(
         let mut shader = Shader::General;
         let mut strips = &[][..];
         let index = output.len() as u32;
-        if mode == FillMode::Full && simple(&c) {
+        // 部分円弧は開始角で濃さが不連続なので、元の四角形の座標補間を保つ。
+        if mode == FillMode::Full
+            && (c.kind == DrawKind::Shape as u32
+                || (c.kind == DrawKind::Arc as u32 && (c.b[1] - c.b[0]).abs() >= 360.))
+        {
+            shader = Shader::Band;
+        } else if mode == FillMode::Full && simple(&c) {
             shader = Shader::Image;
             let coverage = atlas.coverage(c.costume);
             c.b = atlas.items()[c.costume as usize].crop;
