@@ -5642,7 +5642,7 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
         definitions::block_msg_or("COLOUR_HUE_LABEL", "Color"),
         definitions::block_msg_or("COLOUR_SATURATION_LABEL", "Saturation"),
         definitions::block_msg_or("COLOUR_BRIGHTNESS_LABEL", "Brightness"),
-        "Transparency",
+        "Transparency".into(),
     ];
     for (index, label) in labels.iter().enumerate() {
         let current = if index == 3 {
