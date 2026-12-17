@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use crate::schema::{
     OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_opcode, binary_opcode, builtin_opcode,
-    call_opcode, color_bit, escape_message, is_color_start, is_time_pair, menu_bit,
+    call_opcode, clock_key, color_bit, escape_message, is_color_start, is_time_pair, menu_bit,
 };
 
 #[derive(Clone, Copy)]
