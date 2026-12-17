@@ -4606,7 +4606,6 @@ impl Panel for SoundPanel {
             pos2(editor_rect.left(), editor_rect.bottom() - 18.0),
             editor_rect.max,
         );
-        ui.painter().rect_filled(strip, 0.0, ctx.theme.ui_tertiary);
         let status = self.status.clone().or_else(|| {
             self.selected.and_then(|index| {
                 ctx.document
@@ -4616,7 +4615,9 @@ impl Panel for SoundPanel {
                     .and_then(|sound| self.cache_message(index, sound))
             })
         });
+        // 状態が無いときは帯自体を描かない（横スクロールバーに見える）。
         if let Some(status) = status {
+            ui.painter().rect_filled(strip, 0.0, ctx.theme.ui_tertiary);
             text::paint(
                 ui.painter(),
                 pos2(strip.left() + 8.0, strip.center().y),

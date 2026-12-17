@@ -1364,11 +1364,23 @@ fn output_target_is_indexed(block: &Block, workspace: &Workspace, index: usize) 
         .is_some_and(|candidate| candidate.kind == "list" || candidate.kind.starts_with("array:"))
 }
 
-fn ez_checkbox_input(block: &Block, arg: &Arg) -> bool {
-    block.opcode.starts_with("ez_builtin_")
+fn ez_checkbox_input(block: &Block, arg: &Arg, workspace: &Workspace) -> bool {
+    if block.opcode.starts_with("ez_builtin_")
         && arg.kind == "input_value"
         && permits_boolean_only(&arg.check)
         && arg.name.starts_with("P_")
+    {
+        return true;
+    }
+    // 自作関数の呼び出しでは、真偽値の影ブロックをチェックボックスとして出す。
+    block.opcode.starts_with("ez_call_")
+        && arg.name.starts_with("ARG")
+        && block
+            .inputs
+            .get(&arg.name)
+            .and_then(|input| input.shadow.as_ref())
+            .and_then(|id| workspace.blocks.get(id))
+            .is_some_and(|child| child.opcode == "ez_bool")
 }
 
 fn ez_checkbox_field(input_name: &str) -> String {
@@ -2171,7 +2183,7 @@ impl Measure {
                             // scratch-blocks/core/block_render_svg_vertical.js:409,901
                             x = x.max(m.input_and_field_min_x);
                         }
-                        let checkbox = ez_checkbox_input(block, arg)
+                        let checkbox = ez_checkbox_input(block, arg, workspace)
                             && block
                                 .inputs
                                 .get(&arg.name)
