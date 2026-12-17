@@ -598,6 +598,7 @@ impl Backpack {
                                 // expanded-backpack/_manifest_entry.js customCssVariables:
                                 // `upscale` true -> var(--ui-white), false -> transparent.
                                 thumbnail_backdrop: enlarge.then_some(theme.ui_white),
+                                thumbnail_checkerboard: false,
                                 hover_fill: Some(theme.ui_primary),
                                 pane_background: None,
                             };

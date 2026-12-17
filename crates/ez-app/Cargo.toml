@@ -33,6 +33,8 @@ ez-timeline.workspace = true
 log.workspace = true
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
 rw-i18n.workspace = true
+rw-addons.workspace = true
+rw-gui.workspace = true
 rw-paint.workspace = true
 rw-theme.workspace = true
 serde.workspace = true

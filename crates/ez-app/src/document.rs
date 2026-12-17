@@ -122,7 +122,7 @@ impl Document {
 
     pub fn display_name(&self) -> &str {
         if self.project.name.is_empty() {
-            "無題"
+            "Untitled"
         } else {
             &self.project.name
         }

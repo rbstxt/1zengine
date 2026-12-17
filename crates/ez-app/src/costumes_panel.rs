@@ -1,65 +1,37 @@
 //! コスチューム一覧と rw-paint の編集画面。
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
+    hash::{Hash, Hasher},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
-use egui::{
-    Align2, Color32, CursorIcon, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions,
-    Ui, UiBuilder, pos2, vec2,
-};
+use egui::{Align2, Rect, Ui, UiBuilder, pos2, vec2};
 use ez_core::{BinaryOp, Block, Builtin, Costume, Expr, ParamKind, Project, Stmt};
 use ez_render::CostumeFormat;
 use rw_paint::{PaintCostume, PaintEdit, PaintEditor, PaintHistory};
 
 use crate::{
     archive::Assets,
+    costume_list::{
+        self, CostumeListState, CostumeThumbnails, MoveCommand, costume_format, display_rows,
+        format_extension, item_order, move_items, name_sorted_indices, new_group_name,
+        numbered_batch_names, replaced_batch_names,
+    },
     document::{Document, Edit},
     panels::{Panel, PanelContext},
     text,
 };
 
-const ROW_HEIGHT: f32 = 38.0;
-const THUMBNAIL_SIDE: u32 = 64;
-const THUMBNAIL_BUDGET_SECONDS: f64 = 0.004;
-const MAX_THUMBNAILS: usize = 512;
+const MAX_MEASUREMENTS: usize = 512;
 
-fn clamp_list_width(total: f32, width: f32) -> f32 {
-    let min = 140.0;
-    let max = (total - 320.0).max(min);
-    width.clamp(min, max)
-}
-
-fn list_button(ui: &mut Ui, label: &str, theme: &rw_theme::Theme) -> bool {
-    let width = (text::width(ui.ctx(), label, text::NORMAL, false) + 12.0).max(36.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let fill = if response.hovered() {
-        theme.ui_tertiary
-    } else {
-        theme.input_background
-    };
-    ui.painter().rect(
-        rect,
-        4.0,
-        fill,
-        Stroke::new(1.0, theme.ui_black_transparent),
-        StrokeKind::Inside,
-    );
-    text::paint(
-        ui.painter(),
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        text::NORMAL,
-        false,
-        theme.text_primary,
-    );
-    response.clicked()
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LeftTab {
+    #[default]
+    Code,
+    Costumes,
+    Sounds,
 }
 
 #[derive(Clone, PartialEq)]
@@ -242,6 +214,47 @@ impl Edit for CostumeRenameEdit {
     }
 }
 
+/// 複数件の名前を同時に入れ替える。1件ずつ適用すると参照まで連鎖して変わるため分ける。
+struct CostumesRenameEdit {
+    changes: Vec<(usize, String, String)>,
+}
+
+impl Edit for CostumesRenameEdit {
+    fn apply(&mut self, project: &mut Project) {
+        for (index, _, after) in &self.changes {
+            if let Some(costume) = project.costumes.get_mut(*index) {
+                costume.name.clear();
+                costume.name.push_str(after);
+            }
+        }
+        let renames: Vec<(String, String)> = self
+            .changes
+            .iter()
+            .map(|(_, before, after)| (before.clone(), after.clone()))
+            .collect();
+        rename_costume_refs_many(project, &renames);
+    }
+
+    fn revert(&mut self, project: &mut Project) {
+        for (index, before, _) in &self.changes {
+            if let Some(costume) = project.costumes.get_mut(*index) {
+                costume.name.clear();
+                costume.name.push_str(before);
+            }
+        }
+        let renames: Vec<(String, String)> = self
+            .changes
+            .iter()
+            .map(|(_, before, after)| (after.clone(), before.clone()))
+            .collect();
+        rename_costume_refs_many(project, &renames);
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 struct InsertedAsset {
     file: String,
     bytes: Arc<[u8]>,
@@ -341,23 +354,56 @@ impl Edit for CostumeDeleteEdit {
     }
 }
 
-struct CostumeReorderEdit {
-    from: usize,
-    to: usize,
+/// コスチューム列全体の差分。一括操作を1回の履歴にするため、並びとグループだけをまとめて持つ。
+struct CostumesEdit {
+    before: Vec<Costume>,
+    after: Vec<Costume>,
+    removed_assets: Vec<(String, Arc<[u8]>)>,
 }
 
-impl Edit for CostumeReorderEdit {
-    fn apply(&mut self, project: &mut Project) {
-        if self.from < project.costumes.len() && self.to < project.costumes.len() {
-            let costume = project.costumes.remove(self.from);
-            project.costumes.insert(self.to, costume);
+impl CostumesEdit {
+    fn new(project: &Project, assets: &Assets, after: Vec<Costume>) -> Self {
+        let after_files: HashSet<&str> = after
+            .iter()
+            .map(|costume| costume.file.as_str())
+            .chain(project.sounds.iter().map(|sound| sound.file.as_str()))
+            .collect();
+        let mut removed_files = BTreeSet::new();
+        for costume in &project.costumes {
+            if !after_files.contains(costume.file.as_str()) {
+                removed_files.insert(costume.file.clone());
+            }
         }
+        let removed_assets = removed_files
+            .into_iter()
+            .filter_map(|file| assets.get(&file).cloned().map(|bytes| (file, bytes)))
+            .collect();
+        Self {
+            before: project.costumes.clone(),
+            after,
+            removed_assets,
+        }
+    }
+}
+
+impl Edit for CostumesEdit {
+    fn apply(&mut self, project: &mut Project) {
+        project.costumes.clone_from(&self.after);
     }
 
     fn revert(&mut self, project: &mut Project) {
-        if self.to < project.costumes.len() && self.from < project.costumes.len() {
-            let costume = project.costumes.remove(self.to);
-            project.costumes.insert(self.from, costume);
+        project.costumes.clone_from(&self.before);
+    }
+
+    fn apply_assets(&mut self, assets: &mut Assets) {
+        for (file, _) in &self.removed_assets {
+            assets.remove(file);
+        }
+    }
+
+    fn revert_assets(&mut self, assets: &mut Assets) {
+        for (file, bytes) in &self.removed_assets {
+            assets.insert(file.clone(), Arc::clone(bytes));
         }
     }
 
@@ -393,17 +439,6 @@ impl AssetInbox {
     }
 }
 
-enum Thumb {
-    Ready(TextureHandle),
-    Failed,
-}
-
-struct ThumbSource<'a> {
-    file: &'a str,
-    bytes: Arc<[u8]>,
-    format: CostumeFormat,
-}
-
 #[derive(Clone)]
 struct PendingDelete {
     name: String,
@@ -420,22 +455,40 @@ struct PendingRename {
     after: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BatchRenameMode {
+    Numbered,
+    Replace,
+}
+
+struct BatchRenameState {
+    indices: Vec<usize>,
+    mode: BatchRenameMode,
+    prefix: String,
+    find: String,
+    replace: String,
+    confirm_dynamic: bool,
+}
+
+struct GroupRenameState {
+    before: String,
+    name: String,
+}
+
 pub struct CostumesPanel {
     paint: PaintEditor,
     selected: Option<usize>,
-    search: String,
     generation: Option<u64>,
     measurements: HashMap<String, Option<[f32; 2]>>,
-    thumbnails: HashMap<String, Thumb>,
-    thumbnail_hold: HashMap<String, (String, f64)>,
+    thumbnails: CostumeThumbnails,
+    list: CostumeListState,
     paint_cache_key: Option<(u64, Option<usize>)>,
     paint_costumes: Vec<PaintCostume>,
     inbox: AssetInbox,
     pending_delete: Option<PendingDelete>,
-    drag_from: Option<usize>,
-    drag_target: Option<usize>,
-    reveal_selected: bool,
-    list_width: Option<f32>,
+    pending_batch_delete: Option<Vec<usize>>,
+    batch_rename: Option<BatchRenameState>,
+    group_rename: Option<GroupRenameState>,
     error: Option<String>,
     pending_rename: Option<PendingRename>,
     empty_bytes: Arc<[u8]>,
@@ -446,19 +499,17 @@ impl Default for CostumesPanel {
         Self {
             paint: PaintEditor::default(),
             selected: None,
-            search: String::new(),
             generation: None,
             measurements: HashMap::new(),
-            thumbnails: HashMap::new(),
-            thumbnail_hold: HashMap::new(),
+            thumbnails: CostumeThumbnails::default(),
+            list: CostumeListState::default(),
             paint_cache_key: None,
             paint_costumes: Vec::new(),
             inbox: AssetInbox::default(),
             pending_delete: None,
-            drag_from: None,
-            drag_target: None,
-            reveal_selected: false,
-            list_width: None,
+            pending_batch_delete: None,
+            batch_rename: None,
+            group_rename: None,
             error: None,
             pending_rename: None,
             empty_bytes: Arc::from(Vec::<u8>::new().into_boxed_slice()),
@@ -475,36 +526,44 @@ pub fn is_costume_file_name(name: &str) -> bool {
         || lower.ends_with(".jpeg")
 }
 
-fn costume_format(file: &str, bytes: &[u8]) -> CostumeFormat {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return CostumeFormat::Png;
+fn costumes_signature(project: &Project) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    project.costumes.len().hash(&mut hasher);
+    for costume in &project.costumes {
+        costume.name.hash(&mut hasher);
+        costume.file.hash(&mut hasher);
+        costume.group.hash(&mut hasher);
+        for value in costume.center.iter().chain(costume.size.iter()) {
+            value.to_bits().hash(&mut hasher);
+        }
     }
-    if bytes.starts_with(&[0xff, 0xd8]) {
-        return CostumeFormat::Jpeg;
-    }
-    let head_len = bytes.len().min(256);
-    if bytes[..head_len]
-        .windows(4)
-        .any(|part| part.eq_ignore_ascii_case(b"<svg"))
-    {
-        return CostumeFormat::Svg;
-    }
-    let lower = file.to_ascii_lowercase();
-    if lower.ends_with(".svg") {
-        CostumeFormat::Svg
-    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-        CostumeFormat::Jpeg
-    } else {
-        CostumeFormat::Png
-    }
+    hasher.finish()
 }
 
-fn format_extension(format: CostumeFormat) -> &'static str {
-    match format {
-        CostumeFormat::Svg => "svg",
-        CostumeFormat::Png => "png",
-        CostumeFormat::Jpeg => "jpg",
+fn batch_rename_dynamic(project: &Project, state: &BatchRenameState) -> bool {
+    let selected: BTreeSet<usize> = state.indices.iter().copied().collect();
+    if selected
+        .iter()
+        .any(|&index| index >= project.costumes.len())
+    {
+        return false;
     }
+    let names: Vec<String> = project
+        .costumes
+        .iter()
+        .map(|costume| costume.name.clone())
+        .collect();
+    let renamed = match state.mode {
+        BatchRenameMode::Numbered => numbered_batch_names(&names, &selected, &state.prefix),
+        BatchRenameMode::Replace => {
+            replaced_batch_names(&names, &selected, &state.find, &state.replace)
+        }
+    };
+    renamed.into_iter().any(|(index, after)| {
+        let before = &project.costumes[index].name;
+        before != &after
+            && (costume_prefix_used(project, before) || costume_prefix_used(project, &after))
+    })
 }
 
 /// 生成専用の素材を一覧から外す。現在の `.1z` には入らないが、将来の印に備える。
@@ -514,7 +573,7 @@ fn user_costume(costume: &Costume) -> bool {
 
 fn unique_name_except(project: &Project, base: &str, ignore: Option<usize>) -> String {
     let base = if base.trim().is_empty() {
-        "コスチューム"
+        "costume"
     } else {
         base.trim()
     };
@@ -582,6 +641,58 @@ pub(crate) fn rename_costume_refs(project: &mut Project, old: &str, new: &str) {
         if lyric.costume == old {
             lyric.costume.clear();
             lyric.costume.push_str(new);
+        }
+    }
+}
+
+fn renamed_value<'a>(renames: &'a [(String, String)], value: &str) -> Option<&'a str> {
+    renames
+        .iter()
+        .find(|(before, _)| before.as_str() == value)
+        .map(|(_, after)| after.as_str())
+}
+
+fn rename_many_in_args(builtin: Builtin, args: &mut [Option<Expr>], renames: &[(String, String)]) {
+    for (param, arg) in builtin.params().iter().zip(args.iter_mut()) {
+        if param.kind == ParamKind::Costume
+            && let Some(Expr::Text { value }) = arg
+            && let Some(after) = renamed_value(renames, value)
+        {
+            value.clear();
+            value.push_str(after);
+        }
+    }
+}
+
+fn rename_many_in_blocks(blocks: &mut [Block], renames: &[(String, String)]) {
+    for block in blocks {
+        match &mut block.stmt {
+            Stmt::Builtin { builtin, args, .. } => rename_many_in_args(*builtin, args, renames),
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                rename_many_in_blocks(then, renames);
+                rename_many_in_blocks(otherwise, renames);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                rename_many_in_blocks(body, renames);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 複数件の定数参照を1回で入れ替える。`a -> b` と `b -> c` が混ざっても連鎖しない。
+fn rename_costume_refs_many(project: &mut Project, renames: &[(String, String)]) {
+    rename_many_in_blocks(&mut project.init, renames);
+    rename_many_in_blocks(&mut project.frame, renames);
+    for function in &mut project.functions {
+        rename_many_in_blocks(&mut function.body, renames);
+    }
+    for lyric in &mut project.timeline.lyrics {
+        if let Some(after) = renamed_value(renames, &lyric.costume) {
+            lyric.costume.clear();
+            lyric.costume.push_str(after);
         }
     }
 }
@@ -686,52 +797,22 @@ pub(crate) fn costume_prefix_used(project: &Project, name: &str) -> bool {
             .any(|function| blocks_use_costume_prefix(&function.body, name))
 }
 
-fn unpremultiply(pixels: &mut [u8]) {
-    for px in pixels.as_chunks_mut::<4>().0 {
-        let alpha = u32::from(px[3]);
-        if alpha == 0 {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-        } else if alpha != 255 {
-            for channel in &mut px[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-            }
+fn unique_name_in_used(used: &mut HashSet<String>, base: &str) -> String {
+    let base = if base.trim().is_empty() {
+        "costume"
+    } else {
+        base.trim()
+    };
+    if used.insert(base.to_owned()) {
+        return base.to_owned();
+    }
+    for number in 2.. {
+        let candidate = format!("{base}{number}");
+        if used.insert(candidate.clone()) {
+            return candidate;
         }
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn now_seconds() -> f64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_secs_f64()
-}
-
-#[cfg(target_arch = "wasm32")]
-fn now_seconds() -> f64 {
-    web_sys::window()
-        .and_then(|window| window.performance())
-        .map_or(0.0, |clock| clock.now() / 1000.0)
-}
-
-fn thumbnail_dest_rect(frame: Rect, pixels: [usize; 2]) -> Rect {
-    let width = pixels[0].max(1) as f32;
-    let height = pixels[1].max(1) as f32;
-    let scale = (frame.width() / width).min(frame.height() / height);
-    let size = vec2((width * scale).max(1.0), (height * scale).max(1.0));
-    Rect::from_center_size(frame.center(), size)
-}
-
-fn paint_thumbnail(ui: &Ui, frame: Rect, texture: &TextureHandle) {
-    ui.painter().image(
-        texture.id(),
-        thumbnail_dest_rect(frame, texture.size()),
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-        Color32::WHITE,
-    );
+    unreachable!()
 }
 
 impl CostumesPanel {
@@ -761,7 +842,7 @@ impl CostumesPanel {
             return *size;
         }
         let size = ez_render::measure_costume(bytes, format, options);
-        if self.measurements.len() >= MAX_THUMBNAILS {
+        if self.measurements.len() >= MAX_MEASUREMENTS {
             self.measurements.clear();
         }
         self.measurements.insert(file.to_owned(), size);
@@ -954,7 +1035,7 @@ impl CostumesPanel {
                     } else {
                         document.edit(prepared);
                     }
-                    self.defer_thumbnail(&before_file, &after_file);
+                    self.thumbnails.defer(&before_file, &after_file);
                 }
             }
         }
@@ -965,13 +1046,16 @@ impl CostumesPanel {
 
     fn add_asset(&mut self, document: &mut Document, loaded: LoadedAsset) {
         if !is_costume_file_name(&loaded.name) {
-            self.error = Some(format!("SVG、PNG、JPEGだけ追加できます: {}", loaded.name));
+            self.error = Some(format!(
+                "Only SVG, PNG and JPEG files can be added: {}",
+                loaded.name
+            ));
             return;
         }
         let format = costume_format(&loaded.name, &loaded.bytes);
         let options = rw_paint::paint_svg_options();
         let Some(size) = ez_render::measure_costume(&loaded.bytes, format, &options) else {
-            self.error = Some(format!("画像を読めませんでした: {}", loaded.name));
+            self.error = Some(format!("Could not read image: {}", loaded.name));
             return;
         };
         let extension = loaded
@@ -983,7 +1067,7 @@ impl CostumesPanel {
         let stem = PathBuf::from(&loaded.name)
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "コスチューム".into());
+            .unwrap_or_else(|| "costume".into());
         let (index, edit) = {
             let project = document.project();
             let name = unique_name(project, &stem);
@@ -991,6 +1075,7 @@ impl CostumesPanel {
             let bytes: Arc<[u8]> = Arc::from(loaded.bytes.into_boxed_slice());
             let present_before = document.assets().get(&file).is_some();
             let costume = Costume {
+                group: None,
                 name,
                 file: file.clone(),
                 center: [size[0] / 2.0, size[1] / 2.0],
@@ -1012,7 +1097,9 @@ impl CostumesPanel {
         };
         document.edit(edit);
         self.selected = Some(index);
-        self.reveal_selected = true;
+        self.list.selection = BTreeSet::from([index]);
+        self.list.anchor = Some(index);
+        self.list.reveal_selected = true;
         self.error = None;
     }
 
@@ -1032,7 +1119,96 @@ impl CostumesPanel {
         };
         document.edit(edit);
         self.selected = Some(index + 1);
-        self.reveal_selected = true;
+        self.list.selection = BTreeSet::from([index + 1]);
+        self.list.anchor = Some(index + 1);
+        self.list.reveal_selected = true;
+    }
+
+    fn add_blank(&mut self, document: &mut Document) {
+        const EMPTY_COSTUME_SVG: &[u8] = include_bytes!(
+            "../../../assets/gui/lib/default-project/cd21514d0531fdffb22204e0ec5ed84a.svg"
+        );
+        let bytes_vec = EMPTY_COSTUME_SVG.to_vec();
+        let options = rw_paint::paint_svg_options();
+        let Some(size) = ez_render::measure_costume(&bytes_vec, CostumeFormat::Svg, &options)
+        else {
+            self.error = Some("Could not create a blank costume".into());
+            return;
+        };
+        let bytes: Arc<[u8]> = Arc::from(bytes_vec.into_boxed_slice());
+        let file = ez_file::asset_file_name(bytes.as_ref(), "svg");
+        let (index, edit) = {
+            let project = document.project();
+            let present_before = document.assets().get(&file).is_some();
+            let costume = Costume {
+                group: None,
+                name: unique_name(project, "costume"),
+                file: file.clone(),
+                center: [0.0, 0.0],
+                size: size.map(f64::from),
+            };
+            let index = project.costumes.len();
+            (
+                index,
+                CostumeInsertEdit {
+                    index,
+                    costume,
+                    asset: Some(InsertedAsset {
+                        file,
+                        bytes,
+                        remove_on_revert: !present_before,
+                    }),
+                },
+            )
+        };
+        document.edit(edit);
+        self.selected = Some(index);
+        self.list.selection = BTreeSet::from([index]);
+        self.list.anchor = Some(index);
+        self.list.reveal_selected = true;
+        self.error = None;
+    }
+
+    fn export(&mut self, document: &Document, index: usize) {
+        let prepared = (|| {
+            let costume = document.project().costumes.get(index)?;
+            let bytes = document.assets().get(&costume.file)?.clone();
+            let extension = costume
+                .file
+                .rsplit('.')
+                .next()
+                .filter(|extension| !extension.is_empty())
+                .unwrap_or("bin");
+            Some((export_file_name(&costume.name, extension), bytes))
+        })();
+        let Some((file_name, bytes)) = prepared else {
+            self.error = Some("Could not export the costume".into());
+            return;
+        };
+        if let Err(error) = save_exported_costume(&file_name, &bytes) {
+            self.error = Some(error);
+        } else {
+            self.error = None;
+        }
+    }
+
+    fn request_delete(&mut self, document: &mut Document, index: usize) {
+        let Some(costume) = document.project().costumes.get(index) else {
+            return;
+        };
+        let name = costume.name.clone();
+        let file = costume.file.clone();
+        let constant = costume_name_used(document.project(), &name);
+        let dynamic = costume_prefix_used(document.project(), &name);
+        if constant || dynamic {
+            self.pending_delete = Some(PendingDelete {
+                name,
+                file,
+                dynamic: dynamic && !constant,
+            });
+        } else {
+            self.delete(document, index);
+        }
     }
 
     fn delete(&mut self, document: &mut Document, index: usize) {
@@ -1047,18 +1223,405 @@ impl CostumesPanel {
         } else {
             Some(index.min(remaining - 1))
         };
+        self.list.selection = self.selected.into_iter().collect();
+        self.list.anchor = self.selected;
         self.pending_delete = None;
     }
 
-    fn reorder(&mut self, document: &mut Document, from: usize, to: usize) {
-        if from == to {
+    fn affected(&self, index: usize) -> BTreeSet<usize> {
+        if self.list.selection.contains(&index) {
+            self.list.selection.clone()
+        } else {
+            BTreeSet::from([index])
+        }
+    }
+
+    fn display_order(&self, project: &Project) -> Vec<usize> {
+        let visible: Vec<usize> = project
+            .costumes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, costume)| user_costume(costume).then_some(index))
+            .collect();
+        let rows = display_rows(&project.costumes, &visible, &self.list.closed_groups, "");
+        item_order(&rows)
+    }
+
+    /// `order` は変更前の添字を並べたもの。選択中の添字も同じ対応で新しい位置へ写す。
+    fn apply_order(&mut self, document: &mut Document, order: Vec<usize>) {
+        let prepared = {
+            let project = document.project();
+            if order.len() != project.costumes.len()
+                || order.iter().copied().collect::<HashSet<_>>().len() != order.len()
+                || order.iter().any(|&index| index >= project.costumes.len())
+            {
+                return;
+            }
+            let after: Vec<Costume> = order
+                .iter()
+                .map(|&index| project.costumes[index].clone())
+                .collect();
+            if after == project.costumes {
+                return;
+            }
+            CostumesEdit::new(project, document.assets(), after)
+        };
+        let old_selection = self.list.selection.clone();
+        let old_active = self.selected;
+        document.edit(prepared);
+        let mut new_position = HashMap::new();
+        for (position, old_index) in order.iter().enumerate() {
+            new_position.insert(*old_index, position);
+        }
+        self.list.selection = old_selection
+            .iter()
+            .filter_map(|index| new_position.get(index).copied())
+            .collect();
+        self.selected = old_active
+            .and_then(|index| new_position.get(&index).copied())
+            .or_else(|| self.list.selection.iter().next().copied());
+        self.list.anchor = self
+            .list
+            .anchor
+            .and_then(|index| new_position.get(&index).copied());
+        self.list.reveal_selected = true;
+    }
+
+    fn apply_reorder(
+        &mut self,
+        document: &mut Document,
+        moving: BTreeSet<usize>,
+        insertion: usize,
+    ) {
+        let order = self.display_order(document.project());
+        if order.len() != document.project().costumes.len() {
             return;
         }
-        if from >= document.project().costumes.len() || to >= document.project().costumes.len() {
+        let next = move_items(&order, &moving, insertion);
+        self.apply_order(document, next);
+    }
+
+    fn apply_move(
+        &mut self,
+        document: &mut Document,
+        moving: BTreeSet<usize>,
+        command: MoveCommand,
+    ) {
+        let order = self.display_order(document.project());
+        if order.len() != document.project().costumes.len() || moving.is_empty() {
             return;
         }
-        document.edit(CostumeReorderEdit { from, to });
-        self.selected = Some(to);
+        let insertion = match command {
+            MoveCommand::Top => 0,
+            MoveCommand::Bottom => order.len(),
+            MoveCommand::Step(step) if step < 0 => moving
+                .iter()
+                .filter_map(|index| order.iter().position(|item| item == index))
+                .min()
+                .map_or(0, |position| position.saturating_sub(1)),
+            MoveCommand::Step(_) => moving
+                .iter()
+                .filter_map(|index| order.iter().position(|item| item == index))
+                .max()
+                .map_or(order.len(), |position| (position + 2).min(order.len())),
+        };
+        let next = move_items(&order, &moving, insertion);
+        self.apply_order(document, next);
+    }
+
+    fn duplicate_many(&mut self, document: &mut Document, indices: BTreeSet<usize>) {
+        if indices.len() == 1
+            && let Some(&index) = indices.iter().next()
+        {
+            self.duplicate(document, index);
+            return;
+        }
+        let prepared = {
+            let project = document.project();
+            if indices.iter().any(|&index| index >= project.costumes.len()) {
+                return;
+            }
+            let mut used: HashSet<String> = project
+                .costumes
+                .iter()
+                .map(|costume| costume.name.clone())
+                .collect();
+            let mut after = Vec::with_capacity(project.costumes.len() + indices.len());
+            let mut new_selection = BTreeSet::new();
+            for (index, costume) in project.costumes.iter().enumerate() {
+                after.push(costume.clone());
+                if indices.contains(&index) {
+                    let mut copy = costume.clone();
+                    copy.name = unique_name_in_used(&mut used, &copy.name);
+                    after.push(copy);
+                    new_selection.insert(after.len() - 1);
+                }
+            }
+            (
+                CostumesEdit::new(project, document.assets(), after),
+                new_selection,
+            )
+        };
+        let (edit, new_selection) = prepared;
+        document.edit(edit);
+        self.list.selection = new_selection;
+        self.selected = self.list.selection.iter().next().copied();
+        self.list.anchor = self.selected;
+        self.list.reveal_selected = true;
+    }
+
+    fn request_delete_many(&mut self, document: &mut Document, indices: BTreeSet<usize>) {
+        if indices.len() == 1
+            && let Some(&index) = indices.iter().next()
+        {
+            self.request_delete(document, index);
+            return;
+        }
+        let used = indices.iter().any(|&index| {
+            document
+                .project()
+                .costumes
+                .get(index)
+                .is_some_and(|costume| {
+                    costume_name_used(document.project(), &costume.name)
+                        || costume_prefix_used(document.project(), &costume.name)
+                })
+        });
+        if used {
+            self.pending_batch_delete = Some(indices.iter().copied().collect());
+        } else {
+            self.delete_many(document, indices);
+        }
+    }
+
+    fn delete_many(&mut self, document: &mut Document, indices: BTreeSet<usize>) {
+        if indices.len() == 1
+            && let Some(&index) = indices.iter().next()
+        {
+            self.delete(document, index);
+            return;
+        }
+        let prepared = {
+            let project = document.project();
+            let remaining_user = project
+                .costumes
+                .iter()
+                .enumerate()
+                .filter(|(index, costume)| !indices.contains(index) && user_costume(costume))
+                .count();
+            if remaining_user == 0 {
+                self.error = Some("At least one costume is required".into());
+                return;
+            }
+            let after: Vec<Costume> = project
+                .costumes
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !indices.contains(index))
+                .map(|(_, costume)| costume.clone())
+                .collect();
+            CostumesEdit::new(project, document.assets(), after)
+        };
+        document.edit(prepared);
+        self.list.selection.clear();
+        self.list.anchor = None;
+        self.selected = None;
+        self.pending_batch_delete = None;
+    }
+
+    fn export_many(&mut self, document: &Document, indices: BTreeSet<usize>) {
+        if indices.len() == 1
+            && let Some(&index) = indices.iter().next()
+        {
+            self.export(document, index);
+            return;
+        }
+        let mut files = Vec::new();
+        let mut used_names = HashSet::new();
+        for &index in &indices {
+            let Some(costume) = document.project().costumes.get(index) else {
+                continue;
+            };
+            let Some(bytes) = document.assets().get(&costume.file).cloned() else {
+                continue;
+            };
+            let extension = costume
+                .file
+                .rsplit('.')
+                .next()
+                .filter(|extension| !extension.is_empty())
+                .unwrap_or("bin");
+            let mut file_name = export_file_name(&costume.name, extension);
+            if !used_names.insert(file_name.clone()) {
+                let (stem, extension) = file_name.rsplit_once('.').map_or(
+                    (file_name.clone(), "bin".to_owned()),
+                    |(stem, extension)| (stem.to_owned(), extension.to_owned()),
+                );
+                for number in 2.. {
+                    file_name = format!("{stem}{number}.{extension}");
+                    if used_names.insert(file_name.clone()) {
+                        break;
+                    }
+                }
+            }
+            files.push((file_name, bytes));
+        }
+        if files.is_empty() {
+            self.error = Some("Could not export the costumes".into());
+            return;
+        }
+        if let Err(error) = save_exported_costumes(&files) {
+            self.error = Some(error);
+        } else {
+            self.error = None;
+        }
+    }
+
+    fn group_selected(&mut self, document: &mut Document) {
+        let indices = self.list.selection.clone();
+        let prepared = {
+            let project = document.project();
+            if indices.is_empty() || indices.iter().any(|&index| index >= project.costumes.len()) {
+                return;
+            }
+            let groups: HashSet<String> = project
+                .costumes
+                .iter()
+                .filter_map(|costume| costume.group.clone())
+                .collect();
+            let group = new_group_name(&groups);
+            let mut after = project.costumes.clone();
+            for &index in &indices {
+                after[index].group = Some(group.clone());
+            }
+            (CostumesEdit::new(project, document.assets(), after), group)
+        };
+        let (edit, group) = prepared;
+        document.edit(edit);
+        self.list.closed_groups.remove(&group);
+    }
+
+    fn ungroup_indices(&mut self, document: &mut Document, indices: &BTreeSet<usize>) {
+        let prepared = {
+            let project = document.project();
+            let mut after = project.costumes.clone();
+            let mut changed = false;
+            for &index in indices {
+                if let Some(costume) = after.get_mut(index) {
+                    changed |= costume.group.take().is_some();
+                }
+            }
+            if !changed {
+                return;
+            }
+            CostumesEdit::new(project, document.assets(), after)
+        };
+        document.edit(prepared);
+    }
+
+    fn ungroup_named(&mut self, document: &mut Document, group: &str) {
+        let indices: BTreeSet<usize> = document
+            .project()
+            .costumes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, costume)| {
+                (costume.group.as_deref() == Some(group)).then_some(index)
+            })
+            .collect();
+        self.ungroup_indices(document, &indices);
+    }
+
+    fn rename_group_confirm(&mut self, document: &mut Document, state: GroupRenameState) {
+        let requested = state.name.trim();
+        if requested.is_empty() || requested == state.before {
+            return;
+        }
+        let prepared = {
+            let project = document.project();
+            let used: HashSet<String> = project
+                .costumes
+                .iter()
+                .filter_map(|costume| costume.group.clone())
+                .filter(|group| group != &state.before)
+                .collect();
+            let mut name = requested.to_owned();
+            if used.contains(&name) {
+                for number in 2.. {
+                    let candidate = format!("{requested}{number}");
+                    if !used.contains(&candidate) {
+                        name = candidate;
+                        break;
+                    }
+                }
+            }
+            let mut after = project.costumes.clone();
+            let mut changed = false;
+            for costume in &mut after {
+                if costume.group.as_deref() == Some(state.before.as_str()) {
+                    costume.group = Some(name.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                return;
+            }
+            (CostumesEdit::new(project, document.assets(), after), name)
+        };
+        let (edit, name) = prepared;
+        let was_closed = self.list.closed_groups.remove(&state.before);
+        document.edit(edit);
+        if was_closed {
+            self.list.closed_groups.insert(name);
+        }
+    }
+
+    fn sort_by_name(&mut self, document: &mut Document) {
+        let names: Vec<String> = document
+            .project()
+            .costumes
+            .iter()
+            .map(|costume| costume.name.clone())
+            .collect();
+        let order = name_sorted_indices(&names);
+        self.apply_order(document, order);
+    }
+
+    fn apply_batch_rename(&mut self, document: &mut Document, state: BatchRenameState) {
+        let selected: BTreeSet<usize> = state.indices.iter().copied().collect();
+        let prepared = {
+            let project = document.project();
+            if selected
+                .iter()
+                .any(|&index| index >= project.costumes.len())
+            {
+                return;
+            }
+            let names: Vec<String> = project
+                .costumes
+                .iter()
+                .map(|costume| costume.name.clone())
+                .collect();
+            let renamed = match state.mode {
+                BatchRenameMode::Numbered => numbered_batch_names(&names, &selected, &state.prefix),
+                BatchRenameMode::Replace => {
+                    replaced_batch_names(&names, &selected, &state.find, &state.replace)
+                }
+            };
+            let mut changes = Vec::new();
+            for (index, after) in renamed {
+                let before = project.costumes[index].name.clone();
+                if before != after {
+                    changes.push((index, before, after));
+                }
+            }
+            if changes.is_empty() {
+                return;
+            }
+            CostumesRenameEdit { changes }
+        };
+        document.edit(prepared);
+        self.paint.reload_active();
     }
 
     fn receive_files(
@@ -1074,7 +1637,7 @@ impl CostumesPanel {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if !is_costume_file_name(&name) {
-                self.error = Some(format!("SVG、PNG、JPEGだけ追加できます: {name}"));
+                self.error = Some(format!("Only SVG, PNG and JPEG files can be added: {name}"));
                 continue;
             }
             receive_dropped_file(self.inbox.clone(), file, name, ctx);
@@ -1085,219 +1648,77 @@ impl CostumesPanel {
             ctx.request_repaint();
         }
     }
+}
 
-    fn defer_thumbnail(&mut self, before: &str, after: &str) {
-        if before == after {
-            return;
+fn export_file_name(name: &str, extension: &str) -> String {
+    let mut clean = String::new();
+    for ch in name.trim().chars() {
+        if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            clean.push('_');
+        } else {
+            clean.push(ch);
         }
-        let origin = self
-            .thumbnail_hold
-            .get(before)
-            .map_or_else(|| before.to_owned(), |(origin, _)| origin.clone());
-        if self.thumbnail_hold.len() >= MAX_THUMBNAILS {
-            self.thumbnail_hold.clear();
-        }
-        self.thumbnail_hold
-            .insert(after.to_owned(), (origin, now_seconds() + 0.2));
     }
+    if clean.is_empty() {
+        clean.push_str("costume");
+    }
+    format!("{clean}.{extension}")
+}
 
-    fn measurement_thumb(
-        &mut self,
-        ui: &Ui,
-        rect: Rect,
-        source: ThumbSource<'_>,
-        options: &resvg::usvg::Options,
-        deadline: f64,
-    ) {
-        let file = source.file;
-        if let Some((origin, until)) = self.thumbnail_hold.get(file).cloned() {
-            let now = now_seconds();
-            if now < until {
-                if let Some(Thumb::Ready(texture)) = self.thumbnails.get(&origin) {
-                    paint_thumbnail(ui, rect, texture);
-                }
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs_f64(
-                        (until - now).max(0.01),
-                    ));
-                return;
-            }
-            self.thumbnail_hold.remove(file);
-        }
-        if let Some(thumb) = self.thumbnails.get(file) {
-            match thumb {
-                Thumb::Ready(texture) => paint_thumbnail(ui, rect, texture),
-                Thumb::Failed => {}
-            }
-            return;
-        }
-        if now_seconds() > deadline {
-            return;
-        }
-        let thumb = match ez_render::costume_preview(
-            source.bytes,
-            source.format,
-            THUMBNAIL_SIDE,
-            options,
-        ) {
-            Some(mut image) => {
-                unpremultiply(&mut image.pixels);
-                let color = egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width as usize, image.height as usize],
-                    &image.pixels,
-                );
-                let texture = ui.ctx().load_texture(
-                    format!("costume-thumb/{file}"),
-                    color,
-                    TextureOptions::LINEAR,
-                );
-                Thumb::Ready(texture)
-            }
-            None => Thumb::Failed,
+#[cfg(not(target_arch = "wasm32"))]
+fn save_exported_costume(file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    let Some(path) = rfd::FileDialog::new().set_file_name(file_name).save_file() else {
+        return Ok(());
+    };
+    std::fs::write(&path, bytes).map_err(|error| format!("Could not save the costume: {error}"))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_exported_costume(file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    crate::files::download_bytes(file_name, bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unique_export_path(directory: &std::path::Path, file_name: &str) -> PathBuf {
+    let path = directory.join(file_name);
+    if !path.exists() {
+        return path;
+    }
+    let (stem, extension) = file_name
+        .rsplit_once('.')
+        .map_or((file_name, ""), |(stem, extension)| (stem, extension));
+    for number in 2.. {
+        let candidate = if extension.is_empty() {
+            directory.join(format!("{stem}{number}"))
+        } else {
+            directory.join(format!("{stem}{number}.{extension}"))
         };
-        if self.thumbnails.len() >= MAX_THUMBNAILS {
-            self.thumbnails.clear();
+        if !candidate.exists() {
+            return candidate;
         }
-        self.thumbnails.insert(file.to_owned(), thumb);
-        ui.ctx().request_repaint();
     }
+    unreachable!()
+}
 
-    fn list_ui(
-        &mut self,
-        ui: &mut Ui,
-        ctx: &mut PanelContext,
-        visible: &[usize],
-    ) -> (Option<usize>, Option<usize>, bool, bool) {
-        let mut add = false;
-        let mut duplicate = false;
-        let mut delete = false;
-        let mut selected = None;
-        let theme = ctx.theme;
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            let width = (ui.available_width() - 8.0).max(40.0);
-            ui.add_sized(
-                vec2(width, 24.0),
-                egui::TextEdit::singleline(&mut self.search).hint_text("検索"),
-            );
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add_space(6.0);
-            add = list_button(ui, "追加", theme);
-            duplicate = list_button(ui, "複製", theme);
-            delete = list_button(ui, "削除", theme);
-        });
-        ui.add_space(4.0);
-        ui.painter().line_segment(
-            [ui.max_rect().left_top(), ui.max_rect().right_top()],
-            Stroke::new(1.0, theme.ui_black_transparent),
-        );
-
-        let project = ctx.document.project();
-        let assets = ctx.document.assets();
-        let options = rw_paint::paint_svg_options();
-        let deadline = now_seconds() + THUMBNAIL_BUDGET_SECONDS;
-        let query = self.search.to_lowercase();
-        let filtered: Vec<usize> = visible
-            .iter()
-            .copied()
-            .filter(|&index| {
-                query.is_empty() || project.costumes[index].name.to_lowercase().contains(&query)
-            })
-            .collect();
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let mut scroll = egui::ScrollArea::vertical()
-            .id_salt("costume-list")
-            .auto_shrink([false, false]);
-        if self.reveal_selected {
-            if let Some(row) = self
-                .selected
-                .and_then(|selected| filtered.iter().position(|&index| index == selected))
-            {
-                let center = (ui.available_height() - ROW_HEIGHT).max(0.0) * 0.5;
-                let offset = (row as f32 * ROW_HEIGHT - center).max(0.0);
-                scroll = scroll.vertical_scroll_offset(offset);
-            }
-            self.reveal_selected = false;
-        }
-        scroll.show_rows(ui, ROW_HEIGHT, filtered.len(), |ui, range| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            for row in range {
-                let index = filtered[row];
-                let costume = &project.costumes[index];
-                let width = ui.available_width();
-                let (rect, response) =
-                    ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click_and_drag());
-                if response.drag_started() {
-                    self.drag_from = Some(index);
-                    self.drag_target = Some(index);
-                }
-                if self.drag_from.is_some() && response.hovered() {
-                    self.drag_target = Some(index);
-                }
-                if response.clicked() {
-                    selected = Some(index);
-                }
-                let is_selected = self.selected == Some(index);
-                if is_selected || response.hovered() {
-                    ui.painter().rect_filled(
-                        rect,
-                        3.0,
-                        if is_selected {
-                            theme.looks_transparent
-                        } else {
-                            theme.ui_black_transparent
-                        },
-                    );
-                }
-                let image_rect = Rect::from_center_size(
-                    pos2(rect.left() + 23.0, rect.center().y),
-                    vec2(30.0, 30.0),
-                );
-                ui.painter().rect(
-                    image_rect,
-                    2.0,
-                    theme.input_background,
-                    Stroke::new(1.0, theme.ui_black_transparent),
-                    StrokeKind::Inside,
-                );
-                let bytes = assets
-                    .get(&costume.file)
-                    .cloned()
-                    .unwrap_or_else(|| self.empty_bytes.clone());
-                let format = costume_format(&costume.file, &bytes);
-                self.measurement_thumb(
-                    ui,
-                    image_rect.shrink(1.0),
-                    ThumbSource {
-                        file: &costume.file,
-                        bytes: bytes.clone(),
-                        format,
-                    },
-                    &options,
-                    deadline,
-                );
-                text::paint(
-                    ui.painter(),
-                    pos2(rect.left() + 44.0, rect.center().y),
-                    Align2::LEFT_CENTER,
-                    &costume.name,
-                    text::NORMAL,
-                    false,
-                    theme.text_primary,
-                );
-            }
-        });
-        (
-            selected,
-            if add { Some(0) } else { None },
-            duplicate,
-            delete,
-        )
+#[cfg(not(target_arch = "wasm32"))]
+fn save_exported_costumes(files: &[(String, Arc<[u8]>)]) -> Result<(), String> {
+    let Some(directory) = rfd::FileDialog::new().pick_folder() else {
+        return Ok(());
+    };
+    for (file_name, bytes) in files {
+        let path = unique_export_path(&directory, file_name);
+        std::fs::write(&path, bytes)
+            .map_err(|error| format!("Could not save the costumes: {error}"))?;
     }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_exported_costumes(files: &[(String, Arc<[u8]>)]) -> Result<(), String> {
+    for (file_name, bytes) in files {
+        crate::files::download_bytes(file_name, bytes)?;
+    }
+    Ok(())
 }
 
 impl Panel for CostumesPanel {
@@ -1308,18 +1729,19 @@ impl Panel for CostumesPanel {
             self.selected = None;
             self.measurements.clear();
             self.thumbnails.clear();
-            self.thumbnail_hold.clear();
+            self.list.reset();
             self.paint_cache_key = None;
             self.paint_costumes.clear();
             self.pending_delete = None;
-            self.drag_from = None;
-            self.drag_target = None;
+            self.pending_batch_delete = None;
+            self.batch_rename = None;
+            self.group_rename = None;
             self.error = None;
             self.pending_rename = None;
         }
 
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, ctx.theme.ui_white);
+        rw_gui::asset_list::draw_wrapper(ui.painter(), rect, ctx.theme);
         let visible: Vec<usize> = ctx
             .document
             .project()
@@ -1331,61 +1753,108 @@ impl Panel for CostumesPanel {
         if self.selected.is_none_or(|index| !visible.contains(&index)) {
             self.selected = visible.first().copied();
         }
+        self.list.selection.retain(|index| visible.contains(index));
+        if self.list.selection.is_empty()
+            && let Some(index) = self.selected.filter(|index| visible.contains(index))
+        {
+            self.list.selection.insert(index);
+            self.list.anchor = Some(index);
+        }
+        if self
+            .selected
+            .is_some_and(|index| !self.list.selection.contains(&index))
+            && !self.list.selection.is_empty()
+        {
+            self.selected = self.list.selection.iter().next().copied();
+        }
 
-        let default_width = (rect.width() * 0.3).clamp(140.0, 180.0);
-        let left_width = clamp_list_width(rect.width(), self.list_width.unwrap_or(default_width));
+        let left_width = rw_gui::asset_list::selector_width_for(
+            ui.ctx(),
+            rw_gui::asset_list::AssetKind::Costumes,
+            rect.width(),
+        );
         let list_rect = Rect::from_min_size(rect.min, vec2(left_width, rect.height()));
         let editor_rect =
             Rect::from_min_max(pos2(rect.left() + left_width + 1.0, rect.top()), rect.max);
-        ui.painter().line_segment(
-            [
-                pos2(list_rect.right(), rect.top()),
-                pos2(list_rect.right(), rect.bottom()),
-            ],
-            Stroke::new(1.0, ctx.theme.ui_black_transparent),
-        );
+        rw_gui::asset_list::draw_detail_border(ui.painter(), editor_rect, ctx.theme);
 
-        let mut selection = None;
-        let mut add_requested = false;
-        let mut duplicate_requested = false;
-        let mut delete_requested = false;
-        ui.scope_builder(
-            UiBuilder::new()
-                .id_salt("costume-list-pane")
-                .max_rect(list_rect),
-            |ui| {
-                let (chosen, add, duplicate, delete) = self.list_ui(ui, ctx, &visible);
-                selection = chosen;
-                add_requested = add.is_some();
-                duplicate_requested = duplicate;
-                delete_requested = delete;
-            },
-        );
-        if let Some(index) = selection {
+        let outcome = ui
+            .scope_builder(
+                UiBuilder::new()
+                    .id_salt("costume-list-pane")
+                    .max_rect(list_rect),
+                |ui| {
+                    costume_list::show(
+                        ui,
+                        &mut self.list,
+                        &mut self.thumbnails,
+                        &ctx.document.project().costumes,
+                        ctx.document.assets(),
+                        &visible,
+                        self.selected,
+                        ctx.theme,
+                    )
+                },
+            )
+            .inner;
+        if let Some(index) = outcome.selected {
             self.selected = Some(index);
         }
-        if add_requested {
+        if outcome.upload {
             request_asset_file(self.inbox.clone(), ui.ctx());
         }
-        if duplicate_requested && let Some(index) = self.selected {
-            self.duplicate(ctx.document, index);
+        if outcome.paint {
+            self.add_blank(ctx.document);
             ui.ctx().request_repaint();
         }
-        if delete_requested
-            && let Some(index) = self.selected
-            && let Some(costume) = ctx.document.project().costumes.get(index)
-        {
-            let constant = costume_name_used(ctx.document.project(), &costume.name);
-            let dynamic = costume_prefix_used(ctx.document.project(), &costume.name);
-            if constant || dynamic {
-                self.pending_delete = Some(PendingDelete {
-                    name: costume.name.clone(),
-                    file: costume.file.clone(),
-                    dynamic: dynamic && !constant,
-                });
-            } else {
-                self.delete(ctx.document, index);
-            }
+        if let Some(index) = outcome.duplicate {
+            let affected = self.affected(index);
+            self.duplicate_many(ctx.document, affected);
+            ui.ctx().request_repaint();
+        }
+        if let Some(index) = outcome.export {
+            let affected = self.affected(index);
+            self.export_many(ctx.document, affected);
+        }
+        if let Some(index) = outcome.delete {
+            let affected = self.affected(index);
+            self.request_delete_many(ctx.document, affected);
+        }
+        if let Some(request) = outcome.reorder {
+            self.apply_reorder(ctx.document, request.moving, request.insertion);
+        }
+        if let Some(request) = outcome.move_request {
+            self.apply_move(ctx.document, request.moving, request.command);
+        }
+        if outcome.group_selection {
+            self.group_selected(ctx.document);
+        }
+        if outcome.ungroup_selection {
+            let indices = self.list.selection.clone();
+            self.ungroup_indices(ctx.document, &indices);
+        }
+        if outcome.rename_selection {
+            let indices = self.list.selection.iter().copied().collect();
+            self.batch_rename = Some(BatchRenameState {
+                indices,
+                mode: BatchRenameMode::Numbered,
+                prefix: "costume".into(),
+                find: String::new(),
+                replace: String::new(),
+                confirm_dynamic: false,
+            });
+        }
+        if let Some(group) = outcome.rename_group {
+            self.group_rename = Some(GroupRenameState {
+                name: group.clone(),
+                before: group,
+            });
+        }
+        if let Some(group) = outcome.ungroup_group {
+            self.ungroup_named(ctx.document, &group);
+        }
+        if outcome.sort_by_name {
+            self.sort_by_name(ctx.document);
         }
 
         if !ctx.costume_drops.is_empty() {
@@ -1400,8 +1869,8 @@ impl Panel for CostumesPanel {
         }
 
         let options = rw_paint::paint_svg_options();
-        let revision = ctx.document.revision();
-        let cache_key = (revision, self.selected);
+        let costume_revision = costumes_signature(ctx.document.project());
+        let cache_key = (costume_revision, self.selected);
         if self.paint_cache_key != Some(cache_key) {
             let project = ctx.document.project();
             let assets = ctx.document.assets();
@@ -1428,14 +1897,14 @@ impl Panel for CostumesPanel {
                         ctx.theme,
                         can_undo,
                         can_redo,
-                        revision,
+                        costume_revision,
                     );
                 } else {
                     text::paint(
                         ui.painter(),
                         editor_rect.center(),
                         Align2::CENTER_CENTER,
-                        "コスチュームを追加してください",
+                        "Add a costume",
                         text::NORMAL,
                         false,
                         ctx.theme.text_primary_transparent,
@@ -1443,25 +1912,6 @@ impl Panel for CostumesPanel {
                 }
             },
         );
-
-        // 行や編集画面よりあとに登録し、境目の近くでは幅変更を優先する。
-        let splitter = Rect::from_center_size(
-            pos2(list_rect.right(), rect.center().y),
-            vec2(7.0, rect.height()),
-        );
-        let splitter_response = ui.interact(
-            splitter,
-            egui::Id::unique("costume-list-splitter"),
-            Sense::drag(),
-        );
-        if splitter_response.hovered() || splitter_response.dragged() {
-            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-        }
-        if splitter_response.dragged()
-            && let Some(pointer) = ui.ctx().pointer_interact_pos()
-        {
-            self.list_width = Some(clamp_list_width(rect.width(), pointer.x - rect.left()));
-        }
 
         let edits = self.paint.take_edits();
         self.apply_paint_edits(ctx.document, edits);
@@ -1479,15 +1929,6 @@ impl Panel for CostumesPanel {
             None => {}
         }
 
-        if self.drag_from.is_some() && ui.input(|input| input.pointer.primary_released()) {
-            if let (Some(from), Some(to)) = (self.drag_from.take(), self.drag_target.take()) {
-                self.reorder(ctx.document, from, to);
-            } else {
-                self.drag_from = None;
-                self.drag_target = None;
-            }
-        }
-
         if let Some(pending) = self.pending_delete.clone() {
             let index =
                 ctx.document.project().costumes.iter().position(|costume| {
@@ -1501,21 +1942,21 @@ impl Panel for CostumesPanel {
             let mut cancel = false;
             let mut confirm = false;
             let use_text = if pending.dynamic {
-                "式から使われている可能性があります"
+                "may be used by an expression"
             } else {
-                "ブロックで使われています"
+                "is used by blocks"
             };
-            egui::Window::new("コスチュームを消す")
+            egui::Window::new("Delete Costume")
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
                 .show(ui.ctx(), |ui| {
-                    ui.label(format!("「{}」は{use_text}。消しますか？", pending.name));
+                    ui.label(format!("\"{}\" {use_text}. Delete it?", pending.name));
                     ui.horizontal(|ui| {
-                        if ui.button("やめる").clicked() {
+                        if ui.button("Cancel").clicked() {
                             cancel = true;
                         }
-                        if ui.button("消す").clicked() {
+                        if ui.button("Delete").clicked() {
                             confirm = true;
                         }
                     });
@@ -1524,6 +1965,127 @@ impl Panel for CostumesPanel {
                 self.delete(ctx.document, index);
             } else if cancel || !open {
                 self.pending_delete = None;
+            }
+        }
+
+        if let Some(indices) = self.pending_batch_delete.clone() {
+            let mut open = true;
+            let mut cancel = false;
+            let mut confirm = false;
+            egui::Window::new("Delete Costumes")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Some selected costumes are used by blocks or expressions.");
+                    ui.label("Delete them?");
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                        if ui.button("Delete").clicked() {
+                            confirm = true;
+                        }
+                    });
+                });
+            if confirm {
+                self.delete_many(ctx.document, indices.iter().copied().collect());
+            } else if cancel || !open {
+                self.pending_batch_delete = None;
+            }
+        }
+
+        if self.batch_rename.is_some() {
+            let mut open = true;
+            let mut cancel = false;
+            let mut confirm = false;
+            let dynamic = self
+                .batch_rename
+                .as_ref()
+                .is_some_and(|state| batch_rename_dynamic(ctx.document.project(), state));
+            if let Some(state) = self.batch_rename.as_mut() {
+                egui::Window::new("Rename Costumes")
+                    .collapsible(false)
+                    .resizable(false)
+                    .open(&mut open)
+                    .show(ui.ctx(), |ui| {
+                        ui.label(format!("{} selected", state.indices.len()));
+                        ui.radio_value(&mut state.mode, BatchRenameMode::Numbered, "Numbered");
+                        ui.horizontal(|ui| {
+                            ui.label("Prefix");
+                            ui.text_edit_singleline(&mut state.prefix);
+                        });
+                        ui.radio_value(
+                            &mut state.mode,
+                            BatchRenameMode::Replace,
+                            "Find and replace",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Find");
+                            ui.text_edit_singleline(&mut state.find);
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Replace");
+                            ui.text_edit_singleline(&mut state.replace);
+                        });
+                        if dynamic {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(190, 45, 45),
+                                "Some names may overlap dynamically joined names.",
+                            );
+                            ui.checkbox(&mut state.confirm_dynamic, "Rename anyway");
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                            let input_ready =
+                                state.mode == BatchRenameMode::Numbered || !state.find.is_empty();
+                            if ui
+                                .add_enabled(
+                                    input_ready && (!dynamic || state.confirm_dynamic),
+                                    egui::Button::new("Rename"),
+                                )
+                                .clicked()
+                            {
+                                confirm = true;
+                            }
+                        });
+                    });
+            }
+            if confirm && let Some(state) = self.batch_rename.take() {
+                self.apply_batch_rename(ctx.document, state);
+            } else if cancel || !open {
+                self.batch_rename = None;
+            }
+        }
+
+        if self.group_rename.is_some() {
+            let mut open = true;
+            let mut cancel = false;
+            let mut confirm = false;
+            if let Some(state) = self.group_rename.as_mut() {
+                egui::Window::new("Rename Group")
+                    .collapsible(false)
+                    .resizable(false)
+                    .open(&mut open)
+                    .show(ui.ctx(), |ui| {
+                        ui.label("Group name");
+                        ui.text_edit_singleline(&mut state.name);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                            if ui.button("Rename").clicked() {
+                                confirm = true;
+                            }
+                        });
+                    });
+            }
+            if confirm && let Some(state) = self.group_rename.take() {
+                self.rename_group_confirm(ctx.document, state);
+            } else if cancel || !open {
+                self.group_rename = None;
             }
         }
 
@@ -1543,21 +2105,21 @@ impl Panel for CostumesPanel {
                 let mut open = true;
                 let mut cancel = false;
                 let mut confirm = false;
-                egui::Window::new("コスチューム名の確認")
+                egui::Window::new("Rename Costume")
                     .collapsible(false)
                     .resizable(false)
                     .open(&mut open)
                     .show(ui.ctx(), |ui| {
-                        ui.label("式で組み立てる名前と重なる可能性があります。");
+                        ui.label("The new name may overlap a dynamically joined name.");
                         ui.label(format!(
-                            "「{}」から「{}」へ改名しますか？",
+                            "Rename \"{}\" to \"{}\"?",
                             pending.before, pending.after
                         ));
                         ui.horizontal(|ui| {
-                            if ui.button("やめる").clicked() {
+                            if ui.button("Cancel").clicked() {
                                 cancel = true;
                             }
-                            if ui.button("改名する").clicked() {
+                            if ui.button("Rename").clicked() {
                                 confirm = true;
                             }
                         });
@@ -1589,7 +2151,7 @@ impl Panel for CostumesPanel {
 #[cfg(not(target_arch = "wasm32"))]
 fn request_asset_file(inbox: AssetInbox, ctx: &egui::Context) {
     let Some(path) = rfd::FileDialog::new()
-        .add_filter("画像", &["svg", "png", "jpg", "jpeg"])
+        .add_filter("Images", &["svg", "png", "jpg", "jpeg"])
         .pick_file()
     else {
         return;
@@ -1600,7 +2162,7 @@ fn request_asset_file(inbox: AssetInbox, ctx: &egui::Context) {
         .unwrap_or_default();
     match std::fs::read(&path) {
         Ok(bytes) => inbox.push(LoadedAsset { name, bytes }),
-        Err(error) => log::error!("画像を読めませんでした: {error}"),
+        Err(error) => log::error!("Could not read image: {error}"),
     }
     ctx.request_repaint();
 }
@@ -1614,7 +2176,7 @@ fn receive_dropped_file(
 ) {
     match file.bytes() {
         Ok(bytes) => inbox.push(LoadedAsset { name, bytes }),
-        Err(error) => log::error!("画像を読めませんでした: {error}"),
+        Err(error) => log::error!("Could not read image: {error}"),
     }
     ctx.request_repaint();
 }
@@ -1772,23 +2334,10 @@ mod tests {
     }
 
     #[test]
-    fn thumbnail_destination_keeps_aspect_and_minimum_thickness() {
-        let frame = Rect::from_min_size(pos2(10.0, 20.0), vec2(30.0, 30.0));
-        let wide = thumbnail_dest_rect(frame, [64, 16]);
-        assert!((wide.width() - 30.0).abs() < 0.001);
-        assert!((wide.height() - 7.5).abs() < 0.001);
-        assert_eq!(wide.center(), frame.center());
-
-        let thin = thumbnail_dest_rect(frame, [64, 1]);
-        assert!((thin.width() - 30.0).abs() < 0.001);
-        assert!((thin.height() - 1.0).abs() < 0.001);
-        assert_eq!(thin.center(), frame.center());
-    }
-
-    #[test]
     fn grouped_paint_edits_keep_only_the_outer_image_state() {
         let mut project = crate::document::empty_project();
         project.costumes.push(Costume {
+            group: None,
             name: "base".into(),
             file: "base.svg".into(),
             center: [5.0, 5.0],
@@ -1834,6 +2383,7 @@ mod tests {
         let mut project = crate::document::empty_project();
         for name in ["one", "two"] {
             project.costumes.push(Costume {
+                group: None,
                 name: name.into(),
                 file: format!("{name}.svg"),
                 center: [0.0, 0.0],
@@ -1877,6 +2427,7 @@ mod tests {
     fn dynamic_costume_rename_waits_for_confirmation() {
         let mut project = crate::document::empty_project();
         project.costumes.push(Costume {
+            group: None,
             name: "Text//0".into(),
             file: "text.svg".into(),
             center: [0.0, 0.0],
@@ -1919,5 +2470,86 @@ mod tests {
         rename_costume_refs(&mut project, "wave", "ring");
         assert!(!costume_name_used(&project, "wave"));
         assert!(costume_name_used(&project, "ring"));
+    }
+
+    fn constant_costume(block: &Block) -> &str {
+        let Stmt::Builtin { args, .. } = &block.stmt else {
+            panic!("not a builtin block");
+        };
+        let index = Builtin::Queue.param_index("costume").unwrap();
+        let Some(Expr::Text { value }) = &args[index] else {
+            panic!("not a costume constant");
+        };
+        value
+    }
+
+    #[test]
+    fn batch_rename_updates_references_without_chaining() {
+        let mut project = crate::document::empty_project();
+        for name in ["x", "costume1"] {
+            project.costumes.push(Costume {
+                group: None,
+                name: name.into(),
+                file: format!("{name}.svg"),
+                center: [0.0, 0.0],
+                size: [1.0, 1.0],
+            });
+        }
+        let mut first = costume_param_block("x");
+        first.id = BlockId(10);
+        let mut second = costume_param_block("costume1");
+        second.id = BlockId(11);
+        project.frame.push(first);
+        project.frame.push(second);
+
+        let mut edit = CostumesRenameEdit {
+            changes: vec![
+                (0, "x".into(), "costume1".into()),
+                (1, "costume1".into(), "costume2".into()),
+            ],
+        };
+        edit.apply(&mut project);
+        assert_eq!(constant_costume(&project.frame[0]), "costume1");
+        assert_eq!(constant_costume(&project.frame[1]), "costume2");
+
+        edit.revert(&mut project);
+        assert_eq!(constant_costume(&project.frame[0]), "x");
+        assert_eq!(constant_costume(&project.frame[1]), "costume1");
+    }
+
+    #[test]
+    fn batch_delete_is_one_undo_entry_and_restores_assets() {
+        let mut project = crate::document::empty_project();
+        let mut assets = Assets::default();
+        for name in ["a", "b", "c"] {
+            project.costumes.push(Costume {
+                group: None,
+                name: name.into(),
+                file: format!("{name}.png"),
+                center: [0.0, 0.0],
+                size: [1.0, 1.0],
+            });
+            assets.insert(
+                format!("{name}.png"),
+                Arc::from(vec![1u8].into_boxed_slice()),
+            );
+        }
+        let mut document = Document::new(project, assets, None);
+        let mut panel = CostumesPanel::default();
+        panel.delete_many(&mut document, BTreeSet::from([0, 1]));
+
+        assert_eq!(document.project().costumes.len(), 1);
+        assert!(document.assets().get("a.png").is_none());
+        assert!(document.assets().get("b.png").is_none());
+        assert!(document.assets().get("c.png").is_some());
+        assert_eq!(document.undo_entry_len(0), 1);
+
+        assert!(document.undo());
+        assert_eq!(document.project().costumes.len(), 3);
+        assert!(document.assets().get("a.png").is_some());
+        assert!(document.assets().get("b.png").is_some());
+        assert!(document.redo());
+        assert_eq!(document.project().costumes.len(), 1);
+        assert!(document.assets().get("a.png").is_none());
     }
 }

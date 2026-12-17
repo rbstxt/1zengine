@@ -30,10 +30,10 @@ pub use ops::{
 pub use schema::{format_time_range, hsva_to_hex, parse_time_range};
 
 use convert::root_positions;
-use definitions::{param_input, time_field};
+use definitions::{color_field_name, param_input, time_field};
 use schema::{
-    TIME_BIT, block_ref, builtin_features, is_time_pair, number_text, parse_block_ref,
-    parse_builtin_opcode,
+    TIME_BIT, block_ref, builtin_features, color_bit, is_color_start, is_time_pair, number_text,
+    parse_block_ref, parse_builtin_opcode,
 };
 use xml_write::toolbox_xml;
 
@@ -299,6 +299,13 @@ impl BlocksEditor {
             return false;
         };
         let internal = self.internal_id(id);
+        // 入力を個別にした形には範囲欄が無い。数値を止めず、通常の更新へ戻す。
+        if let Some(block) = self.editor.workspace().blocks.get(&internal)
+            && let Some((_, bits)) = parse_builtin_opcode(&block.opcode)
+            && bits & TIME_BIT == 0
+        {
+            return false;
+        }
         self.editor.preview_field(
             internal,
             time_field(&params[param]),
@@ -407,10 +414,13 @@ impl BlocksEditor {
         if edited {
             let signatures_before = user_function_signatures(&self.project);
             let vars = self.project.vars.clone();
+            let forms_before = definitions::builtin_forms(&self.project);
             self.apply_workspace();
             let signatures_changed = signatures_before != user_function_signatures(&self.project);
             self.body_only = events.is_empty() && !signatures_changed && vars == self.project.vars;
-            if signatures_changed || vars != self.project.vars {
+            // 貼り付けなどで今まで無かった形のブロックが来たら、その定義も送る。
+            let forms_changed = forms_before != definitions::builtin_forms(&self.project);
+            if signatures_changed || vars != self.project.vars || forms_changed {
                 self.state.targets = section_targets(&self.project);
                 self.editor
                     .set_toolbox_xml(Some(toolbox_xml(&self.project)));
@@ -435,7 +445,17 @@ impl BlocksEditor {
                         self.expand_inputs(&block_id);
                     }
                 }
-                _ => {}
+                _ => {
+                    if let Some(color) = id.strip_prefix("ez_expand_color:")
+                        && let Some(block_id) = block_id
+                    {
+                        self.change_color_input(&block_id, color, true);
+                    } else if let Some(color) = id.strip_prefix("ez_collapse_color:")
+                        && let Some(block_id) = block_id
+                    {
+                        self.change_color_input(&block_id, color, false);
+                    }
+                }
             }
         }
 
@@ -498,8 +518,43 @@ impl BlocksEditor {
             expanded
         };
         if changed {
+            let forms_before = definitions::builtin_forms(&self.project);
             self.editor.take_local_edit();
             self.apply_workspace();
+            if forms_before != definitions::builtin_forms(&self.project) {
+                self.send_definitions();
+            }
+            self.pending_events.push(BlocksEvent::Edited);
+        }
+    }
+
+    fn change_color_input(&mut self, internal: &str, color: &str, expand: bool) {
+        let Some(block) = self.project_block_id(internal) else {
+            return;
+        };
+        // 色の値を作品側から読むので、切り替え前にワークスペースの編集を取り込む。
+        self.editor.take_local_edit();
+        self.apply_workspace();
+        let changed = {
+            let project = &self.project;
+            let mut changed = false;
+            self.editor
+                .update_workspace(&mut self.runtime, |workspace| {
+                    changed = if expand {
+                        expand::expand_builtin_color(workspace, project, internal, block, color)
+                    } else {
+                        expand::collapse_builtin_color(workspace, project, internal, block, color)
+                    };
+                });
+            changed
+        };
+        if changed {
+            let forms_before = definitions::builtin_forms(&self.project);
+            self.editor.take_local_edit();
+            self.apply_workspace();
+            if forms_before != definitions::builtin_forms(&self.project) {
+                self.send_definitions();
+            }
             self.pending_events.push(BlocksEvent::Edited);
         }
     }
@@ -750,14 +805,47 @@ struct EzHooks;
 
 impl Hooks for EzHooks {
     fn context_menu(&self, block: Option<BlockView<'_>>, items: &mut Vec<MenuItem>) {
-        if block.is_some_and(|block| {
-            parse_builtin_opcode(block.opcode).is_some_and(|(_, bits)| bits != 0)
-        }) {
-            items.push(MenuItem {
-                id: "ez_expand_inputs".to_owned(),
-                label: "時間・色・選択肢を式の入力にする".to_owned(),
-                enabled: true,
+        if let Some(block) = block
+            && let Some((builtin, bits)) = parse_builtin_opcode(block.opcode)
+        {
+            let params = builtin.params();
+            let color_field_clicked = block.field.as_deref().is_some_and(|field| {
+                field.strip_prefix("C_").is_some_and(|color| {
+                    builtin
+                        .param_index(color)
+                        .is_some_and(|index| is_color_start(params, index))
+                })
             });
+            if bits != 0 && !color_field_clicked {
+                items.push(MenuItem {
+                    id: "ez_expand_inputs".to_owned(),
+                    label: "Use separate inputs".to_owned(),
+                    enabled: true,
+                });
+            }
+            for (index, param) in params.iter().enumerate() {
+                if !is_color_start(params, index) {
+                    continue;
+                }
+                let bit = color_bit(params, index);
+                let color = param.name;
+                if bits & bit != 0 {
+                    let field_name = color_field_name(param);
+                    if block.field.as_deref() == Some(field_name.as_str()) {
+                        items.push(MenuItem {
+                            id: format!("ez_expand_color:{color}"),
+                            label: "Use separate inputs".to_owned(),
+                            enabled: true,
+                        });
+                    }
+                } else {
+                    items.push(MenuItem {
+                        id: format!("ez_collapse_color:{color}"),
+                        label: "Use color picker".to_owned(),
+                        enabled: true,
+                    });
+                }
+            }
         }
         items.push(MenuItem {
             id: "ez_manage_variables".to_owned(),
@@ -1307,6 +1395,23 @@ mod tests {
                 .id,
             id
         );
+    }
+
+    #[test]
+    fn range_preview_falls_back_when_inputs_are_expanded() {
+        let (project, id) = reveal_test_project();
+        let mut editor = BlocksEditor::new(project.clone(), None);
+        editor.editor.patch_workspace(|workspace| {
+            workspace.blocks.insert(
+                block_ref(id),
+                rw_blocks::blocks_model::Block {
+                    opcode: crate::schema::builtin_opcode(Builtin::Easing, 0),
+                    ..Default::default()
+                },
+            );
+        });
+        let param = Builtin::Easing.param_index("start").unwrap();
+        assert!(!editor.preview_time_range(&project, id, param));
     }
 
     #[test]

@@ -896,6 +896,7 @@ mod tests {
             file: "missing.png".to_owned(),
             center: [8.0, 8.0],
             size: [16.0, 16.0],
+            group: None,
         });
         let assets = Assets::default();
         let first = costume_sources(&project, &assets);

@@ -180,12 +180,14 @@ fn base_project(name: &str, vars: Vec<Var>) -> Project {
         frame: Vec::new(),
         costumes: vec![
             Costume {
+                group: None,
                 name: "Red".to_owned(),
                 file: "red.svg".to_owned(),
                 center: [50.0, 50.0],
                 size: [100.0, 100.0],
             },
             Costume {
+                group: None,
                 name: "Blue".to_owned(),
                 file: "blue.svg".to_owned(),
                 center: [50.0, 50.0],
@@ -1135,6 +1137,7 @@ fn reset_case() -> Project {
 fn costume_case() -> Project {
     let mut project = base_project("costume", vec![scalar("missing"), scalar("number")]);
     project.costumes.push(Costume {
+        group: None,
         name: "1".to_owned(),
         file: "blue.svg".to_owned(),
         center: [50.0, 50.0],
@@ -1381,7 +1384,7 @@ fn shapes_parity_case() -> Project {
             vec![
                 Some(txt("Circle")),
                 Some(num(0.0)),
-                Some(num(1.0)),
+                None,
                 Some(num(80.0)),
                 Some(num(20.0)),
                 Some(num(90.0)),
@@ -2290,6 +2293,9 @@ impl Interp {
         for (i, param) in builtin.params().iter().enumerate() {
             match args.get(i).cloned().flatten() {
                 Some(expr) => out.push(self.eval(&expr, env)),
+                None if builtin == Builtin::Shockwave && param.name == "length" => {
+                    out.push(Value::Num(1.2 * self.project.timeline.bpm / 60.0));
+                }
                 None => out.push(match param.default {
                     ez_core::builtin::DefaultValue::Num(n) => Value::Num(n),
                     ez_core::builtin::DefaultValue::Text(s) => Value::Text(s.to_owned()),
@@ -3232,11 +3238,14 @@ impl Interp {
                 let sequence_plan = (|| {
                     let shape_v = Self::const_arg(raw_args, 0)?;
                     let start_v = Self::const_arg(raw_args, 1)?;
-                    let length_v = Self::const_arg(raw_args, 2)?;
+                    let length_c = if raw_args.get(2).is_none_or(Option::is_none) {
+                        length
+                    } else {
+                        Self::const_arg(raw_args, 2)?.to_number()
+                    };
                     let grid_v = Self::const_arg(raw_args, 7)?;
                     let stroke_v = Self::const_arg(raw_args, 13)?;
                     let start_c = start_v.to_number();
-                    let length_c = length_v.to_number();
                     let grid_c = grid_v.to_number();
                     let stroke_c = stroke_v.to_number();
                     if length_c <= 0.0 {

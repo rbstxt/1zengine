@@ -22,9 +22,9 @@ use rw_bridge::Runtime;
 use rw_core::{AppState, Command, EditorTab};
 use rw_theme::{REM, Theme};
 
+pub use super::widgets::TooltipPlace;
 use super::widgets::{
-    self, MAIN_BUTTON, MORE_BUTTON, TooltipPlace, extensions_primary, looks_secondary_dark,
-    looks_transparent,
+    self, MAIN_BUTTON, MORE_BUTTON, extensions_primary, looks_secondary_dark, looks_transparent,
 };
 
 const CLOSE_DELAY: f64 = 0.300; // `action-menu.jsx:10`
@@ -198,23 +198,39 @@ fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
     )
 }
 
-pub fn show(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionMenuClick {
+    Main,
+    More(usize),
+}
+
+/// 見た目と開閉だけを描くActionMenu。押された項目だけを返し、命令体系には依存しない。
+#[allow(clippy::too_many_arguments)]
+pub fn show_visual<'a, Title, Icon>(
     ui: &mut Ui,
     id: egui::Id,
     main_rect: Rect,
-    spec: &ActionMenuSpec,
-    app: &mut AppState,
-    rt: &mut dyn Runtime,
+    main_title: &str,
+    main_icon: ImageSource<'static>,
+    more_len: usize,
+    more_title: Title,
+    more_icon: Icon,
+    tooltip_place: TooltipPlace,
     theme: &Theme,
-) {
+) -> Option<ActionMenuClick>
+where
+    Title: Fn(usize) -> &'a str,
+    Icon: Fn(usize) -> ImageSource<'static>,
+{
     let now = ui.input(|i| i.time);
     let mut state = ui
         .data_mut(|d| d.get_temp::<MenuState>(id))
         .unwrap_or_default();
+    let mut clicked = None;
 
     let main_size = main_rect.width().min(main_rect.height()).max(20.0);
     let more_size = (main_size * (MORE_BUTTON / MAIN_BUTTON)).round().max(18.0);
-    let content_h = more_size * spec.more.len() as f32;
+    let content_h = more_size * more_len as f32;
 
     // `.more-buttons` の `max-height` を CSS の `transition: max-height 1s` どおりに進める。
     // 表示高さは `min(内容高, max-height)`（`overflow-y: hidden`）。
@@ -298,7 +314,7 @@ pub fn show(
         );
         let buttons_clip = menu_rect.intersect(ui.clip_rect());
         let buttons_painter = ui.painter().with_clip_rect(buttons_clip);
-        for (i, button) in spec.more.iter().enumerate() {
+        for i in 0..more_len {
             // 配列の先頭が一番上。メニュー上端と一緒にメインボタンから滑らかにせり上がる。
             let top = menu_rect.top() + more_size * i as f32;
             let rect =
@@ -337,13 +353,13 @@ pub fn show(
             buttons_painter.rect_filled(rect, radius, lerp_color(dark, hover_color, hover_t));
             // `.more-icon { width/height: calc($more-button-size - 1rem) }` (`action-menu.css:121-124`).
             let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(MORE_ICON_SIZE));
-            widgets::paint_icon_in(&buttons_painter, icon_rect, button.icon.clone());
+            widgets::paint_icon_in(&buttons_painter, icon_rect, more_icon(i));
             if is_hovered {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                widgets::draw_tooltip(ui, rect, &button.title, spec.tooltip_place, theme);
+                widgets::draw_tooltip(ui, rect, more_title(i), tooltip_place, theme);
             }
             if response.clicked() && !state.force_hidden {
-                dispatch(app, rt, &button.action);
+                clicked = Some(ActionMenuClick::More(i));
                 snap_close(ui.ctx(), id, &mut state);
             }
         }
@@ -386,23 +402,23 @@ pub fn show(
     let compact = rw_addons::Addons::settings_for(ui.ctx())
         .map_or(rw_addons::theme::CompactMetrics::NORMAL, |settings| settings.compact())
         .active;
-    let main_icon = if compact {
+    let main_icon_size = if compact {
         MAIN_ICON_COMPACT
     } else {
         MAIN_ICON_SIZE
     };
-    let icon_rect = Rect::from_center_size(center, Vec2::splat(main_icon * scale));
+    let icon_rect = Rect::from_center_size(center, Vec2::splat(main_icon_size * scale));
     if rw_i18n::is_rtl() {
-        paint_icon_flipped(ui, icon_rect, spec.main_icon.clone());
+        paint_icon_flipped(ui, icon_rect, main_icon.clone());
     } else {
-        widgets::paint_icon(ui, icon_rect, spec.main_icon.clone());
+        widgets::paint_icon(ui, icon_rect, main_icon.clone());
     }
     if main_hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        widgets::draw_tooltip(ui, main_rect, &spec.title, spec.tooltip_place, theme);
+        widgets::draw_tooltip(ui, main_rect, main_title, tooltip_place, theme);
     }
     if main_response.clicked() {
-        dispatch(app, rt, &spec.main_action);
+        clicked = Some(ActionMenuClick::Main);
         // `clickDelayer` blurs the button so it does not keep focus after being clicked
         // (`action-menu.jsx:104-114`).
         ui.memory_mut(|memory| memory.surrender_focus(id.with("main")));
@@ -410,6 +426,39 @@ pub fn show(
     }
 
     ui.data_mut(|d| d.insert_temp(id, state));
+    clicked
+}
+
+pub fn show(
+    ui: &mut Ui,
+    id: egui::Id,
+    main_rect: Rect,
+    spec: &ActionMenuSpec,
+    app: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+) {
+    let clicked = show_visual(
+        ui,
+        id,
+        main_rect,
+        &spec.title,
+        spec.main_icon.clone(),
+        spec.more.len(),
+        |index| spec.more[index].title.as_str(),
+        |index| spec.more[index].icon.clone(),
+        spec.tooltip_place,
+        theme,
+    );
+    match clicked {
+        Some(ActionMenuClick::Main) => dispatch(app, rt, &spec.main_action),
+        Some(ActionMenuClick::More(index)) => {
+            if let Some(button) = spec.more.get(index) {
+                dispatch(app, rt, &button.action);
+            }
+        }
+        None => {}
+    }
 }
 
 fn snap_close(ctx: &egui::Context, id: egui::Id, state: &mut MenuState) {

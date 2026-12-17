@@ -550,7 +550,7 @@ impl AppAudio {
         let promise = match context.decode_audio_data(&array.buffer()) {
             Ok(promise) => promise,
             Err(error) => {
-                self.error = Some(format!("Could not start decoding the music: {error:?}"));
+                self.error = Some(format!("Could not start music decoding: {error:?}"));
                 return;
             }
         };
@@ -589,7 +589,7 @@ impl AppAudio {
         let context = match web_sys::AudioContext::new() {
             Ok(context) => context,
             Err(error) => {
-                self.error = Some(format!("Could not create audio output: {error:?}"));
+                self.error = Some(format!("Could not create the audio output: {error:?}"));
                 return None;
             }
         };
@@ -601,7 +601,7 @@ impl AppAudio {
             }
         };
         if let Err(error) = gain.connect_with_audio_node(&context.destination()) {
-            self.error = Some(format!("Could not connect audio output: {error:?}"));
+            self.error = Some(format!("Could not connect the audio output: {error:?}"));
             return None;
         }
         let interrupted = Rc::clone(&self.context_interrupted);

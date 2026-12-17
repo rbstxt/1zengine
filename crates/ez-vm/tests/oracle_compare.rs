@@ -892,6 +892,7 @@ fn random_project(seed: u64) -> Project {
         frame,
         costumes: (0..5)
             .map(|index| Costume {
+                group: None,
                 name: format!("c{index}"),
                 file: format!("c{index}.svg"),
                 center: [0.0, 0.0],
@@ -1060,4 +1061,21 @@ fn random_projects_match_oracle_bit_exactly() {
             panic!("seed {seed}: {err}\n最小化した project.json:\n{json}");
         }
     }
+}
+
+#[test]
+fn shockwave_without_length_matches_oracle() {
+    let mut project = fixed_num_overflow_project();
+    project.timeline.bpm = 150.0;
+    project.timeline.end = 4.0;
+    project.timeline.offset = 0.0;
+    project.frame = vec![Block {
+        id: bid(1),
+        stmt: Stmt::Builtin {
+            builtin: Builtin::Shockwave,
+            args: vec![None; Builtin::Shockwave.params().len()],
+            outputs: Vec::new(),
+        },
+    }];
+    compare_frames(&project, &[0.1, 0.6, 1.19, 1.21]).unwrap();
 }

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ez_core::builtin::DefaultValue;
+use ez_core::builtin::{DefaultValue, shockwave_default_length};
 use ez_core::{
     Assign, BinaryOp, Block, BlockId, Builtin, Clock, Expr, MathOp, Place, Project, Stmt,
 };
@@ -235,7 +235,7 @@ impl<'a> Emit<'a> {
 
     fn lower(&mut self) {
         if self.project.functions.len() > usize::from(u16::MAX) + 1 {
-            self.diags.push(Diagnostic::new(None, "関数が多すぎます"));
+            self.diags.push(Diagnostic::new(None, "Too many functions"));
         }
         for index in 0..self.project.functions.len() {
             self.emit_func(index);
@@ -255,7 +255,8 @@ impl<'a> Emit<'a> {
             || self.n_total > u64::from(u16::MAX)
             || self.v_total > u64::from(u16::MAX)
         {
-            self.diags.push(Diagnostic::new(None, "式が大きすぎます"));
+            self.diags
+                .push(Diagnostic::new(None, "Expression is too large"));
         }
         self.code.nregs = u16::try_from(self.n_total).unwrap_or(u16::MAX);
         self.code.vregs = u16::try_from(self.v_total).unwrap_or(u16::MAX);
@@ -331,7 +332,7 @@ impl<'a> Emit<'a> {
     fn table_index(&mut self, len: usize, label: &str) -> u16 {
         if len > usize::from(u16::MAX) {
             self.diags
-                .push(Diagnostic::new(None, format!("{label}が多すぎます")));
+                .push(Diagnostic::new(None, format!("Too many {label}")));
             return u16::MAX;
         }
         len as u16
@@ -2567,7 +2568,7 @@ impl<'a> Emit<'a> {
             Builtin::Arc => DRAW_ARC,
             _ => DRAW_SHAPE,
         };
-        let index = self.table_index(self.code.draws.len(), "描画ブロック");
+        let index = self.table_index(self.code.draws.len(), "draw blocks");
         self.code.draws.push(DrawInst {
             block: id.0,
             op,
@@ -2791,10 +2792,14 @@ impl<'a> Emit<'a> {
         if let Some(Some(expr)) = args.get(index) {
             return self.emit_num(expr);
         }
-        let value = match builtin.params()[index].default {
-            DefaultValue::Num(value) => value,
-            DefaultValue::Flag(value) => f64::from(value),
-            DefaultValue::Text(value) => to_number(&Cell::text(value)),
+        let value = if builtin == Builtin::Shockwave && name == "length" {
+            shockwave_default_length(self.project.timeline.bpm)
+        } else {
+            match builtin.params()[index].default {
+                DefaultValue::Num(value) => value,
+                DefaultValue::Flag(value) => f64::from(value),
+                DefaultValue::Text(value) => to_number(&Cell::text(value)),
+            }
         };
         self.imm_n(value)
     }

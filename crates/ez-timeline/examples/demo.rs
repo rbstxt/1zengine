@@ -44,7 +44,7 @@ impl Default for Demo {
             tracks: vec![
                 Track {
                     id,
-                    label: "Easing 開始/長さ".into(),
+                    label: "Easing start/length".into(),
                     group: None,
                     color: egui::Color32::from_rgb(255, 76, 76),
                     start: 4.0,
@@ -53,13 +53,14 @@ impl Default for Demo {
                     expression_range: false,
                     editable: true,
                     selected: true,
+                    faint: false,
                 },
                 Track {
                     id: TrackId {
                         block: BlockId(2),
                         param: 1,
                     },
-                    label: "別の範囲".into(),
+                    label: "Another range".into(),
                     group: None,
                     color: egui::Color32::from_rgb(76, 151, 255),
                     start: 10.0,
@@ -68,6 +69,7 @@ impl Default for Demo {
                     expression_range: false,
                     editable: true,
                     selected: false,
+                    faint: true,
                 },
             ],
             args: EasingArgs {
@@ -133,7 +135,7 @@ impl Demo {
             TimelineEvent::RangeCreated { id, start, end } => {
                 self.tracks.push(Track {
                     id,
-                    label: "新しい範囲".into(),
+                    label: "New range".into(),
                     group: None,
                     color: egui::Color32::from_rgb(15, 189, 140),
                     start,
@@ -142,6 +144,7 @@ impl Demo {
                     expression_range: false,
                     editable: true,
                     selected: true,
+                    faint: false,
                 });
                 self.pending = None;
             }
@@ -170,18 +173,18 @@ impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui.horizontal(|ui| {
             if ui
-                .button(if self.playing { "停止" } else { "再生" })
+                .button(if self.playing { "Stop" } else { "Play" })
                 .clicked()
             {
                 self.playing = !self.playing;
             }
-            if ui.button("範囲を作る").clicked() {
+            if ui.button("Create range").clicked() {
                 self.pending = Some(TrackId {
                     block: BlockId(100),
                     param: 1,
                 });
             }
-            ui.label(format!("{:.2} 拍", self.playback));
+            ui.label(format!("{:.2} beats", self.playback));
         });
         ui.separator();
 
@@ -225,7 +228,7 @@ impl eframe::App for Demo {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions::default();
     eframe::run_native(
-        "ez-timeline デモ",
+        "ez-timeline demo",
         options,
         Box::new(|cc| {
             Theme::default().install(&cc.egui_ctx);

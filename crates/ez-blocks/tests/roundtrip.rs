@@ -304,6 +304,7 @@ fn sample_project() -> Project {
         &[
             ("shape", text("Half")),
             ("start", num(1.5)),
+            ("grid", num(20.0)),
             ("length", num(2.25)),
             ("h", num(12.34)),
             ("s", num(45.67)),
@@ -473,6 +474,7 @@ fn sample_project() -> Project {
         init,
         frame,
         costumes: vec![ez_core::Costume {
+            group: None,
             name: "dot".to_owned(),
             file: "dot.svg".to_owned(),
             center: [0.0, 0.0],
@@ -480,6 +482,21 @@ fn sample_project() -> Project {
         }],
         sounds: Vec::new(),
     }
+}
+
+fn single_builtin_project(builtin: Builtin, args: Vec<Option<Expr>>) -> Project {
+    let mut project = sample_project();
+    project.init.clear();
+    project.functions.clear();
+    project.frame = vec![Block {
+        id: BlockId(1),
+        stmt: Stmt::Builtin {
+            builtin,
+            args,
+            outputs: Vec::new(),
+        },
+    }];
+    project
 }
 
 fn roundtrip(project: &Project) -> (Project, BTreeMap<String, BlockId>, Workspace) {
@@ -498,8 +515,200 @@ fn project_roundtrip_is_exact() {
     assert!(
         document
             .definitions_json
-            .contains("%1 の %2 番目 を %3 にする")
+            .contains("set item %2 of %1 to %3")
     );
+    let definitions: serde_json::Value =
+        serde_json::from_str(&document.definitions_json).expect("定義 JSON が読める");
+    let easing = definitions
+        .as_array()
+        .expect("定義は配列")
+        .iter()
+        .find(|definition| {
+            definition["type"]
+                .as_str()
+                .is_some_and(|opcode| opcode.starts_with("ez_builtin_easing_"))
+        })
+        .expect("Easing の定義がある");
+    assert!(
+        easing["message0"]
+            .as_str()
+            .expect("文面がある")
+            .starts_with("Easing %1%2%3%4 %5")
+    );
+    for opcode in ["ez_if", "ez_if_else", "ez_round"] {
+        assert!(
+            document
+                .toolbox_xml
+                .contains(&format!(r#"type="{opcode}""#))
+        );
+    }
+    assert!(document.definitions_json.contains("Grid SW"));
+    assert!(document.definitions_json.contains("1/2 SW"));
+    assert!(document.definitions_json.contains("Curve In"));
+    assert!(!document.toolbox_xml.contains(r#"<block type="ez_bool""#));
+}
+
+#[test]
+fn every_standard_block_roundtrips_with_omitted_and_explicit_arguments() {
+    for builtin in Builtin::ALL {
+        let omitted = single_builtin_project(builtin, vec![None; builtin.params().len()]);
+        let (omitted_roundtrip, _, _) = roundtrip(&omitted);
+        assert_eq!(
+            omitted_roundtrip,
+            omitted,
+            "{} の省略引数が変わる",
+            builtin.label()
+        );
+
+        let args = builtin
+            .params()
+            .iter()
+            .map(|param| {
+                Some(match param.default {
+                    ez_core::builtin::DefaultValue::Num(value) => num(value),
+                    ez_core::builtin::DefaultValue::Text(value) => text(value),
+                    ez_core::builtin::DefaultValue::Flag(value) => bool_expr(value),
+                })
+            })
+            .collect();
+        let explicit = single_builtin_project(builtin, args);
+        let (explicit_roundtrip, _, _) = roundtrip(&explicit);
+        assert_eq!(
+            explicit_roundtrip,
+            explicit,
+            "{} の明示引数が変わる",
+            builtin.label()
+        );
+    }
+}
+
+#[test]
+fn grid_shape_choice_preserves_grid_width() {
+    let project = sample_project();
+    let (roundtrip, _, workspace) = roundtrip(&project);
+    assert_eq!(roundtrip, project);
+    let shockwave = workspace
+        .blocks
+        .values()
+        .find(|block| block.opcode.starts_with("ez_builtin_shockwave_"))
+        .expect("SW がある");
+    assert_eq!(
+        shockwave
+            .fields
+            .get("F_shape")
+            .map(|field| field.text.as_str()),
+        Some("grid:Half")
+    );
+}
+
+#[test]
+fn grid_expression_shows_grid_and_survives_shape_change() {
+    let builtin = Builtin::Shockwave;
+    let project = single_builtin_project(
+        builtin,
+        builtin_args(
+            builtin,
+            &[("shape", text("Circle")), ("grid", read("score"))],
+        ),
+    );
+    let (saved, _, workspace) = roundtrip(&project);
+    assert_eq!(saved, project);
+    let block = workspace
+        .blocks
+        .values()
+        .find(|block| block.opcode.starts_with("ez_builtin_shockwave_"))
+        .expect("SW がある");
+    assert_eq!(
+        block.fields.get("F_shape").map(|field| field.text.as_str()),
+        Some("grid:Circle")
+    );
+
+    let (_, _, mut changed) = roundtrip(&project);
+    changed
+        .blocks
+        .get_mut("b1")
+        .unwrap()
+        .fields
+        .get_mut("F_shape")
+        .unwrap()
+        .text = "Circle".into();
+    let (saved, _) = project_from_workspace(&changed, &project, &BTreeMap::new());
+    let Stmt::Builtin { args, .. } = &saved.frame[0].stmt else {
+        unreachable!();
+    };
+    assert_eq!(
+        args[builtin.param_index("grid").unwrap()],
+        Some(read("score")),
+        "式を捨てない"
+    );
+    assert_eq!(
+        args[builtin.param_index("shape").unwrap()],
+        Some(text("Circle"))
+    );
+}
+
+#[test]
+fn pasted_builtin_form_gets_a_definition() {
+    let donor_builtin = Builtin::Shockwave;
+    let donor = single_builtin_project(
+        donor_builtin,
+        builtin_args(
+            donor_builtin,
+            &[
+                ("shape", text("Circle")),
+                ("grid", read("score")),
+                ("h", read("score")),
+            ],
+        ),
+    );
+    let (_, _, donor_workspace) = roundtrip(&donor);
+    let donor_opcode = donor_workspace
+        .blocks
+        .values()
+        .find(|block| block.opcode.starts_with("ez_builtin_shockwave_"))
+        .expect("SW がある")
+        .opcode
+        .clone();
+    let mut base =
+        single_builtin_project(Builtin::Queue, vec![None; Builtin::Queue.params().len()]);
+    let base_document = document_for_project(&base, &BTreeMap::new());
+    assert!(!base_document.definitions_json.contains(&donor_opcode));
+    // 貼り付けで作品に入った形の定義が送られる。
+    base.frame.push(donor.frame[0].clone());
+    let pasted = document_for_project(&base, &BTreeMap::new());
+    assert!(pasted.definitions_json.contains(&donor_opcode));
+}
+
+#[test]
+fn clocks_are_separate_blocks_and_lyric_stays_out_of_the_palette() {
+    let project = sample_project();
+    let document = document_for_project(&project, &BTreeMap::new());
+    assert!(document.workspace_xml.contains(r#"type="ez_clock_lyric""#));
+    assert!(
+        document
+            .definitions_json
+            .contains(r#""type":"ez_clock_beat""#)
+    );
+    assert!(
+        document
+            .definitions_json
+            .contains(r#""type":"ez_clock_seconds""#)
+    );
+    assert!(
+        document
+            .definitions_json
+            .contains(r#""type":"ez_clock_section""#)
+    );
+    assert!(!document.toolbox_xml.contains(r#"type="ez_clock_lyric""#));
+    let sensing = document
+        .toolbox_xml
+        .split(r#"<category id="sensing""#)
+        .nth(1)
+        .and_then(|rest| rest.split("</category>").next())
+        .expect("Sensing カテゴリがある");
+    for opcode in ["ez_clock_beat", "ez_clock_seconds", "ez_clock_section"] {
+        assert!(sensing.contains(opcode), "{opcode} がパレットにない");
+    }
 }
 
 #[test]
@@ -802,4 +1011,201 @@ fn renaming_a_function_in_its_section_updates_calls_elsewhere() {
         )
     });
     assert!(calls_renamed);
+}
+
+#[test]
+fn builtin_definitions_match_the_workspace_and_palette() {
+    for builtin in Builtin::ALL {
+        let project = single_builtin_project(builtin, Vec::new());
+        let document = document_for_project(&project, &BTreeMap::new());
+        let (saved, _, workspace) = roundtrip(&project);
+        assert_eq!(saved, project);
+        let block = &workspace.blocks["b1"];
+        let definitions: Vec<serde_json::Value> =
+            serde_json::from_str(&document.definitions_json).unwrap();
+        let def = definitions
+            .iter()
+            .find(|def| def["type"] == block.opcode)
+            .unwrap();
+        let message = def["message0"].as_str().unwrap();
+        let args = def["args0"].as_array().unwrap();
+        let names: Vec<_> = args
+            .iter()
+            .map(|arg| arg["name"].as_str().unwrap())
+            .collect();
+        let palette = document
+            .toolbox_xml
+            .split_once(&format!(r#"type="{}""#, block.opcode))
+            .unwrap()
+            .1;
+        let palette = palette.split("</block>").next().unwrap();
+        for name in block.inputs.keys() {
+            if builtin == Builtin::Shockwave && name == "P_length" {
+                assert!(!names.contains(&"P_length"));
+            } else {
+                assert!(names.contains(&name.as_str()), "{builtin:?} {name}");
+            }
+        }
+        for (index, arg) in args.iter().enumerate() {
+            let name = names[index];
+            if name.starts_with("C_") {
+                assert_eq!(arg["type"], "field_colour_slider");
+                assert_eq!(block.fields[name].text, "#ffffffff");
+                assert!(palette.contains(&format!(r#"<field name="{name}">#ffffffff</field>"#)));
+            }
+            if arg["check"] == "Boolean" {
+                let field = format!("B_{}", name.strip_prefix("P_").unwrap());
+                assert_eq!(block.fields[&field].text, "false");
+                assert!(!block.inputs.contains_key(name));
+            }
+        }
+        if !builtin.outputs().is_empty() {
+            assert_eq!(
+                &names[..4],
+                &["OUT0", "OUTIDXOPEN0", "OUTINDEX0", "OUTIDXCLOSE0"]
+            );
+            assert!(message.starts_with(&format!("{} ", builtin.label())));
+        }
+        if builtin.outputs().len() == 2 {
+            assert_eq!(names[5], "OUT1");
+            assert!(message.contains("( %1%2%3%4%5 , %6%7%8%9%10 ) = "));
+        }
+        assert_eq!(
+            names.contains(&"T_start"),
+            matches!(builtin, Builtin::Easing | Builtin::BatchEasing)
+        );
+        if builtin == Builtin::Shockwave {
+            assert_eq!(names[0], "P_start");
+            assert!(names.contains(&"C_h") && names.contains(&"C_stroke_h"));
+        }
+    }
+}
+
+#[test]
+fn builtin_labels_have_no_input_names() {
+    let project = sample_project();
+    let document = document_for_project(&project, &BTreeMap::new());
+    let definitions: Vec<serde_json::Value> =
+        serde_json::from_str(&document.definitions_json).unwrap();
+    for def in &definitions {
+        let kind = def["type"].as_str().unwrap_or_default();
+        if !kind.starts_with("ez_builtin_") {
+            continue;
+        }
+        let message = def["message0"].as_str().unwrap_or_default();
+        for word in [
+            "st + lt", " sv ", " ev ", "( x", ", y", " x1", " y1", " x2", " y2", "dir ", "size ",
+            "costume", "inner", "outer", "angle", "scale", " points", " | t ", "min ", "max ",
+            "value ", "| start", "| end",
+        ] {
+            assert!(!message.contains(word), "{kind} {message} に {word}");
+        }
+    }
+}
+
+#[test]
+fn palette_sample_output_avoids_tmp_vars() {
+    let mut project = single_builtin_project(Builtin::Easing, Vec::new());
+    project.vars = vec![
+        Var {
+            name: "tmp.341".to_owned(),
+            kind: VarKind::Scalar,
+        },
+        Var {
+            name: "score".to_owned(),
+            kind: VarKind::Scalar,
+        },
+    ];
+    let document = document_for_project(&project, &BTreeMap::new());
+    assert!(document.toolbox_xml.contains(r#"name="OUT0">score<"#));
+    assert!(!document.toolbox_xml.contains(r#"name="OUT0">tmp.341<"#));
+}
+
+#[test]
+fn conditional_values_and_output_modes_survive_edits() {
+    for (builtin, values) in [
+        (
+            Builtin::Shockwave,
+            vec![
+                ("length", read("score")),
+                ("shape", read("score")),
+                ("grid", num(12.5)),
+            ],
+        ),
+        (
+            Builtin::BatchEasing,
+            vec![("speed", num(2.5)), ("offset_power", read("score"))],
+        ),
+        (Builtin::Queue, vec![("costume", text("grid:dot"))]),
+        (Builtin::Rotate, vec![]),
+        (Builtin::Bezier, vec![]),
+    ] {
+        let mut project = single_builtin_project(builtin, builtin_args(builtin, &values));
+        if let Stmt::Builtin { outputs, .. } = &mut project.frame[0].stmt
+            && builtin.outputs().len() == 2
+        {
+            *outputs = vec![
+                output_at("table", Assign::Set),
+                output_at("items", Assign::Mul),
+            ];
+        }
+        let (saved, _, _) = roundtrip(&project);
+        assert_eq!(saved, project);
+    }
+}
+
+#[test]
+fn checkbox_and_stroke_color_can_be_edited_after_omitting_arguments() {
+    let builtin = Builtin::Shockwave;
+    let project = single_builtin_project(builtin, vec![None, Some(num(4.0)), Some(num(7.0))]);
+    let (_, _, mut workspace) = roundtrip(&project);
+    let block = workspace.blocks.get_mut("b1").unwrap();
+    block.fields.get_mut("B_no_shadow").unwrap().text = "true".into();
+    block.fields.get_mut("C_stroke_h").unwrap().text = "#00ffff00".into();
+    block.fields.get_mut("F_shape").unwrap().text = "grid:Rect".into();
+    let (saved, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let Stmt::Builtin { args, .. } = &saved.frame[0].stmt else {
+        unreachable!()
+    };
+    assert_eq!(
+        *args,
+        builtin_args(
+            builtin,
+            &[
+                ("shape", text("Rect")),
+                ("start", num(4.0)),
+                ("length", num(7.0)),
+                ("grid", num(10.0)),
+                ("no_shadow", bool_expr(true)),
+                ("stroke_h", num(50.0)),
+                ("stroke_s", num(100.0)),
+                ("stroke_v", num(100.0)),
+                ("stroke_a", num(100.0)),
+            ]
+        )[..=builtin.param_index("stroke_a").unwrap()]
+    );
+    assert_eq!(roundtrip(&saved).0, saved);
+}
+
+#[test]
+fn boolean_reporter_can_be_removed_to_restore_the_checkbox() {
+    let builtin = Builtin::Line;
+    let args = builtin_args(
+        builtin,
+        &[("weighted", binary(BinaryOp::Lt, num(1.0), num(2.0)))],
+    );
+    let project = single_builtin_project(builtin, args);
+    let (saved, _, mut workspace) = roundtrip(&project);
+    assert_eq!(saved, project);
+    let block = workspace.blocks.get_mut("b1").unwrap();
+    assert!(block.inputs.remove("P_weighted").unwrap().active.is_some());
+    assert_eq!(block.fields["B_weighted"].text, "false");
+    let (saved, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let Stmt::Builtin { args, .. } = &saved.frame[0].stmt else {
+        unreachable!()
+    };
+    assert_eq!(
+        args[builtin.param_index("weighted").unwrap()],
+        Some(bool_expr(false))
+    );
 }

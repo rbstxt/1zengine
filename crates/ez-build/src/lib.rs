@@ -106,16 +106,16 @@ fn top_counts_text(counts: &BTreeMap<String, usize>) -> String {
     entries
         .into_iter()
         .take(5)
-        .map(|(name, count)| format!("{name} {count}個"))
+        .map(|(name, count)| format!("{name} {count}"))
         .collect::<Vec<_>>()
-        .join("、")
+        .join(", ")
 }
 
 impl BuildReport {
     /// 書き出し結果を1行で示す。
     pub fn summary_line(&self) -> String {
         format!(
-            "ブロック{}個、変数{}個、リスト{}個、素材{}個（{}）、圧縮後{}",
+            "{} blocks, {} variables, {} lists, {} assets ({}), compressed {}",
             self.block_count,
             self.variable_count,
             self.list_count,
@@ -342,16 +342,14 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
         }
     }
     if program.costume_unknown {
-        warnings.push(
-            "コスチューム名を実行時に組み立てるため、すべてのコスチュームを残しました".to_owned(),
-        );
+        warnings.push("Costume names are built at runtime, so all costumes were kept".to_owned());
     }
     for name in &program.costume_exact {
         if !name.is_empty()
             && !project.costumes.iter().any(|c| c.name == *name)
             && !generated_names.contains(name.as_str())
         {
-            let message = format!("コスチュームが見つかりません: {name}");
+            let message = format!("Costume not found: {name}");
             if !warnings.contains(&message) {
                 warnings.push(message);
             }
@@ -392,16 +390,13 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     for costume in &kept_costumes {
         let Some(format) = data_format(&costume.file) else {
             errors.push(BuildError::new(format!(
-                "対応していないコスチュームの形式です: {}",
+                "Unsupported costume format: {}",
                 costume.file
             )));
             continue;
         };
         let Some(bytes) = file.assets.get(&costume.file) else {
-            errors.push(BuildError::new(format!(
-                "素材がありません: {}",
-                costume.file
-            )));
+            errors.push(BuildError::new(format!("Missing asset: {}", costume.file)));
             continue;
         };
         used_files.insert(costume.file.clone());
@@ -447,7 +442,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     let mut sprite_sounds: Vec<Value> = Vec::new();
     for sound in &kept_sounds {
         let Some(bytes) = file.assets.get(&sound.file) else {
-            errors.push(BuildError::new(format!("素材がありません: {}", sound.file)));
+            errors.push(BuildError::new(format!("Missing asset: {}", sound.file)));
             continue;
         };
         used_files.insert(sound.file.clone());
@@ -654,11 +649,14 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             "agent": "ez-build",
         },
     });
-    let project_json_text = serde_json::to_string(&project_json)
-        .map_err(|e| vec![BuildError::new(format!("project.json を作れません: {e}"))])?;
+    let project_json_text = serde_json::to_string(&project_json).map_err(|e| {
+        vec![BuildError::new(format!(
+            "Could not create project.json: {e}"
+        ))]
+    })?;
     if project_json_text.len() > 2_500_000 {
         warnings.push(format!(
-            "project.json が展開の上限 2.5MB を超えています（{}）。大きい関数: {}。大きい標準ブロック: {}",
+            "project.json exceeds the 2.5MB decompression limit ({}). Largest functions: {}. Largest builtin blocks: {}",
             size_text(project_json_text.len()),
             top_counts_text(&program.function_block_counts),
             top_counts_text(&program.builtin_block_counts)
@@ -666,7 +664,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     }
     if project_json_text.len() > 5_000_000 {
         warnings.push(format!(
-            "project.json が Scratch の上限 5MB を超えています（{}）",
+            "project.json exceeds Scratch's 5MB limit ({})",
             size_text(project_json_text.len())
         ));
     }
@@ -701,7 +699,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     for entry in output_assets {
         if entry.1.len() > 10_000_000 {
             warnings.push(format!(
-                "素材 {} が Scratch の上限 10MB を超えています（{}）",
+                "Asset {} exceeds Scratch's 10MB limit ({})",
                 entry.0,
                 size_text(entry.1.len())
             ));
@@ -719,16 +717,22 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
         let zip_options = SimpleFileOptions::default()
             .compression_method(method)
             .last_modified_time(fixed_time);
-        writer
-            .start_file(name, zip_options)
-            .map_err(|e| vec![BuildError::new(format!("ZIPを書けません: {e}"))])?;
-        writer
-            .write_all(bytes)
-            .map_err(|e| vec![BuildError::new(format!("ZIPを書けません: {e}"))])?;
+        writer.start_file(name, zip_options).map_err(|e| {
+            vec![BuildError::new(format!(
+                "Could not write the ZIP file: {e}"
+            ))]
+        })?;
+        writer.write_all(bytes).map_err(|e| {
+            vec![BuildError::new(format!(
+                "Could not write the ZIP file: {e}"
+            ))]
+        })?;
     }
-    let cursor = writer
-        .finish()
-        .map_err(|e| vec![BuildError::new(format!("ZIPを書けません: {e}"))])?;
+    let cursor = writer.finish().map_err(|e| {
+        vec![BuildError::new(format!(
+            "Could not write the ZIP file: {e}"
+        ))]
+    })?;
     let sb3 = cursor.into_inner();
     let compressed_size = sb3.len();
 
@@ -792,6 +796,7 @@ mod tests {
             init: Vec::new(),
             frame,
             costumes: vec![Costume {
+                group: None,
                 name: "Red".to_owned(),
                 file: "red.svg".to_owned(),
                 center: [50.0, 50.0],
@@ -1193,7 +1198,7 @@ mod tests {
         assert!(output.report.block_count > 0);
         assert_eq!(output.report.compressed_size, output.sb3.len());
         assert!(output.report.asset_count > 0);
-        assert!(output.report.summary_line().contains("圧縮後"));
+        assert!(output.report.summary_line().contains("compressed"));
         // 曲は指定されていないので、音は残らない。
         assert_eq!(output.report.removed_asset_count, 1);
     }
@@ -1241,10 +1246,8 @@ mod tests {
             panic!("未定義の関数呼び出しがエラーになっていません");
         };
         assert!(
-            errors
-                .iter()
-                .any(|error| error.message.contains("ブロック 1")
-                    && error.message.contains("関数が見つかりません")),
+            errors.iter().any(|error| error.message.contains("Block 1")
+                && error.message.contains("Function not found")),
             "原因のブロックがエラーに出ていません: {errors:?}"
         );
     }
@@ -1284,6 +1287,25 @@ mod tests {
         assert!(
             md5s.len() < shock.len(),
             "見分けがつかないコマが共有されていない"
+        );
+    }
+
+    #[test]
+    fn shockwave_omitted_length_is_1_2_seconds_in_sb3() {
+        let mut shock = shockwave_block(1, "Circle", 0.0, 100.0, 0.0, 0.0);
+        let Stmt::Builtin { args, .. } = &mut shock.stmt else {
+            unreachable!();
+        };
+        args[Builtin::Shockwave.param_index("length").unwrap()] = None;
+        let output = build(&sample_file(vec![shock]), &BuildOptions::default()).unwrap();
+        let json = unzip_project(&output.sb3);
+        assert!(json.contains("2.4"), "120bpmなら長さは2.4拍: {json}");
+        let names = costume_names(&json);
+        assert!(
+            names
+                .iter()
+                .any(|name| name.starts_with("Shock//Circle_g0_f36_")),
+            "1.2秒分の連番がない: {names:?}"
         );
     }
 
@@ -1363,6 +1385,7 @@ mod tests {
         )];
         file.project.costumes = (0..5)
             .map(|n| Costume {
+                group: None,
                 name: format!("c{n}"),
                 file: format!("c{n}.svg"),
                 center: [50.0, 50.0],
@@ -1523,9 +1546,7 @@ mod tests {
         let result = build(&sample_file(vec![shock]), &BuildOptions::default());
         let errors = result.expect_err("格子が読めないのにビルドできました");
         assert!(
-            errors
-                .iter()
-                .any(|error| error.message.contains("ブロック 1")),
+            errors.iter().any(|error| error.message.contains("Block 1")),
             "{errors:?}"
         );
     }

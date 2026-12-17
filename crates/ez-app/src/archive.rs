@@ -41,7 +41,7 @@ pub struct Archive {
     pub assets: Assets,
 }
 
-/// エラーは、そのまま利用者に見せる日本語の文。
+/// エラーは、そのまま利用者に見せる英語の文。
 pub trait ArchiveFormat {
     fn read(&self, bytes: &[u8]) -> Result<Archive, String>;
     fn write(&self, project: &Project, assets: &Assets) -> Result<Vec<u8>, String>;

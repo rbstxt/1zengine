@@ -112,24 +112,32 @@ const X1: Param = num("x1", "x1", ParamKind::Number, 0.0);
 const Y1: Param = num("y1", "y1", ParamKind::Number, 0.0);
 const X2: Param = num("x2", "x2", ParamKind::Number, 0.0);
 const Y2: Param = num("y2", "y2", ParamKind::Number, 0.0);
-const DIRECTION: Param = num("direction", "向き", ParamKind::Angle, 90.0);
-const SIZE: Param = num("size", "大きさ", ParamKind::Percent, 100.0);
-const COSTUME: Param = text("costume", "コスチューム", ParamKind::Costume, "");
-const INNER: Param = num("inner", "内側", ParamKind::Number, 0.0);
-const OUTER: Param = num("outer", "外側", ParamKind::Number, 100.0);
-const H: Param = num("h", "色相", ParamKind::Hue, 0.0);
-const S: Param = num("s", "彩度", ParamKind::Saturation, 0.0);
-const V: Param = num("v", "明度", ParamKind::Value, 100.0);
-const A: Param = num("a", "透明度", ParamKind::Ghost, 0.0);
-const NO_CAMERA: Param = flag("no_camera", "カメラに従わない");
-const KIND: Param = text("kind", "種類", ParamKind::Choice(EASING_KINDS), "InOut");
-const START: Param = num("start", "開始", ParamKind::Beat, 0.0);
-const LENGTH: Param = num("length", "長さ", ParamKind::Duration, 1.0);
-const FROM: Param = num("from", "始めの値", ParamKind::Number, 0.0);
-const TO: Param = num("to", "終わりの値", ParamKind::Number, 1.0);
-const OFFSET: Param = num("offset", "ずらす拍", ParamKind::Number, 0.0);
-const POWER: Param = num("power", "強さ", ParamKind::Number, 3.0);
-const SPEED: Param = num("speed", "揺れの速さ", ParamKind::Number, 1.0);
+const DIRECTION: Param = num("direction", "dir", ParamKind::Angle, 90.0);
+const SIZE: Param = num("size", "size", ParamKind::Percent, 100.0);
+const COSTUME: Param = text("costume", "costume", ParamKind::Costume, "");
+const INNER: Param = num("inner", "inner", ParamKind::Number, 0.0);
+const OUTER: Param = num("outer", "outer", ParamKind::Number, 100.0);
+const H: Param = num("h", "H", ParamKind::Hue, 0.0);
+const S: Param = num("s", "S", ParamKind::Saturation, 0.0);
+const V: Param = num("v", "V", ParamKind::Value, 100.0);
+const A: Param = num("a", "A", ParamKind::Ghost, 0.0);
+const NO_CAMERA: Param = flag("no_camera", "NoCam");
+const KIND: Param = text("kind", "type", ParamKind::Choice(EASING_KINDS), "InOut");
+const START: Param = num("start", "st", ParamKind::Beat, 0.0);
+const LENGTH: Param = num("length", "lt", ParamKind::Duration, 1.0);
+const FROM: Param = num("from", "sv", ParamKind::Number, 0.0);
+const TO: Param = num("to", "ev", ParamKind::Number, 1.0);
+const OFFSET: Param = num("offset", "Offset", ParamKind::Number, 0.0);
+const POWER: Param = num("power", "Power", ParamKind::Number, 3.0);
+const SPEED: Param = num("speed", "Speed", ParamKind::Number, 1.0);
+
+/// 省略した Shockwave の長さ（秒）。
+pub const SHOCKWAVE_DEFAULT_SECONDS: f64 = 1.2;
+
+/// 省略した Shockwave の長さを拍へ直す。
+pub fn shockwave_default_length(bpm: f64) -> f64 {
+    SHOCKWAVE_DEFAULT_SECONDS * bpm / 60.0
+}
 
 /// `const fn` の呼び出しを含む配列を静的な参照にする。
 macro_rules! list {
@@ -169,7 +177,7 @@ impl Builtin {
             Self::Line => "Line",
             Self::Arc => "Arc",
             Self::Shape => "Shape",
-            Self::Shockwave => "Shockwave",
+            Self::Shockwave => "SW",
             Self::Rotate => "Rotate2D",
             Self::Distance => "Distance2D",
             Self::Direction => "Direction2D",
@@ -179,24 +187,24 @@ impl Builtin {
     }
 
     pub const fn params(self) -> &'static [Param] {
-        const EFFECT_COLOR: Param = num("color", "色", ParamKind::Hue, 0.0);
-        const BRIGHTNESS: Param = num("brightness", "明るさ", ParamKind::Number, 0.0);
-        const GHOST: Param = num("ghost", "透明度", ParamKind::Ghost, 0.0);
+        const EFFECT_COLOR: Param = num("color", "Color", ParamKind::Hue, 0.0);
+        const BRIGHTNESS: Param = num("brightness", "Brightness", ParamKind::Number, 0.0);
+        const GHOST: Param = num("ghost", "Ghost", ParamKind::Ghost, 0.0);
         match self {
             Self::Easing => list![KIND, START, LENGTH, FROM, TO, OFFSET, POWER, SPEED],
             Self::BatchEasing => list![
-                num("count", "個数", ParamKind::Number, 1.0),
+                num("count", "count", ParamKind::Number, 1.0),
                 KIND,
                 START,
                 LENGTH,
                 FROM,
                 TO,
                 OFFSET,
-                num("offset_step", "1 個ごとにずらす拍", ParamKind::Number, 0.0),
+                num("offset_step", "Step", ParamKind::Number, 0.0),
                 POWER,
                 SPEED,
-                text("order", "順番", ParamKind::Choice(BATCH_ORDERS), "forward"),
-                num("offset_power", "間隔の強さ", ParamKind::Number, 1.0),
+                text("order", "order", ParamKind::Choice(BATCH_ORDERS), "forward"),
+                num("offset_power", "curve strength", ParamKind::Number, 1.0),
             ],
             Self::Queue => list![
                 X,
@@ -205,7 +213,7 @@ impl Builtin {
                 SIZE,
                 COSTUME,
                 NO_CAMERA,
-                flag("no_color", "色を変えない"),
+                flag("no_color", "NoColor"),
             ],
             Self::HsvaQueue => list![
                 X,
@@ -214,7 +222,7 @@ impl Builtin {
                 SIZE,
                 COSTUME,
                 NO_CAMERA,
-                flag("no_hue", "全体の色相に従わない"),
+                flag("no_hue", "NoHue"),
                 H,
                 S,
                 V,
@@ -224,10 +232,10 @@ impl Builtin {
                 EFFECT_COLOR,
                 BRIGHTNESS,
                 GHOST,
-                num("fisheye", "魚眼レンズ", ParamKind::Number, 0.0),
-                num("whirl", "渦巻き", ParamKind::Number, 0.0),
-                num("pixelate", "ピクセル化", ParamKind::Number, 0.0),
-                num("mosaic", "モザイク", ParamKind::Number, 0.0),
+                num("fisheye", "Fisheye", ParamKind::Number, 0.0),
+                num("whirl", "Swirl", ParamKind::Number, 0.0),
+                num("pixelate", "Pixel", ParamKind::Number, 0.0),
+                num("mosaic", "Mosaic", ParamKind::Number, 0.0),
             ],
             Self::Cbg => list![EFFECT_COLOR, BRIGHTNESS, GHOST],
             Self::Line => list![
@@ -235,20 +243,20 @@ impl Builtin {
                 Y1,
                 X2,
                 Y2,
-                num("width", "太さ", ParamKind::Number, 1.0),
+                num("width", "Width", ParamKind::Number, 1.0),
                 H,
                 S,
                 V,
                 A,
-                flag("weighted", "端を太くする"),
-                flag("shadow", "影にする"),
+                flag("weighted", "Weighted"),
+                flag("shadow", "Shadow"),
                 NO_CAMERA,
             ],
             Self::Arc => list![
                 X,
                 Y,
-                num("start_angle", "開始角", ParamKind::Angle, 0.0),
-                num("end_angle", "終了角", ParamKind::Angle, 360.0),
+                num("start_angle", "start", ParamKind::Angle, 0.0),
+                num("end_angle", "end", ParamKind::Angle, 360.0),
                 INNER,
                 OUTER,
                 H,
@@ -258,7 +266,7 @@ impl Builtin {
                 NO_CAMERA,
             ],
             Self::Shape => list![
-                text("shape", "形", ParamKind::Choice(SHAPE_KINDS), "Rect"),
+                text("shape", "type", ParamKind::Choice(SHAPE_KINDS), "Rect"),
                 X,
                 Y,
                 INNER,
@@ -271,41 +279,46 @@ impl Builtin {
                 NO_CAMERA,
             ],
             Self::Shockwave => list![
-                text("shape", "形", ParamKind::Choice(SHOCKWAVE_KINDS), "Circle"),
-                START,
+                text(
+                    "shape",
+                    "type",
+                    ParamKind::Choice(SHOCKWAVE_KINDS),
+                    "Circle"
+                ),
+                num("start", "start", ParamKind::Number, 0.0),
                 LENGTH,
                 X,
                 Y,
                 DIRECTION,
                 SIZE,
-                num("grid", "格子の幅", ParamKind::Percent, 0.0),
+                num("grid", "grid", ParamKind::Percent, 0.0),
                 H,
                 S,
                 V,
                 A,
-                flag("no_shadow", "影を付けない"),
-                num("stroke_width", "縁の太さ", ParamKind::Number, 0.0),
-                num("stroke_h", "縁の色相", ParamKind::Hue, 0.0),
-                num("stroke_s", "縁の彩度", ParamKind::Saturation, 0.0),
-                num("stroke_v", "縁の明度", ParamKind::Value, 100.0),
-                num("stroke_a", "縁の透明度", ParamKind::Ghost, 0.0),
+                flag("no_shadow", "NoShadow"),
+                num("stroke_width", "Stroke Width", ParamKind::Number, 0.0),
+                num("stroke_h", "stroke H", ParamKind::Hue, 0.0),
+                num("stroke_s", "stroke S", ParamKind::Saturation, 0.0),
+                num("stroke_v", "stroke V", ParamKind::Value, 100.0),
+                num("stroke_a", "stroke A", ParamKind::Ghost, 0.0),
                 NO_CAMERA,
             ],
             Self::Rotate => list![
                 X,
                 Y,
-                num("angle", "角度", ParamKind::Angle, 0.0),
-                num("scale", "倍率", ParamKind::Number, 1.0),
+                num("angle", "angle", ParamKind::Angle, 0.0),
+                num("scale", "x scale", ParamKind::Number, 1.0),
             ],
             Self::Distance | Self::Direction => list![X1, Y1, X2, Y2],
             Self::Clamp => list![
-                num("value", "値", ParamKind::Number, 0.0),
-                num("min", "最小", ParamKind::Number, 0.0),
-                num("max", "最大", ParamKind::Number, 1.0),
+                num("value", "value", ParamKind::Number, 0.0),
+                num("min", "min", ParamKind::Number, 0.0),
+                num("max", "max", ParamKind::Number, 1.0),
             ],
             Self::Bezier => list![
-                text("points", "点", ParamKind::Number, ""),
-                num("t", "位置", ParamKind::Number, 0.0),
+                text("points", "points", ParamKind::Number, ""),
+                num("t", "t", ParamKind::Number, 0.0),
             ],
         }
     }

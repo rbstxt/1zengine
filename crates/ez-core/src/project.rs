@@ -312,6 +312,9 @@ pub struct Costume {
     pub center: [f64; 2],
     /// 等倍での大きさ。ステージ座標の長さ。
     pub size: [f64; 2],
+    /// 一覧だけで使うグループ名。再生と `.sb3` へは影響しない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -357,8 +360,8 @@ pub enum ProjectError {
 impl std::fmt::Display for ProjectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Json(error) => write!(f, "project.json を読めません: {error}"),
-            Self::Format(format) => write!(f, "この形式には対応していません: format {format}"),
+            Self::Json(error) => write!(f, "Could not read project.json: {error}"),
+            Self::Format(format) => write!(f, "Unsupported project format: {format}"),
         }
     }
 }

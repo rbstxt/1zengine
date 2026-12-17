@@ -180,7 +180,7 @@ impl AppAudio {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.decode_rx = None;
-                self.error = Some("Music decoding stopped partway through".into());
+                self.error = Some("Music decoding stopped before completion".into());
                 return;
             }
         };

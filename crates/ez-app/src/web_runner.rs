@@ -42,7 +42,7 @@ fn prime_gpu_pipeline(cc: &eframe::CreationContext<'_>) {
         }
         web_sys::console::error_1(&JsValue::from_str(&message));
         show_runtime_error(
-            "GPUデバイスが失われました。ページを再読み込みしてください。繰り返すときは、ほかのGPUアプリを閉じてください。",
+            "The GPU device was lost. Reload the page. If this keeps happening, close other GPU applications.",
         );
     });
     let queue = &render.queue;
@@ -165,11 +165,11 @@ fn install_beforeunload_guard(window: &web_sys::Window) {
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     install_panic_hook();
-    let window = web_sys::window().ok_or_else(|| JsValue::from_str("windowがありません"))?;
+    let window = web_sys::window().ok_or_else(|| JsValue::from_str("window is unavailable"))?;
     let canvas = window
         .document()
         .and_then(|document| document.get_element_by_id(&canvas_id))
-        .ok_or_else(|| JsValue::from_str("canvasがありません"))?
+        .ok_or_else(|| JsValue::from_str("canvas is unavailable"))?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
     install_shortcut_default_guard(&window);
     install_beforeunload_guard(&window);
