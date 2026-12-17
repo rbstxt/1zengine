@@ -94,20 +94,37 @@ fn action_for_key(key: Key, modifiers: Modifiers) -> Option<ShortcutAction> {
     }
 }
 
+fn canvas_action(action: ShortcutAction) -> bool {
+    matches!(
+        action,
+        ShortcutAction::TogglePlay
+            | ShortcutAction::StepFrameBackward
+            | ShortcutAction::StepFrameForward
+            | ShortcutAction::StepBeatBackward
+            | ShortcutAction::StepBeatForward
+    )
+}
+
 fn action_if_enabled(
     key: Key,
     modifiers: Modifiers,
     text_input_active: bool,
+    preserve_editor_keys: bool,
 ) -> Option<ShortcutAction> {
     if text_input_active {
+        return None;
+    }
+    let action = action_for_key(key, modifiers)?;
+    if preserve_editor_keys && canvas_action(action) {
         None
     } else {
-        action_for_key(key, modifiers)
+        Some(action)
     }
 }
 
 /// このフレームのショートカットを取り出し、ほかの欄へ渡さないように消費する。
-pub fn consume(ctx: &Context) -> ShortcutActions {
+/// `preserve_editor_keys` の間は、キャンバスが使う矢印とSpaceを残す。
+pub fn consume(ctx: &Context, preserve_editor_keys: bool) -> ShortcutActions {
     let text_input_active = ctx.text_edit_focused();
     ctx.input_mut(|input| {
         let mut actions = ShortcutActions::default();
@@ -118,7 +135,7 @@ pub fn consume(ctx: &Context) -> ShortcutActions {
                     modifiers,
                     pressed: true,
                     ..
-                } => action_if_enabled(*key, *modifiers, text_input_active),
+                } => action_if_enabled(*key, *modifiers, text_input_active, preserve_editor_keys),
                 _ => None,
             };
             if let Some(action) = action {
@@ -175,8 +192,30 @@ mod tests {
             (Key::S, Modifiers::COMMAND),
             (Key::ArrowLeft, Modifiers::NONE),
         ] {
-            assert_eq!(action_if_enabled(key, modifiers, true), None);
-            assert!(action_if_enabled(key, modifiers, false).is_some());
+            assert_eq!(action_if_enabled(key, modifiers, true, false), None);
+            assert!(action_if_enabled(key, modifiers, false, false).is_some());
         }
+    }
+
+    #[test]
+    fn costume_editor_keeps_canvas_keys_but_not_undo() {
+        for (key, modifiers) in [
+            (Key::Space, Modifiers::NONE),
+            (Key::ArrowLeft, Modifiers::NONE),
+            (Key::ArrowRight, Modifiers::NONE),
+            (Key::ArrowLeft, Modifiers::SHIFT),
+            (Key::ArrowRight, Modifiers::SHIFT),
+        ] {
+            assert_eq!(action_if_enabled(key, modifiers, false, true), None);
+            assert!(action_if_enabled(key, modifiers, false, false).is_some());
+        }
+        assert_eq!(
+            action_if_enabled(Key::Z, Modifiers::COMMAND, false, true),
+            Some(ShortcutAction::Undo)
+        );
+        assert_eq!(
+            action_if_enabled(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT, false, true),
+            Some(ShortcutAction::Redo)
+        );
     }
 }

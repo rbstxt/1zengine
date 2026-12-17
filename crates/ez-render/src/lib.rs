@@ -91,7 +91,7 @@ pub struct Renderer {
     instances: wgpu::Buffer,
     atlas: Atlas,
     costumes: Vec<Costume>,
-    fonts: Arc<fontdb::Database>,
+    svg_options: resvg::usvg::Options<'static>,
     preload: Vec<u32>,
     drawn: Vec<DrawCommand>,
     pages: Vec<AtlasItem>,
@@ -310,7 +310,7 @@ impl Renderer {
             instances,
             atlas,
             costumes: Vec::new(),
-            fonts: Arc::default(),
+            svg_options: resvg::usvg::Options::default(),
             preload: Vec::new(),
             drawn: Vec::new(),
             pages: Vec::new(),
@@ -348,9 +348,19 @@ impl Renderer {
         self.atlas.reset(self.costumes.len());
     }
 
-    /// SVG の文字に使う書体。
+    /// SVG の文字に使う書体。書体の選び方は今の `svg_options` を保つ。
     pub fn set_fonts(&mut self, fonts: Arc<fontdb::Database>) {
-        self.fonts = fonts;
+        self.svg_options.fontdb = fonts;
+        self.invalidate_costume_images();
+    }
+
+    /// SVG の書体と画像参照の解決をまとめて差し替える。
+    pub fn set_svg_options(&mut self, options: resvg::usvg::Options<'static>) {
+        self.svg_options = options;
+        self.invalidate_costume_images();
+    }
+
+    fn invalidate_costume_images(&mut self) {
         for costume in &mut self.costumes {
             costume.image = None;
         }
@@ -408,7 +418,7 @@ impl Renderer {
                 continue;
             }
             if costume.source.format == CostumeFormat::Svg && costume.image.is_none() {
-                costume.open(&self.fonts);
+                costume.open(&self.svg_options);
             }
             if geom::discard(cmd, costume.radius, pixel) {
                 continue;
@@ -591,7 +601,7 @@ impl Renderer {
             let Some(c) = self.costumes.get_mut(cmd.costume as usize) else {
                 continue;
             };
-            c.open(&self.fonts);
+            c.open(&self.svg_options);
             if geom::discard(cmd, c.radius, pixel) || matches!(c.image, Some(raster::Image::Broken))
             {
                 continue;
@@ -617,7 +627,7 @@ impl Renderer {
         bucket: i16,
     ) -> Option<u32> {
         let costume = self.costumes.get_mut(index as usize)?;
-        costume.open(&self.fonts);
+        costume.open(&self.svg_options);
         let image = costume.image.as_mut()?;
         let [x, y, w, h] = costume.bounds;
         let level = match image {
@@ -848,12 +858,70 @@ fn textured(cmd: &DrawCommand) -> bool {
     cmd.kind == DrawKind::Costume as u32 || cmd.kind == DrawKind::Tint as u32
 }
 
+/// 素材の公称サイズを読む。SVG は `width` / `height` / `viewBox`、PNG と JPEG は画素数。
+pub fn measure_costume(
+    bytes: &[u8],
+    format: CostumeFormat,
+    options: &resvg::usvg::Options,
+) -> Option<[f32; 2]> {
+    match format {
+        CostumeFormat::Svg => {
+            let tree = resvg::usvg::Tree::from_data(bytes, options).ok()?;
+            let size = tree.size();
+            (size.width() > 0.0 && size.height() > 0.0).then_some([size.width(), size.height()])
+        }
+        CostumeFormat::Png | CostumeFormat::Jpeg => {
+            image::ImageReader::new(std::io::Cursor::new(bytes))
+                .with_guessed_format()
+                .ok()?
+                .into_dimensions()
+                .ok()
+                .map(|(w, h)| [w as f32, h as f32])
+        }
+    }
+}
+
+/// 一覧用の小さい絵を作る。返す画素は乗算済み RGBA8。
+pub fn costume_preview(
+    bytes: Arc<[u8]>,
+    format: CostumeFormat,
+    max_side: u32,
+    options: &resvg::usvg::Options,
+) -> Option<FrameRgba> {
+    let [natural_w, natural_h] = measure_costume(&bytes, format, options)?;
+    let scale = f32::min(
+        max_side.max(1) as f32 / natural_w.max(1.0),
+        max_side.max(1) as f32 / natural_h.max(1.0),
+    );
+    let width = (natural_w * scale).round().max(1.0) as u32;
+    let height = (natural_h * scale).round().max(1.0) as u32;
+    let source = CostumeSource {
+        bytes,
+        format,
+        center: [natural_w / 2.0, natural_h / 2.0],
+        size: [natural_w, natural_h],
+    };
+    let image = raster::open(&source, options);
+    let decoded = raster::rasterize(
+        &source,
+        &image,
+        width,
+        height,
+        [0.0, 0.0, natural_w, natural_h],
+    )?;
+    Some(FrameRgba {
+        width: decoded.width,
+        height: decoded.height,
+        pixels: decoded.premul,
+    })
+}
+
 impl Costume {
-    fn open(&mut self, fonts: &Arc<fontdb::Database>) {
+    fn open(&mut self, options: &resvg::usvg::Options) {
         if self.image.is_some() {
             return;
         }
-        let image = raster::open(&self.source, fonts);
+        let image = raster::open(&self.source, options);
         self.bounds = image.bounds(self.source.size);
         let [x, y, w, h] = self.bounds;
         let [cx, cy] = self.source.center;

@@ -1,7 +1,5 @@
 //! PNG、JPEG、SVG を乗算済み RGBA にする。
 
-use std::sync::Arc;
-
 use resvg::{tiny_skia, usvg};
 
 use crate::{CostumeFormat, CostumeSource};
@@ -20,22 +18,10 @@ pub enum Image {
     Broken,
 }
 
-pub fn open(source: &CostumeSource, fonts: &Arc<usvg::fontdb::Database>) -> Image {
+pub fn open(source: &CostumeSource, options: &usvg::Options) -> Image {
     match source.format {
-        CostumeFormat::Svg => {
-            let options = usvg::Options {
-                fontdb: Arc::clone(fonts),
-                // 素材の中の相対パスを、ファイルとして開かない。
-                resources_dir: None,
-                image_href_resolver: usvg::ImageHrefResolver {
-                    resolve_string: Box::new(|_, _| None),
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            usvg::Tree::from_data(&source.bytes, &options)
-                .map_or(Image::Broken, |tree| Image::Svg(Box::new(tree)))
-        }
+        CostumeFormat::Svg => usvg::Tree::from_data(&source.bytes, options)
+            .map_or(Image::Broken, |tree| Image::Svg(Box::new(tree))),
         CostumeFormat::Png | CostumeFormat::Jpeg => {
             image::ImageReader::new(std::io::Cursor::new(&source.bytes[..]))
                 .with_guessed_format()

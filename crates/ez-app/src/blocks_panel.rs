@@ -37,6 +37,10 @@ impl Edit for BlockProjectEdit {
         std::mem::swap(project, &mut self.value);
         *self.pending_positions.borrow_mut() = Some(self.before_positions.clone());
     }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
 }
 
 pub struct BlocksPanel {

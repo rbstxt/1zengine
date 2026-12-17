@@ -6,12 +6,14 @@ mod editor;
 mod fonts;
 mod geometry;
 mod onion;
+mod standalone;
 mod text_raster;
 mod toolbar;
 mod vector;
 
 pub use editor::Editor;
-pub use fonts::{install_paint_font, paint_font_bytes};
+pub use fonts::{install_paint_font, paint_font_bytes, paint_font_database, paint_svg_options};
+pub use standalone::{PaintCostume, PaintEdit, PaintEditor, PaintHistory};
 pub use toolbar::rtl_vector_editor_preferred_width;
 
 // `#[doc(hidden)]` surface for the out-of-crate property tests in `tear/rust`. Not a public API;
@@ -27,7 +29,7 @@ const ARTBOARD: Rect = Rect::new(0.0, 0.0, 960.0, 720.0);
 #[cfg(test)]
 mod default_costume {
     // scratch-gui lib/default-project/index.js:6 and project-data.js:68-69
-    pub const DANGO: &str = include_str!("../../../web/default-project/dango-cat.svg");
+    pub const DANGO: &str = include_str!("../../../assets/gui/lib/default-project/dango-cat.svg");
     pub const ROTATION_CENTER: kurbo::Point = kurbo::Point::new(30.74937882782359, 58.864768144346826);
 }
 

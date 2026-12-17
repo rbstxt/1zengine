@@ -39,6 +39,7 @@ const LABELED_RULE_OFFSET: f32 = -0.5;
 
 const SMALL_BUTTON_ICON: f32 = 20.0; // scratch-paint components/paint-editor/paint-editor.css:105-106, components/fixed-tools/fixed-tools.css:84-85 (1.25rem)
 const MODE_SELECTOR_WIDE: f32 = 120.0; // scratch-paint components/paint-editor/paint-editor.css:144 (max-width: 7.5rem)
+const MODE_SELECTOR_COMPACT: f32 = 92.0;
 const MODE_BUTTON_SIZE: f32 = 40.0; // scratch-paint components/tool-select-base/tool-select-base.css:14,28-29 (padding 4px + icon 2rem)
 const CANVAS_CONTROLS_HEIGHT: f32 = 36.0; // scratch-paint components/paint-editor/paint-editor.css:168 (height: 36px)
 const BITMAP_BUTTON_RADIUS: f32 = 5.0; // scratch-paint components/paint-editor/paint-editor.css:175 (border-radius: 5px)
@@ -330,7 +331,7 @@ pub(crate) fn show(
     };
     ui.painter().rect_filled(content, corners, theme.ui_white);
 
-    let pad = metrics::paint_editor_horizontal_padding(ui.ctx().content_rect().width());
+    let pad = metrics::paint_editor_horizontal_padding(content.width());
     let min_editor_width = metrics::PAINT_CANVAS_ROW_MIN_WIDTH + 2.0 * pad;
     if content.width() < min_editor_width {
         let mut outer = ui.new_child(egui::UiBuilder::new().max_rect(content));
@@ -360,9 +361,9 @@ fn show_inner(
     mut addons: Option<(&rw_addons::SettingsStore, &mut rw_addons::paint::PaintAddons)>,
     rtl: bool,
 ) {
-    let wide_modes = ui.ctx().content_rect().width() > metrics::PAINT_EDITOR_LAYOUT_BREAKPOINT;
-    let wide_fixed = ui.ctx().content_rect().width() >= FULL_SIZE_EDITOR_MIN_WIDTH;
-    let pad = metrics::paint_editor_horizontal_padding(ui.ctx().content_rect().width());
+    let wide_modes = content.width() > metrics::PAINT_EDITOR_LAYOUT_BREAKPOINT;
+    let wide_fixed = content.width() >= FULL_SIZE_EDITOR_MIN_WIDTH;
+    let pad = metrics::paint_editor_horizontal_padding(content.width());
     let editor_rect = content.shrink2(vec2(pad, 3.0 * GRID_UNIT));
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(editor_rect));
     body.set_clip_rect(clip);
@@ -413,7 +414,7 @@ fn show_inner(
     let tools = if wide_modes {
         MODE_SELECTOR_WIDE
     } else {
-        MODE_BUTTON_SIZE
+        MODE_SELECTOR_COMPACT
     };
     // scratch-paint components/paint-editor/paint-editor.css:128-129,204-205 (wide 2*$grid-unit = 8px, narrow $grid-unit = 4px)
     let gap = if wide_modes { 2.0 * GRID_UNIT } else { GRID_UNIT };
@@ -1647,10 +1648,15 @@ fn modes(editor: &mut Editor, ui: &Ui, start: Pos2, theme: &Theme, wide: bool, r
             Mode::Rectangle,
         ]
     };
+    let selector_width = if wide {
+        MODE_SELECTOR_WIDE
+    } else {
+        MODE_SELECTOR_COMPACT
+    };
     for (index, &mode) in order.iter().enumerate() {
         // scratch-paint components/tool-select-base/tool-select-base.css:9,14,28-29,42 & components/paint-editor/paint-editor.css:144,149
         // Wide: 4px margin + 40px button + justify-content: space-between in 120px -> cols at 4px and 76px, row stride 48px.
-        // Narrow: 0px margin -> 40px button, row stride 40px.
+        // 埋め込みの狭い画面でも2列のままにし、列と行の間を詰める。
         let (column, row, stride, offset) = if wide {
             let col = index % 2;
             (
@@ -1660,13 +1666,19 @@ fn modes(editor: &mut Editor, ui: &Ui, start: Pos2, theme: &Theme, wide: bool, r
                 GRID_UNIT,
             )
         } else {
-            (0, index, MODE_BUTTON_SIZE, 0.0)
+            let col = index % 2;
+            (
+                if rtl { 1 - col } else { col },
+                index / 2,
+                MODE_BUTTON_SIZE + GRID_UNIT,
+                GRID_UNIT,
+            )
         };
         let x = start.x
             + if column == 0 {
                 offset
             } else {
-                MODE_SELECTOR_WIDE - GRID_UNIT - MODE_BUTTON_SIZE
+                selector_width - GRID_UNIT - MODE_BUTTON_SIZE
             };
         let rect = Rect::from_min_size(
             pos2(x, start.y + offset + row as f32 * stride),

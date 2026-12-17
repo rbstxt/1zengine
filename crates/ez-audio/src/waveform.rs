@@ -1,0 +1,400 @@
+use crate::AudioClip;
+
+/// 波形の一段目で1列が受け持つフレーム数。段はここから2の累乗で粗くなる。
+pub const BASE_FRAMES_PER_COLUMN: usize = 64;
+
+/// 1回の問い合わせで返す列数の上限。
+pub const MAX_WAVEFORM_COLUMNS: usize = 16_384;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MinMax {
+    pub min: f32,
+    pub max: f32,
+}
+
+impl MinMax {
+    fn sample(sample: f32) -> Self {
+        let sample = if sample.is_finite() { sample } else { 0.0 };
+        Self {
+            min: sample,
+            max: sample,
+        }
+    }
+
+    fn add_sample(&mut self, sample: f32) {
+        let sample = if sample.is_finite() { sample } else { 0.0 };
+        self.min = self.min.min(sample);
+        self.max = self.max.max(sample);
+    }
+
+    fn add_peak(&mut self, peak: Self) {
+        self.min = self.min.min(peak.min);
+        self.max = self.max.max(peak.max);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct WaveformLevel {
+    frames_per_column: usize,
+    channels: Vec<Vec<MinMax>>,
+}
+
+/// 2の累乗の幅ごとにまとめた最小値と最大値。元の音声は複製しない。
+#[derive(Clone, Debug)]
+pub struct WaveformPeaks {
+    sample_rate: u32,
+    frames: usize,
+    channels: usize,
+    levels: Vec<WaveformLevel>,
+}
+
+/// 波形の0段目を少しずつ作る器。完了後に `finish` で段階表へする。
+pub struct WaveformPeaksBuilder {
+    sample_rate: u32,
+    frames: usize,
+    channels: usize,
+    next_frame: usize,
+    base: Vec<Vec<MinMax>>,
+    pushed_frames: Vec<usize>,
+    pending: Vec<(usize, MinMax)>,
+}
+
+impl WaveformPeaksBuilder {
+    pub fn new(sample_rate: u32, channels: usize, frames: usize) -> Self {
+        let channels = channels.clamp(1, 2);
+        let columns = frames / BASE_FRAMES_PER_COLUMN;
+        Self {
+            sample_rate: sample_rate.max(1),
+            frames,
+            channels,
+            next_frame: 0,
+            base: (0..channels).map(|_| Vec::with_capacity(columns)).collect(),
+            pushed_frames: vec![0; channels],
+            pending: vec![(0, MinMax::default()); channels],
+        }
+    }
+
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    pub fn next_frame(&self) -> usize {
+        self.next_frame
+    }
+
+    pub fn channel_count(&self) -> usize {
+        self.channels
+    }
+
+    /// PCMを追加する。列の境界をまたいでもよく、残りは次の呼び出しへ持ち越す。
+    pub fn push_frames(&mut self, channel: usize, samples: &[f32]) {
+        if channel >= self.channels {
+            return;
+        }
+        self.pushed_frames[channel] = self.pushed_frames[channel].saturating_add(samples.len());
+        for &sample in samples {
+            let pending = &mut self.pending[channel];
+            if pending.0 == 0 {
+                pending.1 = MinMax::sample(sample);
+            } else {
+                pending.1.add_sample(sample);
+            }
+            pending.0 += 1;
+            if pending.0 == BASE_FRAMES_PER_COLUMN {
+                let peak = pending.1;
+                pending.0 = 0;
+                self.base[channel].push(peak);
+            }
+        }
+    }
+
+    pub fn advance_frames(&mut self, frames: usize) {
+        self.next_frame = self.next_frame.saturating_add(frames).min(self.frames);
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.next_frame >= self.frames
+            && self
+                .pushed_frames
+                .iter()
+                .all(|&pushed| pushed >= self.frames)
+    }
+
+    pub fn finish(self) -> WaveformPeaks {
+        let mut levels = Vec::new();
+        if !self.base.is_empty() {
+            levels.push(WaveformLevel {
+                frames_per_column: BASE_FRAMES_PER_COLUMN,
+                channels: self.base,
+            });
+        }
+        while levels
+            .last()
+            .is_some_and(|previous| previous.channels.iter().any(|channel| channel.len() >= 2))
+        {
+            let previous = levels.last().expect("length was checked");
+            let width = previous.frames_per_column.saturating_mul(2);
+            let channels = previous
+                .channels
+                .iter()
+                .map(|channel| {
+                    channel
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|pair| MinMax {
+                            min: pair[0].min.min(pair[1].min),
+                            max: pair[0].max.max(pair[1].max),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            levels.push(WaveformLevel {
+                frames_per_column: width,
+                channels,
+            });
+        }
+        WaveformPeaks {
+            sample_rate: self.sample_rate,
+            frames: self.frames,
+            channels: self.channels,
+            levels,
+        }
+    }
+}
+
+/// 任意の範囲を指定した列数でまとめた波形。
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaveformWindow {
+    pub start_frame: usize,
+    pub end_frame: usize,
+    /// 列ごとの最小値と最大値。外側はチャンネル。
+    pub channels: Vec<Vec<MinMax>>,
+}
+
+impl WaveformPeaks {
+    pub fn from_clip(clip: &AudioClip) -> Self {
+        let frames = clip.frame_count();
+        let mut builder =
+            WaveformPeaksBuilder::new(clip.sample_rate(), clip.channel_count(), frames);
+        for (channel, samples) in clip.channels().iter().enumerate() {
+            builder.push_frames(channel, samples);
+        }
+        builder.advance_frames(frames);
+        builder.finish()
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    /// `start_frame..end_frame` を `columns` 列でまとめる。端の不足分だけ元のPCMを見るので、
+    /// 結果は総当たりと一致し、粗い中段には段階表を使う。
+    pub fn min_max(
+        &self,
+        clip: &AudioClip,
+        start_frame: usize,
+        end_frame: usize,
+        columns: usize,
+    ) -> Option<WaveformWindow> {
+        if clip.sample_rate() != self.sample_rate
+            || clip.channel_count() != self.channels
+            || clip.frame_count() != self.frames
+        {
+            return None;
+        }
+        let end = end_frame.min(self.frames);
+        let start = start_frame.min(end);
+        let columns = columns.min(MAX_WAVEFORM_COLUMNS);
+        let mut channels = vec![Vec::new(); self.channels];
+        if columns == 0 || end <= start {
+            return Some(WaveformWindow {
+                start_frame: start,
+                end_frame: end,
+                channels,
+            });
+        }
+
+        let span = end - start;
+        for column in 0..columns {
+            let column_start = start + proportional(span, column, columns);
+            let mut column_end = start + proportional(span, column + 1, columns);
+            if column_end <= column_start {
+                column_end = (column_start + 1).min(end);
+            }
+            for (channel, out) in channels.iter_mut().enumerate() {
+                let samples = clip.channel(channel)?;
+                out.push(self.range_peak(channel, samples, column_start, column_end));
+            }
+        }
+        Some(WaveformWindow {
+            start_frame: start,
+            end_frame: end,
+            channels,
+        })
+    }
+
+    fn range_peak(
+        &self,
+        channel_index: usize,
+        samples: &[f32],
+        start: usize,
+        end: usize,
+    ) -> MinMax {
+        let mut pos = start.min(end).min(samples.len());
+        let end = end.min(samples.len());
+        if pos >= end {
+            return MinMax::default();
+        }
+        let mut peak: Option<MinMax> = None;
+        while pos < end {
+            if !pos.is_multiple_of(BASE_FRAMES_PER_COLUMN) {
+                let next = ((pos / BASE_FRAMES_PER_COLUMN) + 1) * BASE_FRAMES_PER_COLUMN;
+                let scan_end = next.min(end);
+                for &sample in &samples[pos..scan_end] {
+                    add_sample(&mut peak, sample);
+                }
+                pos = scan_end;
+                continue;
+            }
+
+            let remaining = end - pos;
+            if remaining < BASE_FRAMES_PER_COLUMN {
+                for &sample in &samples[pos..end] {
+                    add_sample(&mut peak, sample);
+                }
+                break;
+            }
+            if let Some((level, width)) = self.aligned_level(pos, remaining) {
+                let index = pos / width;
+                if let Some(level_peak) = self
+                    .levels
+                    .get(level)
+                    .and_then(|level| level.channels.get(channel_index))
+                    .and_then(|channel| channel.get(index))
+                {
+                    add_peak(&mut peak, *level_peak);
+                    pos += width;
+                    continue;
+                }
+            }
+            let scan_end = (pos + BASE_FRAMES_PER_COLUMN).min(end);
+            for &sample in &samples[pos..scan_end] {
+                add_sample(&mut peak, sample);
+            }
+            pos = scan_end;
+        }
+        peak.unwrap_or_default()
+    }
+
+    fn aligned_level(&self, pos: usize, remaining: usize) -> Option<(usize, usize)> {
+        if self.levels.is_empty() || !pos.is_multiple_of(BASE_FRAMES_PER_COLUMN) {
+            return None;
+        }
+        let block = pos / BASE_FRAMES_PER_COLUMN;
+        let length_level = (remaining / BASE_FRAMES_PER_COLUMN).ilog2() as usize;
+        let alignment_level = if block == 0 {
+            usize::MAX
+        } else {
+            block.trailing_zeros() as usize
+        };
+        let level = length_level.min(alignment_level).min(self.levels.len() - 1);
+        Some((level, BASE_FRAMES_PER_COLUMN << level))
+    }
+}
+
+fn add_sample(peak: &mut Option<MinMax>, sample: f32) {
+    match peak {
+        Some(peak) => peak.add_sample(sample),
+        None => *peak = Some(MinMax::sample(sample)),
+    }
+}
+
+fn add_peak(peak: &mut Option<MinMax>, value: MinMax) {
+    match peak {
+        Some(peak) => peak.add_peak(value),
+        None => *peak = Some(value),
+    }
+}
+
+fn proportional(span: usize, index: usize, columns: usize) -> usize {
+    ((span as u128 * index as u128) / columns as u128) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip(frames: usize) -> AudioClip {
+        let left = (0..frames)
+            .map(|frame| ((frame * 37 % 101) as f32 - 50.0) / 51.0)
+            .collect();
+        let right = (0..frames)
+            .map(|frame| ((frame * 19 % 89) as f32 - 44.0) / 45.0)
+            .collect();
+        AudioClip::new(48_000, vec![left, right]).unwrap()
+    }
+
+    fn brute(samples: &[f32], start: usize, end: usize) -> MinMax {
+        let mut out = MinMax::sample(samples[start]);
+        for &sample in &samples[start + 1..end] {
+            out.add_sample(sample);
+        }
+        out
+    }
+
+    #[test]
+    fn waveform_matches_bruteforce() {
+        let clip = clip(1_037);
+        let peaks = WaveformPeaks::from_clip(&clip);
+        for (start, end, columns) in [(0, 1_037, 37), (13, 977, 31), (300, 310, 10), (64, 128, 1)] {
+            let window = peaks.min_max(&clip, start, end, columns).unwrap();
+            let span = end - start;
+            for (channel, window_channel) in window.channels.iter().enumerate() {
+                let samples = clip.channel(channel).unwrap();
+                for (column, actual) in window_channel.iter().enumerate() {
+                    let column_start = start + proportional(span, column, columns);
+                    let mut column_end = start + proportional(span, column + 1, columns);
+                    if column_end <= column_start {
+                        column_end = (column_start + 1).min(end);
+                    }
+                    assert_eq!(
+                        *actual,
+                        brute(samples, column_start, column_end),
+                        "channel {channel} column {column} range {start}..{end}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn incremental_builder_matches_whole_clip_builder() {
+        let clip = clip(300);
+        let whole = WaveformPeaks::from_clip(&clip);
+        let mut builder = WaveformPeaksBuilder::new(48_000, 2, 300);
+        for channel in 0..2 {
+            let samples = clip.channel(channel).unwrap();
+            builder.push_frames(channel, &samples[..70]);
+            builder.push_frames(channel, &samples[70..]);
+        }
+        builder.advance_frames(300);
+        assert!(builder.is_complete());
+        let incremental = builder.finish();
+        assert_eq!(whole.levels[0].channels, incremental.levels[0].channels);
+    }
+
+    #[test]
+    fn waveform_columns_have_a_limit() {
+        let clip = clip(300);
+        let peaks = WaveformPeaks::from_clip(&clip);
+        let window = peaks
+            .min_max(&clip, 0, 300, MAX_WAVEFORM_COLUMNS + 1)
+            .unwrap();
+        assert_eq!(window.channels[0].len(), MAX_WAVEFORM_COLUMNS);
+    }
+}

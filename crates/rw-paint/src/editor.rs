@@ -25,7 +25,7 @@ use crate::{
 const SCRATCH_PURPLE: Color32 = Color32::from_rgb(153, 102, 255);
 pub(crate) const DEFAULT_ZOOM: f64 = 0.5; // scratch-paint helper/view.js:157-158
 const ZOOM_FIT_PADDING: f64 = 1.5; // scratch-paint helper/view.js:17,201-202 (25% on each side)
-const ZOOM_FIT_MIN_RATIO: f64 = 0.125; // scratch-paint helper/view.js:19,204
+const MAX_FIT_MAGNIFICATION: f64 = 16.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -369,6 +369,7 @@ pub(crate) struct Gesture {
 }
 
 pub(crate) struct TextEntry {
+    pub serial: u64,
     pub point: Point,
     pub text: String,
     pub focus: bool,
@@ -460,6 +461,7 @@ pub struct Editor {
     pub(crate) reshape_target: Option<NodePath>,
     pub(crate) anchors: Vec<AnchorRef>,
     pub(crate) text: Option<TextEntry>,
+    next_text_serial: u64,
     pub(crate) fill: Paint,
     pub(crate) fill_mixed: bool,
     pub(crate) stroke: Paint,
@@ -483,6 +485,12 @@ pub struct Editor {
     active: Option<ActiveCostume>,
     undo: VecDeque<Arc<Document>>,
     redo: VecDeque<Arc<Document>>,
+    /// アプリ側の履歴を使うときは、編集器の中では戻さず要求だけを返す。
+    pub(crate) external_history: bool,
+    pub(crate) external_can_undo: bool,
+    pub(crate) external_can_redo: bool,
+    /// `false` が戻す、`true` がやり直す。
+    history_request: Option<bool>,
     clipboard: Option<Clipboard>,
     paste_offset_count: usize,
     /// Addon presence for `disable-paste-offset`, used to run its CLEAR/INCREMENT transitions
@@ -544,6 +552,7 @@ impl Default for Editor {
             reshape_target: None,
             anchors: Vec::new(),
             text: None,
+            next_text_serial: 0,
             fill: Paint::solid(Some(SCRATCH_PURPLE)), // scratch-paint reducers/fill-style.js:7
             fill_mixed: false,
             stroke: Paint::solid(Some(Color32::BLACK)), // scratch-paint reducers/stroke-style.js:7 (DEFAULT_COLOR = '#000000')
@@ -567,6 +576,10 @@ impl Default for Editor {
             active: None,
             undo: VecDeque::new(),
             redo: VecDeque::new(),
+            external_history: false,
+            external_can_undo: false,
+            external_can_redo: false,
+            history_request: None,
             clipboard: None,
             paste_offset_count: 0,
             paste_offset_addon: None,
@@ -1223,6 +1236,24 @@ impl Editor {
         }
     }
 
+    /// アプリ側で戻す/やり直しをしたあと、編集途中の内容を捨てて素材を読み直す。
+    pub(crate) fn reload_active(&mut self) {
+        self.active = None;
+        self.awaiting_asset = None;
+        self.reset_active_document(None);
+    }
+
+    pub(crate) fn set_external_history(&mut self, can_undo: bool, can_redo: bool) {
+        self.external_history = true;
+        self.external_can_undo = can_undo;
+        self.external_can_redo = can_redo;
+    }
+
+    /// 外部履歴へ渡す戻す/やり直しの要求。`false` が戻す、`true` がやり直す。
+    pub(crate) fn take_history_request(&mut self) -> Option<bool> {
+        self.history_request.take()
+    }
+
     pub(crate) fn ready(&self) -> bool {
         self.active.as_ref().is_none_or(|active| active.loaded)
     }
@@ -1527,6 +1558,11 @@ impl Editor {
 
     fn record(&mut self, before: Document) {
         if before == self.document {
+            return;
+        }
+        // アプリ側の履歴に出すときは、ここに画像の複製を残さない。
+        if self.external_history {
+            self.dirty = true;
             return;
         }
         if let Some(entry) = &mut self.text {
@@ -2165,8 +2201,20 @@ impl Editor {
 
     pub(crate) fn can(&self, action: Action) -> bool {
         match action {
-            Action::Undo => !self.undo.is_empty(),
-            Action::Redo => !self.redo.is_empty(),
+            Action::Undo => {
+                if self.external_history {
+                    self.external_can_undo
+                } else {
+                    !self.undo.is_empty()
+                }
+            }
+            Action::Redo => {
+                if self.external_history {
+                    self.external_can_redo
+                } else {
+                    !self.redo.is_empty()
+                }
+            }
             Action::Group => self.selection.items().len() > 1,
             Action::Ungroup => match &self.document {
                 Document::Vector(vector) => {
@@ -2214,6 +2262,10 @@ impl Editor {
         self.commit_style();
         self.clear_fill_preview();
         if !self.can(action) {
+            return;
+        }
+        if matches!(action, Action::Undo | Action::Redo) && self.external_history {
+            self.history_request = Some(matches!(action, Action::Redo));
             return;
         }
         let before = self.document.clone();
@@ -2663,12 +2715,24 @@ impl Editor {
         } else {
             0.0
         };
-        let bounds = conversion_bounds.or_else(|| match &self.document {
+        let fit_ratio = |bounds: Rect| {
+            DEFAULT_ZOOM
+                * ZOOM_FIT_PADDING
+                * (bounds.width() / f64::from(canvas.width()))
+                    .max(bounds.height() / (f64::from(canvas.height()) - height_change).max(1.0))
+        };
+        let converted = conversion_bounds.is_some();
+        let mut bounds = conversion_bounds.or_else(|| match &self.document {
             Document::Vector(vector) => {
                 let tree = self.scene.as_deref()?;
-                // scratch-paint helper/view.js:187-195 fits the geometry of root items.
                 vector::union_bounds((0..vector.items.len()).filter_map(|index| {
-                    vector.item_bounds_indexed(tree, &self.scene_bounds, index)
+                    let text = vector
+                        .items
+                        .get(index)
+                        .and_then(|item| item.text_bounds(tree, index));
+                    let visual = self.scene_bounds.visual.get(index).copied().flatten();
+                    let visible = vector::union_bounds(text.into_iter().chain(visual));
+                    visible.or_else(|| vector.item_bounds_indexed(tree, &self.scene_bounds, index))
                 }))
             }
             Document::Bitmap(bitmap) => {
@@ -2676,17 +2740,20 @@ impl Editor {
                 bitmap.bounds().map(|bounds| bounds.inflate(25.0, 25.0))
             }
         });
+        if !converted
+            && let Document::Bitmap(bitmap) = &self.document
+            && let Some(padded) = bounds
+            && fit_ratio(padded) < 1.0
+        {
+            // 縮小が要る大きい絵は余白込みの従来どおりにし、小さい絵は見えている範囲を広げる。
+            bounds = bitmap.bounds();
+        }
         if let Some(bounds) = bounds.filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0) {
             // scratch-paint helper/view.js:196-209
-            let ratio = (DEFAULT_ZOOM * ZOOM_FIT_PADDING
-                * (bounds.width() / f64::from(canvas.width()))
-                    .max(bounds.height() / (f64::from(canvas.height()) - height_change).max(1.0)))
-            .clamp(ZOOM_FIT_MIN_RATIO, 1.0);
-            if ratio < 1.0 {
-                self.view.zoom = DEFAULT_ZOOM / ratio;
-                self.view.center =
-                    bounds.center() + Vec2::new(0.0, height_change / (2.0 * self.view.zoom));
-            }
+            let ratio = fit_ratio(bounds).max(1.0 / MAX_FIT_MAGNIFICATION);
+            self.view.zoom = DEFAULT_ZOOM / ratio;
+            self.view.center =
+                bounds.center() + Vec2::new(0.0, height_change / (2.0 * self.view.zoom));
         }
     }
 
@@ -3846,7 +3913,10 @@ impl Editor {
         let previous = std::mem::replace(&mut self.selection, Selection::Vector(vec![index]));
         self.refresh_styles(&previous);
         self.font.clone_from(&family);
+        let serial = self.next_text_serial;
+        self.next_text_serial = self.next_text_serial.wrapping_add(1);
         self.text = Some(TextEntry {
+            serial,
             point,
             text,
             focus: true,
@@ -3898,7 +3968,10 @@ impl Editor {
             self.open_text_item(index);
         } else if !was_editing {
             self.clear_selection();
+            let serial = self.next_text_serial;
+            self.next_text_serial = self.next_text_serial.wrapping_add(1);
             self.text = Some(TextEntry {
+                serial,
                 point,
                 text: String::new(),
                 focus: true,
@@ -4485,6 +4558,16 @@ mod tests {
         fn set_stage_rect(&mut self, _: Option<[f32; 4]>) {}
     }
 
+    fn opaque_bitmap(x0: u32, y0: u32, width: u32, height: u32) -> Bitmap {
+        let mut image = RgbaImage::new(ARTBOARD.width() as u32, ARTBOARD.height() as u32);
+        for y in y0..y0 + height {
+            for x in x0..x0 + width {
+                image.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        Bitmap::from_image(image)
+    }
+
     #[test]
     fn stationary_rectangle_drag_reuses_scene_until_modifiers_change() {
         let mut editor = Editor {
@@ -4950,12 +5033,98 @@ mod tests {
         editor.sync(Some(("sprite", 0, &costume)), &mut runtime);
         editor.fit(canvas);
 
-        // scratch-paint helper/view.js:199-207 and scratch-gui lib/default-project/dango-cat.svg:1.
-        let expected_height = f64::from(canvas.height()) / 1.5;
-        let artwork_height = 2.0 * 117.72954;
-        assert!((editor.view.zoom * artwork_height - expected_height).abs() < 0.001);
-        assert!(editor.view.center.distance(ARTBOARD.center()) < 0.001);
+        let bounds = editor.vector_artwork_bounds().unwrap();
+        let expected = (f64::from(canvas.width()) / (ZOOM_FIT_PADDING * bounds.width()))
+            .min(f64::from(canvas.height()) / (ZOOM_FIT_PADDING * bounds.height()));
+        assert!((editor.view.zoom - expected).abs() < 0.001);
+        assert!(editor.view.center.distance(bounds.center()) < 0.001);
         assert!(!editor.fit_next);
+    }
+
+    #[test]
+    fn first_view_zooms_out_until_large_artwork_fits() {
+        let svg = concat!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 960 720'>",
+            "<rect width='960' height='720' fill='#4c97ff'/>",
+            "</svg>",
+        );
+        let mut editor = Editor::default();
+        let mut runtime = TestRuntime::default();
+        let costume = Costume {
+            asset_id: "large".into(),
+            data_format: "svg".into(),
+            rotation_center_x: 480.0,
+            rotation_center_y: 360.0,
+            ..Default::default()
+        };
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 395.0));
+        editor.sync(Some(("sprite", 0, &costume)), &mut runtime);
+        editor.on_event(&Event::CostumeAsset {
+            target: "sprite".into(),
+            index: 0,
+            asset_id: costume.asset_id.clone(),
+            data_url: format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg)),
+        });
+        editor.sync(Some(("sprite", 0, &costume)), &mut runtime);
+        editor.fit(canvas);
+
+        let bounds = editor.vector_artwork_bounds().unwrap();
+        assert!(editor.view.zoom < 0.5);
+        assert!(
+            editor.view.zoom * bounds.width()
+                <= f64::from(canvas.width()) / ZOOM_FIT_PADDING + 0.001
+        );
+        assert!(
+            editor.view.zoom * bounds.height()
+                <= f64::from(canvas.height()) / ZOOM_FIT_PADDING + 0.001
+        );
+        assert!(editor.view.center.distance(bounds.center()) < 0.001);
+    }
+
+    #[test]
+    fn first_view_zooms_small_bitmap_to_fill_most_of_the_canvas() {
+        let mut editor = Editor {
+            document: Document::Bitmap(opaque_bitmap(200, 100, 56, 31)),
+            fit_next: true,
+            ..Default::default()
+        };
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 395.0));
+        editor.fit(canvas);
+
+        let bounds = editor.artwork_bounds().unwrap();
+        let expected_width = f64::from(canvas.width()) / ZOOM_FIT_PADDING;
+        assert!((editor.view.zoom * bounds.width() - expected_width).abs() < 0.001);
+        assert!(editor.view.zoom < DEFAULT_ZOOM * MAX_FIT_MAGNIFICATION);
+        assert!(editor.view.center.distance(bounds.center()) < 0.001);
+    }
+
+    #[test]
+    fn first_view_zoom_is_capped_for_a_tiny_bitmap() {
+        let mut editor = Editor {
+            document: Document::Bitmap(opaque_bitmap(200, 100, 4, 4)),
+            fit_next: true,
+            ..Default::default()
+        };
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 395.0));
+        editor.fit(canvas);
+
+        assert!((editor.view.zoom - DEFAULT_ZOOM * MAX_FIT_MAGNIFICATION).abs() < 0.001);
+    }
+
+    #[test]
+    fn first_view_keeps_large_bitmap_zoomed_out_with_its_margin() {
+        let mut editor = Editor {
+            document: Document::Bitmap(opaque_bitmap(20, 40, 900, 600)),
+            fit_next: true,
+            ..Default::default()
+        };
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 395.0));
+        editor.fit(canvas);
+
+        let padded_width = 950.0;
+        let ratio = DEFAULT_ZOOM * ZOOM_FIT_PADDING * padded_width / f64::from(canvas.width());
+        assert!((editor.view.zoom - DEFAULT_ZOOM / ratio).abs() < 0.001);
+        assert!(editor.view.zoom < DEFAULT_ZOOM);
     }
 
     #[test]
@@ -5032,6 +5201,15 @@ mod tests {
         editor.sync(Some(("sprite", 2, &meta)), &mut runtime);
         assert_eq!(runtime.0.len(), 2);
         assert!(editor.can(Action::Undo));
+    }
+
+    #[test]
+    fn external_history_record_ignores_unchanged_document() {
+        let mut editor = Editor::default();
+        editor.external_history = true;
+        let before = editor.document.clone();
+        editor.record(before);
+        assert!(!editor.dirty);
     }
 
     #[test]

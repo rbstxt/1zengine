@@ -75,6 +75,16 @@ pub struct StageRenderState {
     viewport_changed_at: f64,
 }
 
+fn renderer_with_paint_fonts(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    format: wgpu::TextureFormat,
+) -> Renderer {
+    let mut renderer = Renderer::new(device, queue, format);
+    renderer.set_svg_options(rw_paint::paint_svg_options());
+    renderer
+}
+
 impl StageRenderState {
     pub fn new(target_format: Option<wgpu::TextureFormat>) -> Self {
         Self {
@@ -142,7 +152,7 @@ impl StageRenderState {
             if shared.machine_version != key.machine {
                 None
             } else if let Some(machine) = shared.machine.as_mut() {
-                let mut renderer = Renderer::new(device, queue, format);
+                let mut renderer = renderer_with_paint_fonts(device, queue, format);
                 renderer.set_costumes(self.costume_sources.clone());
                 let result = crate::stage_vm::plan_machine_frames(
                     &mut renderer,
@@ -279,7 +289,7 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
         if state.renderer.is_none()
             && let Some(format) = state.target_format
         {
-            state.renderer = Some(Renderer::new(device, queue, format));
+            state.renderer = Some(renderer_with_paint_fonts(device, queue, format));
         }
         if let Some(costumes) = state.costumes.take() {
             state.costume_sources = costumes.clone();

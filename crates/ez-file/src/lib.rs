@@ -118,6 +118,26 @@ fn compression_method(name: &str) -> CompressionMethod {
     }
 }
 
+/// 中身のSHA-256と拡張子から素材ファイル名を作る。
+pub fn asset_file_name(bytes: &[u8], extension: &str) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut name = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        name.push_str(&format!("{byte:02x}"));
+    }
+    let extension: String = extension
+        .trim_start_matches('.')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if !extension.is_empty() {
+        name.push('.');
+        name.push_str(&extension);
+    }
+    name
+}
+
 impl EzFile {
     pub fn read(bytes: &[u8]) -> Result<Self, FileError> {
         let mut archive =
@@ -224,22 +244,7 @@ impl EzFile {
     /// 中身のSHA-256と拡張子からファイル名を作り、素材を追加してその名前を返す。
     /// 同じ中身がすでにある場合は、それを使い回す。
     pub fn add_asset(&mut self, bytes: Vec<u8>, extension: &str) -> String {
-        let digest = Sha256::digest(&bytes);
-        let mut name = String::with_capacity(digest.len() * 2);
-        for byte in digest {
-            name.push_str(&format!("{byte:02x}"));
-        }
-        let extension: String = extension
-            .trim_start_matches('.')
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .collect::<String>()
-            .to_ascii_lowercase();
-        if !extension.is_empty() {
-            name.push('.');
-            name.push_str(&extension);
-        }
-
+        let name = asset_file_name(&bytes, extension);
         match self.assets.get(&name) {
             Some(existing) if **existing == bytes[..] => {}
             _ => {

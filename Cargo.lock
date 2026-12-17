@@ -955,6 +955,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui-wgpu",
+ "egui_extras",
  "ez-blocks",
  "ez-build",
  "ez-core",
@@ -963,14 +964,26 @@ dependencies = [
  "ez-timeline",
  "ez-vm",
  "js-sys",
+ "log",
+ "resvg",
  "rfd",
+ "rw-i18n",
  "rw-native-audio",
+ "rw-paint",
  "rw-theme",
  "serde",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
+]
+
+[[package]]
+name = "ez-audio"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "symphonia",
 ]
 
 [[package]]
