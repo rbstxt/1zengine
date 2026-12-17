@@ -1560,25 +1560,49 @@ impl CallbackTrait for PaintWorkspace {
                 .get(&key)
                 .is_none_or(|b| b.vertex_len != self.solid.vertices.len());
             if need_recreate {
-                gpu.solid_batches.insert(
-                    key,
-                    GpuSolidBatch {
-                        source: Arc::downgrade(&self.solid),
-                        uploaded_revision: self.solid.revision,
-                        path_fills: None,
-                        vertex_len: self.solid.vertices.len(),
-                        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("RustWarp workspace solid vertices"),
-                            contents: bytemuck::cast_slice(&self.solid.vertices),
-                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                        }),
-                        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("RustWarp workspace solid indices"),
-                            contents: bytemuck::cast_slice(&self.solid.indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        }),
-                    },
-                );
+                // 同じ頂点を別の表示先が既に送出していれば、色を変えない限り再送出しない。
+                let reusable = self.path_fills.is_none().then(|| {
+                    let source = Arc::downgrade(&self.solid);
+                    gpu.solid_batches.values().find_map(|batch| {
+                        (batch.path_fills.is_none()
+                            && batch.vertex_len == self.solid.vertices.len()
+                            && Weak::ptr_eq(&batch.source, &source))
+                        .then(|| (batch.uploaded_revision, batch.vertices.clone(), batch.indices.clone()))
+                    })
+                });
+                if let Some(Some((uploaded_revision, vertices, indices))) = reusable {
+                    gpu.solid_batches.insert(
+                        key,
+                        GpuSolidBatch {
+                            source: Arc::downgrade(&self.solid),
+                            uploaded_revision,
+                            path_fills: None,
+                            vertex_len: self.solid.vertices.len(),
+                            vertices,
+                            indices,
+                        },
+                    );
+                } else {
+                    gpu.solid_batches.insert(
+                        key,
+                        GpuSolidBatch {
+                            source: Arc::downgrade(&self.solid),
+                            uploaded_revision: self.solid.revision,
+                            path_fills: None,
+                            vertex_len: self.solid.vertices.len(),
+                            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("RustWarp workspace solid vertices"),
+                                contents: bytemuck::cast_slice(&self.solid.vertices),
+                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                            }),
+                            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("RustWarp workspace solid indices"),
+                                contents: bytemuck::cast_slice(&self.solid.indices),
+                                usage: wgpu::BufferUsages::INDEX,
+                            }),
+                        },
+                    );
+                }
             }
             let batch = gpu
                 .solid_batches

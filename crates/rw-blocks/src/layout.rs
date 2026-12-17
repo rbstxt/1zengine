@@ -354,6 +354,8 @@ pub(crate) struct Layout {
     pub(crate) text: Arc<TextScene>,
     pub(crate) fallback_images: Vec<ImageInstance>,
     spatial: SpatialGrid,
+    /// 全脚本が前回の配置そのままだったときだけ立つ。前回の配置をそのまま残せる。
+    pub(crate) all_scripts_reused: bool,
 }
 
 /// Transient path fills, kept in the original draw order and reused while the scene is unchanged.
@@ -583,6 +585,101 @@ impl Layout {
         self.scripts.push(script);
     }
 
+    /// 連続するブロックの並びだけを切り出す。頂点は前回の配置と共有し、文字と画像だけ移す。
+    /// 掴んだ塊を平行移動で描くためのもので、頂点の複製も再三角分割もしない。
+    pub(crate) fn slice_script(
+        &self,
+        script_idx: usize,
+        range: Range<usize>,
+        delta: Vec2,
+        opacity: f32,
+    ) -> Option<Layout> {
+        let source = self.scripts.get(script_idx)?;
+        if range.end > source.blocks.len() || range.is_empty() {
+            return None;
+        }
+        let mut text_scene = TextScene {
+            unique_strings: Vec::new(),
+            runs: Vec::new(),
+            script_run_ranges: Vec::new(),
+            weight: self.text.weight,
+            shadow: self.text.shadow,
+            revision: 0,
+            translated_scripts: Vec::new(),
+        };
+        let mut string_ids: FxHashMap<String, u32> = FxHashMap::default();
+        let mut fallback_images: Vec<ImageInstance> = Vec::new();
+        let mut blocks: Vec<PlacedBlock> = Vec::with_capacity(range.len());
+        let mut bounds = Rect::NOTHING;
+        for old_block in &source.blocks[range.clone()] {
+            let mut block = old_block.clone();
+            block.at += delta;
+            block.bounds = block.bounds.translate(delta);
+            block.ink = block.ink.translate(delta);
+            let runs_start = text_scene.runs.len();
+            for run in &self.text.runs[old_block.run_range.clone()] {
+                let label = &self.text.unique_strings[run.string_id as usize];
+                let string_id = if let Some(&sid) = string_ids.get(label.as_str()) {
+                    sid
+                } else {
+                    let sid = text_scene.unique_strings.len() as u32;
+                    text_scene.unique_strings.push(label.clone());
+                    string_ids.insert(label.clone(), sid);
+                    sid
+                };
+                text_scene.runs.push(TextRun {
+                    string_id,
+                    world_pos: run.world_pos + delta,
+                    world_size: run.world_size,
+                    world_advance: run.world_advance,
+                    color: run.color,
+                    direction: run.direction,
+                });
+            }
+            block.run_range = runs_start..text_scene.runs.len();
+            let images_start = fallback_images.len();
+            for image in &self.fallback_images[old_block.image_range.clone()] {
+                fallback_images.push(ImageInstance {
+                    source: image.source.clone(),
+                    rect: image.rect.translate(delta),
+                    opacity,
+                    flip_x: image.flip_x,
+                });
+            }
+            block.image_range = images_start..fallback_images.len();
+            bounds = bounds.union(block.bounds);
+            blocks.push(block);
+        }
+        text_scene.script_run_ranges.push(0..text_scene.runs.len());
+        let index_start = blocks.first().map_or(0, |b| b.index_range.start);
+        let mut script = Script {
+            opacity,
+            root: blocks.first()?.id.clone(),
+            blocks,
+            bounds,
+            image_range: 0..fallback_images.len(),
+            chunks: Vec::new(),
+        };
+        script.chunks = build_chunks(&script, index_start, 0);
+        let mut block_index: FxHashMap<Id, (usize, usize)> =
+            FxHashMap::with_capacity_and_hasher(script.blocks.len(), Default::default());
+        for (n, block) in script.blocks.iter().enumerate() {
+            block_index.insert(block.id.clone(), (0, n));
+        }
+        let spatial = SpatialGrid::build(std::slice::from_ref(&script));
+        Some(Layout {
+            visibility: Default::default(),
+            scripts: vec![script],
+            bounds: Some(bounds),
+            block_index,
+            solid: Arc::clone(&self.solid),
+            text: Arc::new(text_scene),
+            fallback_images,
+            spatial,
+            all_scripts_reused: false,
+        })
+    }
+
     /// Bake the outline curves for an explicit on-screen scale.
     ///
     /// The workspace stores `zoom × ppp` in context data (`Editor::show`); callers that layout for
@@ -635,6 +732,7 @@ impl Layout {
             text: Arc::new(TextScene::default()),
             fallback_images: Vec::new(),
             spatial: SpatialGrid::default(),
+            all_scripts_reused: false,
         };
 
         let mut solid = SolidBatch {
@@ -675,15 +773,58 @@ impl Layout {
             format!("{:?}", text_style.weight).hash(&mut hasher);
             hasher.finish()
         };
+        // 指紋を先に全部求めておく。脚本ごとの再利用は根の指紋で判定できる。
         let mut fingerprints: FxHashMap<&str, u64> = FxHashMap::default();
+        if previous.is_some() {
+            let mut seen: FxHashSet<&str> = FxHashSet::default();
+            let mut stack: Vec<(&str, bool)> = workspace
+                .roots
+                .iter()
+                .rev()
+                .map(|root| (root.as_str(), false))
+                .collect();
+            while let Some((id, ready)) = stack.pop() {
+                if fingerprints.contains_key(id) {
+                    continue;
+                }
+                let Some(block) = workspace.blocks.get(id) else {
+                    continue;
+                };
+                if ready {
+                    let fingerprint = measure_fingerprint(salt, block, &fingerprints);
+                    fingerprints.insert(id, fingerprint);
+                    continue;
+                }
+                if !seen.insert(id) {
+                    continue;
+                }
+                stack.push((id, true));
+                for child in block
+                    .inputs
+                    .values()
+                    .filter_map(|input| input.visible())
+                    .chain(block.next.iter())
+                {
+                    let child = child.as_str();
+                    if !fingerprints.contains_key(child) && !seen.contains(child) {
+                        stack.push((child, false));
+                    }
+                }
+            }
+        }
 
+        let mut appended_scripts = 0usize;
         for root in &workspace.roots {
             if let Some((old, changed)) = previous
                 && let Some(index) = old.script_index_of(root)
                 && !changed.contains(&Some(index))
                 && old.scripts[index].root == *root
+                && old.block(root).is_some_and(|placed| {
+                    fingerprints.get(root.as_str()) == Some(&placed.fingerprint)
+                })
             {
                 result.append_script(old, index, &mut solid, &mut text_scene, &mut string_ids);
+                appended_scripts += 1;
                 continue;
             }
             let mut pending: Vec<(&str, bool)> = vec![(root.as_str(), false)];
@@ -698,7 +839,9 @@ impl Layout {
                 };
                 if ready {
                     visiting.remove(id);
-                    let fingerprint = measure_fingerprint(salt, block, &fingerprints);
+                    let fingerprint = fingerprints.get(id).copied().unwrap_or_else(|| {
+                        measure_fingerprint(salt, block, &fingerprints)
+                    });
                     fingerprints.insert(id, fingerprint);
                     let reused = previous
                         .and_then(|(old, _)| old.block(id))
@@ -1144,6 +1287,8 @@ impl Layout {
         result.solid = Arc::new(solid);
         result.text = Arc::new(text_scene);
         result.spatial = SpatialGrid::build(&result.scripts);
+        result.all_scripts_reused =
+            appended_scripts == workspace.roots.len() && !workspace.roots.is_empty();
         result
     }
 
