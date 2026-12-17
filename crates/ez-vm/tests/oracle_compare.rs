@@ -231,7 +231,7 @@ fn gen_expr(rng: &mut Rng, depth: usize) -> Expr {
         return leaf_expr(rng);
     }
     match rng.below(20) {
-        0 | 1 | 2 | 3 | 4 => leaf_expr(rng),
+        0..=4 => leaf_expr(rng),
         5 => binary(
             *rng.pick(&[
                 BinaryOp::Add,
@@ -312,7 +312,7 @@ fn gen_assign(rng: &mut Rng, id: u32) -> Block {
     let how = *rng.pick(&[Assign::Set, Assign::Add, Assign::Mul, Assign::Join]);
     let value = gen_expr(rng, 2);
     let to = match rng.below(5) {
-        0 | 1 | 2 => place_expr(rng.pick(&["s0", "s1", "t0", "b0"]), None),
+        0..=2 => place_expr(rng.pick(&["s0", "s1", "t0", "b0"]), None),
         3 => place_expr("a0", Some(num_expr(rng.below(7) as f64))),
         _ => place_expr("l0", Some(num_expr(rng.below(5) as f64))),
     };
@@ -577,15 +577,14 @@ fn random_function(rng: &mut Rng) -> Function {
                 to: place_expr("o0", None),
                 how: Assign::Set,
                 value: binary(
-                    rng.pick(&[
+                    *rng.pick(&[
                         BinaryOp::Add,
                         BinaryOp::Sub,
                         BinaryOp::Mul,
                         BinaryOp::Div,
                         BinaryOp::Mod,
                         BinaryOp::Join,
-                    ])
-                    .clone(),
+                    ]),
                     read_expr("lc"),
                     arg_expr("p1"),
                 ),
@@ -683,7 +682,7 @@ fn random_project(seed: u64) -> Project {
             id: bid(803),
             stmt: Stmt::Push {
                 list: "l0".to_owned(),
-                value: bool_expr(seed % 2 == 0),
+                value: bool_expr(seed.is_multiple_of(2)),
             },
         },
         Block {
