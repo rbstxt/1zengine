@@ -646,7 +646,7 @@ fn parse_project(bytes: &[u8], json: bool) -> Result<Project, Error> {
 #[wasm_bindgen(js_name = compareVm)]
 pub async fn compare_vm(bytes: Vec<u8>, json: bool) -> Result<usize, JsValue> {
     let project = parse_project(&bytes, json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    compare_frames(&project, true, 0, false)
+    compare_frames(&project, true, 0, 0)
         .await
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
