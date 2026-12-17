@@ -391,7 +391,7 @@ impl StageRenderState {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn clock_seconds() -> f64 {
+pub(crate) fn clock_seconds() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START
         .get_or_init(std::time::Instant::now)
@@ -400,7 +400,7 @@ fn clock_seconds() -> f64 {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn clock_seconds() -> f64 {
+pub(crate) fn clock_seconds() -> f64 {
     web_sys::window()
         .and_then(|window| window.performance())
         .map_or(0.0, |clock| clock.now() / 1000.0)

@@ -239,6 +239,56 @@ fn cleared_lists_are_restored_before_each_frame() {
 }
 
 #[test]
+fn chunked_init_matches_uninterrupted_init_inside_calls() {
+    let fill = func(
+        "fill",
+        &[],
+        &["out"],
+        &[],
+        vec![block(
+            1,
+            Stmt::Repeat {
+                times: num(1_000.0),
+                body: vec![block(2, add("out", num(1.0)))],
+            },
+        )],
+    );
+    let init = vec![block(
+        3,
+        Stmt::Call {
+            function: "fill".into(),
+            args: vec![],
+            outputs: vec![out("x")],
+        },
+    )];
+    let frame = vec![block(4, add("x", num(1.0)))];
+    let project = bare(
+        vec![var("x", VarKind::Scalar)],
+        vec![fill],
+        init,
+        frame,
+        vec![],
+        Timeline::default_for_test(),
+    );
+    let program = Arc::new(Program::compile(&project).unwrap());
+    let mut whole = Machine::new(Arc::clone(&program)).unwrap();
+    let mut chunked = Machine::start_init(program);
+
+    let mut chunks = 0;
+    while !chunked.run_init_chunk(1).unwrap() {
+        chunks += 1;
+        assert!(chunks < 10_000, "initが終わりません");
+    }
+    assert!(chunks > 1_000, "呼び出しの中で止まっていません");
+
+    assert_eq!(num_of(&whole, "x"), 1_000.0);
+    assert_eq!(num_of(&chunked, "x"), num_of(&whole, "x"));
+    chunked.frame(0.0, &mut Vec::new()).unwrap();
+    whole.frame(0.0, &mut Vec::new()).unwrap();
+    assert_eq!(num_of(&chunked, "x"), num_of(&whole, "x"));
+}
+
+#[test]
 fn with_program_reuses_init_only_when_input_is_same() {
     let vars = vec![var("x", VarKind::Scalar), var("xs", VarKind::List)];
     let init = vec![
