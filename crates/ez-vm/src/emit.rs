@@ -821,7 +821,14 @@ impl<'a> Emit<'a> {
     }
 
     fn hoist_candidate(&self, expr: &Expr, writes: &WriteSet) -> bool {
-        if !matches!(self.ty(expr), Ty::Num | Ty::Bool) || self.const_num(expr).is_some() {
+        let converts_value = match expr {
+            Expr::Read { place } => self.val_num_place(place),
+            Expr::Arg { name } => self.val_num_arg(name),
+            _ => false,
+        };
+        if (!matches!(self.ty(expr), Ty::Num | Ty::Bool) && !converts_value)
+            || self.const_num(expr).is_some()
+        {
             return false;
         }
         let cost = match expr {
@@ -831,6 +838,8 @@ impl<'a> Emit<'a> {
                 _ => 1,
             },
             Expr::Math { .. } | Expr::Length { .. } | Expr::ListLength { .. } => 2,
+            Expr::Read { place } => usize::from(self.val_num_place(place)),
+            Expr::Arg { name } => usize::from(self.val_num_arg(name)),
             _ => 0,
         };
         if cost == 0 {
@@ -838,6 +847,24 @@ impl<'a> Emit<'a> {
         }
         let deps = self.expr_deps(expr);
         !(writes.all || deps.iter().any(|dep| writes.deps.contains(dep)))
+    }
+
+    fn val_num_place(&self, place: &Place) -> bool {
+        place.index.is_none()
+            && matches!(
+                slot_named(self.sem, self.func, &place.var),
+                Some(Slot::Val(_))
+            )
+    }
+
+    fn val_num_arg(&self, name: &str) -> bool {
+        let Some(func) = self.func else {
+            return false;
+        };
+        matches!(
+            crate::analyze::param_slot(self.sem, func, name),
+            Some(Slot::Val(_))
+        )
     }
 
     fn emit_num(&mut self, expr: &Expr) -> u16 {
