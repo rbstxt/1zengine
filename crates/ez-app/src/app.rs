@@ -517,7 +517,7 @@ impl EditorApp {
             &mut project.name
         }
 
-        let id = egui::Id::new("ez_menu_title");
+        let id = egui::Id::unique("ez_menu_title");
         let input_h = 32.0_f32.min(rect.height() - 4.0).max(20.0);
         let input_rect = Rect::from_center_size(rect.center(), vec2(rect.width(), input_h));
         let focused = ui.memory(|memory| memory.has_focus(id));
@@ -578,20 +578,6 @@ impl EditorApp {
         if response.lost_focus() {
             self.document.end_group();
         }
-    }
-
-    fn menu_time_label(ui: &mut Ui, value: &str, theme: &Theme) {
-        let (rect, _) = ui.allocate_exact_size(vec2(124.0, 20.0), Sense::hover());
-        let painter = ui.painter().with_clip_rect(rect);
-        text::paint(
-            &painter,
-            rect.center(),
-            Align2::CENTER_CENTER,
-            value,
-            text::NORMAL,
-            false,
-            theme.menu_bar_foreground,
-        );
     }
 
     fn menu_ui(&mut self, ui: &mut Ui, rect: Rect) {

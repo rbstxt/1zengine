@@ -225,7 +225,7 @@ pub fn show_dropdown(
         Pos2::new(anchor.left(), anchor.bottom()),
         Vec2::new(width, height),
     );
-    let id = egui::Id::new(("ez_editor_menu", menu));
+    let id = egui::Id::unique(("ez_editor_menu", menu));
     let clicked = egui::Area::new(id)
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
