@@ -2377,13 +2377,10 @@ mod tests {
                 keyed_costume("c"),
             ]),
             selected: Some(1),
-            list: CostumeListState {
-                selection: BTreeSet::from([1, 2]),
-                anchor: Some(2),
-                ..Default::default()
-            },
             ..Default::default()
         };
+        panel.list.selection = BTreeSet::from([1, 2]);
+        panel.list.anchor = Some(2);
         // グループを動かして戻すと並びだけが変わる。
         panel.reconcile_selection(&[keyed_costume("b"), keyed_costume("a"), keyed_costume("c")]);
         assert_eq!(panel.selected, Some(0));
