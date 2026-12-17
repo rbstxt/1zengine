@@ -3000,10 +3000,12 @@ impl<'a> Gen<'a> {
         }
         if self.temps.contains_key("clock_lyric") {
             let lyric_var = self.clock_temp_pub(Clock::Lyric);
-            let mut ends: Vec<f64> = timeline.lyrics.iter().map(|lyric| lyric.beat).collect();
-            ends.sort_by(f64::total_cmp);
+            let lyrics = self.lyrics_by_beat();
+            let mut ends: Vec<f64> = lyrics.iter().map(|lyric| lyric.0).collect();
             ends.push(END_OF_TIME);
-            let numbers = (0..ends.len()).map(|i| i as f64).collect();
+            let numbers = std::iter::once(0.0)
+                .chain(lyrics.iter().map(|lyric| lyric.1))
+                .collect();
             out.extend(self.pick_by_beat(&beat_var, &ends, vec![(lyric_var, numbers)]));
         }
         out
@@ -3018,17 +3020,17 @@ impl<'a> Gen<'a> {
             .iter()
             .position(|section| section.start <= beat && beat < section.end)
             .map_or(0, |index| index + 1);
-        let lyric = timeline
-            .lyrics
+        let lyric = self
+            .lyrics_by_beat()
             .iter()
-            .filter(|lyric| lyric.beat <= beat)
-            .count();
+            .rfind(|lyric| lyric.0 <= beat)
+            .map_or(0.0, |lyric| lyric.1);
         let mut out = Vec::new();
         for (clock, value) in [
             (Clock::Section, section as f64),
             (Clock::Seconds, 0.0),
             (Clock::Beat, beat),
-            (Clock::Lyric, lyric as f64),
+            (Clock::Lyric, lyric),
         ] {
             // 切り捨てがなければ秒は旗の側で0にした変数をそのまま読む。
             if clock != Clock::Seconds || self.has_fps() {
@@ -3037,6 +3039,20 @@ impl<'a> Gen<'a> {
             }
         }
         out
+    }
+
+    /// 歌詞の拍と番号を拍の順に並べる。番号は元の並びで数える。
+    fn lyrics_by_beat(&self) -> Vec<(f64, f64)> {
+        let mut lyrics: Vec<(f64, f64)> = self
+            .project()
+            .timeline
+            .lyrics
+            .iter()
+            .enumerate()
+            .map(|(index, lyric)| (lyric.beat, (index + 1) as f64))
+            .collect();
+        lyrics.sort_by(|a, b| a.0.total_cmp(&b.0));
+        lyrics
     }
 
     fn has_fps(&self) -> bool {
