@@ -12,7 +12,7 @@ use ez_timeline::TrackId;
 use crate::{
     document::{Document, Edit, empty_project},
     panels::{Panel, PanelContext},
-    time_ranges::range_param,
+    time_ranges::{RANGE_GROUP_SALT, edit_group, range_param},
 };
 
 type BlockPositions = BTreeMap<String, (f32, f32)>;
@@ -97,7 +97,12 @@ impl BlocksPanel {
         }
     }
 
-    fn sync_document(&mut self, document: &Document, generation: u64) {
+    fn sync_document(
+        &mut self,
+        document: &Document,
+        generation: u64,
+        selected: Option<(BlockId, usize)>,
+    ) {
         let revision = document.revision();
         let group_open = document.group_open();
         if self.generation != Some(generation) {
@@ -111,7 +116,15 @@ impl BlocksPanel {
         }
         if self.synced_revision != revision {
             if group_open {
-                self.editor.sync_display_project(document.project());
+                let previewed = selected.is_some_and(|(block, param)| {
+                    document.editing_group(edit_group(TrackId { block, param }, RANGE_GROUP_SALT))
+                        && self
+                            .editor
+                            .preview_time_range(document.project(), block, param)
+                });
+                if !previewed {
+                    self.editor.sync_display_project(document.project());
+                }
             } else {
                 self.editor.update_project(document.project().clone());
             }
@@ -152,10 +165,14 @@ impl Panel for BlocksPanel {
     fn ui(&mut self, ui: &mut Ui, ctx: &mut PanelContext) {
         let refresh = self.positions_dirty
             || self.generation != Some(ctx.document_generation)
-            || self.synced_revision != ctx.document.revision()
+            || (!ctx.document.group_open() && self.synced_revision != ctx.document.revision())
             || (self.group_was_open && !ctx.document.group_open());
         let section_before = self.editor.section();
-        self.sync_document(ctx.document, ctx.document_generation);
+        self.sync_document(
+            ctx.document,
+            ctx.document_generation,
+            *ctx.selected_time_arg,
+        );
         if let Some(positions) = self.pending_positions.borrow_mut().take() {
             self.editor.restore_root_positions(positions);
         }

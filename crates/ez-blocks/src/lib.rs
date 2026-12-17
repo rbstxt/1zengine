@@ -70,6 +70,94 @@ pub enum BlocksEvent {
     TimeRangeFocused { block: BlockId, param: String },
 }
 
+// 範囲のドラッグ中は木の構造が変わらない。入れ子の添字だけをたどる。
+struct RangePath {
+    id: BlockId,
+    section: BlockSection,
+    steps: Vec<(usize, bool)>,
+}
+
+impl RangePath {
+    fn find(project: &Project, id: BlockId) -> Option<Self> {
+        fn visit(blocks: &[ProjectBlock], id: BlockId, steps: &mut Vec<(usize, bool)>) -> bool {
+            for (i, block) in blocks.iter().enumerate() {
+                steps.push((i, false));
+                if block.id == id {
+                    return true;
+                }
+                match &block.stmt {
+                    Stmt::If {
+                        then, otherwise, ..
+                    } => {
+                        if visit(then, id, steps) {
+                            return true;
+                        }
+                        steps.last_mut().unwrap().1 = true;
+                        if visit(otherwise, id, steps) {
+                            return true;
+                        }
+                    }
+                    Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. }
+                        if visit(body, id, steps) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+                steps.pop();
+            }
+            false
+        }
+        let mut steps = Vec::new();
+        let sections = [
+            (BlockSection::Init, &project.init),
+            (BlockSection::Frame, &project.frame),
+        ]
+        .into_iter()
+        .chain(
+            project
+                .functions
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (BlockSection::Function(i), &f.body)),
+        );
+        for (section, blocks) in sections {
+            if visit(blocks, id, &mut steps) {
+                return Some(Self { id, section, steps });
+            }
+        }
+        None
+    }
+
+    fn get<'a>(&self, project: &'a Project) -> Option<&'a ProjectBlock> {
+        let mut blocks = match self.section {
+            BlockSection::Init => &project.init,
+            BlockSection::Frame => &project.frame,
+            BlockSection::Function(i) => &project.functions.get(i)?.body,
+        };
+        for &(i, other) in &self.steps {
+            let block = blocks.get(i)?;
+            if block.id == self.id {
+                return Some(block);
+            }
+            blocks = match &block.stmt {
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    if other {
+                        otherwise
+                    } else {
+                        then
+                    }
+                }
+                Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => body,
+                _ => return None,
+            };
+        }
+        None
+    }
+}
+
 /// `Project` を保持するブロックエディター。
 pub struct BlocksEditor {
     editor: Editor,
@@ -80,6 +168,7 @@ pub struct BlocksEditor {
     loaded_sections: BTreeSet<BlockSection>,
     loaded: bool,
     body_only: bool,
+    range_path: Option<RangePath>,
     reload_needed: bool,
     reset_viewport: bool,
     positions_override: Option<BTreeMap<String, (f32, f32)>>,
@@ -111,6 +200,7 @@ impl BlocksEditor {
             loaded_sections: BTreeSet::new(),
             loaded: false,
             body_only: false,
+            range_path: None,
             reload_needed: false,
             reset_viewport: false,
             positions_override: None,
@@ -177,8 +267,55 @@ impl BlocksEditor {
         self.positions_override = Some(positions);
     }
 
+    /// 確定までは表示だけを差し替え、本文と入力欄の幅は確定時に同期する。
+    pub fn preview_time_range(&mut self, project: &Project, id: BlockId, param: usize) -> bool {
+        if self
+            .range_path
+            .as_ref()
+            .is_none_or(|path| path.id != id || path.get(project).is_none())
+        {
+            self.range_path = RangePath::find(project, id);
+        }
+        let Some(path) = &self.range_path else {
+            return false;
+        };
+        let Some(ProjectBlock {
+            stmt: Stmt::Builtin { builtin, args, .. },
+            ..
+        }) = path.get(project)
+        else {
+            return false;
+        };
+        let params = builtin.params();
+        if !is_time_pair(params, param) {
+            return false;
+        }
+        let (Some(start), Some(length)) = (
+            schema::effective_num(args, params, param),
+            schema::effective_num(args, params, param + 1),
+        ) else {
+            return false;
+        };
+        let internal = block_ref(id);
+        let internal = if self.editor.workspace().blocks.contains_key(&internal) {
+            internal
+        } else {
+            self.workspace_to_block
+                .iter()
+                .find(|(_, value)| **value == id)
+                .map_or(internal, |(key, _)| key.clone())
+        };
+        self.editor.preview_field(
+            internal,
+            time_field(&params[param]),
+            format_time_range(start, length),
+        );
+        true
+    }
+
     /// ドラッグ中の数値だけを、ワークスペースを作り直さずに表示へ写す。
     pub fn sync_display_project(&mut self, project: &Project) {
+        self.editor.clear_field_preview();
         self.project.clone_from(project);
         let section = self.section;
         self.editor.patch_workspace(|workspace| {
@@ -410,6 +547,8 @@ impl BlocksEditor {
     }
 
     fn reload(&mut self) {
+        self.range_path = None;
+        self.editor.clear_field_preview();
         let positions = self.positions_override.take().unwrap_or_else(|| {
             if self.loaded && !self.reset_viewport {
                 self.root_positions()
@@ -1125,6 +1264,42 @@ mod tests {
             sounds: Vec::new(),
         };
         (project, block)
+    }
+
+    #[test]
+    fn range_preview_keeps_the_committed_body_and_handles_nested_blocks() {
+        let (mut project, id) = reveal_test_project();
+        let body = std::mem::take(&mut project.functions[0].body);
+        project.functions[0].body.push(ProjectBlock {
+            id: BlockId(2),
+            stmt: Stmt::If {
+                cond: Expr::Num { value: 1.0 },
+                then: vec![],
+                otherwise: body,
+            },
+        });
+        let mut editor = BlocksEditor::new(project.clone(), None);
+        let param = Builtin::Easing.param_index("start").unwrap();
+        let original = project.clone();
+        assert!(set_time_range_in_blocks(
+            &mut project.functions[0].body,
+            id,
+            "start",
+            9.0,
+            3.0
+        ));
+        assert!(editor.preview_time_range(&project, id, param));
+        assert_eq!(editor.project(), &original);
+        assert_eq!(
+            editor
+                .range_path
+                .as_ref()
+                .unwrap()
+                .get(&project)
+                .unwrap()
+                .id,
+            id
+        );
     }
 
     #[test]

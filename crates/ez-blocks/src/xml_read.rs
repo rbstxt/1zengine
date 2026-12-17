@@ -77,10 +77,12 @@ pub(crate) fn apply_workspace(
         }
     }
     for (index, root, mut function) in sentinels {
-        if let Some(block) = workspace.blocks.get(&root) {
-            if let Some(next) = &block.next {
-                function.body = parse_chain(workspace, next, &mut ids, &renames);
-            }
+        if let Some(next) = workspace
+            .blocks
+            .get(&root)
+            .and_then(|block| block.next.as_ref())
+        {
+            function.body = parse_chain(workspace, next, &mut ids, &renames);
         }
         replacements.insert(index, function);
     }

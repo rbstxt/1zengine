@@ -357,6 +357,7 @@ pub struct Editor {
     /// 埋め込み側が undo/redo を受け持つとき、内部履歴の操作を止める。
     external_history: bool,
     local_edit: Option<bool>,
+    field_preview: Option<(Id, String, String)>,
     definitions: Definitions,
     extension_definitions: BTreeMap<Id, Definitions>,
     last_blocks_json: String,
@@ -538,6 +539,7 @@ impl Editor {
             history: History::default(),
             external_history: false,
             local_edit: None,
+            field_preview: None,
             definitions: Definitions::default(),
             extension_definitions: BTreeMap::new(),
             last_blocks_json: String::new(),
@@ -679,6 +681,15 @@ impl Editor {
     /// 移動ドラッグで脚本が外れる前のワークスペース。
     pub fn drag_before_workspace(&self) -> Option<&Workspace> {
         self.drag.as_ref().and_then(|drag| drag.before.as_ref())
+    }
+
+    /// 外部のドラッグ中だけ、配置済みの入力欄に仮の文字を重ねる。
+    pub fn preview_field(&mut self, block: Id, name: String, value: String) {
+        self.field_preview = Some((block, name, value));
+    }
+
+    pub fn clear_field_preview(&mut self) {
+        self.field_preview = None;
     }
 
     /// 履歴と変更通知を作らずに表示値だけを直す。外側の文書が正本の埋め込み向け。

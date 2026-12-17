@@ -570,6 +570,26 @@ impl Editor {
             Some(&self.script_glows),
             grouped_glows,
         );
+        if let Some((id, name, value)) = &self.field_preview
+            && let Some(block) = self.layout.block(id)
+            && let Some(field) = block.measure.fields.iter().find(|field| field.arg.name == *name)
+        {
+            let rect = view.rect(field.rect.translate(block.at.to_vec2()));
+            if wp.is_rect_visible(rect) {
+                let mut style = layout::block_text_style(self.addon_settings.as_deref(), geometry::FIELD_TEXT_FONT_SIZE);
+                style.size *= view.zoom;
+                let width = rw_theme::text::measure_width(wp.ctx(), value, style);
+                let available = (rect.width() - 4.0 * view.zoom).max(1.0);
+                if width > available {
+                    style.size *= available / width;
+                }
+                let color = self.layout.text.runs[block.run_range.clone()].iter()
+                    .find(|run| rect.contains(view.point(run.world_pos)))
+                    .map_or(Color32::WHITE, |run| run.color);
+                wp.rect_filled(rect, 0.0, block.measure.colors[0]);
+                render::paint_text(&wp, rect.center(), Align2::CENTER_CENTER, value, style, color);
+            }
+        }
         // editor-stepping/highlighter.js:56–94,116–120 filters each active block's SVG
         // path. Its glow can cover earlier paths, while its own path and later paths cover it.
         if let Some(color) = self
