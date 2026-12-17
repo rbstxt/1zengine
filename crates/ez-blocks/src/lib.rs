@@ -1174,6 +1174,7 @@ fn set_time_range_in_blocks(
 
 #[cfg(test)]
 mod tests {
+    include!("edit_bench.rs");
     use super::*;
     use egui::{Context, Pos2, Rect, vec2};
     use ez_core::{
