@@ -20,7 +20,9 @@ pub enum SoundIcon {
     FadeOut,
     Reverse,
     Faster,
+    Slower,
     Louder,
+    Softer,
     Mute,
     AddSound,
 }
@@ -41,7 +43,9 @@ impl SoundIcon {
             Self::FadeOut => "components/sound-editor/icon--fade-out.svg",
             Self::Reverse => "components/sound-editor/icon--reverse.svg",
             Self::Faster => "components/sound-editor/icon--faster.svg",
+            Self::Slower => "components/sound-editor/icon--slower.svg",
             Self::Louder => "components/sound-editor/icon--louder.svg",
+            Self::Softer => "components/sound-editor/icon--softer.svg",
             Self::Mute => "components/sound-editor/icon--mute.svg",
             Self::AddSound => "components/asset-panel/icon--add-sound-lib.svg",
         }
@@ -84,7 +88,9 @@ impl SoundIcon {
             Self::FadeOut => asset!("components/sound-editor/icon--fade-out.svg"),
             Self::Reverse => asset!("components/sound-editor/icon--reverse.svg"),
             Self::Faster => asset!("components/sound-editor/icon--faster.svg"),
+            Self::Slower => asset!("components/sound-editor/icon--slower.svg"),
             Self::Louder => asset!("components/sound-editor/icon--louder.svg"),
+            Self::Softer => asset!("components/sound-editor/icon--softer.svg"),
             Self::Mute => asset!("components/sound-editor/icon--mute.svg"),
             Self::AddSound => asset!("components/asset-panel/icon--add-sound-lib.svg"),
         }

@@ -66,7 +66,7 @@ fn is_sound_file_name(name: &str) -> bool {
 
 fn unique_name(base: &str, used: impl Fn(&str) -> bool) -> String {
     let base = if base.trim().is_empty() {
-        "音"
+        "Sound"
     } else {
         base.trim()
     };
@@ -779,6 +779,10 @@ enum SoundAction {
     SwapChannels,
     ChannelGain,
     Speed,
+    Faster,
+    Slower,
+    Louder,
+    Softer,
 }
 
 struct ViewState {
@@ -923,7 +927,7 @@ fn decode_context() -> Result<web_sys::AudioContext, wasm_bindgen::JsValue> {
         Ok(stored
             .borrow()
             .as_ref()
-            .expect("直前に入れたAudioContext")
+            .expect("AudioContext inserted just before")
             .clone())
     })
 }
@@ -937,12 +941,12 @@ fn start_web_decode(
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
-    let context =
-        decode_context().map_err(|error| format!("音の環境を作れませんでした: {error:?}"))?;
+    let context = decode_context()
+        .map_err(|error| format!("Could not create the audio environment: {error:?}"))?;
     let array = js_sys::Uint8Array::from(&bytes[..]);
     let promise = context
         .decode_audio_data(&array.buffer())
-        .map_err(|error| format!("音の復号を始められませんでした: {error:?}"))?;
+        .map_err(|error| format!("Could not start decoding the sound: {error:?}"))?;
     let outcome = std::rc::Rc::new(std::cell::RefCell::new(None));
     let pending = std::rc::Rc::clone(&outcome);
     let fallback_context = context.clone();
@@ -952,20 +956,40 @@ fn start_web_decode(
         let decoded = match JsFuture::from(promise).await {
             Ok(value) => value
                 .dyn_into::<web_sys::AudioBuffer>()
-                .map_err(|value| format!("音の復号結果が不正です: {value:?}")),
+                .map_err(|value| format!("The decoded sound is invalid: {value:?}")),
             Err(error) => match crate::audio_fallback::decode_legacy_buffer(
                 &fallback_context,
                 &fallback_bytes,
                 extension.as_deref(),
             ) {
                 Ok(buffer) => Ok(buffer),
-                Err(fallback) => Err(format!("音を復号できませんでした: {error:?}。{fallback}")),
+                Err(fallback) => Err(format!("Could not decode the sound: {error:?}. {fallback}")),
             },
         };
         *pending.borrow_mut() = Some(decoded);
         repaint.request_repaint();
     });
     Ok(outcome)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_render_progress(render: &WebRender) -> Option<usize> {
+    match render {
+        WebRender::Copying { copy, .. } => {
+            Some((copy.next_frame * 30 / copy.frames.max(1)).min(29))
+        }
+        WebRender::Rendering { job, plan } => {
+            let steps = plan.ops.ops.len().max(1);
+            let done = job.operation_index().min(steps);
+            Some(30 + done * 45 / steps)
+        }
+        WebRender::PeakUpdate { .. } => Some(85),
+        WebRender::Peaks { build, .. } => {
+            let frames = build.inner.frames().max(1);
+            Some((85 + build.inner.next_frame() * 14 / frames).min(99))
+        }
+        _ => None,
+    }
 }
 
 impl SoundPanel {
@@ -1054,7 +1078,7 @@ impl SoundPanel {
             }
             if matches!(entry.source, SourceState::Idle) {
                 let Some(bytes) = assets.get(&sound.file).cloned() else {
-                    entry.source = SourceState::Failed(format!("素材がありません: {}", sound.file));
+                    entry.source = SourceState::Failed(format!("Missing asset: {}", sound.file));
                     continue;
                 };
                 let Some(tx) = self.event_tx.clone() else {
@@ -1166,7 +1190,7 @@ impl SoundPanel {
                     working = true;
                     WebSource::Extracting { buffer, extract }
                 }
-                Err(error) => WebSource::Failed(format!("音を読めませんでした: {error:?}")),
+                Err(error) => WebSource::Failed(format!("Could not read the sound: {error:?}")),
             },
             WebSource::Peaks { clip, mut build } => {
                 if build.poll(&clip) {
@@ -1294,8 +1318,7 @@ impl SoundPanel {
                         Err(error) => entry.source = WebSource::Failed(error),
                     },
                     None => {
-                        entry.source =
-                            WebSource::Failed(format!("素材がありません: {}", sound.file));
+                        entry.source = WebSource::Failed(format!("Missing asset: {}", sound.file));
                     }
                 }
             }
@@ -1408,12 +1431,16 @@ impl SoundPanel {
         if !sound.edits.is_empty() {
             match &entry.render {
                 #[cfg(not(target_arch = "wasm32"))]
-                RenderState::Loading => return Some("編集を適用しています".to_owned()),
+                RenderState::Loading => return Some("Applying edits".to_owned()),
                 #[cfg(target_arch = "wasm32")]
-                WebRender::Copying { .. }
+                render @ (WebRender::Copying { .. }
                 | WebRender::Rendering { .. }
-                | WebRender::Peaks { .. } => {
-                    return Some("編集を適用しています".to_owned());
+                | WebRender::PeakUpdate { .. }
+                | WebRender::Peaks { .. }) => {
+                    return Some(match web_render_progress(render) {
+                        Some(percent) => format!("Applying edits… {percent}%"),
+                        None => "Applying edits".to_owned(),
+                    });
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 RenderState::Failed(error) => return Some(error.clone()),
@@ -1424,12 +1451,12 @@ impl SoundPanel {
         }
         match &entry.source {
             #[cfg(not(target_arch = "wasm32"))]
-            SourceState::Loading => Some("音を読み込んでいます".to_owned()),
+            SourceState::Loading => Some("Loading sound".to_owned()),
             #[cfg(not(target_arch = "wasm32"))]
             SourceState::Failed(error) => Some(error.clone()),
             #[cfg(target_arch = "wasm32")]
             WebSource::Decoding(_) | WebSource::Extracting { .. } | WebSource::Peaks { .. } => {
-                Some("音を読み込んでいます".to_owned())
+                Some("Loading sound".to_owned())
             }
             #[cfg(target_arch = "wasm32")]
             WebSource::Failed(error) => Some(error.clone()),
@@ -1506,7 +1533,7 @@ impl PreviewPlayer {
     ) -> Result<(), String> {
         self.stop();
         if !(start.is_finite() && end.is_finite()) || end <= start {
-            return Err("再生する範囲がありません".to_owned());
+            return Err("There is no range to play".to_owned());
         }
         let engine = self
             .engine
@@ -1528,7 +1555,7 @@ impl PreviewPlayer {
                 start - base,
                 end - start,
             )
-            .map_err(|error| format!("音を再生できませんでした: {error}"))?;
+            .map_err(|error| format!("Could not play the sound: {error}"))?;
         self.voice = Some(voice);
         self.clip = Some(clip);
         self.start = start;
@@ -1628,12 +1655,12 @@ impl PreviewPlayer {
             return Ok(context.clone());
         }
         let context = web_sys::AudioContext::new()
-            .map_err(|error| format!("音を出す環境を作れませんでした: {error:?}"))?;
+            .map_err(|error| format!("Could not create audio output: {error:?}"))?;
         let gain = context
             .create_gain()
-            .map_err(|error| format!("音量の調整を作れませんでした: {error:?}"))?;
+            .map_err(|error| format!("Could not create volume control: {error:?}"))?;
         gain.connect_with_audio_node(&context.destination())
-            .map_err(|error| format!("音の出力へつなげませんでした: {error:?}"))?;
+            .map_err(|error| format!("Could not connect audio output: {error:?}"))?;
         gain.gain()
             .set_value(if self.muted { 0.0 } else { self.volume / 100.0 });
         self.gain = Some(gain);
@@ -1654,7 +1681,7 @@ impl PreviewPlayer {
 
         self.stop();
         if !(start.is_finite() && end.is_finite()) || end <= start || clip.frame_count() == 0 {
-            return Err("再生する範囲がありません".to_owned());
+            return Err("There is no range to play".to_owned());
         }
         self.volume = volume;
         self.muted = muted;
@@ -1662,7 +1689,7 @@ impl PreviewPlayer {
         let gain = self
             .gain
             .clone()
-            .ok_or_else(|| "音量の調整がありません".to_owned())?;
+            .ok_or_else(|| "Volume control is missing".to_owned())?;
         gain.gain()
             .set_value(if muted { 0.0 } else { volume / 100.0 });
         if let Ok(promise) = context.resume() {
@@ -1681,17 +1708,17 @@ impl PreviewPlayer {
         let frames = (end_frame - start_frame).min(u32::MAX as usize) as u32;
         let buffer = context
             .create_buffer(channels, frames, clip.sample_rate() as f32)
-            .map_err(|error| format!("再生用の音を作れませんでした: {error:?}"))?;
+            .map_err(|error| format!("Could not create the playback sound: {error:?}"))?;
         for channel in 0..clip.channel_count() {
             if let Some(samples) = clip.channel(channel) {
                 buffer
                     .copy_to_channel(&samples[start_frame..end_frame], channel as i32)
-                    .map_err(|error| format!("再生用の音を写せませんでした: {error:?}"))?;
+                    .map_err(|error| format!("Could not copy the playback sound: {error:?}"))?;
             }
         }
         let source = context
             .create_buffer_source()
-            .map_err(|error| format!("再生器を作れませんでした: {error:?}"))?;
+            .map_err(|error| format!("Could not create the player: {error:?}"))?;
         source.set_buffer(Some(&buffer));
         source.set_loop(looping);
         if looping {
@@ -1700,12 +1727,12 @@ impl PreviewPlayer {
         }
         source
             .connect_with_audio_node(&gain)
-            .map_err(|error| format!("音の出力へつなげませんでした: {error:?}"))?;
+            .map_err(|error| format!("Could not connect audio output: {error:?}"))?;
         let started_context = context.current_time();
         if looping {
             source
                 .start_with_when_and_grain_offset(started_context, offset)
-                .map_err(|error| format!("音を再生できませんでした: {error:?}"))?;
+                .map_err(|error| format!("Could not play the sound: {error:?}"))?;
         } else {
             source
                 .start_with_when_and_grain_offset_and_grain_duration(
@@ -1713,7 +1740,7 @@ impl PreviewPlayer {
                     offset,
                     end - start,
                 )
-                .map_err(|error| format!("音を再生できませんでした: {error:?}"))?;
+                .map_err(|error| format!("Could not play the sound: {error:?}"))?;
         }
         self.playback = Some(WebPreviewPlayback {
             source,
@@ -1799,7 +1826,7 @@ impl SoundInbox {
 #[cfg(not(target_arch = "wasm32"))]
 fn request_sound_file(inbox: SoundInbox, ctx: &egui::Context) {
     let Some(path) = rfd::FileDialog::new()
-        .add_filter("音", &["wav", "mp3"])
+        .add_filter("Sound", &["wav", "mp3"])
         .pick_file()
     else {
         return;
@@ -1810,7 +1837,7 @@ fn request_sound_file(inbox: SoundInbox, ctx: &egui::Context) {
         .unwrap_or_default();
     match std::fs::read(&path) {
         Ok(bytes) => inbox.push(LoadedSoundAsset { name, bytes }),
-        Err(error) => log::error!("音を読めませんでした: {error}"),
+        Err(error) => log::error!("Could not read the sound: {error}"),
     }
     ctx.request_repaint();
 }
@@ -1824,7 +1851,7 @@ fn receive_dropped_sound(
 ) {
     match file.bytes() {
         Ok(bytes) => inbox.push(LoadedSoundAsset { name, bytes }),
-        Err(error) => log::error!("音を読めませんでした: {error}"),
+        Err(error) => log::error!("Could not read the sound: {error}"),
     }
     ctx.request_repaint();
 }
@@ -1935,7 +1962,7 @@ fn consume_sound_keys(ctx: &egui::Context) -> Vec<SoundAction> {
 impl SoundPanel {
     fn insert_sound(&mut self, document: &mut Document, name: String, bytes: Vec<u8>) {
         if !is_sound_file_name(&name) {
-            self.status = Some("追加できるのは WAVとMP3だけです".to_owned());
+            self.status = Some("Only WAV and MP3 files can be added".to_owned());
             return;
         }
         let extension = name.rsplit('.').next().unwrap_or("wav");
@@ -2004,7 +2031,7 @@ impl SoundPanel {
             if is_sound_file_name(&name) {
                 receive_dropped_sound(self.inbox.clone(), file, name, egui_ctx);
             } else {
-                self.status = Some("音に追加できるのは WAVとMP3だけです".to_owned());
+                self.status = Some("Only WAV and MP3 files can be added to Sounds".to_owned());
             }
         }
     }
@@ -2014,7 +2041,7 @@ impl SoundPanel {
             return;
         };
         let mut sound = source.clone();
-        sound.name = unique_name(&format!("{}のコピー", source.name), |candidate| {
+        sound.name = unique_name(&format!("{} copy", source.name), |candidate| {
             document
                 .project()
                 .sounds
@@ -2134,7 +2161,7 @@ impl SoundPanel {
             return;
         };
         let Some(ready) = self.current_ready_for(index, sound) else {
-            self.status = Some("音の準備が終わっていません".to_owned());
+            self.status = Some("The sound is not ready yet".to_owned());
             return;
         };
         let len = ready.clip.frame_count();
@@ -2146,7 +2173,7 @@ impl SoundPanel {
         let start_frame = range.map_or(self.cursor.min(len), |(start, _)| start);
         let end_frame = range.map_or(len, |(_, end)| end);
         if end_frame <= start_frame {
-            self.status = Some("再生する範囲がありません".to_owned());
+            self.status = Some("There is no range to play".to_owned());
             return;
         }
         if ctx.transport.is_playing() {
@@ -2259,7 +2286,7 @@ impl SoundPanel {
                 }
                 let mut copied = sound.clone();
                 copied.edits = edits;
-                copied.name = unique_name(&format!("{}のコピー", sound.name), |candidate| {
+                copied.name = unique_name(&format!("{} copy", sound.name), |candidate| {
                     ctx.document
                         .project()
                         .sounds
@@ -2288,14 +2315,16 @@ impl SoundPanel {
                     return;
                 };
                 if clipboard.sound != index {
-                    self.status = Some("同じ音の範囲だけを貼れます".to_owned());
+                    self.status =
+                        Some("Only a range copied from this sound can be pasted".to_owned());
                     return;
                 }
                 let Some(sound) = ctx.document.project().sounds.get(index) else {
                     return;
                 };
                 if sound.file != clipboard.file {
-                    self.status = Some("同じ音の範囲だけを貼れます".to_owned());
+                    self.status =
+                        Some("Only a range copied from this sound can be pasted".to_owned());
                     return;
                 }
                 let copy_state_still_exists = clipboard.op_index <= sound.edits.ops.len()
@@ -2303,8 +2332,7 @@ impl SoundPanel {
                     && sound.edits.ops[..clipboard.op_index] == clipboard.edits.ops[..];
                 if !copy_state_still_exists {
                     self.status = Some(
-                        "コピーした後に編集履歴が変わったので、もう一度コピーしてください"
-                            .to_owned(),
+                        "The edit history changed after copying. Copy the range again".to_owned(),
                     );
                     return;
                 }
@@ -2336,7 +2364,11 @@ impl SoundPanel {
             | SoundAction::Normalize
             | SoundAction::Reverse
             | SoundAction::ChannelGain
-            | SoundAction::Speed => {
+            | SoundAction::Speed
+            | SoundAction::Faster
+            | SoundAction::Slower
+            | SoundAction::Louder
+            | SoundAction::Softer => {
                 let Some(index) = self.selected else { return };
                 let Some(sound) = ctx.document.project().sounds.get(index) else {
                     return;
@@ -2374,6 +2406,26 @@ impl SoundPanel {
                         start,
                         end,
                         factor: self.speed_factor as f32,
+                    },
+                    SoundAction::Faster => EditOp::Speed {
+                        start,
+                        end,
+                        factor: 1.259921,
+                    },
+                    SoundAction::Slower => EditOp::Speed {
+                        start,
+                        end,
+                        factor: 1.0 / 1.259921,
+                    },
+                    SoundAction::Louder => EditOp::Gain {
+                        start,
+                        end,
+                        db: 20.0 * 1.25f32.log10(),
+                    },
+                    SoundAction::Softer => EditOp::Gain {
+                        start,
+                        end,
+                        db: 20.0 * 0.75f32.log10(),
                     },
                     _ => unreachable!(),
                 };
@@ -2425,7 +2477,7 @@ fn format_duration(seconds: f64) -> String {
     if seconds >= 60.0 {
         format!("{}:{:04.1}", seconds as usize / 60, seconds % 60.0)
     } else {
-        format!("{seconds:.2}秒")
+        format!("{seconds:.2} s")
     }
 }
 
@@ -2630,12 +2682,12 @@ impl SoundPanel {
                 ui.add_space(10.0);
                 let selected = self.selected;
                 ui.add_enabled_ui(selected.is_some(), |ui| {
-                    if ui.button("複製").clicked()
+                    if ui.button("Duplicate").clicked()
                         && let Some(index) = selected
                     {
                         actions.push(SoundAction::Duplicate(index));
                     }
-                    if ui.button("削除").clicked()
+                    if ui.button("Delete").clicked()
                         && let Some(index) = selected
                     {
                         actions.push(SoundAction::Delete(index));
@@ -2643,11 +2695,7 @@ impl SoundPanel {
                     let music = selected
                         .is_some_and(|index| ctx.document.project().timeline.music == Some(index));
                     if ui
-                        .button(if music {
-                            "曲を外す"
-                        } else {
-                            "曲にする"
-                        })
+                        .button(if music { "Unset music" } else { "Set as music" })
                         .clicked()
                         && let Some(index) = selected
                     {
@@ -2738,7 +2786,7 @@ impl SoundPanel {
                             ui.painter(),
                             badge.center(),
                             Align2::CENTER_CENTER,
-                            "曲",
+                            "Music",
                             text::SMALL,
                             true,
                             Color32::WHITE,
@@ -2792,7 +2840,7 @@ impl SoundPanel {
                         ui.painter(),
                         pos2(list_rect.left() + 12.0, list_rect.top() + 22.0),
                         Align2::LEFT_CENTER,
-                        "WAVかMP3を追加してください",
+                        "Add a WAV or MP3 file",
                         text::SMALL,
                         false,
                         ctx.theme.text_primary_transparent,
@@ -3255,7 +3303,7 @@ impl SoundPanel {
                 ui.painter(),
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "左の一覧から音を選んでください",
+                "Choose a sound from the list",
                 text::NORMAL,
                 false,
                 ctx.theme.text_primary_transparent,
@@ -3273,7 +3321,7 @@ impl SoundPanel {
                 ui.painter(),
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "音がありません",
+                "No sounds",
                 text::NORMAL,
                 false,
                 ctx.theme.text_primary_transparent,
@@ -3315,6 +3363,7 @@ impl SoundPanel {
             ui.add_space(7.0);
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(12.0);
+                ui.label("Sound");
                 let name_width = 140.0;
                 let (name_rect, name_response) =
                     ui.allocate_exact_size(vec2(name_width, 32.0), Sense::click());
@@ -3360,23 +3409,22 @@ impl SoundPanel {
                 }
                 ui.add_space(8.0);
                 for (icon, label, action, enabled) in [
-                    (SoundIcon::Copy, "コピー", SoundAction::Copy, has_selection),
+                    (SoundIcon::Copy, "Copy", SoundAction::Copy, has_selection),
                     (
                         SoundIcon::Paste,
-                        "貼り付け",
+                        "Paste",
                         SoundAction::Paste,
                         current_ready.is_some() && self.clipboard.is_some(),
                     ),
                     (
                         SoundIcon::CopyToNew,
-                        "新しくコピー",
+                        "Copy to New",
                         SoundAction::CopyToNew,
                         current_ready.is_some(),
                     ),
-                    (SoundIcon::Trim, "トリム", SoundAction::Trim, has_selection),
                     (
                         SoundIcon::Delete,
-                        "削除",
+                        "Delete",
                         SoundAction::DeleteRange,
                         has_selection,
                     ),
@@ -3385,71 +3433,74 @@ impl SoundPanel {
                         actions.push(action);
                     }
                 }
-                ui.menu_button("その他", |ui| {
+                ui.menu_button("More", |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("無音の長さ");
+                        ui.label("Silence length");
                         ui.add(
                             egui::DragValue::new(&mut self.insert_silence_seconds)
                                 .speed(0.05)
                                 .range(0.0..=600.0)
-                                .suffix("秒"),
+                                .suffix("s"),
                         );
-                        if ui.button("挿入").clicked() {
+                        if ui.button("Insert").clicked() {
                             actions.push(SoundAction::InsertSilence);
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label("音量");
+                        ui.label("Volume");
                         ui.add(
                             egui::DragValue::new(&mut self.gain_db)
                                 .speed(0.1)
                                 .range(-120.0..=60.0)
                                 .suffix("dB"),
                         );
-                        if ui.button("適用").clicked() {
+                        if ui.button("Apply").clicked() {
                             actions.push(SoundAction::Gain);
                         }
                     });
-                    if ui.button("切り取り").clicked() {
+                    if ui.button("Trim").clicked() {
+                        actions.push(SoundAction::Trim);
+                    }
+                    if ui.button("Cut").clicked() {
                         actions.push(SoundAction::Cut);
                     }
-                    if ui.button("無音にする").clicked() {
+                    if ui.button("Mute").clicked() {
                         actions.push(SoundAction::Silence);
                     }
-                    if ui.button("ノーマライズ").clicked() {
+                    if ui.button("Normalize").clicked() {
                         actions.push(SoundAction::Normalize);
                     }
-                    if ui.button("左右を入れ替える").clicked() {
+                    if ui.button("Swap channels").clicked() {
                         actions.push(SoundAction::SwapChannels);
                     }
                     ui.horizontal(|ui| {
-                        ui.label("左");
+                        ui.label("Left");
                         ui.add(
                             egui::DragValue::new(&mut self.left_gain_db)
                                 .speed(0.1)
                                 .range(-120.0..=60.0)
                                 .suffix("dB"),
                         );
-                        ui.label("右");
+                        ui.label("Right");
                         ui.add(
                             egui::DragValue::new(&mut self.right_gain_db)
                                 .speed(0.1)
                                 .range(-120.0..=60.0)
                                 .suffix("dB"),
                         );
-                        if ui.button("チャンネル音量").clicked() {
+                        if ui.button("Apply channel volume").clicked() {
                             actions.push(SoundAction::ChannelGain);
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label("速さ");
+                        ui.label("Speed");
                         ui.add(
                             egui::DragValue::new(&mut self.speed_factor)
                                 .speed(0.01)
                                 .range(0.05..=20.0)
-                                .suffix("倍"),
+                                .suffix("×"),
                         );
-                        if ui.button("変更").clicked() {
+                        if ui.button("Apply").clicked() {
                             actions.push(SoundAction::Speed);
                         }
                     });
@@ -3471,9 +3522,9 @@ impl SoundPanel {
                     format_duration(ready.duration_seconds()),
                     ready.sample_rate(),
                     if ready.channel_count() == 2 {
-                        "ステレオ"
+                        "Stereo"
                     } else {
-                        "モノラル"
+                        "Mono"
                     }
                 )
             },
@@ -3553,33 +3604,35 @@ impl SoundPanel {
                 ui.add_space(8.0);
                 let has_ready = current_ready.is_some();
                 for (icon, label, action) in [
-                    (SoundIcon::FadeIn, "フェードイン", SoundAction::FadeIn),
-                    (SoundIcon::FadeOut, "フェードアウト", SoundAction::FadeOut),
-                    (SoundIcon::Reverse, "逆再生", SoundAction::Reverse),
-                    (SoundIcon::Faster, "速さ", SoundAction::Speed),
-                    (SoundIcon::Louder, "音量", SoundAction::Gain),
-                    (SoundIcon::Mute, "無音", SoundAction::Silence),
+                    (SoundIcon::Faster, "Faster", SoundAction::Faster),
+                    (SoundIcon::Slower, "Slower", SoundAction::Slower),
+                    (SoundIcon::Louder, "Louder", SoundAction::Louder),
+                    (SoundIcon::Softer, "Softer", SoundAction::Softer),
+                    (SoundIcon::Mute, "Mute", SoundAction::Silence),
+                    (SoundIcon::FadeIn, "Fade in", SoundAction::FadeIn),
+                    (SoundIcon::FadeOut, "Fade out", SoundAction::FadeOut),
+                    (SoundIcon::Reverse, "Reverse", SoundAction::Reverse),
                 ] {
                     if self.icon_button(ui, ctx.theme, icon, label, has_ready) {
                         actions.push(action);
                     }
                 }
                 ui.add_space(4.0);
-                ui.label("音量");
+                ui.label("Volume");
                 ui.add(
                     egui::DragValue::new(&mut self.gain_db)
                         .speed(0.1)
                         .range(-120.0..=60.0)
                         .suffix("dB"),
                 );
-                ui.label("速さ");
+                ui.label("Speed");
                 ui.add(
                     egui::DragValue::new(&mut self.speed_factor)
                         .speed(0.01)
                         .range(0.05..=20.0)
-                        .suffix("倍"),
+                        .suffix("×"),
                 );
-                ui.checkbox(&mut self.loop_preview, "ループ");
+                ui.checkbox(&mut self.loop_preview, "Loop");
             });
         });
 
@@ -3601,31 +3654,31 @@ impl SoundPanel {
                         let mut start_seconds = frame_seconds(start, rate);
                         let mut end_seconds = frame_seconds(end, rate);
                         let mut length_seconds = frame_seconds(end - start, rate);
-                        ui.label("開始");
+                        ui.label("Start");
                         let start_changed = ui
                             .add(
                                 egui::DragValue::new(&mut start_seconds)
                                     .speed(0.01)
                                     .range(0.0..=duration)
-                                    .suffix("秒"),
+                                    .suffix("s"),
                             )
                             .changed();
-                        ui.label("終わり");
+                        ui.label("End");
                         let end_changed = ui
                             .add(
                                 egui::DragValue::new(&mut end_seconds)
                                     .speed(0.01)
                                     .range(0.0..=duration)
-                                    .suffix("秒"),
+                                    .suffix("s"),
                             )
                             .changed();
-                        ui.label("長さ");
+                        ui.label("Length");
                         let length_changed = ui
                             .add(
                                 egui::DragValue::new(&mut length_seconds)
                                     .speed(0.01)
                                     .range(0.0..=duration)
-                                    .suffix("秒"),
+                                    .suffix("s"),
                             )
                             .changed();
                         if start_changed || end_changed || length_changed {
@@ -3654,13 +3707,13 @@ impl SoundPanel {
                             self.cursor = next_start;
                         }
                     } else {
-                        ui.label("選択なし");
+                        ui.label("No selection");
                     }
-                    if ui.button("全体").clicked() {
+                    if ui.button("All").clicked() {
                         self.view.fit(len, rect.width() - 12.0);
                     }
                     if ui
-                        .add_enabled(has_selection, egui::Button::new("選択に合わせる"))
+                        .add_enabled(has_selection, egui::Button::new("Fit selection"))
                         .clicked()
                         && let Some((start, end)) = self.normalized_selection(len)
                     {
@@ -3672,8 +3725,8 @@ impl SoundPanel {
                         self.view.start = start as f64 - (visible - span) / 2.0;
                         self.view.clamp(len, width);
                     }
-                    ui.checkbox(&mut self.snap_beat, "拍に合わせる");
-                    ui.checkbox(&mut self.show_beat_ruler, "拍の目盛り");
+                    ui.checkbox(&mut self.snap_beat, "Snap to beats");
+                    ui.checkbox(&mut self.show_beat_ruler, "Beat ruler");
                 }
             });
         });
@@ -3701,7 +3754,7 @@ impl SoundPanel {
                     ui.painter(),
                     wave_rect.center(),
                     Align2::CENTER_CENTER,
-                    message.as_deref().unwrap_or("音を読み込んでいます"),
+                    message.as_deref().unwrap_or("Loading sound"),
                     text::NORMAL,
                     false,
                     ctx.theme.text_primary_transparent,
@@ -3730,22 +3783,22 @@ impl SoundPanel {
         let mut open = true;
         let mut cancel = false;
         let mut confirm = false;
-        egui::Window::new("音の削除")
+        egui::Window::new("Delete Sound")
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .show(ui.ctx(), |ui| {
                 if used {
                     ui.label(
-                        "この音は作品の曲として使われています。削除すると曲の設定も外れます。",
+                        "This sound is used as the project music. Deleting it will unset the music.",
                     );
                 }
-                ui.label(format!("「{name}」を削除しますか？"));
+                ui.label(format!("Delete {name}?"));
                 ui.horizontal(|ui| {
-                    if ui.button("やめる").clicked() {
+                    if ui.button("Cancel").clicked() {
                         cancel = true;
                     }
-                    if ui.button("削除する").clicked() {
+                    if ui.button("Delete").clicked() {
                         confirm = true;
                     }
                 });
