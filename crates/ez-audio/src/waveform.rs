@@ -172,6 +172,129 @@ impl WaveformPeaksBuilder {
     }
 }
 
+/// 長さが変わらない編集で変わった範囲の段階表を、少しずつ作り直す器。
+pub struct WaveformRangeUpdate {
+    out: WaveformPeaks,
+    first_column: usize,
+    last_column: usize,
+    next_column: usize,
+    channel: usize,
+    done: bool,
+}
+
+impl WaveformRangeUpdate {
+    pub fn new(
+        base: &WaveformPeaks,
+        clip: &AudioClip,
+        start_frame: usize,
+        end_frame: usize,
+    ) -> Option<Self> {
+        if clip.sample_rate() != base.sample_rate
+            || clip.channel_count() != base.channels
+            || clip.frame_count() != base.frames
+            || base.levels.is_empty()
+        {
+            return None;
+        }
+        let end = end_frame.min(base.frames);
+        let start = start_frame.min(end);
+        let first_column = start / BASE_FRAMES_PER_COLUMN;
+        let last_column = if start >= end {
+            first_column
+        } else {
+            (end - 1) / BASE_FRAMES_PER_COLUMN
+        };
+        Some(Self {
+            out: base.clone(),
+            first_column,
+            last_column,
+            next_column: first_column,
+            channel: 0,
+            done: start >= end,
+        })
+    }
+
+    /// `budget` は1回に進めるフレーム数の目安。列の境界までは必ず進める。
+    pub fn poll(&mut self, clip: &AudioClip, budget: usize) -> bool {
+        if self.done {
+            return true;
+        }
+        let mut remaining = budget.max(1);
+        while remaining > 0 && self.channel < self.out.channels {
+            if self.next_column > self.last_column {
+                self.channel += 1;
+                self.next_column = self.first_column;
+                continue;
+            }
+            let Some(samples) = clip.channel(self.channel) else {
+                return true;
+            };
+            let column = self.next_column;
+            let column_start = column * BASE_FRAMES_PER_COLUMN;
+            let column_end = (column_start + BASE_FRAMES_PER_COLUMN).min(self.out.frames);
+            let mut peak: Option<MinMax> = None;
+            for &sample in &samples[column_start..column_end] {
+                add_sample(&mut peak, sample);
+            }
+            if let Some(base) = self
+                .out
+                .levels
+                .first_mut()
+                .and_then(|level| level.channels.get_mut(self.channel))
+                .and_then(|peaks| peaks.get_mut(column))
+            {
+                *base = peak.unwrap_or_default();
+            }
+            remaining = remaining.saturating_sub(column_end - column_start);
+            self.next_column += 1;
+        }
+        if self.channel >= self.out.channels {
+            rebuild_upper_levels(&mut self.out, self.first_column, self.last_column);
+            self.done = true;
+        }
+        self.done
+    }
+
+    pub fn finish(self) -> WaveformPeaks {
+        self.out
+    }
+}
+
+fn rebuild_upper_levels(peaks: &mut WaveformPeaks, first_column: usize, last_column: usize) {
+    for level_index in 1..peaks.levels.len() {
+        let (lower, upper) = peaks.levels.split_at_mut(level_index);
+        let previous = &lower[level_index - 1];
+        let current = &mut upper[0];
+        let first = first_column >> level_index;
+        let last = last_column >> level_index;
+        for channel in 0..peaks.channels {
+            let Some(previous_peaks) = previous.channels.get(channel) else {
+                continue;
+            };
+            let Some(current_peaks) = current.channels.get_mut(channel) else {
+                continue;
+            };
+            for index in first..=last {
+                let child = index * 2;
+                let Some(first_peak) = previous_peaks.get(child).copied() else {
+                    continue;
+                };
+                let peak = if let Some(second_peak) = previous_peaks.get(child + 1).copied() {
+                    MinMax {
+                        min: first_peak.min.min(second_peak.min),
+                        max: first_peak.max.max(second_peak.max),
+                    }
+                } else {
+                    first_peak
+                };
+                if let Some(target) = current_peaks.get_mut(index) {
+                    *target = peak;
+                }
+            }
+        }
+    }
+}
+
 /// 任意の範囲を指定した列数でまとめた波形。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaveformWindow {
@@ -213,74 +336,9 @@ impl WaveformPeaks {
         start_frame: usize,
         end_frame: usize,
     ) -> Option<Self> {
-        if clip.sample_rate() != self.sample_rate
-            || clip.channel_count() != self.channels
-            || clip.frame_count() != self.frames
-            || self.levels.is_empty()
-        {
-            return None;
-        }
-        let mut out = self.clone();
-        let end = end_frame.min(self.frames);
-        let start = start_frame.min(end);
-        if start >= end {
-            return Some(out);
-        }
-        let first_column = start / BASE_FRAMES_PER_COLUMN;
-        let last_column = (end - 1) / BASE_FRAMES_PER_COLUMN;
-        for channel in 0..self.channels {
-            let samples = clip.channel(channel)?;
-            for column in first_column..=last_column {
-                let column_start = column * BASE_FRAMES_PER_COLUMN;
-                let column_end = (column_start + BASE_FRAMES_PER_COLUMN).min(self.frames);
-                let mut peak: Option<MinMax> = None;
-                for &sample in &samples[column_start..column_end] {
-                    add_sample(&mut peak, sample);
-                }
-                if let Some(base) = out
-                    .levels
-                    .first_mut()
-                    .and_then(|level| level.channels.get_mut(channel))
-                    .and_then(|peaks| peaks.get_mut(column))
-                {
-                    *base = peak.unwrap_or_default();
-                }
-            }
-        }
-
-        for level_index in 1..out.levels.len() {
-            let (lower, upper) = out.levels.split_at_mut(level_index);
-            let previous = &lower[level_index - 1];
-            let current = &mut upper[0];
-            let first = first_column >> level_index;
-            let last = last_column >> level_index;
-            for channel in 0..self.channels {
-                let Some(previous_peaks) = previous.channels.get(channel) else {
-                    continue;
-                };
-                let Some(current_peaks) = current.channels.get_mut(channel) else {
-                    continue;
-                };
-                for index in first..=last {
-                    let child = index * 2;
-                    let Some(first_peak) = previous_peaks.get(child).copied() else {
-                        continue;
-                    };
-                    let peak = if let Some(second_peak) = previous_peaks.get(child + 1).copied() {
-                        MinMax {
-                            min: first_peak.min.min(second_peak.min),
-                            max: first_peak.max.max(second_peak.max),
-                        }
-                    } else {
-                        first_peak
-                    };
-                    if let Some(target) = current_peaks.get_mut(index) {
-                        *target = peak;
-                    }
-                }
-            }
-        }
-        Some(out)
+        let mut update = WaveformRangeUpdate::new(self, clip, start_frame, end_frame)?;
+        while !update.poll(clip, usize::MAX / 4) {}
+        Some(update.finish())
     }
 
     /// 元のPCMが手元にないときの近似。列の端は粗い段へ丸めるので、処理中の表示用に使う。

@@ -239,7 +239,7 @@ fn wav_rate_and_count(bytes: &[u8]) -> Option<(u32, usize)> {
     let block_align = block_align?.max(1);
     let data_size = data_size?;
     let frames = if format_tag? == 0x0011 {
-        data_size / block_align * samples_per_block?.max(1)
+        (data_size / block_align).saturating_mul(samples_per_block?.max(1))
     } else {
         data_size / block_align
     };

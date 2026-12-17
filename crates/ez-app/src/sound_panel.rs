@@ -9,7 +9,7 @@ use egui::{
 };
 use ez_audio::{AudioClip, EditList, EditOp, WaveformPeaks, WaveformWindow};
 #[cfg(target_arch = "wasm32")]
-use ez_audio::{RenderJob, WaveformPeaksBuilder};
+use ez_audio::{RenderJob, WaveformPeaksBuilder, WaveformRangeUpdate};
 use ez_core::{Project, Sound, Timeline};
 #[cfg(not(target_arch = "wasm32"))]
 use rw_native_audio::AudioBackend;
@@ -671,9 +671,22 @@ impl ClipCopy {
 #[cfg(target_arch = "wasm32")]
 enum WebRender {
     Idle,
-    Copying { copy: ClipCopy, plan: RenderPlan },
-    Rendering { job: RenderJob, plan: RenderPlan },
-    Peaks { clip: AudioClip, build: PeakBuild },
+    Copying {
+        copy: ClipCopy,
+        plan: RenderPlan,
+    },
+    Rendering {
+        job: RenderJob,
+        plan: RenderPlan,
+    },
+    PeakUpdate {
+        clip: AudioClip,
+        update: WaveformRangeUpdate,
+    },
+    Peaks {
+        clip: AudioClip,
+        build: PeakBuild,
+    },
     Ready(ReadySound),
     Failed(String),
 }
@@ -1190,17 +1203,13 @@ impl SoundPanel {
                 }
                 Ok(true) => match job.finish() {
                     Ok(clip) => {
-                        if same_length_edit_range(&plan.ops, clip.frame_count()).is_some() {
-                            let peaks = peaks_after_render(&plan.base_peaks, &plan.ops, &clip);
-                            let ready = ReadySound {
-                                clip: Arc::new(clip),
-                                peaks: Arc::new(peaks),
-                            };
-                            entry.last_waveform = Some(ready.peaks.clone());
-                            if let Some(edits) = entry.render_key.clone() {
-                                remember_snapshot(entry, &edits, ready.clone());
-                            }
-                            WebRender::Ready(ready)
+                        if let Some((start, end)) =
+                            same_length_edit_range(&plan.ops, clip.frame_count())
+                            && let Some(update) =
+                                WaveformRangeUpdate::new(&plan.base_peaks, &clip, start, end)
+                        {
+                            working = true;
+                            WebRender::PeakUpdate { clip, update }
                         } else {
                             let build = PeakBuild::new(&clip);
                             working = true;
@@ -1211,6 +1220,22 @@ impl SoundPanel {
                 },
                 Err(error) => WebRender::Failed(error.to_string()),
             },
+            WebRender::PeakUpdate { clip, mut update } => {
+                if update.poll(&clip, PEAK_CHUNK_FRAMES) {
+                    let ready = ReadySound {
+                        clip: Arc::new(clip),
+                        peaks: Arc::new(update.finish()),
+                    };
+                    entry.last_waveform = Some(ready.peaks.clone());
+                    if let Some(edits) = entry.render_key.clone() {
+                        remember_snapshot(entry, &edits, ready.clone());
+                    }
+                    WebRender::Ready(ready)
+                } else {
+                    working = true;
+                    WebRender::PeakUpdate { clip, update }
+                }
+            }
             WebRender::Peaks { clip, mut build } => {
                 if build.poll(&clip) {
                     let peaks = build.finish();
