@@ -477,6 +477,10 @@ pub(crate) struct PairInst {
     pub y: Dest,
     pub x_how: u8,
     pub y_how: u8,
+    /// 角度が定数なら 1。そのとき `cos` と `sin` は変換時に求めてある。
+    pub angle_const: u8,
+    pub cos: f64,
+    pub sin: f64,
 }
 
 #[derive(Clone, Copy, Debug)]

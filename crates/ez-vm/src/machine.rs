@@ -1044,12 +1044,22 @@ impl Machine {
     }
 
     fn exec_rotate(&mut self, inst: PairInst) {
-        let (x, y) = rotate(
-            self.nr(inst.a),
-            self.nr(inst.b),
-            self.nr(inst.c),
-            self.nr(inst.d),
-        );
+        let (x, y) = if inst.angle_const != 0 {
+            rotate_trig(
+                num(self.nr(inst.a)),
+                num(self.nr(inst.b)),
+                inst.cos,
+                inst.sin,
+                num(self.nr(inst.d)),
+            )
+        } else {
+            rotate(
+                self.nr(inst.a),
+                self.nr(inst.b),
+                self.nr(inst.c),
+                self.nr(inst.d),
+            )
+        };
         self.apply_num(inst.x, inst.x_how, x);
         self.apply_num(inst.y, inst.y_how, y);
     }

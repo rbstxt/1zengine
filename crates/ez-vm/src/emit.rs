@@ -24,7 +24,7 @@ use crate::value::Cell;
 use crate::value::{
     BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT, UN_ABS, UN_ACOS, UN_ASIN,
     UN_ATAN, UN_CEIL, UN_COS, UN_EXP, UN_EXP10, UN_FLOOR, UN_LN, UN_LOG, UN_ROUND, UN_SIN, UN_SQRT,
-    UN_TAN, bin_num, cmp_flag, compare_nums, num, to_number, un_num,
+    UN_TAN, bin_num, cmp_flag, compare_nums, num, scratch_cos, scratch_sin, to_number, un_num,
 };
 
 struct Emit<'a> {
@@ -1821,6 +1821,9 @@ impl<'a> Emit<'a> {
 
     fn emit_rotate(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
         let (x, y, x_how, y_how) = self.pair_outs(outputs);
+        let angle_const = self
+            .expr_arg(Builtin::Rotate, args, "angle")
+            .and_then(|expr| self.const_num(expr));
         let a = self.num_arg(Builtin::Rotate, args, "x");
         let b = self.num_arg(Builtin::Rotate, args, "y");
         let c = self.num_arg(Builtin::Rotate, args, "angle");
@@ -1835,6 +1838,9 @@ impl<'a> Emit<'a> {
             y,
             x_how,
             y_how,
+            angle_const: u8::from(angle_const.is_some()),
+            cos: angle_const.map(scratch_cos).unwrap_or(0.0),
+            sin: angle_const.map(scratch_sin).unwrap_or(0.0),
         });
         self.op(Op::Rotate(index));
     }
@@ -1931,6 +1937,16 @@ impl<'a> Emit<'a> {
             x.map(|item| item.1).unwrap_or(HOW_SET),
             y.map(|item| item.1).unwrap_or(HOW_SET),
         )
+    }
+
+    fn expr_arg<'b>(
+        &self,
+        builtin: Builtin,
+        args: &'b [Option<Expr>],
+        name: &str,
+    ) -> Option<&'b Expr> {
+        let index = builtin.param_index(name)?;
+        args.get(index)?.as_ref()
     }
 
     fn num_arg(&mut self, builtin: Builtin, args: &[Option<Expr>], name: &str) -> u16 {
