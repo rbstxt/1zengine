@@ -29,7 +29,7 @@ mod table;
 
 use std::fmt;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use table::Namespace;
 
@@ -143,23 +143,44 @@ pub fn is_rtl() -> bool {
     locale().is_rtl()
 }
 
-/// Initializes the editor language at startup (updates `<html lang dir>`)
-/// WITHOUT writing to `localStorage['tw:language']`.
-pub fn init_locale(locale: Locale) {
+static FORCE_ENGLISH: AtomicBool = AtomicBool::new(false);
+
+/// Fixes the editor language to English from now on, whatever language the
+/// caller asks for afterwards (including the browser's preferred language).
+/// 1zengine's UI text is English only, so its entry points call this once at
+/// startup. Library tests keep using the plain setters through `test_util`.
+pub fn force_english() {
+    FORCE_ENGLISH.store(true, Ordering::Relaxed);
+    init_locale(Locale::ENGLISH);
+}
+
+fn effective_locale(locale: Locale) -> Locale {
+    if FORCE_ENGLISH.load(Ordering::Relaxed) {
+        Locale::ENGLISH
+    } else {
+        locale
+    }
+}
+
+fn store_locale_unchecked(locale: Locale) {
     CURRENT.store(locale.0 as usize, Ordering::Relaxed);
     bump_revision();
     sync_document_lang_dir(locale);
     notify_locale_needed(locale);
 }
 
+/// Initializes the editor language at startup (updates `<html lang dir>`)
+/// WITHOUT writing to `localStorage['tw:language']`.
+pub fn init_locale(locale: Locale) {
+    store_locale_unchecked(effective_locale(locale));
+}
+
 /// Switches the editor language and remembers it (`tw:language` in
 /// `localStorage` on wasm), like TurboWarp's language menu.
 pub fn set_locale(locale: Locale) {
-    CURRENT.store(locale.0 as usize, Ordering::Relaxed);
-    bump_revision();
+    let locale = effective_locale(locale);
+    store_locale_unchecked(locale);
     detect::store(locale.code());
-    sync_document_lang_dir(locale);
-    notify_locale_needed(locale);
 }
 
 /// Maps a normalized locale code (such as `"ja"`, `"zh-cn"`, `"ja-Hira"`) to the
@@ -335,8 +356,12 @@ pub fn init_locale_code(code: &str) -> bool {
 
 /// Picks the initial locale the way TurboWarp does: `?locale=`/`?lang=`, then
 /// a stored `tw:language` choice, then the browser's preferred languages.
-/// On native builds this is always English.
+/// On native builds this is always English, and once [`force_english`] has
+/// been called it is always English on every target.
 pub fn detect_locale() -> Locale {
+    if FORCE_ENGLISH.load(Ordering::Relaxed) {
+        return Locale::ENGLISH;
+    }
     detect::detect().unwrap_or(Locale::ENGLISH)
 }
 
@@ -456,7 +481,7 @@ pub fn extension_messages() -> Vec<(&'static str, &'static str)> {
 /// Helpers for tests that observe or change the process-wide locale.
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util {
-    use super::{Locale, init_locale, locale};
+    use super::{Locale, locale, store_locale_unchecked};
     use std::sync::{Mutex, MutexGuard};
 
     static LOCALE_LOCK: Mutex<()> = Mutex::new(());
@@ -469,7 +494,7 @@ pub mod test_util {
 
     impl Drop for LocaleGuard {
         fn drop(&mut self) {
-            init_locale(self.previous);
+            store_locale_unchecked(self.previous);
         }
     }
 
@@ -483,7 +508,9 @@ pub mod test_util {
             _lock: lock,
             previous: locale(),
         };
-        init_locale(target);
+        // Tests exercise the translation tables directly, so bypass
+        // `force_english` here even though the app never switches away.
+        store_locale_unchecked(target);
         guard
     }
 
@@ -564,9 +591,11 @@ mod tests {
         });
         with_locale("de", || {
             assert_eq!(
-                t_args("gui.crashMessage.errorNumber", "Your error was logged with id {errorId}", &[
-                    ("errorId", "abc")
-                ]),
+                t_args(
+                    "gui.crashMessage.errorNumber",
+                    "Your error was logged with id {errorId}",
+                    &[("errorId", "abc")]
+                ),
                 "Der Fehler wurde unter der ID abc gespeichert."
             );
         });
@@ -577,7 +606,11 @@ mod tests {
         with_locale("ja", || {
             assert_eq!(t("gui.this.id.does.not.exist", "Fallback"), "Fallback");
             assert_eq!(
-                t_args("gui.this.id.does.not.exist", "Hello {name}", &[("name", "World")]),
+                t_args(
+                    "gui.this.id.does.not.exist",
+                    "Hello {name}",
+                    &[("name", "World")]
+                ),
                 "Hello World"
             );
         });
@@ -608,7 +641,10 @@ mod tests {
             assert_eq!(block_msg("EVENT_WHENKEYPRESSED_SPACE"), "スペース");
             assert_eq!(block_msg("EVENT_WHENKEYPRESSED_UP"), "上向き矢印");
             assert_eq!(block_msg("LOOKS_EFFECT_COLOR"), "色");
-            assert_eq!(block_msg("MOTION_STAGE_SELECTED"), "ステージに動きブロックはありません");
+            assert_eq!(
+                block_msg("MOTION_STAGE_SELECTED"),
+                "ステージに動きブロックはありません"
+            );
             assert_eq!(block_msg("LOOKS_HELLO"), "こんにちは!");
             assert_eq!(block_msg("NOT_A_REAL_BLOCK"), "");
             assert_eq!(block_msg_or("NOT_A_REAL_BLOCK", "fallback"), "fallback");
@@ -679,7 +715,10 @@ mod tests {
     #[test]
     fn locale_metadata() {
         assert_eq!(available_locales().len(), 80);
-        assert_eq!(Locale::from_code("ja").map(Locale::native_name), Some("日本語"));
+        assert_eq!(
+            Locale::from_code("ja").map(Locale::native_name),
+            Some("日本語")
+        );
         assert_eq!(Locale::from_code("pt-BR").map(Locale::code), Some("pt-br"));
         assert_eq!(Locale::from_code("zh_cn").map(Locale::code), Some("zh-cn"));
         assert_eq!(Locale::from_code("en-US"), None);
@@ -700,13 +739,33 @@ mod tests {
     #[test]
     fn every_embedded_table_parses() {
         for (index, locale) in available_locales().iter().enumerate() {
-            assert!(GUI.parsed_entries(index).is_some(), "gui table for {}", locale.code());
-            assert!(BLOCKS.parsed_entries(index).is_some(), "blocks table for {}", locale.code());
-            assert!(ADDONS.parsed_entries(index).is_some(), "addons table for {}", locale.code());
+            assert!(
+                GUI.parsed_entries(index).is_some(),
+                "gui table for {}",
+                locale.code()
+            );
+            assert!(
+                BLOCKS.parsed_entries(index).is_some(),
+                "blocks table for {}",
+                locale.code()
+            );
+            assert!(
+                ADDONS.parsed_entries(index).is_some(),
+                "addons table for {}",
+                locale.code()
+            );
         }
         // A few sanity checks on the English tables (block/addon lookups use them as fallback).
-        assert!(BLOCKS.parsed_entries(Locale::ENGLISH.0 as usize).is_some_and(|n| n > 200));
-        assert!(ADDONS.parsed_entries(Locale::ENGLISH.0 as usize).is_some_and(|n| n > 500));
+        assert!(
+            BLOCKS
+                .parsed_entries(Locale::ENGLISH.0 as usize)
+                .is_some_and(|n| n > 200)
+        );
+        assert!(
+            ADDONS
+                .parsed_entries(Locale::ENGLISH.0 as usize)
+                .is_some_and(|n| n > 500)
+        );
     }
 
     #[test]
