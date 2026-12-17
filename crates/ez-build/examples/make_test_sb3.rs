@@ -1518,7 +1518,7 @@ fn hsva_state_case() -> Project {
             Vec::new(),
         )
     };
-    // 黄緑では v167 を負に置き、赤紫では置かない道に入る。赤紫の色が前の値を引き継ぐことを確かめる。
+    // 元のエンジンの赤紫は、前に描いた色で色相が変わる。ここではエディターと同じ色になることを確かめる。
     project.init = vec![hsva(1, -40.0, 20.0), hsva(2, 40.0, 90.0)];
     project
 }
@@ -2213,7 +2213,6 @@ struct Interp {
     seconds: f64,
     section: f64,
     lyric: f64,
-    hv167: f64,
     steps: usize,
 }
 
@@ -2237,7 +2236,6 @@ impl Interp {
             seconds: 0.0,
             section: 0.0,
             lyric: 0.0,
-            hv167: 0.0,
             steps: 0,
         }
     }
@@ -2618,9 +2616,9 @@ impl Interp {
         let s1 = s * 0.01;
         let v1 = v * 0.01;
         let c = s1 * v1;
-        let xch = c * (1.0 - (((hdeg * 0.016666) % 2.0) - 1.0).abs());
+        let xch = c * (1.0 - (((hdeg * (1.0 / 60.0)) % 2.0) - 1.0).abs());
         let m = v1 - c;
-        let sector = (hdeg * 0.016666).floor();
+        let sector = (hdeg * (1.0 / 60.0)).floor();
         let channel = |offset: f64, m: f64, c: f64, xch: f64, sector: f64| -> f64 {
             let idx = ((sector + offset) % 6.0 + 6.0) % 6.0;
             let term = if idx == 0.0 || idx == 5.0 {
@@ -2637,32 +2635,31 @@ impl Interp {
         let b = channel(2.0, m, c, xch, sector);
         let alpha = (100.0 - a) * 0.01;
 
-        let (v163, v164, v165, v166);
-        let mut v167 = self.hv167;
+        let (v163, v164, v165, v166, v167);
         if r < g || r < b {
             if g < r || g < b {
                 v163 = b;
-                v166 = 133.3333;
+                v166 = 400.0 / 3.0;
                 if r > g {
                     v164 = r;
                     v165 = g;
-                    v167 = 33.3333;
+                    v167 = 100.0 / 3.0;
                 } else {
                     v164 = g;
                     v165 = r;
-                    v167 = -33.3333;
+                    v167 = -100.0 / 3.0;
                 }
             } else {
                 v163 = g;
-                v166 = 66.6666;
+                v166 = 200.0 / 3.0;
                 if r > b {
                     v164 = r;
                     v165 = b;
-                    v167 = -33.3333;
+                    v167 = -100.0 / 3.0;
                 } else {
                     v164 = b;
                     v165 = r;
-                    v167 = 33.3333;
+                    v167 = 100.0 / 3.0;
                 }
             }
         } else {
@@ -2671,14 +2668,14 @@ impl Interp {
                 v166 = 0.0;
                 v164 = g;
                 v165 = b;
-                v167 = 33.3333;
+                v167 = 100.0 / 3.0;
             } else {
                 v166 = 200.0;
                 v164 = b;
                 v165 = g;
+                v167 = -100.0 / 3.0;
             }
         }
-        self.hv167 = v167;
 
         let (mut v169, v170, mut v172, v168);
         if v163 < 128.0 {

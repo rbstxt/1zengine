@@ -13,6 +13,26 @@ use crate::shapes::ShockwaveNeed;
 
 const LOG2_10: f64 = 3.321928094887363;
 
+/// これより暗い色は、2枚目に白でなく黒を重ねる側で作る。元の 128 / 255。
+const HSVA_DARK: f64 = 12800.0 / 255.0;
+
+/// 読むだけで0以上とわかる式。
+fn never_negative(expr: &SExpr) -> bool {
+    match expr {
+        SExpr::Binary {
+            op: BinaryOp::Mod,
+            b,
+            ..
+        } => b.const_val().is_some_and(|value| value.to_number() > 0.0),
+        SExpr::Math {
+            op: MathOp::Abs, ..
+        } => true,
+        _ => expr
+            .const_val()
+            .is_some_and(|value| value.to_number() >= 0.0),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct HsvaParams {
     h: SExpr,
@@ -1343,9 +1363,9 @@ impl<'a> Gen<'a> {
         expr.const_val().map(|value| value.to_number())
     }
 
-    /// 定数の HSVA を、状態を持つ v167 が影響しない場合だけ計算する。
-    /// 戻り値は color、1回目の brightness、2回目の brightness、1回目の ghost、2回目の ghost、次に残す v167。
-    fn const_hsva_effects(&self, hp: &HsvaParams, no_hue: &FlagSpec) -> Option<[f64; 6]> {
+    /// 定数の HSVA の効果。式は `hsva_effects` と同じ。
+    /// 戻り値は color、1回目の brightness、2回目の brightness、1回目の ghost、2回目の ghost。
+    fn const_hsva_effects(&self, hp: &HsvaParams, no_hue: &FlagSpec) -> Option<[f64; 5]> {
         let h = Self::const_hsva_number(&hp.h)?;
         let s = Self::const_hsva_number(&hp.s)?;
         let v = Self::const_hsva_number(&hp.v)?;
@@ -1355,109 +1375,20 @@ impl<'a> Gen<'a> {
             Some(false) => self.camera_var_pub("hue").const_val()?.to_number(),
             None => return None,
         };
-
-        let hdeg = (h + hue_term) * 3.6;
-        let s1 = s * 0.01;
-        let v1 = v * 0.01;
-        let c = s1 * v1;
-        let xch = c * (1.0 - (scratch_mod(hdeg * 0.016666, 2.0) - 1.0).abs());
-        let m = v1 - c;
-        let sector = (hdeg * 0.016666).floor();
-        let channel = |offset: f64| {
-            let idx = scratch_mod(sector + offset, 6.0);
-            let term = if idx == 0.0 || idx == 5.0 {
-                c
-            } else if idx == 1.0 || idx == 4.0 {
-                xch
-            } else {
-                0.0
-            };
-            255.0 * (m + term)
+        let hue = (h + hue_term) * 2.0;
+        let (under, over, solid) = if v < HSVA_DARK {
+            let solid = v * s * 0.01 + (100.0 - v);
+            (v * s / solid - 100.0, 100.0, solid)
+        } else {
+            (100.0 - s, -100.0, v)
         };
-        let r = channel(0.0);
-        let g = channel(4.0);
-        let b = channel(2.0);
-        let alpha = (100.0 - a) * 0.01;
-
-        let v163;
-        let v164;
-        let v165;
-        let v166;
-        let v167;
-        let mut v167_assigned = true;
-        if r < g || r < b {
-            if g < r || g < b {
-                v163 = b;
-                v166 = 133.3333;
-                if r > g {
-                    v164 = r;
-                    v165 = g;
-                    v167 = 33.3333;
-                } else {
-                    v164 = g;
-                    v165 = r;
-                    v167 = -33.3333;
-                }
-            } else {
-                v163 = g;
-                v166 = 66.6666;
-                if r > b {
-                    v164 = r;
-                    v165 = b;
-                    v167 = -33.3333;
-                } else {
-                    v164 = b;
-                    v165 = r;
-                    v167 = 33.3333;
-                }
-            }
-        } else {
-            v163 = r;
-            if g > b {
-                v166 = 0.0;
-                v164 = g;
-                v165 = b;
-                v167 = 33.3333;
-            } else {
-                v166 = 200.0;
-                v164 = b;
-                v165 = g;
-                v167 = 0.0;
-                v167_assigned = false;
-            }
-        }
-        if !v167_assigned {
-            return None;
-        }
-
-        let (v169, v170, mut v172, v168);
-        if v163 < 128.0 {
-            v170 = 100.0;
-            let raw = 255.0 * (v163 - v165) / (255.0 - v165);
-            v168 =
-                v166 + v167 * (((255.0 * (v164 - v165)) / (255.0 - v165) + (255.0 - raw)) / 255.0);
-            v169 = 0.39215686274509803 * raw - 100.0;
-            v172 = 100.0 - 0.39215686274509803 * v165;
-        } else {
-            v170 = -100.0;
-            v169 = 100.0 * (v165 / v163);
-            v168 = v166 + v167 * ((v164 - v165) / v163);
-            v172 = 0.39215686274509803 * v163;
-        }
-        let mut v171;
-        if alpha >= 1.0 || alpha.is_nan() {
-            v171 = 0.0;
-        } else if alpha > 0.0 {
-            v171 = 100.0 - 100.0 * ((alpha * v172) / (100.0 - alpha * (100.0 - v172)));
-            v172 = 100.0 - alpha * (100.0 - v172);
-        } else {
-            v171 = 100.0;
-            v172 = 100.0;
-        }
-        if v172.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-            v171 = 100.0;
-        }
-        Some([v168, v169, v170, v171, v172, v167])
+        let color = hue
+            + (scratch_mod(hue + (100.0 - over) / 6.0, 200.0 / 3.0) - 100.0 / 3.0)
+                * (under * over * 0.0001);
+        let opacity = (100.0 - a).min(100.0);
+        let second = 100.0 - opacity * 0.01 * (100.0 - solid);
+        let first = 100.0 - opacity * solid / second;
+        Some([color, under, over, first, second])
     }
 
     fn hsva_proc_key(no_cam: &FlagSpec, no_hue: &FlagSpec, fisheye_input: bool) -> String {
@@ -1564,7 +1495,7 @@ impl<'a> Gen<'a> {
         track: &mut Track,
         coords: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
-        effects: [f64; 6],
+        effects: [f64; 5],
         fisheye_override: Option<SExpr>,
     ) -> Vec<SStmt> {
         let overrides1 = EffectOverride {
@@ -1607,11 +1538,10 @@ impl<'a> Gen<'a> {
         raw: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
         no_cam: &FlagSpec,
-        effects: [f64; 6],
+        effects: [f64; 5],
         fisheye_override: Option<SExpr>,
     ) -> Vec<SStmt> {
-        let hv167 = self.temp("hv_167", "~hv167", true);
-        let mut out = vec![self.set_temp_pub(&hv167, SExpr::Num(effects[5]))];
+        let mut out = Vec::new();
         match no_cam.konst {
             Some(true) => out.extend(self.hsva_const_pair(
                 ctx,
@@ -1800,6 +1730,95 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// HSVA を、同じ絵を2枚重ねるときの効果に直す。
+    ///
+    /// 1枚目は明るさで彩度を、2枚目は白か黒の薄い絵で明度を作る。明るさは色に足されるので、
+    /// 色の効果は純色から最も近い原色か補色の側へ、明るさの分だけ寄せておく。
+    /// 計算は HSVA のまま行い、RGB には直さない。戻り値は上の順と同じ。
+    fn hsva_effects(&mut self, hp: &HsvaParams, no_hue: &FlagSpec) -> (Vec<SStmt>, [SExpr; 5]) {
+        let color = self.temp("hv_color", "~hv_color", true);
+        let under = self.temp("hv_under", "~hv_under", true);
+        let over = self.temp("hv_over", "~hv_over", true);
+        let solid = self.temp("hv_solid", "~hv_solid", true);
+        let opacity = self.temp("hv_opacity", "~hv_opacity", true);
+        let first = self.temp("hv_first", "~hv_first", true);
+        let second = self.temp("hv_second", "~hv_second", true);
+
+        let hue = self.camera_var_pub("hue");
+        let hue_term = match no_hue.konst {
+            Some(true) => SExpr::Num(0.0),
+            Some(false) => hue,
+            None => s_mul(hue, s_sub(SExpr::Num(1.0), no_hue.expr.clone())),
+        };
+        let product = s_mul(hp.v.clone(), hp.s.clone());
+        let mut out = vec![
+            self.set_temp_pub(
+                &color,
+                s_mul(s_add(hp.h.clone(), hue_term), SExpr::Num(2.0)),
+            ),
+            SStmt::If {
+                cond: s_lt(hp.v.clone(), SExpr::Num(HSVA_DARK)),
+                then: vec![
+                    self.set_temp_pub(
+                        &solid,
+                        s_add(
+                            s_mul(product.clone(), SExpr::Num(0.01)),
+                            s_sub(SExpr::Num(100.0), hp.v.clone()),
+                        ),
+                    ),
+                    self.set_temp_pub(
+                        &under,
+                        s_sub(s_div(product, solid.clone()), SExpr::Num(100.0)),
+                    ),
+                    self.set_temp_pub(&over, SExpr::Num(100.0)),
+                ],
+                els: vec![
+                    self.set_temp_pub(&solid, hp.v.clone()),
+                    self.set_temp_pub(&under, s_sub(SExpr::Num(100.0), hp.s.clone())),
+                    self.set_temp_pub(&over, SExpr::Num(-100.0)),
+                ],
+            },
+        ];
+        let shifted = s_add(
+            s_div(s_sub(SExpr::Num(100.0), over.clone()), SExpr::Num(6.0)),
+            color.clone(),
+        );
+        let lean = s_mul(
+            s_sub(
+                s_mod(shifted, SExpr::Num(200.0 / 3.0)),
+                SExpr::Num(100.0 / 3.0),
+            ),
+            s_mul(s_mul(under.clone(), over.clone()), SExpr::Num(0.0001)),
+        );
+        out.push(self.set_temp_pub(&color, s_add(lean, color.clone())));
+        out.push(self.set_temp_pub(&opacity, s_sub(SExpr::Num(100.0), hp.a.clone())));
+        if !never_negative(&hp.a) {
+            out.push(SStmt::If {
+                cond: s_gt(opacity.clone(), SExpr::Num(100.0)),
+                then: vec![self.set_temp_pub(&opacity, SExpr::Num(100.0))],
+                els: Vec::new(),
+            });
+        }
+        out.push(self.set_temp_pub(
+            &second,
+            s_sub(
+                SExpr::Num(100.0),
+                s_mul(
+                    s_mul(opacity.clone(), SExpr::Num(0.01)),
+                    s_sub(SExpr::Num(100.0), solid.clone()),
+                ),
+            ),
+        ));
+        out.push(self.set_temp_pub(
+            &first,
+            s_sub(
+                SExpr::Num(100.0),
+                s_div(s_mul(opacity, solid), second.clone()),
+            ),
+        ));
+        (out, [color, under, over, first, second])
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn hsva_once(
         &mut self,
@@ -1811,258 +1830,12 @@ impl<'a> Gen<'a> {
         no_hue: &FlagSpec,
         fisheye_override: Option<SExpr>,
     ) -> Vec<SStmt> {
-        let hv_h = self.temp("hv_h", "~hv_h", true);
-        let hv_s = self.temp("hv_s", "~hv_s", true);
-        let hv_v = self.temp("hv_v", "~hv_v", true);
-        let hv_c = self.temp("hv_c", "~hv_c", true);
-        let hv_x = self.temp("hv_x", "~hv_x", true);
-        let hv_m = self.temp("hv_m", "~hv_m", true);
-        let hv_sec = self.temp("hv_sec", "~hv_sec", true);
-        let hv_r = self.temp("hv_r", "~hv_r", true);
-        let hv_g = self.temp("hv_g", "~hv_g", true);
-        let hv_b = self.temp("hv_b", "~hv_b", true);
-        let hv_alpha = self.temp("hv_alpha", "~hv_alpha", true);
-        let hv_hstep = self.temp("hv_hstep", "~hv_hstep", true);
-        let hv_aden = self.temp("hv_aden", "~hv_aden", true);
-        let hv_idx = self.temp("hv_idx", "~hv_idx", true);
-        let hv_term = self.temp("hv_term", "~hv_term", true);
-        let v163 = self.temp("hv_163", "~hv163", true);
-        let v164 = self.temp("hv_164", "~hv164", true);
-        let v165 = self.temp("hv_165", "~hv165", true);
-        let v166 = self.temp("hv_166", "~hv166", true);
-        let v167 = self.temp("hv_167", "~hv167", true);
-        let v168 = self.temp("hv_168", "~hv168", true);
-        let v169 = self.temp("hv_169", "~hv169", true);
-        let v170 = self.temp("hv_170", "~hv170", true);
-        let v171 = self.temp("hv_171", "~hv171", true);
-        let v172 = self.temp("hv_172", "~hv172", true);
-        let vraw = self.temp("hv_raw", "~hvraw", true);
-
-        let hue = self.camera_var_pub("hue");
-        let hue_term = match no_hue.konst {
-            Some(true) => SExpr::Num(0.0),
-            Some(false) => hue,
-            None => s_mul(hue, s_sub(SExpr::Num(1.0), no_hue.expr.clone())),
-        };
-
-        let mut out: Vec<SStmt> =
-            vec![self.set_temp_pub(&hv_h, s_mul(s_add(hp.h.clone(), hue_term), SExpr::Num(3.6)))];
-        out.push(self.set_temp_pub(&hv_s, s_mul(hp.s.clone(), SExpr::Num(0.01))));
-        out.push(self.set_temp_pub(&hv_v, s_mul(hp.v.clone(), SExpr::Num(0.01))));
-        out.push(self.set_temp_pub(&hv_c, s_mul(hv_s.clone(), hv_v.clone())));
-        out.push(self.set_temp_pub(&hv_hstep, s_mul(hv_h.clone(), SExpr::Num(0.016666))));
-        let x_expr = s_mul(
-            hv_c.clone(),
-            s_sub(
-                SExpr::Num(1.0),
-                s_math(
-                    MathOp::Abs,
-                    s_sub(s_mod(hv_hstep.clone(), SExpr::Num(2.0)), SExpr::Num(1.0)),
-                ),
-            ),
-        );
-        out.push(self.set_temp_pub(&hv_x, x_expr));
-        out.push(self.set_temp_pub(&hv_m, s_sub(hv_v.clone(), hv_c.clone())));
-        out.push(self.set_temp_pub(&hv_sec, s_math(MathOp::Floor, hv_hstep.clone())));
-        // R, G, B。元の Alt の式と同じ向きにする。
-        for (offset, channel) in [
-            (0.0, hv_r.clone()),
-            (4.0, hv_g.clone()),
-            (2.0, hv_b.clone()),
-        ] {
-            out.push(self.set_temp_pub(
-                &hv_idx,
-                s_mod(s_add(hv_sec.clone(), SExpr::Num(offset)), SExpr::Num(6.0)),
-            ));
-            let term_if = self.channel_term_if(&hv_idx, &hv_c, &hv_x);
-            out.push(term_if);
-            out.push(self.set_temp_pub(
-                &channel,
-                s_mul(SExpr::Num(255.0), s_add(hv_m.clone(), hv_term.clone())),
-            ));
-        }
-        out.push(self.set_temp_pub(
-            &hv_alpha,
-            s_mul(s_sub(SExpr::Num(100.0), hp.a.clone()), SExpr::Num(0.01)),
-        ));
-
-        // 並べ替え。元の HSVA Queue と同じ条件で分ける。
-        let sort_if = SStmt::If {
-            cond: s_or(
-                s_lt(hv_r.clone(), hv_g.clone()),
-                s_lt(hv_r.clone(), hv_b.clone()),
-            ),
-            then: vec![SStmt::If {
-                cond: s_or(
-                    s_lt(hv_g.clone(), hv_r.clone()),
-                    s_lt(hv_g.clone(), hv_b.clone()),
-                ),
-                then: vec![
-                    self.set_temp_pub(&v163, hv_b.clone()),
-                    self.set_temp_pub(&v166, SExpr::Num(133.3333)),
-                    SStmt::If {
-                        cond: s_gt(hv_r.clone(), hv_g.clone()),
-                        then: vec![
-                            self.set_temp_pub(&v164, hv_r.clone()),
-                            self.set_temp_pub(&v165, hv_g.clone()),
-                            self.set_temp_pub(&v167, SExpr::Num(33.3333)),
-                        ],
-                        els: vec![
-                            self.set_temp_pub(&v164, hv_g.clone()),
-                            self.set_temp_pub(&v165, hv_r.clone()),
-                            self.set_temp_pub(&v167, SExpr::Num(-33.3333)),
-                        ],
-                    },
-                ],
-                els: vec![
-                    self.set_temp_pub(&v163, hv_g.clone()),
-                    self.set_temp_pub(&v166, SExpr::Num(66.6666)),
-                    SStmt::If {
-                        cond: s_gt(hv_r.clone(), hv_b.clone()),
-                        then: vec![
-                            self.set_temp_pub(&v164, hv_r.clone()),
-                            self.set_temp_pub(&v165, hv_b.clone()),
-                            self.set_temp_pub(&v167, SExpr::Num(-33.3333)),
-                        ],
-                        els: vec![
-                            self.set_temp_pub(&v164, hv_b.clone()),
-                            self.set_temp_pub(&v165, hv_r.clone()),
-                            self.set_temp_pub(&v167, SExpr::Num(33.3333)),
-                        ],
-                    },
-                ],
-            }],
-            els: vec![
-                self.set_temp_pub(&v163, hv_r.clone()),
-                SStmt::If {
-                    cond: s_gt(hv_g.clone(), hv_b.clone()),
-                    then: vec![
-                        self.set_temp_pub(&v166, SExpr::Num(0.0)),
-                        self.set_temp_pub(&v164, hv_g.clone()),
-                        self.set_temp_pub(&v165, hv_b.clone()),
-                        self.set_temp_pub(&v167, SExpr::Num(33.3333)),
-                    ],
-                    els: vec![
-                        self.set_temp_pub(&v166, SExpr::Num(200.0)),
-                        self.set_temp_pub(&v164, hv_b.clone()),
-                        self.set_temp_pub(&v165, hv_g.clone()),
-                    ],
-                },
-            ],
-        };
-        out.push(sort_if);
-
-        let const_factor = 0.39215686274509803;
-        out.push(SStmt::If {
-            cond: s_lt(v163.clone(), SExpr::Num(128.0)),
-            then: vec![
-                self.set_temp_pub(&v170, SExpr::Num(100.0)),
-                self.set_temp_pub(
-                    &vraw,
-                    s_div(
-                        s_mul(SExpr::Num(255.0), s_sub(v163.clone(), v165.clone())),
-                        s_sub(SExpr::Num(255.0), v165.clone()),
-                    ),
-                ),
-                self.set_temp_pub(
-                    &v168,
-                    s_add(
-                        v166.clone(),
-                        s_mul(
-                            v167.clone(),
-                            s_div(
-                                s_add(
-                                    s_div(
-                                        s_mul(SExpr::Num(255.0), s_sub(v164.clone(), v165.clone())),
-                                        s_sub(SExpr::Num(255.0), v165.clone()),
-                                    ),
-                                    s_sub(SExpr::Num(255.0), vraw.clone()),
-                                ),
-                                SExpr::Num(255.0),
-                            ),
-                        ),
-                    ),
-                ),
-                self.set_temp_pub(
-                    &v169,
-                    s_sub(
-                        s_mul(SExpr::Num(const_factor), vraw.clone()),
-                        SExpr::Num(100.0),
-                    ),
-                ),
-                self.set_temp_pub(
-                    &v172,
-                    s_sub(
-                        SExpr::Num(100.0),
-                        s_mul(SExpr::Num(const_factor), v165.clone()),
-                    ),
-                ),
-            ],
-            els: vec![
-                self.set_temp_pub(&v170, SExpr::Num(-100.0)),
-                self.set_temp_pub(
-                    &v169,
-                    s_mul(SExpr::Num(100.0), s_div(v165.clone(), v163.clone())),
-                ),
-                self.set_temp_pub(
-                    &v168,
-                    s_add(
-                        v166.clone(),
-                        s_mul(
-                            v167.clone(),
-                            s_div(s_sub(v164.clone(), v165.clone()), v163.clone()),
-                        ),
-                    ),
-                ),
-                self.set_temp_pub(&v172, s_mul(SExpr::Num(const_factor), v163.clone())),
-            ],
-        });
-
-        out.push(SStmt::If {
-            cond: s_or(
-                s_eq(hv_alpha.clone(), SExpr::Text(String::new())),
-                s_not(s_lt(hv_alpha.clone(), SExpr::Num(1.0))),
-            ),
-            then: vec![self.set_temp_pub(&v171, SExpr::Num(0.0))],
-            els: vec![SStmt::If {
-                cond: s_gt(hv_alpha.clone(), SExpr::Num(0.0)),
-                then: vec![
-                    self.set_temp_pub(
-                        &hv_aden,
-                        s_sub(
-                            SExpr::Num(100.0),
-                            s_mul(hv_alpha.clone(), s_sub(SExpr::Num(100.0), v172.clone())),
-                        ),
-                    ),
-                    self.set_temp_pub(
-                        &v171,
-                        s_sub(
-                            SExpr::Num(100.0),
-                            s_mul(
-                                SExpr::Num(100.0),
-                                s_div(s_mul(hv_alpha.clone(), v172.clone()), hv_aden.clone()),
-                            ),
-                        ),
-                    ),
-                    self.set_temp_pub(&v172, hv_aden.clone()),
-                ],
-                els: vec![
-                    self.set_temp_pub(&v171, SExpr::Num(100.0)),
-                    self.set_temp_pub(&v172, SExpr::Num(100.0)),
-                ],
-            }],
-        });
-        out.push(SStmt::If {
-            cond: s_not(s_gt(v172.clone(), SExpr::Num(0.0))),
-            then: vec![self.set_temp_pub(&v171, SExpr::Num(100.0))],
-            els: Vec::new(),
-        });
-
+        let (mut drawn, [color, under, over, first, second]) = self.hsva_effects(hp, no_hue);
         let entry = track.clone();
         let mut stamp_track = track.clone();
         let overrides1 = EffectOverride {
-            brightness: Some(v169.clone()),
-            ghost: Some(v171.clone()),
+            brightness: Some(under),
+            ghost: Some(first),
             fisheye: fisheye_override.clone(),
             ..EffectOverride::default()
         };
@@ -2074,76 +1847,37 @@ impl<'a> Gen<'a> {
             coords.2.clone(),
             coords.3.clone(),
             costume.clone(),
-            Some(v168.clone()),
+            Some(color),
             &overrides1,
         );
-        let overrides2 = EffectOverride {
-            brightness: Some(v170.clone()),
-            ghost: Some(v172.clone()),
-            fisheye: fisheye_override,
-            ..EffectOverride::default()
-        };
         // 2回目は同じ位置、向き、大きさ、コスチューム、色、魚眼のまま重ねる。
         // 変わる明るさと透明度だけを直前の1回目のあとで設定する。
-        let mut second = vec![
+        let mut again = vec![
             SStmt::SetEffect {
                 effect: EFF_NAMES[EFF_BRIGHT],
-                value: v170,
+                value: over,
             },
             SStmt::SetEffect {
                 effect: EFF_NAMES[EFF_GHOST],
-                value: v172,
+                value: second,
             },
             SStmt::Stamp,
         ];
         stamp_track.overwritten(EFF_BRIGHT..EFF_GHOST + 1);
-        stamp_track.emitted[EFF_BRIGHT] = overrides2
-            .brightness
-            .as_ref()
-            .and_then(SExpr::const_val)
-            .map(|v| v.to_number());
-        stamp_track.emitted[EFF_GHOST] = overrides2
-            .ghost
-            .as_ref()
-            .and_then(SExpr::const_val)
-            .map(|v| v.to_number());
-        stamps.append(&mut second);
+        stamps.append(&mut again);
+        drawn.append(&mut stamps);
         let a_dynamic = hp.a.const_val().is_none();
         if a_dynamic {
             *track = Track::merge(&entry, &stamp_track);
-            out.push(SStmt::If {
+            vec![SStmt::If {
                 cond: s_lt(hp.a.clone(), SExpr::Num(100.0)),
-                then: stamps,
+                then: drawn,
                 els: Vec::new(),
-            });
+            }]
         } else {
             *track = stamp_track;
-            out.extend(stamps);
+            drawn
         }
-        out
-    }
-
-    fn channel_term_if(&mut self, idx: &SExpr, c_var: &SExpr, x_var: &SExpr) -> SStmt {
-        let term = self.temp("hv_term", "~hv_term", true);
-        let mut current = vec![self.set_temp_pub(&term, c_var.clone())];
-        for (num_value, var) in [
-            (4.0, Some(x_var.clone())),
-            (3.0, None),
-            (2.0, None),
-            (1.0, Some(x_var.clone())),
-            (0.0, Some(c_var.clone())),
-        ] {
-            let value_expr = match var {
-                Some(v) => v,
-                None => SExpr::Num(0.0),
-            };
-            current = vec![SStmt::If {
-                cond: s_eq(idx.clone(), SExpr::Num(num_value)),
-                then: vec![self.set_temp_pub(&term, value_expr)],
-                els: current,
-            }];
-        }
-        current.into_iter().next().unwrap()
     }
 
     fn const_num(expr: &SExpr) -> Option<f64> {

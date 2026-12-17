@@ -33,6 +33,9 @@ pub const EFF_NAMES: [&str; 7] = [
     "MOSAIC",
 ];
 
+/// 位置と大きさの制限を外すための絵の名前の頭。
+pub(crate) const SIZE_COSTUMES: &str = "size//";
+
 /// 変換の結果。
 pub struct BuiltProgram {
     pub defs: Vec<DefInfo>,
@@ -3146,19 +3149,7 @@ impl<'a> Gen<'a> {
         let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
         let end_sec = project.timeline.offset + project.timeline.end * 60.0 / project.timeline.bpm;
         let mut out = vec![
-            SStmt::Goto {
-                x: SExpr::Num(0.0),
-                y: SExpr::Num(0.0),
-            },
-            SStmt::PointDir {
-                dir: SExpr::Num(90.0),
-            },
-            SStmt::SetSize {
-                size: SExpr::Num(100.0),
-            },
-            SStmt::ClearGfx,
             SStmt::Hide,
-            SStmt::PenClear,
             // init では時刻 0 を使う。曲とタイマーは準備のあとでそろえる。
             self.set_temp(&sec_raw, SExpr::Num(0.0)),
             SStmt::Call {
@@ -3172,22 +3163,16 @@ impl<'a> Gen<'a> {
                 name: SExpr::Text(name),
             });
         }
-        // 繰り返しの条件は前の回の時刻を見る。そのため本体では最初に今回の
-        // timer を1度だけ読み、終わりを越えた回では絵を作らない。
+        // timer は1回の処理の間は進まないので、条件と本体は同じ時刻を読む。
+        // `timer < end` の否定は2ブロック要るため、1つ手前の数より大きいかで比べる。
         out.push(SStmt::RepeatUntil {
-            cond: s_not(s_lt(sec_raw.clone(), SExpr::Num(end_sec))),
+            cond: s_gt(SExpr::Timer, SExpr::Num(end_sec.next_down())),
             body: vec![
                 self.set_temp(&sec_raw, SExpr::Timer),
-                SStmt::If {
-                    cond: s_lt(sec_raw.clone(), SExpr::Num(end_sec)),
-                    then: vec![
-                        SStmt::PenClear,
-                        SStmt::Call {
-                            def: 1,
-                            args: Vec::new(),
-                        },
-                    ],
-                    els: Vec::new(),
+                SStmt::PenClear,
+                SStmt::Call {
+                    def: 1,
+                    args: Vec::new(),
                 },
             ],
         });
@@ -4404,30 +4389,44 @@ impl<'a> Gen<'a> {
         let helper = |name: &str| SStmt::SwitchCostume {
             costume: SExpr::Text(name.to_owned()),
         };
-        let mut out: Vec<SStmt> = vec![
-            helper("size//0"),
-            SStmt::SetSize {
-                size: SExpr::Num(f64::INFINITY),
-            },
-            SStmt::Goto { x, y },
-            SStmt::PointDir { dir },
-        ];
         // size//1 は 1.4〜150%、size//2 はそれより小さい範囲で使える。
-        match size.const_val().map(|value| value.to_number()) {
-            Some(value) if value >= 125.0 => {}
-            Some(value) if value < 2.0 => out.push(helper("size//2")),
-            Some(_) => out.push(helper("size//1")),
-            None => out.push(SStmt::If {
-                cond: s_lt(size.clone(), SExpr::Num(125.0)),
-                then: vec![SStmt::If {
-                    cond: s_lt(size.clone(), SExpr::Num(2.0)),
-                    then: vec![helper("size//2")],
-                    els: vec![helper("size//1")],
-                }],
-                els: Vec::new(),
+        let fixed = size.const_val().map(|value| value.to_number());
+        let fitting = match fixed {
+            Some(value) if value >= 125.0 => None,
+            Some(value) if value < 2.0 => Some(helper("size//2")),
+            Some(_) => Some(helper("size//1")),
+            None => Some(SStmt::SwitchCostume {
+                costume: s_join(
+                    SExpr::Text(SIZE_COSTUMES.to_owned()),
+                    s_add(
+                        s_lt(size.clone(), SExpr::Num(125.0)),
+                        s_lt(size.clone(), SExpr::Num(2.0)),
+                    ),
+                ),
             }),
+        };
+        let inside = |value: &SExpr, limit: f64| {
+            value
+                .const_val()
+                .is_some_and(|value| value.to_number().abs() <= limit)
+        };
+        let mut out: Vec<SStmt> = Vec::new();
+        if fixed.is_some_and(|value| value < 125.0) && inside(&x, 240.0) && inside(&y, 180.0) {
+            // 中心が画面の中なら、中心のまわりが対称な絵は位置の制限にかからない。
+            out.extend(fitting);
+            out.push(SStmt::SetSize { size });
+            out.push(SStmt::Goto { x, y });
+            out.push(SStmt::PointDir { dir });
+        } else {
+            out.push(helper("size//0"));
+            out.push(SStmt::SetSize {
+                size: SExpr::Num(f64::INFINITY),
+            });
+            out.push(SStmt::Goto { x, y });
+            out.push(SStmt::PointDir { dir });
+            out.extend(fitting);
+            out.push(SStmt::SetSize { size });
         }
-        out.push(SStmt::SetSize { size });
         for i in 0..7 {
             let Some(target) = targets[i].clone() else {
                 continue;

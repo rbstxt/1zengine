@@ -125,6 +125,13 @@ function close(a, b) {
   return Math.abs(a - b) <= 1e-6 + 1e-6 * Math.abs(b);
 }
 
+// 色は200で1周する。明るさが100か-100なら絵は白か黒になり、色は関わらない。
+function sameColor(a, b) {
+  if (Math.abs(b.brightness) >= 100) return true;
+  const turn = Math.abs(a.color - b.color) % 200;
+  return close(Math.min(turn, 200 - turn), 0);
+}
+
 function debugTarget(rec) {
   if (!rec) return;
   if (rec._vars) {
@@ -223,7 +230,7 @@ async function main() {
       process.exit(1);
     }
     for (const f of fields) {
-      if (!close(a[f], b[f])) {
+      if (f === 'color' ? !sameColor(a, b) : !close(a[f], b[f])) {
         console.error(`#${i} ${f} が合いません: VM=${a[f]} 期待=${b[f]}`);
         console.error('VM:', JSON.stringify(a));
         console.error('期待:', JSON.stringify(b));

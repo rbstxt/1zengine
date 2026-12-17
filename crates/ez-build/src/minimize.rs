@@ -13,8 +13,23 @@ use std::hash::{Hash, Hasher};
 
 use ez_core::{BinaryOp, MathOp};
 
-use crate::generate::{sexpr_block_count, sstmt_block_count};
+use crate::generate::{EFF_NAMES, SIZE_COSTUMES, sexpr_block_count, sstmt_block_count};
 use crate::ir::{ConstVal, DefInfo, SExpr, SStmt, const_binary, s_length, s_math, s_not};
+
+// スプライトの状態の名前。変数の ID には空白の制御文字が入らない。
+const EFFECT_STATES: [&str; 7] = [
+    "\u{1}color",
+    "\u{1}brightness",
+    "\u{1}ghost",
+    "\u{1}fisheye",
+    "\u{1}whirl",
+    "\u{1}pixelate",
+    "\u{1}mosaic",
+];
+const POSITION: &str = "\u{1}position";
+const DIRECTION: &str = "\u{1}direction";
+const SIZE: &str = "\u{1}size";
+const COSTUME: &str = "\u{1}costume";
 
 /// 名前と ID の発番。新しい変数は `scalars` に足す。
 pub(crate) struct Names<'a> {
@@ -74,12 +89,11 @@ fn settle(defs: &mut Vec<DefInfo>, names: &mut Names<'_>) {
         for def in defs.iter_mut() {
             tidy(&mut def.body);
         }
-        let writes = def_writes(defs);
+        spread_constants(defs);
         for def in defs.iter_mut() {
-            propagate(&mut def.body, &mut HashMap::new(), &writes);
             tidy(&mut def.body);
         }
-        spread_init_constants(defs);
+        drop_zero_effects(defs);
         drop_unread_writes(defs);
         let flow = Flow::new(defs);
         let writes = def_writes(defs);
@@ -90,6 +104,7 @@ fn settle(defs: &mut Vec<DefInfo>, names: &mut Names<'_>) {
         for (def, end) in defs.iter_mut().zip(&flow.after) {
             forward_once(&mut def.body, end, end, &flow, &writes);
         }
+        drop_empty_calls(defs);
         inline_single_calls(defs, names);
         if total(defs) == before {
             break;
@@ -264,11 +279,52 @@ fn written_id(stmt: &SStmt) -> Option<&String> {
     }
 }
 
-/// 文が書き換える変数とリスト。呼び出す定義の中も含む。
+/// 文が変えるスプライトの状態。変数と同じ表に、重ならない名前で入れる。
+fn state_writes(stmt: &SStmt) -> &'static [&'static str] {
+    match stmt {
+        SStmt::SetEffect { effect, .. } => {
+            let i = EFF_NAMES.iter().position(|name| name == effect);
+            let i = i.expect("効果の名前です");
+            &EFFECT_STATES[i..=i]
+        }
+        SStmt::ClearGfx => &EFFECT_STATES,
+        SStmt::Goto { .. } => &[POSITION],
+        SStmt::PointDir { .. } => &[DIRECTION],
+        SStmt::SetSize { .. } => &[SIZE],
+        SStmt::SwitchCostume { .. } => &[COSTUME],
+        _ => &[],
+    }
+}
+
+/// 文の結果に関わるスプライトの状態。Scratch は、動かす先と大きさを今の絵に合わせて制限する。
+fn state_reads(stmt: &SStmt) -> &'static [&'static str] {
+    match stmt {
+        SStmt::Goto { .. } => &[DIRECTION, SIZE, COSTUME],
+        SStmt::SetSize { .. } => &[COSTUME],
+        SStmt::Stamp => &[POSITION, DIRECTION, SIZE, COSTUME],
+        _ => &[],
+    }
+}
+
+/// 大きさの制限を外す絵の名前。必ずあるので、切り替えは失敗しない。
+fn is_size_costume(costume: &SExpr) -> bool {
+    match costume {
+        SExpr::Text(name) => name.starts_with(SIZE_COSTUMES),
+        SExpr::Binary {
+            op: BinaryOp::Join,
+            a,
+            ..
+        } => is_size_costume(a),
+        _ => false,
+    }
+}
+
+/// 文が書き換える変数とリストと状態。呼び出す定義の中も含む。
 pub(crate) fn writes_of(stmt: &SStmt, defs: &[HashSet<String>], out: &mut HashSet<String>) {
     if let Some(id) = written_id(stmt) {
         out.insert(id.clone());
     }
+    out.extend(state_writes(stmt).iter().map(|id| (*id).to_owned()));
     if let SStmt::Call { def, .. } = stmt {
         out.extend(defs[*def].iter().cloned());
     }
@@ -334,6 +390,13 @@ pub(crate) fn def_writes(defs: &[DefInfo]) -> Vec<HashSet<String>> {
 pub(crate) fn contains_stop(stmts: &[SStmt]) -> bool {
     stmts.iter().any(|stmt| {
         matches!(stmt, SStmt::Stop) || bodies(stmt).into_iter().any(|body| contains_stop(body))
+    })
+}
+
+fn contains_loop(stmts: &[SStmt]) -> bool {
+    stmts.iter().any(|stmt| {
+        matches!(stmt, SStmt::Repeat { .. } | SStmt::RepeatUntil { .. })
+            || bodies(stmt).into_iter().any(|body| contains_loop(body))
     })
 }
 
@@ -755,91 +818,238 @@ fn replace_vars(expr: &mut SExpr, values: &HashMap<String, SExpr>) {
     }
 }
 
-/// 代入した定数を、次に書き換えるまでの読み出しへ入れる。
-fn propagate(stmts: &mut [SStmt], values: &mut HashMap<String, SExpr>, defs: &[HashSet<String>]) {
-    for stmt in stmts {
-        let loops = matches!(stmt, SStmt::Repeat { .. } | SStmt::RepeatUntil { .. });
-        if loops {
-            // 条件も2回目からは本体のあとの値を読む。
-            let mut written = HashSet::new();
-            writes_of(stmt, defs, &mut written);
-            values.retain(|id, _| !written.contains(id));
-        }
-        for (expr, _) in exprs_mut(stmt) {
-            replace_vars(expr, values);
-            simplify(expr, Use::Value, false);
-        }
-        match stmt {
-            SStmt::If { then, els, .. } => {
-                let mut other = values.clone();
-                propagate(then, values, defs);
-                propagate(els, &mut other, defs);
-                values.retain(|id, value| other.get(id) == Some(value));
-            }
-            SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
-                propagate(body, &mut values.clone(), defs);
-            }
-            SStmt::SetVar { id, value, .. } => {
-                if matches!(value, SExpr::Num(_) | SExpr::Text(_)) {
-                    values.insert(id.clone(), value.clone());
-                } else {
-                    values.remove(id);
+/// ある所で値がわかっている変数と状態。`None` はまだ通っていない所。
+type State = Option<HashMap<String, SExpr>>;
+
+/// 2つの道の合流。両方で同じ値のものだけを残す。
+fn meet(into: &mut State, other: &State) -> bool {
+    let Some(other) = other else {
+        return false;
+    };
+    let Some(values) = into else {
+        *into = Some(other.clone());
+        return true;
+    };
+    let before = values.len();
+    values.retain(|id, value| other.get(id) == Some(value));
+    values.len() != before
+}
+
+fn known_value(expr: &SExpr, values: &HashMap<String, SExpr>) -> Option<ConstVal> {
+    let unknown = any_expr(expr, &mut |part| match part {
+        SExpr::Var { id, .. } => !values.contains_key(id),
+        SExpr::Timer
+        | SExpr::Arg { .. }
+        | SExpr::ListItem { .. }
+        | SExpr::ListLen { .. }
+        | SExpr::ListContains { .. } => true,
+        _ => false,
+    });
+    if unknown {
+        return None;
+    }
+    let mut expr = expr.clone();
+    replace_vars(&mut expr, values);
+    simplify(&mut expr, Use::Value, false);
+    expr.const_val()
+}
+
+/// 定数を、定義の呼び出しと繰り返しをまたいで追う。
+struct Known<'a> {
+    writes: &'a [HashSet<String>],
+    /// 定義の始まりと終わりの状態。始まりは、すべての呼び出しの合流。
+    entry: Vec<State>,
+    exit: Vec<State>,
+    stops: State,
+}
+
+impl Known<'_> {
+    fn solve(&mut self, defs: &[DefInfo]) {
+        loop {
+            let size = |known: &Self| -> Vec<Option<usize>> {
+                let states = known.entry.iter().chain(&known.exit);
+                states.map(|s| s.as_ref().map(HashMap::len)).collect()
+            };
+            let before = size(self);
+            for (i, def) in defs.iter().enumerate() {
+                let mut state = self.entry[i].clone();
+                if state.is_some() {
+                    self.stops = None;
+                    self.walk(&def.body, &mut state);
+                    meet(&mut state, &self.stops);
+                    self.exit[i] = state;
                 }
             }
-            SStmt::Call { def, .. } => values.retain(|id, _| !defs[*def].contains(id)),
+            if size(self) == before {
+                return;
+            }
+        }
+    }
+
+    fn walk(&mut self, stmts: &[SStmt], state: &mut State) {
+        for stmt in stmts {
+            self.step(stmt, state);
+        }
+    }
+
+    fn step(&mut self, stmt: &SStmt, state: &mut State) {
+        let Some(values) = state else {
+            return;
+        };
+        match stmt {
+            SStmt::SetVar { id, value, .. } => {
+                match known_value(value, values) {
+                    Some(ConstVal::Num(value)) => values.insert(id.clone(), SExpr::Num(value)),
+                    Some(ConstVal::Text(value)) => values.insert(id.clone(), SExpr::Text(value)),
+                    _ => values.remove(id),
+                };
+            }
+            SStmt::If { cond, then, els } => match known_value(cond, values) {
+                Some(value) => self.walk(if value.to_bool() { then } else { els }, state),
+                None => {
+                    let mut other = state.clone();
+                    self.walk(then, state);
+                    self.walk(els, &mut other);
+                    meet(state, &other);
+                }
+            },
+            SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
+                self.enter_loop(body, state);
+            }
+            SStmt::Call { def, .. } => {
+                meet(&mut self.entry[*def], &Some(values.clone()));
+                if let Some(exit) = &self.exit[*def] {
+                    let writes = &self.writes[*def];
+                    values.retain(|id, _| !writes.contains(id));
+                    let written = exit.iter().filter(|(id, _)| writes.contains(*id));
+                    values.extend(written.map(|(id, value)| (id.clone(), value.clone())));
+                } else {
+                    *state = None;
+                }
+            }
+            SStmt::Stop => {
+                meet(&mut self.stops, state);
+                *state = None;
+            }
+            SStmt::ClearGfx => {
+                for id in EFFECT_STATES {
+                    values.insert(id.to_owned(), SExpr::Num(0.0));
+                }
+            }
+            SStmt::SetEffect { value, .. }
+            | SStmt::PointDir { dir: value }
+            | SStmt::SetSize { size: value }
+            | SStmt::SwitchCostume { costume: value } => {
+                let id = state_writes(stmt)[0];
+                let fits = match stmt {
+                    SStmt::SetSize { .. } => values.contains_key(COSTUME),
+                    SStmt::SwitchCostume { .. } => is_size_costume(value),
+                    _ => true,
+                };
+                match known_value(value, values).filter(|_| fits) {
+                    Some(ConstVal::Text(value)) => {
+                        values.insert(id.to_owned(), SExpr::Text(value));
+                    }
+                    Some(value) => {
+                        values.insert(id.to_owned(), SExpr::Num(value.to_number()));
+                    }
+                    None => {
+                        values.remove(id);
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// 繰り返しの本体に、何回目でも成り立つ状態で入る。
+    fn enter_loop(&mut self, body: &[SStmt], state: &mut State) {
+        loop {
+            let mut end = state.clone();
+            self.walk(body, &mut end);
+            if !meet(state, &end) {
+                return;
+            }
+        }
+    }
+
+    /// わかった値を式へ入れ、今と同じ状態にするだけの文を消す。
+    fn rewrite(&mut self, stmts: &mut Vec<SStmt>, state: &mut State) {
+        let old = std::mem::take(stmts);
+        for mut stmt in old {
+            if let SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } = &stmt {
+                self.enter_loop(body, state);
+            }
+            let Some(values) = state else {
+                // ここへは来ない。
+                return;
+            };
+            for (expr, _) in exprs_mut(&mut stmt) {
+                replace_vars(expr, values);
+                simplify(expr, Use::Value, false);
+            }
+            let same = match &stmt {
+                SStmt::SetVar { id, value, .. } => values.get(id) == Some(value),
+                SStmt::SetEffect { value, .. }
+                | SStmt::PointDir { dir: value }
+                | SStmt::SetSize { size: value }
+                | SStmt::SwitchCostume { costume: value } => {
+                    let fits =
+                        !matches!(stmt, SStmt::SetSize { .. }) || values.contains_key(COSTUME);
+                    fits && values.get(state_writes(&stmt)[0]) == Some(value)
+                }
+                SStmt::ClearGfx => EFFECT_STATES
+                    .iter()
+                    .all(|id| values.get(*id) == Some(&SExpr::Num(0.0))),
+                _ => false,
+            };
+            if same {
+                continue;
+            }
+            match &mut stmt {
+                SStmt::If { cond, then, els } => {
+                    if let Some(value) = cond.const_val() {
+                        let (taken, skipped) = if value.to_bool() {
+                            (then, els)
+                        } else {
+                            (els, then)
+                        };
+                        skipped.clear();
+                        self.rewrite(taken, state);
+                    } else {
+                        let mut other = state.clone();
+                        self.rewrite(then, state);
+                        self.rewrite(els, &mut other);
+                        meet(state, &other);
+                    }
+                }
+                SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
+                    self.rewrite(body, &mut state.clone());
+                }
+                _ => self.step(&stmt, state),
+            }
+            stmts.push(stmt);
         }
     }
 }
 
-/// init で1度だけ決め、あとで変えない定数は、frame の読み出しへ直接入れる。
-fn spread_init_constants(defs: &mut [DefInfo]) {
-    fn count(stmts: &[SStmt], out: &mut HashMap<String, usize>) {
-        for stmt in stmts {
-            if let Some(id) = written_id(stmt) {
-                *out.entry(id.clone()).or_default() += 1;
-            }
-            for body in bodies(stmt) {
-                count(body, out);
-            }
-        }
-    }
-    let Some(init) = defs.iter().position(|def| def.proccode == "init") else {
-        return;
+fn spread_constants(defs: &mut [DefInfo]) {
+    let writes = def_writes(defs);
+    let mut known = Known {
+        writes: &writes,
+        entry: vec![None; defs.len()],
+        exit: vec![None; defs.len()],
+        stops: None,
     };
-    let mut writes = HashMap::new();
-    for def in defs.iter() {
-        count(&def.body, &mut writes);
-    }
-    let mut values: HashMap<String, SExpr> = HashMap::new();
-    for stmt in &defs[init].body {
-        if let SStmt::SetVar { id, value, .. } = stmt
-            && matches!(value, SExpr::Num(_) | SExpr::Text(_))
-            && writes.get(id) == Some(&1)
-        {
-            values.insert(id.clone(), value.clone());
+    // 旗を押すと、画像効果は必ず消える。変数は前の回の値が残っている。
+    let zero = EFFECT_STATES.map(|id| (id.to_owned(), SExpr::Num(0.0)));
+    known.entry[flag_index_of(defs)] = Some(HashMap::from(zero));
+    known.solve(defs);
+    for (i, def) in defs.iter_mut().enumerate() {
+        let mut state = known.entry[i].clone();
+        if state.is_some() {
+            known.rewrite(&mut def.body, &mut state);
         }
-    }
-    // 代入より前に走るかもしれない所で読むものは、旗を押し直したときの値が変わる。
-    let mut early = vec![false; defs.len()];
-    let mut stack = vec![init, flag_index_of(defs)];
-    while let Some(i) = stack.pop() {
-        if std::mem::replace(&mut early[i], true) {
-            continue;
-        }
-        for (expr, _) in all_exprs(&defs[i].body) {
-            values.retain(|id, _| !reads_any(expr, id));
-        }
-        if defs[i].proccode.is_empty() {
-            continue;
-        }
-        calls_in(&defs[i].body, &mut |callee| stack.push(callee));
-    }
-    if values.is_empty() {
-        return;
-    }
-    for def in defs.iter_mut() {
-        replace_in_stmts(&mut def.body, &values);
     }
 }
 
@@ -884,8 +1094,51 @@ fn drop_unread_writes(defs: &mut [DefInfo]) {
     }
 }
 
-/// 定義をまたいだ、変数の受け渡し。
+/// 0 にしかしない効果の設定を消す。
+fn drop_zero_effects(defs: &mut [DefInfo]) {
+    let used = used_effects(defs, |value| num(value) != Some(0.0));
+    for def in defs {
+        remove_stmts(&mut def.body, &|stmt| {
+            matches!(stmt, SStmt::SetEffect { .. }) && !used.contains(state_writes(stmt)[0])
+        });
+    }
+}
+
+fn used_effects(defs: &[DefInfo], counts: impl Fn(&SExpr) -> bool) -> HashSet<&'static str> {
+    fn collect(stmts: &[SStmt], counts: &impl Fn(&SExpr) -> bool, out: &mut HashSet<&'static str>) {
+        for stmt in stmts {
+            if let SStmt::SetEffect { value, .. } = stmt
+                && counts(value)
+            {
+                out.insert(state_writes(stmt)[0]);
+            }
+            for body in bodies(stmt) {
+                collect(body, counts, out);
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    for def in defs {
+        collect(&def.body, &counts, &mut out);
+    }
+    out
+}
+
+/// 中身のなくなった定義を呼ぶ文を消す。
+fn drop_empty_calls(defs: &mut [DefInfo]) {
+    let empty: Vec<bool> = defs.iter().map(|def| def.body.is_empty()).collect();
+    for def in defs {
+        remove_stmts(
+            &mut def.body,
+            &|stmt| matches!(stmt, SStmt::Call { def, .. } if empty[*def]),
+        );
+    }
+}
+
+/// 定義をまたいだ、変数とスプライトの状態の受け渡し。
 struct Flow {
+    /// どこかで設定する効果。ほかはスタンプに関わらない。
+    effects: HashSet<&'static str>,
     /// 自分で書く前に読む変数。
     exposed: Vec<HashSet<String>>,
     /// 呼ぶと必ず書き直す変数。
@@ -898,6 +1151,7 @@ impl Flow {
     fn new(defs: &[DefInfo]) -> Self {
         let blank = vec![HashSet::new(); defs.len()];
         let mut flow = Self {
+            effects: used_effects(defs, |_| true),
             exposed: blank.clone(),
             sets: blank.clone(),
             after: blank,
@@ -957,10 +1211,18 @@ impl Flow {
                     out.extend(self.always_sets(then).intersection(&other).cloned());
                 }
                 SStmt::Call { def, .. } => out.extend(self.sets[*def].iter().cloned()),
-                _ => {}
+                _ => out.extend(Self::surely_writes(stmt).iter().map(|id| (*id).to_owned())),
             }
         }
         out
+    }
+
+    /// 必ず書き換える状態。絵の切り替えは、名前がなければ何も起きない。
+    fn surely_writes(stmt: &SStmt) -> &'static [&'static str] {
+        match stmt {
+            SStmt::SwitchCostume { costume } if !is_size_costume(costume) => &[],
+            _ => state_writes(stmt),
+        }
     }
 
     /// `live` を、文の前で生きている変数に変える。`end` は定義の終わりで生きている変数。
@@ -983,7 +1245,15 @@ impl Flow {
                 live.extend(self.exposed[*def].iter().cloned());
             }
             SStmt::Stop => *live = end.clone(),
-            _ => {}
+            _ => {
+                for id in Self::surely_writes(stmt) {
+                    live.remove(*id);
+                }
+            }
+        }
+        live.extend(state_reads(stmt).iter().map(|id| (*id).to_owned()));
+        if matches!(stmt, SStmt::Stamp) {
+            live.extend(self.effects.iter().map(|id| (*id).to_owned()));
         }
         for (expr, _) in exprs(stmt) {
             live.extend(reads_of(expr));
@@ -1043,6 +1313,10 @@ fn drop_dead_stores(
 ) {
     let mut kept = Vec::with_capacity(stmts.len());
     for mut stmt in std::mem::take(stmts).into_iter().rev() {
+        let states = state_writes(&stmt);
+        if !states.is_empty() && !states.iter().any(|id| live.contains(*id)) {
+            continue;
+        }
         match &mut stmt {
             SStmt::SetVar { id, .. } if !live.contains(id) => continue,
             SStmt::If { then, els, .. } => {
@@ -1073,6 +1347,7 @@ struct Trace<'a> {
     ends_with_it: bool,
     /// 式の元になる変数が書き換わった。
     killed: bool,
+    reads_timer: bool,
     reads: usize,
     loop_reads: bool,
     failed: bool,
@@ -1100,7 +1375,8 @@ impl Trace<'_> {
             if loops {
                 let mut written = HashSet::new();
                 writes_of(stmt, self.defs, &mut written);
-                self.killed |= !written.is_disjoint(&self.inputs);
+                // 旗の繰り返しは1回ごとに次の処理へ移り、時刻が進む。
+                self.killed |= self.reads_timer || !written.is_disjoint(&self.inputs);
             }
             self.count(stmt, in_loop || matches!(stmt, SStmt::RepeatUntil { .. }));
             match stmt {
@@ -1191,8 +1467,9 @@ fn forward_once(
             ends_with_it: end_live.contains(id),
             killed: false,
             reads: 0,
+            reads_timer: any_expr(value, &mut |part| matches!(part, SExpr::Timer)),
             loop_reads: false,
-            failed: any_expr(value, &mut |part| matches!(part, SExpr::Timer)),
+            failed: false,
         };
         trace.walk(&stmts[i + 1..end.unwrap_or(stmts.len())], false);
         if let Some(end) = end {
@@ -1243,18 +1520,24 @@ fn inline_single_calls(defs: &mut Vec<DefInfo>, names: &mut Names<'_>) {
         for def in defs.iter() {
             calls_in(&def.body, &mut |callee| counts[callee] += 1);
         }
-        // 画面を更新しない設定は定義ごとに決まるので、旗の本体へは展開しない。
+        // 画面を更新しない設定は定義ごとに決まる。旗の本体へ展開すると繰り返しのたびに
+        // 画面が更新されるので、繰り返しのない定義だけにする。
         let mut from_flag = HashSet::new();
         calls_in(&defs[flag].body, &mut |callee| {
             from_flag.insert(callee);
         });
-        let Some(target) = (0..defs.len()).find(|&i| {
-            i != flag
-                && counts[i] == 1
-                && !recursive[i]
-                && !from_flag.contains(&i)
-                && !contains_stop(&defs[i].body)
-        }) else {
+        let single = |i: &usize| {
+            *i != flag
+                && counts[*i] == 1
+                && !recursive[*i]
+                && !contains_stop(&defs[*i].body)
+                && !(from_flag.contains(i) && contains_loop(&defs[*i].body))
+        };
+        // 旗から呼ぶ定義は、繰り返しのある定義を取り込めるよう、あとに回す。
+        let Some(target) = (0..defs.len())
+            .filter(single)
+            .min_by_key(|i| from_flag.contains(i))
+        else {
             break;
         };
         let callee = DefInfo {
@@ -1670,7 +1953,7 @@ mod tests {
         }
     }
 
-    fn run(mut defs: Vec<DefInfo>) -> (Vec<DefInfo>, Vec<SStmt>) {
+    fn run(mut defs: Vec<DefInfo>) -> Vec<DefInfo> {
         let mut flag: Vec<SStmt> = (0..defs.len())
             .filter(|&i| i == 0 || defs[i].proccode == "frame")
             .map(|def| SStmt::Call {
@@ -1691,7 +1974,9 @@ mod tests {
             lists: &mut lists,
         };
         minimize(&mut defs, &mut flag, &mut names);
-        (defs, flag)
+        // 1か所からしか呼ばず、繰り返しのない定義は、旗の本体に入る。
+        defs.insert(0, def("flag", &[], flag));
+        defs
     }
 
     #[test]
@@ -1704,8 +1989,9 @@ mod tests {
                 els: Vec::new(),
             },
             SStmt::SetSize { size: var("t") },
+            SStmt::Stamp,
         ];
-        let (defs, _) = run(vec![def("frame", &[], body.clone())]);
+        let defs = run(vec![def("frame", &[], body.clone())]);
         assert_eq!(defs[0].body, body);
     }
 
@@ -1719,8 +2005,9 @@ mod tests {
                 effect: "GHOST",
                 value: var("x"),
             },
+            SStmt::Stamp,
         ];
-        let (defs, _) = run(vec![def("frame", &[], moved.clone())]);
+        let defs = run(vec![def("frame", &[], moved.clone())]);
         assert_eq!(defs[0].body, moved);
         let still = vec![
             set("a", pair(BinaryOp::Add, var("x"), SExpr::Num(1.0))),
@@ -1730,9 +2017,10 @@ mod tests {
                 effect: "GHOST",
                 value: var("x"),
             },
+            SStmt::Stamp,
         ];
-        let (defs, _) = run(vec![def("frame", &[], still)]);
-        assert_eq!(defs[0].body.len(), 3);
+        let defs = run(vec![def("frame", &[], still)]);
+        assert_eq!(defs[0].body.len(), 4);
     }
 
     #[test]
@@ -1740,13 +2028,14 @@ mod tests {
         let body = vec![
             SStmt::SetSize { size: var("n") },
             set("n", pair(BinaryOp::Add, var("n"), SExpr::Num(1.0))),
+            SStmt::Stamp,
         ];
-        let (defs, _) = run(vec![def("frame", &[], body.clone())]);
+        let defs = run(vec![def("frame", &[], body.clone())]);
         assert_eq!(defs[0].body, body);
     }
 
     #[test]
-    fn init_constants_reach_frame_unless_init_reads_them() {
+    fn init_constants_reach_frame_but_not_earlier_reads() {
         let init = def(
             "init",
             &[],
@@ -1759,17 +2048,28 @@ mod tests {
         let frame = def(
             "frame",
             &[],
-            vec![SStmt::Goto {
-                x: var("a"),
-                y: pair(BinaryOp::Add, var("b"), var("y")),
-            }],
+            vec![
+                SStmt::Goto {
+                    x: var("a"),
+                    y: pair(BinaryOp::Add, var("b"), var("y")),
+                },
+                SStmt::Stamp,
+            ],
         );
-        let (defs, _) = run(vec![init, frame]);
-        let Some(SStmt::Goto { x, y }) = defs[1].body.first() else {
-            panic!("{:?}", defs[1].body);
+        let defs = run(vec![init, frame]);
+        // y は旗を押し直す前の b を読むので、b への代入と y は残る。
+        let [
+            SStmt::SetVar { value, .. },
+            SStmt::SetVar { .. },
+            SStmt::Goto { x, y },
+            SStmt::Stamp,
+        ] = &defs[0].body[..]
+        else {
+            panic!("{:?}", defs[0].body);
         };
+        assert_eq!(*value, var("b"));
         assert_eq!(*x, SExpr::Num(3.0));
-        assert!(reads_any(y, "b"));
+        assert!(reads_any(y, "y") && !reads_any(y, "b"));
     }
 
     #[test]
@@ -1794,7 +2094,7 @@ mod tests {
             .flat_map(|(x, name)| part(x, name))
             .collect();
         let before = blocks_of(&body);
-        let (defs, _) = run(vec![def("frame", &[], body)]);
+        let defs = run(vec![def("frame", &[], body)]);
         assert_eq!(defs.len(), 2);
         assert!(total(&defs) < before);
         let SStmt::Call { args, .. } = &defs[0].body[1] else {
@@ -1817,10 +2117,11 @@ mod tests {
                 SStmt::SwitchCostume {
                     costume: SExpr::Num(costume),
                 },
+                SStmt::Stamp,
             ]
         };
         let body = (1..6).flat_map(|n| part(f64::from(n))).collect();
-        let (defs, _) = run(vec![def("frame", &[], body)]);
+        let defs = run(vec![def("frame", &[], body)]);
         let mut numbers = 0;
         for def in &defs {
             for stmt in &def.body {
@@ -1849,9 +2150,10 @@ mod tests {
                 effect: "GHOST",
                 value: sum,
             },
+            SStmt::Stamp,
         ];
-        let (defs, _) = run(vec![def("frame", &[], body)]);
-        assert_eq!(blocks_of(&defs[0].body), 6);
+        let defs = run(vec![def("frame", &[], body)]);
+        assert_eq!(blocks_of(&defs[0].body), 7);
     }
 
     #[test]
@@ -1868,5 +2170,57 @@ mod tests {
         let before = expr.clone();
         simplify(&mut expr, Use::Bool, false);
         assert_eq!(expr, before);
+    }
+
+    #[test]
+    fn only_state_changes_that_reach_a_stamp_remain() {
+        let body = vec![
+            SStmt::ClearGfx,
+            SStmt::PointDir {
+                dir: SExpr::Num(90.0),
+            },
+            SStmt::SetEffect {
+                effect: "GHOST",
+                value: var("g"),
+            },
+            SStmt::Stamp,
+            SStmt::SetEffect {
+                effect: "GHOST",
+                value: SExpr::Num(50.0),
+            },
+            SStmt::PointDir {
+                dir: SExpr::Num(90.0),
+            },
+            SStmt::Stamp,
+            SStmt::ClearGfx,
+        ];
+        let defs = run(vec![def("frame", &[], body.clone())]);
+        let expected: Vec<SStmt> = [1, 2, 3, 4, 6].map(|i| body[i].clone()).into();
+        assert_eq!(defs[0].body, expected);
+    }
+
+    #[test]
+    fn costume_state_is_kept_for_size_and_position_limits() {
+        let switch = |name: &str| SStmt::SwitchCostume {
+            costume: SExpr::Text(name.to_owned()),
+        };
+        let body = vec![
+            switch("size//0"),
+            SStmt::SetSize {
+                size: SExpr::Num(f64::INFINITY),
+            },
+            SStmt::Goto {
+                x: var("x"),
+                y: SExpr::Num(0.0),
+            },
+            switch("size//1"),
+            SStmt::SetSize {
+                size: SExpr::Num(50.0),
+            },
+            switch("picture"),
+            SStmt::Stamp,
+        ];
+        let defs = run(vec![def("frame", &[], body.clone())]);
+        assert_eq!(defs[0].body, body);
     }
 }
