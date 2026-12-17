@@ -1426,6 +1426,19 @@ impl eframe::App for EditorApp {
         let full = ui.max_rect();
         ui.painter()
             .rect_filled(full, 0.0, self.theme.page_background);
+        // Easing を選んでいるときは曲線欄の最低高さを守り、足りない分はステージが縮む。
+        let easing_selected = self.selected_time_arg.is_some_and(|(block, param)| {
+            crate::time_ranges::easing_args(
+                self.document.project(),
+                ez_timeline::TrackId { block, param },
+            )
+            .is_some()
+        });
+        self.layout.curve_min_h = if easing_selected {
+            layout::MIN_CURVE_H_EASING
+        } else {
+            layout::MIN_CURVE_H
+        };
         let areas = layout::compute(full, &self.layout);
         self.menu_ui(ui, areas.menu);
 

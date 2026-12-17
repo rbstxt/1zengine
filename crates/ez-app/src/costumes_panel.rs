@@ -17,7 +17,7 @@ use crate::{
     costume_list::{
         self, CostumeListState, CostumeThumbnails, MoveCommand, costume_format, display_rows,
         format_extension, item_order, move_items, name_sorted_indices, new_group_name,
-        numbered_batch_names, replaced_batch_names,
+        numbered_batch_names, remap_index, remap_selection, replaced_batch_names,
     },
     document::{Document, Edit},
     panels::{Panel, PanelContext},
@@ -387,6 +387,17 @@ impl CostumesEdit {
 }
 
 impl Edit for CostumesEdit {
+    /// グループだけの変更ではステージを作り直さない。
+    fn affects_stage(&self) -> bool {
+        self.before.len() != self.after.len()
+            || self.before.iter().zip(&self.after).any(|(before, after)| {
+                before.name != after.name
+                    || before.file != after.file
+                    || before.center != after.center
+                    || before.size != after.size
+            })
+    }
+
     fn apply(&mut self, project: &mut Project) {
         project.costumes.clone_from(&self.after);
     }
@@ -478,6 +489,8 @@ struct GroupRenameState {
 pub struct CostumesPanel {
     paint: PaintEditor,
     selected: Option<usize>,
+    /// 前フレーム末尾の (名前, file)。戻す・やり直しのあと選択を同じコスチュームへ写すため。
+    tracked_costumes: Vec<(String, String)>,
     generation: Option<u64>,
     measurements: HashMap<String, Option<[f32; 2]>>,
     thumbnails: CostumeThumbnails,
@@ -499,6 +512,7 @@ impl Default for CostumesPanel {
         Self {
             paint: PaintEditor::default(),
             selected: None,
+            tracked_costumes: Vec::new(),
             generation: None,
             measurements: HashMap::new(),
             thumbnails: CostumeThumbnails::default(),
@@ -532,7 +546,7 @@ fn costumes_signature(project: &Project) -> u64 {
     for costume in &project.costumes {
         costume.name.hash(&mut hasher);
         costume.file.hash(&mut hasher);
-        costume.group.hash(&mut hasher);
+        // グループはペイント欄の絵に関係しないため、署名には入れない。
         for value in costume.center.iter().chain(costume.size.iter()) {
             value.to_bits().hash(&mut hasher);
         }
@@ -819,6 +833,25 @@ impl CostumesPanel {
     /// アプリ全体の戻す/やり直しのあと、編集器を文書へ合わせる。
     pub fn reload_paint(&mut self) {
         self.paint.reload_active();
+    }
+
+    fn costume_keys(costumes: &[Costume]) -> Vec<(String, String)> {
+        costumes
+            .iter()
+            .map(|costume| (costume.name.clone(), costume.file.clone()))
+            .collect()
+    }
+
+    /// 前フレームから並びが変わっていたら、選択と編集中のコスチュームを中身で追う。
+    fn reconcile_selection(&mut self, costumes: &[Costume]) {
+        let keys = Self::costume_keys(costumes);
+        if !self.tracked_costumes.is_empty() && self.tracked_costumes != keys {
+            let before = std::mem::take(&mut self.tracked_costumes);
+            self.list.selection = remap_selection(&before, &self.list.selection, &keys);
+            self.selected = remap_index(&before, self.selected, &keys);
+            self.list.anchor = remap_index(&before, self.list.anchor, &keys);
+        }
+        self.tracked_costumes = keys;
     }
 
     pub fn leave(&mut self, document: &mut Document) {
@@ -1738,7 +1771,9 @@ impl Panel for CostumesPanel {
             self.group_rename = None;
             self.error = None;
             self.pending_rename = None;
+            self.tracked_costumes.clear();
         }
+        self.reconcile_selection(&ctx.document.project().costumes);
 
         let rect = ui.max_rect();
         rw_gui::asset_list::draw_wrapper(ui.painter(), rect, ctx.theme);
@@ -2145,6 +2180,8 @@ impl Panel for CostumesPanel {
                 ctx.theme.error_primary,
             );
         }
+        // このフレームの編集を反映した並びを次フレームの基準にする。
+        self.tracked_costumes = Self::costume_keys(&ctx.document.project().costumes);
     }
 }
 
@@ -2331,6 +2368,42 @@ mod tests {
             bitmap_resolution: 1.0,
             group,
         }
+    }
+
+    fn keyed_costume(name: &str) -> Costume {
+        Costume {
+            group: None,
+            name: name.into(),
+            file: format!("{name}.svg"),
+            center: [0.0, 0.0],
+            size: [1.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn selection_and_editing_costume_follow_identity_after_undo() {
+        let mut panel = CostumesPanel {
+            tracked_costumes: CostumesPanel::costume_keys(&[
+                keyed_costume("a"),
+                keyed_costume("b"),
+                keyed_costume("c"),
+            ]),
+            selected: Some(1),
+            ..Default::default()
+        };
+        panel.list.selection = BTreeSet::from([1, 2]);
+        panel.list.anchor = Some(2);
+        // グループを動かして戻すと並びだけが変わる。
+        panel.reconcile_selection(&[keyed_costume("b"), keyed_costume("a"), keyed_costume("c")]);
+        assert_eq!(panel.selected, Some(0));
+        assert_eq!(panel.list.selection, BTreeSet::from([0, 2]));
+        assert_eq!(panel.list.anchor, Some(2));
+
+        // なくなったコスチュームは選択から外れる。
+        panel.reconcile_selection(&[keyed_costume("a"), keyed_costume("c")]);
+        assert_eq!(panel.selected, None);
+        assert_eq!(panel.list.selection, BTreeSet::from([1]));
+        assert_eq!(panel.list.anchor, Some(1));
     }
 
     #[test]

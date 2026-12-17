@@ -447,7 +447,7 @@ def build():
         )
         return centers
 
-    add_costume("題", "title.svg", "1z", 210)
+    add_costume("Logo", "title.svg", "1z", 210)
     # 8文字は幅340。1文字ずつコスチュームにして、中心のxを並べる。
     word = layout("1zengine", 300)
     letter_names = {"1": "1", "z": "z", "e": "e", "n": "n", "g": "g", "i": "i"}
@@ -467,7 +467,7 @@ def build():
                 "size": [w, h],
             }
         )
-    add_costume("札", "badge.svg", "v1.0 BETA", 156)
+    add_costume("Badge", "badge.svg", "v1.0 BETA", 156)
     letters = list(zip("1zengine", word["centers"]))
 
     # 背景。カメラを先に決めてから、濃紺と、帯が通るまでの赤を塗る。
@@ -487,29 +487,29 @@ def build():
         b.when(
             b.land(b.ge(beat, 9.4), b.lt(beat, 19.7)),
             [
-                b.easing("格子透", "Out", 9.5, 0.8, 100, 48, 2),
-                b.easing("格子近", "Out", 9.5, 0.8, 100, 78, 2),
-                b.assign("列", 0),
+                b.easing("grid.alpha", "Out", 9.5, 0.8, 100, 48, 2),
+                b.easing("grid.near", "Out", 9.5, 0.8, 100, 78, 2),
+                b.assign("col", 0),
                 b.repeat(
                     12,
                     [
-                        b.assign("列", 1, how="add"),
-                        b.assign("行", 0),
+                        b.assign("col", 1, how="add"),
+                        b.assign("row", 0),
                         b.repeat(
                             8,
                             [
-                                b.assign("行", 1, how="add"),
-                                b.assign("点x", b.add(-260, b.mul(b.read("列"), 40))),
+                                b.assign("row", 1, how="add"),
+                                b.assign("point.x", b.add(-260, b.mul(b.read("col"), 40))),
                                 b.assign(
-                                    "点y",
+                                    "point.y",
                                     b.add(
-                                        b.sub(156, b.mul(b.sub(b.read("行"), 1), 42)),
+                                        b.sub(156, b.mul(b.sub(b.read("row"), 1), 42)),
                                         b.mul(
                                             b.math(
                                                 "sin",
                                                 b.add(
                                                     b.mul(beat, 45),
-                                                    b.mul(b.read("列"), 28),
+                                                    b.mul(b.read("col"), 28),
                                                 ),
                                             ),
                                             7,
@@ -518,31 +518,31 @@ def build():
                                 ),
                                 b.when(
                                     b.land(
-                                        b.land(b.gt(b.read("点x"), -165), b.lt(b.read("点x"), 165)),
-                                        b.land(b.gt(b.read("点y"), -8), b.lt(b.read("点y"), 72)),
+                                        b.land(b.gt(b.read("point.x"), -165), b.lt(b.read("point.x"), 165)),
+                                        b.land(b.gt(b.read("point.y"), -8), b.lt(b.read("point.y"), 72)),
                                     ),
                                     [
                                         b.arc(
-                                            b.read("点x"),
-                                            b.read("点y"),
+                                            b.read("point.x"),
+                                            b.read("point.y"),
                                             0,
                                             360,
                                             0,
                                             6,
                                             WHITE,
-                                            ghost=b.read("格子近"),
+                                            ghost=b.read("grid.near"),
                                         )
                                     ],
                                     [
                                         b.arc(
-                                            b.read("点x"),
-                                            b.read("点y"),
+                                            b.read("point.x"),
+                                            b.read("point.y"),
                                             0,
                                             360,
                                             0,
                                             6,
                                             WHITE,
-                                            ghost=b.read("格子透"),
+                                            ghost=b.read("grid.alpha"),
                                         )
                                     ],
                                 ),
@@ -556,12 +556,12 @@ def build():
     band_colors = [BLUE, YELLOW, WHITE, BLUE, NAVY]
     band_draws = []
     for index, color in enumerate(band_colors, start=1):
-        x = b.read("帯x", index)
+        x = b.read("band.x", index)
         band_draws.append(
             b.line(b.sub(x, 150), 240, b.add(x, 150), -240, 52, color, no_camera=True)
         )
-    deco.append(b.batch("帯x", 5, "Out", 8, 1.15, -420, 460, 0.2, 1))
-    last_band = b.read("帯x", 5)
+    deco.append(b.batch("band.x", 5, "Out", 8, 1.15, -420, 460, 0.2, 1))
+    last_band = b.read("band.x", 5)
     deco.append(
         b.when(
             b.land(b.ge(beat, 2), b.lt(beat, 10.2)),
@@ -584,14 +584,14 @@ def build():
         b.when(
             b.land(b.ge(beat, 16), b.lt(beat, 16.85)),
             [
-                b.easing("輪外", "Out", 16, 0.8, 36, 440, 2),
+                b.easing("ring.outer", "Out", 16, 0.8, 36, 440, 2),
                 b.arc(
                     0,
                     30,
                     0,
                     360,
-                    b.sub(b.read("輪外"), 14),
-                    b.read("輪外"),
+                    b.sub(b.read("ring.outer"), 14),
+                    b.read("ring.outer"),
                     WHITE,
                     ghost=20,
                 ),
@@ -602,14 +602,14 @@ def build():
         b.when(
             b.land(b.ge(beat, 14), b.lt(beat, 18.6)),
             [
-                b.easing("弧左", "CircOut", 14, 4, 0, -12, 1),
-                b.easing("弧右", "In", 14, 4, 0, 12, 1),
+                b.easing("arc.left", "CircOut", 14, 4, 0, -12, 1),
+                b.easing("arc.right", "In", 14, 4, 0, 12, 1),
                 # 画面中央が中心。半径 208 と 195、太さ 3 と 6、開き 76 度と 88 度。
                 b.arc(
                     0,
                     0,
-                    b.add(232, b.read("弧左")),
-                    b.add(308, b.read("弧左")),
+                    b.add(232, b.read("arc.left")),
+                    b.add(308, b.read("arc.left")),
                     410,
                     416,
                     WHITE,
@@ -617,25 +617,25 @@ def build():
                 b.arc(
                     0,
                     0,
-                    b.add(46, b.read("弧右")),
-                    b.add(134, b.read("弧右")),
+                    b.add(46, b.read("arc.right")),
+                    b.add(134, b.read("arc.right")),
                     378,
                     390,
                     BLUE,
                 ),
-                b.easing("札幅", "Out", 14, 1.25, 0, 150, 2),
+                b.easing("badge.width", "Out", 14, 1.25, 0, 150, 2),
                 # 両端の円はカメラに乗る。線の既定は乗らないので、1.08倍で約3pxずれる。
                 b.line(
-                    b.mul(b.read("札幅"), -0.5),
+                    b.mul(b.read("badge.width"), -0.5),
                     -42,
-                    b.mul(b.read("札幅"), 0.5),
+                    b.mul(b.read("badge.width"), 0.5),
                     -42,
                     36,
                     YELLOW,
                     no_camera=False,
                 ),
                 b.arc(
-                    b.mul(b.read("札幅"), -0.5),
+                    b.mul(b.read("badge.width"), -0.5),
                     -42,
                     0,
                     360,
@@ -644,7 +644,7 @@ def build():
                     YELLOW,
                 ),
                 b.arc(
-                    b.mul(b.read("札幅"), 0.5),
+                    b.mul(b.read("badge.width"), 0.5),
                     -42,
                     0,
                     360,
@@ -652,34 +652,34 @@ def build():
                     36,
                     YELLOW,
                 ),
-                b.easing("札透", "Out", 15.05, 0.6, 100, 0, 2),
-                b.hsva(0, -42, "札", NAVY, ghost=b.read("札透")),
+                b.easing("badge.alpha", "Out", 15.05, 0.6, 100, 0, 2),
+                b.hsva(0, -42, "Badge", NAVY, ghost=b.read("badge.alpha")),
             ],
         )
     )
 
     # 粒。赤の上を、四角と丸が放射状に飛んで減速し、回りながら消える。
     particles = []
-    particles.append(b.batch("粒距", 14, "Out", 4, 1.15, 136, 255, 0, 2))
-    particles.append(b.batch("粒角", 14, "In", 4, 3.0, 0, 220, 0, 1))
-    particles.append(b.batch("粒透", 14, "In", 5.5, 1.45, 0, 100, 0, 2))
-    angle = b.mul(b.read("番"), 360 / 14)
-    dist = b.read("粒距", b.read("番"))
+    particles.append(b.batch("particle.dist", 14, "Out", 4, 1.15, 136, 255, 0, 2))
+    particles.append(b.batch("particle.angle", 14, "In", 4, 3.0, 0, 220, 0, 1))
+    particles.append(b.batch("particle.alpha", 14, "In", 5.5, 1.45, 0, 100, 0, 2))
+    angle = b.mul(b.read("i"), 360 / 14)
+    dist = b.read("particle.dist", b.read("i"))
     px = b.mul(dist, b.math("sin", angle))
     py = b.mul(dist, b.math("cos", angle))
-    spin = b.add(90, b.read("粒角", b.read("番")))
-    ghost = b.read("粒透", b.read("番"))
+    spin = b.add(90, b.read("particle.angle", b.read("i")))
+    ghost = b.read("particle.alpha", b.read("i"))
     particles.append(
         b.when(
             b.land(b.ge(beat, 3.9), b.lt(beat, 7.05)),
             [
-                b.assign("番", 0),
+                b.assign("i", 0),
                 b.repeat(
                     14,
                     [
-                        b.assign("番", 1, how="add"),
+                        b.assign("i", 1, how="add"),
                         b.when(
-                            b.eq(b.mod(b.read("番"), 2), 1),
+                            b.eq(b.mod(b.read("i"), 2), 1),
                             [
                                 b.shape(
                                     px,
@@ -717,39 +717,39 @@ def build():
             [
                 b.when(
                     b.lt(beat, 5.15),
-                    [b.easing("題大", "Elastic", 4, 1.05, 0, 100, 1, speed=0.5 / 1.05)],
-                    [b.easing("題大", "CircOut", 5.15, 2.2, 100, 110, 2)],
+                    [b.easing("title.scale", "Elastic", 4, 1.05, 0, 100, 1, speed=0.5 / 1.05)],
+                    [b.easing("title.scale", "CircOut", 5.15, 2.2, 100, 110, 2)],
                 ),
-                b.easing("題角", "In", 5.15, 2.2, 90, 93, 1),
-                b.easing("題x", "In", 6.4, 1.6, 0, -42, 3),
-                b.easing("題透", "Out", 7.7, 0.35, 0, 100, 2),
+                b.easing("title.angle", "In", 5.15, 2.2, 90, 93, 1),
+                b.easing("title.x", "In", 6.4, 1.6, 0, -42, 3),
+                b.easing("title.alpha", "Out", 7.7, 0.35, 0, 100, 2),
                 b.hsva(
-                    b.read("題x"),
+                    b.read("title.x"),
                     12,
-                    "題",
+                    "Logo",
                     WHITE,
-                    size=b.read("題大"),
-                    ghost=b.read("題透"),
-                    direction=b.read("題角"),
+                    size=b.read("title.scale"),
+                    ghost=b.read("title.alpha"),
+                    direction=b.read("title.angle"),
                 ),
             ],
         )
     )
-    title.append(b.batch("字y", 8, "Out", 10, 0.75, -240, 30, 0.2, 2))
+    title.append(b.batch("letter.y", 8, "Out", 10, 0.75, -240, 30, 0.2, 2))
     letter_draws = []
     for index, (ch, x) in enumerate(letters, start=1):
         color = RED if index <= 2 else WHITE
         letter_draws.append(
-            b.hsva(x, b.read("字y", index), ch, color)
+            b.hsva(x, b.read("letter.y", index), ch, color)
         )
     title.append(b.when(b.land(b.ge(beat, 9.8), b.lt(beat, 19.7)), letter_draws))
 
     # 幕。最初の白線、左右に開く白、最後に上下から閉じる赤と、残る白線。
     curtain = []
-    curtain.append(b.easing("線長", "Out", 0, 0.75, 0, 250, 4))
-    curtain.append(b.easing("線角", "In", 0.7, 1.3, 0, 90, 2))
-    half_x = b.mul(b.read("線長"), b.math("cos", b.read("線角")))
-    half_y = b.mul(b.read("線長"), b.math("sin", b.read("線角")))
+    curtain.append(b.easing("line.length", "Out", 0, 0.75, 0, 250, 4))
+    curtain.append(b.easing("line.angle", "In", 0.7, 1.3, 0, 90, 2))
+    half_x = b.mul(b.read("line.length"), b.math("cos", b.read("line.angle")))
+    half_y = b.mul(b.read("line.length"), b.math("sin", b.read("line.angle")))
     curtain.append(
         b.when(
             b.lt(beat, 2),
@@ -769,21 +769,21 @@ def build():
         b.when(
             b.land(b.ge(beat, 2), b.lt(beat, 4.15)),
             [
-                b.easing("幕", "Out", 2, 2, 0, 1, 3),
+                b.easing("Curtain", "Out", 2, 2, 0, 1, 3),
                 b.line(
-                    b.mul(b.read("幕"), -430),
+                    b.mul(b.read("Curtain"), -430),
                     -220,
-                    b.mul(b.read("幕"), -430),
+                    b.mul(b.read("Curtain"), -430),
                     220,
-                    b.add(10, b.mul(b.read("幕"), 250)),
+                    b.add(10, b.mul(b.read("Curtain"), 250)),
                     WHITE,
                 ),
                 b.line(
-                    b.mul(b.read("幕"), 430),
+                    b.mul(b.read("Curtain"), 430),
                     -220,
-                    b.mul(b.read("幕"), 430),
+                    b.mul(b.read("Curtain"), 430),
                     220,
-                    b.add(10, b.mul(b.read("幕"), 250)),
+                    b.add(10, b.mul(b.read("Curtain"), 250)),
                     WHITE,
                 ),
             ],
@@ -793,9 +793,9 @@ def build():
         b.when(
             b.land(b.ge(beat, 18), b.lt(beat, 19.7)),
             [
-                b.easing("閉", "Out", 18, 1.6, 0, 1, 2),
-                b.line(-300, b.sub(290, b.mul(b.read("閉"), 180)), 300, b.sub(290, b.mul(b.read("閉"), 180)), 220, RED),
-                b.line(-300, b.add(-290, b.mul(b.read("閉"), 180)), 300, b.add(-290, b.mul(b.read("閉"), 180)), 220, RED),
+                b.easing("closed", "Out", 18, 1.6, 0, 1, 2),
+                b.line(-300, b.sub(290, b.mul(b.read("closed"), 180)), 300, b.sub(290, b.mul(b.read("closed"), 180)), 220, RED),
+                b.line(-300, b.add(-290, b.mul(b.read("closed"), 180)), 300, b.add(-290, b.mul(b.read("closed"), 180)), 220, RED),
             ],
         )
     )
@@ -803,27 +803,27 @@ def build():
         b.when(
             b.ge(beat, 19.7),
             [
-                b.easing("終長", "In", 19.7, 0.3, 250, 0, 2),
-                b.line(b.mul(b.read("終長"), -1), 0, b.read("終長"), 0, 6, WHITE),
+                b.easing("end.length", "In", 19.7, 0.3, 250, 0, 2),
+                b.line(b.mul(b.read("end.length"), -1), 0, b.read("end.length"), 0, 6, WHITE),
             ],
         )
     )
 
     functions = [
-        {"name": "背景", "params": [], "body": bg, "role": "user"},
-        {"name": "飾り", "params": [], "locals": ["列", "行", "点x", "点y"], "body": deco, "role": "user"},
-        {"name": "粒", "params": [], "locals": ["番"], "body": particles, "role": "user"},
-        {"name": "題名", "params": [], "body": title, "role": "user"},
-        {"name": "幕", "params": [], "body": curtain, "role": "user"},
+        {"name": "BG", "params": [], "body": bg, "role": "user"},
+        {"name": "Decor", "params": [], "locals": ["col", "row", "point.x", "point.y"], "body": deco, "role": "user"},
+        {"name": "Particles", "params": [], "locals": ["i"], "body": particles, "role": "user"},
+        {"name": "Title", "params": [], "body": title, "role": "user"},
+        {"name": "Curtain", "params": [], "body": curtain, "role": "user"},
     ]
-    frame = [b.call(name) for name in ("背景", "飾り", "粒", "題名", "幕")]
+    frame = [b.call(name) for name in ("BG", "Decor", "Particles", "Title", "Curtain")]
     total = count_blocks(frame) + sum(count_blocks(fn["body"]) for fn in functions)
     if total > 120:
         raise SystemExit(f"ブロックが120を超えた: {total}")
 
     project = {
         "format": 1,
-        "name": "サンプル",
+        "name": "Sample",
         "stage": {"width": 480, "height": 360, "fps": 60.0},
         "timeline": {
             "bpm": 120.0,
@@ -832,39 +832,39 @@ def build():
             "music": None,
             "sync": [],
             "sections": [
-                {"name": "線", "start": 0.0, "end": 2.0, "fps": None},
-                {"name": "幕", "start": 2.0, "end": 4.0, "fps": None},
-                {"name": "題", "start": 4.0, "end": 8.0, "fps": None},
-                {"name": "帯", "start": 8.0, "end": 10.0, "fps": None},
-                {"name": "題字", "start": 10.0, "end": 14.0, "fps": None},
-                {"name": "札", "start": 14.0, "end": 18.0, "fps": None},
-                {"name": "終わり", "start": 18.0, "end": 20.0, "fps": None},
+                {"name": "Lines", "start": 0.0, "end": 2.0, "fps": None},
+                {"name": "Curtain", "start": 2.0, "end": 4.0, "fps": None},
+                {"name": "Title", "start": 4.0, "end": 8.0, "fps": None},
+                {"name": "Band", "start": 8.0, "end": 10.0, "fps": None},
+                {"name": "Logo", "start": 10.0, "end": 14.0, "fps": None},
+                {"name": "Tags", "start": 14.0, "end": 18.0, "fps": None},
+                {"name": "End", "start": 18.0, "end": 20.0, "fps": None},
             ],
             "lyrics": [],
         },
         "vars": [
             {"name": "camera.zoom", "kind": "scalar"},
-            {"name": "格子透", "kind": "scalar"},
-            {"name": "格子近", "kind": "scalar"},
-            {"name": "輪外", "kind": "scalar"},
-            {"name": "帯x", "kind": "array", "len": 5},
-            {"name": "弧左", "kind": "scalar"},
-            {"name": "弧右", "kind": "scalar"},
-            {"name": "札幅", "kind": "scalar"},
-            {"name": "札透", "kind": "scalar"},
-            {"name": "粒距", "kind": "array", "len": 14},
-            {"name": "粒角", "kind": "array", "len": 14},
-            {"name": "粒透", "kind": "array", "len": 14},
-            {"name": "題大", "kind": "scalar"},
-            {"name": "題角", "kind": "scalar"},
-            {"name": "題x", "kind": "scalar"},
-            {"name": "題透", "kind": "scalar"},
-            {"name": "字y", "kind": "array", "len": 8},
-            {"name": "線長", "kind": "scalar"},
-            {"name": "線角", "kind": "scalar"},
-            {"name": "幕", "kind": "scalar"},
-            {"name": "閉", "kind": "scalar"},
-            {"name": "終長", "kind": "scalar"},
+            {"name": "grid.alpha", "kind": "scalar"},
+            {"name": "grid.near", "kind": "scalar"},
+            {"name": "ring.outer", "kind": "scalar"},
+            {"name": "band.x", "kind": "array", "len": 5},
+            {"name": "arc.left", "kind": "scalar"},
+            {"name": "arc.right", "kind": "scalar"},
+            {"name": "badge.width", "kind": "scalar"},
+            {"name": "badge.alpha", "kind": "scalar"},
+            {"name": "particle.dist", "kind": "array", "len": 14},
+            {"name": "particle.angle", "kind": "array", "len": 14},
+            {"name": "particle.alpha", "kind": "array", "len": 14},
+            {"name": "title.scale", "kind": "scalar"},
+            {"name": "title.angle", "kind": "scalar"},
+            {"name": "title.x", "kind": "scalar"},
+            {"name": "title.alpha", "kind": "scalar"},
+            {"name": "letter.y", "kind": "array", "len": 8},
+            {"name": "line.length", "kind": "scalar"},
+            {"name": "line.angle", "kind": "scalar"},
+            {"name": "Curtain", "kind": "scalar"},
+            {"name": "closed", "kind": "scalar"},
+            {"name": "end.length", "kind": "scalar"},
         ],
         "functions": functions,
         "init": [],
