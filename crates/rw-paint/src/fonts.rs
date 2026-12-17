@@ -633,6 +633,16 @@ pub(crate) fn svg_options_with_crisp(
     options
 }
 
+/// 編集画面とステージで共有する、組み込み書体入りのデータベース。
+pub fn paint_font_database() -> Arc<usvg::fontdb::Database> {
+    Arc::clone(&builtin().database)
+}
+
+/// rw-paint と同じ書体解決で SVG を読むための設定。外部画像は開かない。
+pub fn paint_svg_options() -> usvg::Options<'static> {
+    svg_options(&ProjectFonts::default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

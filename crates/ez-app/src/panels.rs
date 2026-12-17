@@ -41,6 +41,8 @@ pub struct PanelContext<'a> {
     pub timeline_reveal: &'a mut Option<TrackId>,
     /// 開き直した `Document` を区別する番号。
     pub document_generation: u64,
+    /// コスチューム欄に落とされた画像。コスチューム欄だけが取り出す。
+    pub costume_drops: &'a mut Vec<egui::DroppedFileHandle>,
     /// 読み込み済みの曲の波形。復号中は `None`。
     pub waveform: Option<Arc<WaveformPeaks>>,
     /// タイムラインのルーラーをドラッグしている間は true。

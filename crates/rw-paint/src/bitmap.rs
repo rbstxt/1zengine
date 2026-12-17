@@ -37,9 +37,15 @@ pub(crate) fn png_bytes(image: &RgbaImage) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Bitmap {
     pixels: Arc<RgbaImage>,
+}
+
+impl PartialEq for Bitmap {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pixels, &other.pixels) || self.pixels.as_ref() == other.pixels.as_ref()
+    }
 }
 
 impl Default for Bitmap {

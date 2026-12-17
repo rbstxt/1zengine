@@ -697,6 +697,10 @@ impl Edit for BlockArgSwap {
     fn revert(&mut self, project: &mut Project) {
         self.swap(project);
     }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
 }
 
 fn push_edit(document: &mut Document, edit: BlockArgSwap, group: Option<u64>) {

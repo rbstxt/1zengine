@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 egui.workspace = true
+# 編集画面とブロックのSVGアイコンだけを表示する。写真はez-render側で読む。
+egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 # WebGPUだけを使うので、egui-wgpuの既定機能（WebGLを含む）は有効にしない。
 eframe = { version = "0.37", default-features = false, features = [
     "wgpu_no_default_features",
@@ -28,6 +30,10 @@ ez-file.workspace = true
 ez-render.workspace = true
 ez-timeline.workspace = true
 ez-vm = { path = "../ez-vm" }
+log.workspace = true
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
+rw-i18n.workspace = true
+rw-paint.workspace = true
 rw-theme.workspace = true
 serde.workspace = true
 
