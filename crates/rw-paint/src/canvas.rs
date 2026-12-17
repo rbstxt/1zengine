@@ -127,10 +127,14 @@ pub(crate) fn zoom(editor: &mut Editor, step: i8) {
         } else {
             finer
         }
-    } else if step == -1 && editor.view.zoom <= STANDARD_MIN_ZOOM {
-        editor.view.zoom / 1.5
+    } else if step == -1 {
+        if editor.view.zoom <= STANDARD_MIN_ZOOM {
+            editor.view.zoom / 1.5
+        } else {
+            (editor.view.zoom - ZOOM_INCREMENT).max(STANDARD_MIN_ZOOM)
+        }
     } else {
-        editor.view.zoom + f64::from(step) * ZOOM_INCREMENT
+        editor.view.zoom + ZOOM_INCREMENT
     };
     let anchor = editor
         .selection_bounds()
@@ -994,6 +998,10 @@ mod tests {
         assert_eq!(editor.view.zoom, MIN_ZOOM);
         zoom(&mut editor, 1);
         assert!(editor.view.zoom > MIN_ZOOM);
+
+        editor.view.zoom = 0.4;
+        zoom(&mut editor, -1);
+        assert_eq!(editor.view.zoom, STANDARD_MIN_ZOOM);
     }
 
     #[test]

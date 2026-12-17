@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 egui.workspace = true
-# rw-paint のSVGアイコンだけを表示する。写真の形式はez-render側で読む。
+# 編集画面とブロックのSVGアイコンだけを表示する。写真はez-render側で読む。
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 # WebGPUだけを使うので、egui-wgpuの既定機能（WebGLを含む）は有効にしない。
 eframe = { version = "0.37", default-features = false, features = [
