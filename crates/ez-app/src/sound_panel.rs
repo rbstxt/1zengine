@@ -3020,22 +3020,10 @@ fn format_time(seconds: f64) -> String {
     format!("{:02}:{:05.2}", minutes as i64, seconds)
 }
 
-fn format_duration_reference(
-    playhead: Option<f64>,
-    trim_start: Option<f64>,
-    trim_end: Option<f64>,
-    duration: f64,
-) -> String {
-    let trim_start = trim_start.unwrap_or(0.0);
-    let trim_end = trim_end.unwrap_or(1.0);
-    let playhead = playhead.unwrap_or(trim_start);
-    let size = {
-        let size = trim_end - trim_start;
-        if size == 0.0 { 1.0 } else { size }
-    };
-    let trim_duration = size * duration;
-    let current = (playhead - trim_start) / size * trim_duration;
-    format!("{} / {}", format_time(current), format_time(trim_duration))
+/// 再生する範囲の中での時刻と、範囲の長さ。引数はすべて音の先頭からの秒。
+fn format_playback(playhead: Option<f64>, start: f64, end: f64) -> String {
+    let current = playhead.map_or(0.0, |playhead| (playhead - start).max(0.0));
+    format!("{} / {}", format_time(current), format_time(end - start))
 }
 
 fn format_sound_size(bytes: usize) -> String {
@@ -3890,16 +3878,6 @@ impl SoundPanel {
             })
             .collect();
         let row_count = items.len();
-        if row_count == 0 {
-            text::paint_aligned(
-                ui.painter(),
-                Pos2::new(rect.left() + 12.0, rect.top() + 28.0),
-                Align2::LEFT_CENTER,
-                "Add a WAV or MP3 file",
-                FONT_BODY,
-                theme.text_primary_transparent,
-            );
-        }
         let narrow = rect.width() <= rw_gui::asset_list::NARROW_WIDTH + 1.0;
         let tile_width = if narrow { NARROW_TILE_WIDTH } else { TILE_SIZE };
         let virtual_rows = row_count + 1;
@@ -4015,7 +3993,7 @@ impl SoundPanel {
                 ui.painter(),
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "Choose a sound from the list",
+                "Add a WAV or MP3 file",
                 FONT_BODY,
                 theme.text_primary_transparent,
             );
@@ -4184,16 +4162,13 @@ impl SoundPanel {
         } else if let Some(ready) = &ready {
             let len = ready.frame_count();
             let duration = ready.duration_seconds();
-            let (trim_start, trim_end) =
+            let (start, end) =
                 self.normalized_selection(len)
-                    .map_or((None, None), |(start, end)| {
-                        (
-                            Some(start as f64 / len.max(1) as f64),
-                            Some(end as f64 / len.max(1) as f64),
-                        )
+                    .map_or((0.0, duration), |(start, end)| {
+                        let seconds = |frame| frame as f64 / len.max(1) as f64 * duration;
+                        (seconds(start), seconds(end))
                     });
-            let left =
-                format_duration_reference(self.preview.position(), trim_start, trim_end, duration);
+            let left = format_playback(self.preview.position(), start, end);
             let channels = if ready.channel_count() == 2 {
                 "Stereo"
             } else {
