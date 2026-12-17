@@ -666,7 +666,6 @@ impl Layout {
         for (n, block) in script.blocks.iter().enumerate() {
             block_index.insert(block.id.clone(), (0, n));
         }
-        let spatial = SpatialGrid::build(std::slice::from_ref(&script));
         Some(Layout {
             visibility: Default::default(),
             scripts: vec![script],
@@ -675,7 +674,8 @@ impl Layout {
             solid: Arc::clone(&self.solid),
             text: Arc::new(text_scene),
             fallback_images,
-            spatial,
+            // ドラッグ中の配置は空間索引では探さないので作らない。
+            spatial: SpatialGrid::default(),
             all_scripts_reused: false,
         })
     }
@@ -1054,16 +1054,22 @@ impl Layout {
                         })
                         .unwrap_or(prev.path_vertices.end);
                     let v_start = solid.vertices.len();
-                    solid.vertices.extend(
-                        old.solid.vertices[prev.path_vertices.start..span_end]
-                            .iter()
-                            .map(|v| {
-                                let mut v = *v;
-                                v.pos[0] += delta.x;
-                                v.pos[1] += delta.y;
-                                v
-                            }),
-                    );
+                    if delta == Vec2::ZERO {
+                        solid.vertices.extend_from_slice(
+                            &old.solid.vertices[prev.path_vertices.start..span_end],
+                        );
+                    } else {
+                        solid.vertices.extend(
+                            old.solid.vertices[prev.path_vertices.start..span_end]
+                                .iter()
+                                .map(|v| {
+                                    let mut v = *v;
+                                    v.pos[0] += delta.x;
+                                    v.pos[1] += delta.y;
+                                    v
+                                }),
+                        );
+                    }
                     solid.indices.extend(
                         old.solid.indices
                             [prev.index_range.start as usize..prev.index_range.end as usize]

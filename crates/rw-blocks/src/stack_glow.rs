@@ -194,6 +194,7 @@ impl StackGlow {
         let mut clip = screen_clip;
         let mut translation = Vec2::ZERO;
         let mut whole_drag_surface = false;
+        let mut raster_factor = 1.0f32;
         let mut view = view;
         if local {
             let raster_size = bounds.expand(kernel_margin).size() * pixels_per_point;
@@ -213,6 +214,11 @@ impl StackGlow {
                 translation = view.origin.to_vec2();
                 view = local_view;
                 clip = Rect::EVERYTHING;
+                // 広い塊の影は解像度を落として作る。ぼかしの輪郭なので見た目はほぼ変わらない。
+                let area = raster_size.x * raster_size.y;
+                if area > 262_144.0 {
+                    raster_factor = (262_144.0 / area).sqrt().clamp(0.25, 1.0);
+                }
             } else {
                 bounds = bounds.translate(view.origin.to_vec2());
                 for (rect, _) in &mut placed {
@@ -272,18 +278,56 @@ impl StackGlow {
         }
 
         let raster_rect = bounds.expand(kernel_margin).intersect(input_clip);
-        let Some((rect, uv, image)) = rasterize(
-            &visible,
-            &occluders,
-            view,
-            pixels_per_point,
-            raster_rect,
-            visible_bounds,
-            &gaussian_kernel(sigma, radius),
-            sigma,
-            color,
-            filter,
-        ) else {
+        let (rect, uv, image) = if raster_factor < 1.0 {
+            let scaled_sigma = sigma * raster_factor;
+            let scaled_view = View {
+                origin: view.origin,
+                zoom: view.zoom * raster_factor,
+            };
+            let scale_rect = |rect: Rect| {
+                Rect::from_min_max(
+                    (rect.min.to_vec2() * raster_factor).to_pos2(),
+                    (rect.max.to_vec2() * raster_factor).to_pos2(),
+                )
+            };
+            let Some((rect, uv, image)) = rasterize(
+                &visible,
+                &occluders,
+                scaled_view,
+                pixels_per_point * raster_factor,
+                scale_rect(raster_rect),
+                scale_rect(visible_bounds),
+                &gaussian_kernel(scaled_sigma, kernel_radius(scaled_sigma)),
+                scaled_sigma,
+                color,
+                filter,
+            ) else {
+                *cached = None;
+                return None;
+            };
+            let rect = Rect::from_min_max(
+                (rect.min.to_vec2() / raster_factor).to_pos2(),
+                (rect.max.to_vec2() / raster_factor).to_pos2(),
+            );
+            (rect, uv, image)
+        } else {
+            let Some(result) = rasterize(
+                &visible,
+                &occluders,
+                view,
+                pixels_per_point,
+                raster_rect,
+                visible_bounds,
+                &gaussian_kernel(sigma, radius),
+                sigma,
+                color,
+                filter,
+            ) else {
+                *cached = None;
+                return None;
+            };
+            result
+        };
             *cached = None;
             return None;
         };
