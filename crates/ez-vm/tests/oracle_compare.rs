@@ -35,7 +35,7 @@ fn bits(command: &DrawCommand) -> ([u32; 12], [u32; 4]) {
 
 fn first_diff(got: &[DrawCommand], want: &[DrawCommand]) -> Option<String> {
     if got.len() != want.len() {
-        return Some(format!("命令数 got={} want={want}", got.len()));
+        return Some(format!("命令数 got={} want={}", got.len(), want.len()));
     }
     for (index, (got, want)) in got.iter().zip(want).enumerate() {
         if bits(got) != bits(want) {
@@ -392,7 +392,7 @@ fn gen_batch(rng: &mut Rng, id: u32) -> Block {
     }
 }
 
-fn costume_expr(rng: &mut Rng) -> Expr {
+fn costume_expr(_rng: &mut Rng) -> Expr {
     binary(
         BinaryOp::Join,
         text_expr("c"),
@@ -487,21 +487,30 @@ fn gen_blocks(rng: &mut Rng, next_id: &mut u32, depth: usize, count: usize) -> V
                     list: "l0".to_owned(),
                 },
             },
-            4 if depth > 0 => Block {
-                id: bid(id),
-                stmt: Stmt::If {
-                    cond: gen_expr(rng, 1),
-                    then: gen_blocks(rng, next_id, depth - 1, 1 + rng.below(2)),
-                    otherwise: gen_blocks(rng, next_id, depth - 1, rng.below(2)),
-                },
-            },
-            5 if depth > 0 => Block {
-                id: bid(id),
-                stmt: Stmt::Repeat {
-                    times: num_expr(1.0 + rng.below(3) as f64),
-                    body: gen_blocks(rng, next_id, depth - 1, 1 + rng.below(3)),
-                },
-            },
+            4 if depth > 0 => {
+                let then_count = 1 + rng.below(2);
+                let else_count = rng.below(2);
+                let cond = gen_expr(rng, 1);
+                let then = gen_blocks(rng, next_id, depth - 1, then_count);
+                let otherwise = gen_blocks(rng, next_id, depth - 1, else_count);
+                Block {
+                    id: bid(id),
+                    stmt: Stmt::If {
+                        cond,
+                        then,
+                        otherwise,
+                    },
+                }
+            }
+            5 if depth > 0 => {
+                let times = num_expr(1.0 + rng.below(3) as f64);
+                let body_count = 1 + rng.below(3);
+                let body = gen_blocks(rng, next_id, depth - 1, body_count);
+                Block {
+                    id: bid(id),
+                    stmt: Stmt::Repeat { times, body },
+                }
+            }
             6 if depth > 0 => {
                 let body_id = *next_id;
                 *next_id += 1;
@@ -513,7 +522,8 @@ fn gen_blocks(rng: &mut Rng, next_id: &mut u32, depth: usize, count: usize) -> V
                         value: num_expr(1.0),
                     },
                 }];
-                body.extend(gen_blocks(rng, next_id, depth - 1, rng.below(2)));
+                let extra = rng.below(2);
+                body.extend(gen_blocks(rng, next_id, depth - 1, extra));
                 Block {
                     id: bid(id),
                     stmt: Stmt::RepeatUntil {
