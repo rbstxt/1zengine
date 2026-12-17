@@ -605,8 +605,13 @@ impl BlocksEditor {
         let block = workspace
             .roots
             .iter()
-            .filter_map(|id| workspace.blocks.get(id))
-            .find(|block| flyout_template_matches(block, vm_id))?;
+            .filter_map(|id| {
+                workspace
+                    .blocks
+                    .get(id)
+                    .filter(|block| id == vm_id || flyout_template_matches(block, vm_id))
+            })
+            .next()?;
         if !is_reporter_opcode(&block.opcode) {
             return None;
         }
@@ -616,12 +621,13 @@ impl BlocksEditor {
     }
 
     fn eval_report(&mut self, expr: &ez_core::Expr) -> String {
+        let seconds = self.display_seconds;
         let machine = match self.report_machine() {
             Some(machine) => machine,
             None => return String::new(),
         };
         let mut out = Vec::new();
-        if machine.frame(self.display_seconds, &mut out).is_err() {
+        if machine.frame(seconds, &mut out).is_err() {
             return String::new();
         }
         match machine.eval_expr(expr) {
@@ -1074,7 +1080,7 @@ fn is_reporter_opcode(opcode: &str) -> bool {
 }
 
 fn flyout_template_matches(block: &rw_blocks::blocks_model::Block, vm_id: &str) -> bool {
-    if block.id == vm_id || block.opcode == vm_id {
+    if block.opcode == vm_id {
         return true;
     }
     let field = match block.opcode.as_str() {
