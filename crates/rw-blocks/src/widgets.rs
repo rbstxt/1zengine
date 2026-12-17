@@ -2264,8 +2264,9 @@ impl Editor {
                     .hit_in(world, flyout_viewport)
                     .and_then(|b| {
                         let block = self.flyout.workspace.blocks.get(&b.id)?;
-                        matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
-                            .then(|| b.id.clone())
+                        (matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
+                            || block.opcode.starts_with("ez_call_"))
+                        .then(|| b.id.clone())
                     });
                 if let Some(id) = hit_var {
                     self.context_at = world;
@@ -2311,32 +2312,45 @@ impl Editor {
         } else {
             &self.workspace
         };
-        let block_view = (!self.context_from_flyout)
-            .then(|| {
-                self.context_block.as_ref().and_then(|id| {
-                    let block = self.layout.block(id)?;
-                    let model_block = self.workspace.blocks.get(id)?;
-                    let local = self.context_at - block.at.to_vec2();
-                    let field = block
-                        .measure
-                        .fields
-                        .iter()
-                        .find(|field| field.rect.contains(local))
-                        .map(|field| field.arg.name.clone());
-                    Some(BlockView {
-                        id,
-                        opcode: &model_block.opcode,
-                        position: block.at,
-                        screen_rect: self.view(workspace).rect(block.bounds),
-                        field,
-                    })
+        let block_view = self.context_block.as_ref().and_then(|id| {
+            if self.context_from_flyout {
+                let block = self.flyout.layout.block(id)?;
+                let model_block = self.flyout.workspace.blocks.get(id)?;
+                let local = self.context_at - block.at.to_vec2();
+                let field = block
+                    .measure
+                    .fields
+                    .iter()
+                    .find(|field| field.rect.contains(local))
+                    .map(|field| field.arg.name.clone());
+                Some(BlockView {
+                    id,
+                    opcode: &model_block.opcode,
+                    position: block.at,
+                    screen_rect: self.flyout_view(flyout).rect(block.bounds),
+                    field,
                 })
-            })
-            .flatten();
+            } else {
+                let block = self.layout.block(id)?;
+                let model_block = self.workspace.blocks.get(id)?;
+                let local = self.context_at - block.at.to_vec2();
+                let field = block
+                    .measure
+                    .fields
+                    .iter()
+                    .find(|field| field.rect.contains(local))
+                    .map(|field| field.arg.name.clone());
+                Some(BlockView {
+                    id,
+                    opcode: &model_block.opcode,
+                    position: block.at,
+                    screen_rect: self.view(workspace).rect(block.bounds),
+                    field,
+                })
+            }
+        });
         let mut items = Vec::new();
-        if !self.context_from_flyout
-            && let Some(hooks) = &self.hooks
-        {
+        if let Some(hooks) = &self.hooks {
             hooks.context_menu(block_view, &mut items);
         }
         use rw_addons::blocks::{BlockAction, Menu};

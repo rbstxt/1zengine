@@ -577,7 +577,12 @@ impl BlocksEditor {
     }
 
     fn call_function_index(&self, internal: &str) -> Option<usize> {
-        let block = self.editor.workspace().blocks.get(internal)?;
+        let block = self
+            .editor
+            .workspace()
+            .blocks
+            .get(internal)
+            .or_else(|| self.editor.flyout_workspace().blocks.get(internal))?;
         let index = parse_call_opcode(&block.opcode)?;
         self.project
             .functions
@@ -1657,8 +1662,8 @@ mod tests {
             format: FORMAT,
             name: "report".to_owned(),
             stage: Stage {
-                width: 480.0,
-                height: 360.0,
+                width: 480,
+                height: 360,
                 fps: 60.0,
             },
             timeline: Timeline {

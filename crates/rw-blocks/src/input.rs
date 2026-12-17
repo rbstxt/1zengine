@@ -1255,11 +1255,15 @@ impl Editor {
             return;
         };
         let offset = at - block.at.to_vec2();
-        if let Some(field) = block
-            .measure
-            .fields
-            .iter()
-            .find(|f| f.rect.contains(offset))
+        // パレットの値ブロックは、フィールドを押しても結果表示にする。
+        let flyout_reporter = from_flyout
+            && matches!(
+                block.measure.outline.shape,
+                definitions::Shape::Round | definitions::Shape::Boolean
+            );
+        if let Some(field) = (!flyout_reporter)
+            .then(|| block.measure.fields.iter().find(|f| f.rect.contains(offset)))
+            .flatten()
         {
             if field.arg.kind == "field_checkbox" && !from_flyout {
                 let before = self.workspace.clone();

@@ -686,6 +686,10 @@ impl Editor {
         &self.workspace
     }
 
+    pub fn flyout_workspace(&self) -> &blocks_model::Workspace {
+        &self.flyout.workspace
+    }
+
     /// 選択中のワークスペースブロック。
     pub fn selected_block(&self) -> Option<&str> {
         self.selected_block.as_deref()
