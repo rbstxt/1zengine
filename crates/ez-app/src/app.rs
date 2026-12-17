@@ -129,6 +129,12 @@ impl EditorApp {
             options.input_options.max_click_duration = 2.0;
         });
         let (sample_project, sample_assets) = sample::project_assets();
+        let stage_panel = StagePanel::new(
+            cc.wgpu_render_state
+                .as_ref()
+                .map(|state| state.target_format),
+        );
+        let vm_shared = stage_panel.vm_shared();
 
         Self {
             document: Document::new(sample_project, sample_assets, None),
@@ -137,21 +143,18 @@ impl EditorApp {
             files: Files::default(),
             exporter: Exporter::default(),
             archive: Box::new(EzFileFormat),
-            blocks_panel: Box::new(BlocksPanel::new(
+            blocks_panel: Box::new(BlocksPanel::with_vm_shared(
                 cc.wgpu_render_state
                     .as_ref()
                     .map(|state| state.target_format),
+                vm_shared,
             )),
             costumes_panel: CostumesPanel::default(),
             sound_panel: SoundPanel::default(),
             left_tab: LeftTab::Code,
             costume_drops: Vec::new(),
             sound_drops: Vec::new(),
-            stage_panel: Box::new(StagePanel::new(
-                cc.wgpu_render_state
-                    .as_ref()
-                    .map(|state| state.target_format),
-            )),
+            stage_panel: Box::new(stage_panel),
             curve_panel: Box::new(CurvePanel::default()),
             timeline_panel: Box::new(TimelinePanel::default()),
             layout,

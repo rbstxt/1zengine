@@ -419,11 +419,21 @@ fn function_sentinels(workspace: &Workspace, base: &Project) -> Vec<(usize, Stri
             .unwrap_or_default();
         let stored_name = mutation_attr("ezname");
         // 帽子の proccode が保存した名前から作った形のときだけ、元の名前と template なしを保つ。
-        // proccode を編集したらそちらが正になる。
-        let generated = mutation_attr("ezgenerated") == Some("1")
+        // 編集ダイアログで開いて閉じただけでも ez* が落ちるため、元の関数から作った形も同じ扱いにする。
+        // ラベルそのものを変えたらそちらが正になる。
+        let from_stored = mutation_attr("ezgenerated") == Some("1")
             && stored_name.is_some_and(|name| fallback_proccode(name, &params) == proccode);
-        let name = if generated {
+        let base_name = base
+            .functions
+            .get(index)
+            .filter(|function| function.template.is_none())
+            .map(|function| function.name.clone())
+            .filter(|name| fallback_proccode(name, &params) == proccode);
+        let generated = from_stored || base_name.is_some();
+        let name = if from_stored {
             stored_name.map(str::to_owned).unwrap_or_default()
+        } else if let Some(name) = base_name {
+            name
         } else {
             function_name_from_proccode(proccode, &params)
         };

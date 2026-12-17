@@ -72,6 +72,11 @@ pub trait FrameSource {
     fn version(&self) -> u64 {
         0
     }
+
+    /// ステージの VM 状態共有。値ブロックの結果表示で使い回すためにある。
+    fn vm_shared(&self) -> Option<std::sync::Arc<std::sync::Mutex<crate::stage_vm::VmShared>>> {
+        None
+    }
 }
 
 /// VM が入るまでの空の実装。
