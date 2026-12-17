@@ -99,8 +99,18 @@ if (innerWidth < 760 || innerHeight < 480) {
     } else {
       const wasm = await import('./pkg/ez_app.js');
       const compressed = 'DecompressionStream' in window;
-      const wasmUrl = new URL(`./pkg/ez_app_bg.wasm${compressed ? '.gz' : ''}`, import.meta.url);
-      let bytes = await readWasm(wasmUrl);
+      const wasmUrl = new URL('./pkg/ez_app_bg.wasm', import.meta.url);
+      let bytes;
+      if (compressed) {
+        try {
+          bytes = await readWasm(new URL('./pkg/ez_app_bg.wasm.gz', import.meta.url));
+        } catch (error) {
+          console.warn('圧縮したwasmを読めなかったため、通常のwasmを読み直します', error);
+          bytes = await readWasm(wasmUrl);
+        }
+      } else {
+        bytes = await readWasm(wasmUrl);
+      }
       if (compressed && bytes[0] === 0x1f && bytes[1] === 0x8b) {
         progress.textContent = '展開しています';
         const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));

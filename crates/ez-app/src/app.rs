@@ -245,6 +245,9 @@ impl EditorApp {
     }
 
     fn request_sample(&mut self) {
+        if self.pending_open.is_some() {
+            return;
+        }
         if self.document.is_dirty() {
             self.pending_open = Some(PendingOpen::Sample);
         } else {
@@ -260,7 +263,9 @@ impl EditorApp {
                         self.status = Some("開けるのは `.1z` だけです".into());
                         continue;
                     }
-                    if self.document.is_dirty() {
+                    if self.pending_open.is_some() {
+                        self.status = Some("開く確認を先に決めてください".into());
+                    } else if self.document.is_dirty() {
                         self.pending_open = Some(PendingOpen::File(loaded));
                     } else {
                         self.load_project(loaded);
