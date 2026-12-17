@@ -1255,11 +1255,15 @@ impl Editor {
             return;
         };
         let offset = at - block.at.to_vec2();
-        if let Some(field) = block
-            .measure
-            .fields
-            .iter()
-            .find(|f| f.rect.contains(offset))
+        // パレットの値ブロックは、フィールドを押しても結果表示にする。
+        let flyout_reporter = from_flyout
+            && matches!(
+                block.measure.outline.shape,
+                definitions::Shape::Round | definitions::Shape::Boolean
+            );
+        if let Some(field) = (!flyout_reporter)
+            .then(|| block.measure.fields.iter().find(|f| f.rect.contains(offset)))
+            .flatten()
         {
             if field.arg.kind == "field_checkbox" && !from_flyout {
                 let before = self.workspace.clone();
@@ -1318,26 +1322,42 @@ impl Editor {
                 &root_id,
                 &self.definitions,
             );
+            let is_reporter = matches!(
+                block.measure.outline.shape,
+                definitions::Shape::Round | definitions::Shape::Boolean
+            );
+            let clicked_block = block.id.clone();
             self.ensure_flyout_block_registered(&root_id, &vm_id, rt);
-            self.flyout_report_map.insert(vm_id.clone(), root_id);
+            self.flyout_report_map.insert(vm_id.clone(), root_id.clone());
+            // 値ブロックが押されたときは、見本の中のそのブロック自体を送って結果表示に使う。
+            let clicked = if is_reporter { clicked_block } else { vm_id };
             send(
                 rt,
                 json!({
                     "type": "ui",
                     "listener": "flyout",
                     "element": "stackclick",
-                    "blockId": vm_id,
+                    "blockId": clicked,
                 }),
             );
         } else {
             self.selected_block = Some(block.id.clone());
             // `doBlockClick_` fires the scratch-specific stack-click event on the clicked
             // stack's root so the VM toggles the whole script (`core/gesture.js:756-761`).
+            // 値ブロックが押されたときは、そのブロック自体を送って結果表示に使う。
             let root = self.layout.script_index_of(&block.id)
                 .map_or(&block.id, |index| &self.layout.scripts[index].root);
+            let clicked = if matches!(
+                block.measure.outline.shape,
+                definitions::Shape::Round | definitions::Shape::Boolean
+            ) {
+                &block.id
+            } else {
+                root
+            };
             send(
                 rt,
-                json!({"type":"ui","element":"stackclick","blockId":root}),
+                json!({"type":"ui","element":"stackclick","blockId":clicked}),
             );
         }
     }
@@ -1692,18 +1712,7 @@ impl Editor {
             let clip = toolbox::flyout_clip(flyout);
             let view = clip.translate(vec2(0.0, toolbox::FLYOUT_SCROLLBAR_PADDING));
             let content_height = self.flyout.scroll_content_height(view.height());
-            let content_width = self.flyout.scroll_content_width();
-            if !rtl && let Some(bar) = Scrollbar::new(
-                clip,
-                true,
-                false,
-                rtl,
-                thickness,
-                vec2(content_width, view.height()),
-                vec2(self.flyout_scroll_x, 0.0),
-            ) {
-                bars.push(bar);
-            }
+            // 本家のパレットには横スクロールバーがないため、縦だけ出す。
             if let Some(bar) = Scrollbar::new(
                 view,
                 false,

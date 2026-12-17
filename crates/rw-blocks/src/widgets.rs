@@ -151,6 +151,10 @@ pub(super) struct Procedure {
     warp: bool,
     pub(super) editing: Option<String>,
     return_kind: Option<String>,
+    output_text: String,
+    locals_text: String,
+    outputs_enabled: bool,
+    extra_attrs: BTreeMap<String, String>,
     focus_part: Option<usize>,
     /// Persists the focused/selected part across mousedown -> mouseup on `<`/`>` arrows and Add cards.
     selected_part: Option<usize>,
@@ -169,6 +173,10 @@ impl Default for Procedure {
             warp: false,
             editing: None,
             return_kind: None,
+            output_text: String::new(),
+            locals_text: String::new(),
+            outputs_enabled: false,
+            extra_attrs: BTreeMap::new(),
             focus_part: Some(0),
             selected_part: Some(0),
             pan: Vec2::ZERO,
@@ -177,7 +185,7 @@ impl Default for Procedure {
 }
 
 impl Procedure {
-    fn from_mutation(mutation: &Xml) -> Self {
+    pub(super) fn from_mutation(mutation: &Xml) -> Self {
         let code = mutation.attr("proccode").unwrap_or_default();
         let mut ids = mutation
             .attr("argumentids")
@@ -206,6 +214,26 @@ impl Procedure {
             }
         }
         let focus_part = parts.len().checked_sub(1);
+        let outputs: Vec<String> = mutation
+            .attr("ezoutputs")
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default();
+        let locals: Vec<String> = mutation
+            .attr("ezlocals")
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default();
+        let extra_attrs = mutation
+            .attrs
+            .iter()
+            .filter(|(key, _)| {
+                key.starts_with("ez")
+                    && !matches!(
+                        key.as_str(),
+                        "ezoutputs" | "ezlocals" | "ezgenerated" | "ezname"
+                    )
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
         Self {
             parts,
             focus_part,
@@ -214,6 +242,10 @@ impl Procedure {
             warp: mutation.attr("warp") == Some("true"),
             editing: Some(code.to_owned()),
             return_kind: mutation.attr("return").map(str::to_owned),
+            output_text: outputs.join(", "),
+            locals_text: locals.join(", "),
+            outputs_enabled: false,
+            extra_attrs,
         }
     }
 
@@ -246,6 +278,31 @@ impl Procedure {
         ]);
         if let Some(value) = &self.return_kind {
             mutation.attrs.insert("return".into(), value.clone());
+        }
+        for (key, value) in &self.extra_attrs {
+            mutation.attrs.insert(key.clone(), value.clone());
+        }
+        if self.outputs_enabled {
+            let outputs: Vec<String> = self
+                .output_text
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect();
+            mutation
+                .attrs
+                .insert("ezoutputs".into(), json!(outputs).to_string());
+            let locals: Vec<String> = self
+                .locals_text
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect();
+            mutation
+                .attrs
+                .insert("ezlocals".into(), json!(locals).to_string());
         }
         mutation
     }
@@ -2209,8 +2266,9 @@ impl Editor {
                     .hit_in(world, flyout_viewport)
                     .and_then(|b| {
                         let block = self.flyout.workspace.blocks.get(&b.id)?;
-                        matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
-                            .then(|| b.id.clone())
+                        (matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
+                            || block.opcode.starts_with("ez_call_"))
+                        .then(|| b.id.clone())
                     });
                 if let Some(id) = hit_var {
                     self.context_at = world;
@@ -2256,32 +2314,45 @@ impl Editor {
         } else {
             &self.workspace
         };
-        let block_view = (!self.context_from_flyout)
-            .then(|| {
-                self.context_block.as_ref().and_then(|id| {
-                    let block = self.layout.block(id)?;
-                    let model_block = self.workspace.blocks.get(id)?;
-                    let local = self.context_at - block.at.to_vec2();
-                    let field = block
-                        .measure
-                        .fields
-                        .iter()
-                        .find(|field| field.rect.contains(local))
-                        .map(|field| field.arg.name.clone());
-                    Some(BlockView {
-                        id,
-                        opcode: &model_block.opcode,
-                        position: block.at,
-                        screen_rect: self.view(workspace).rect(block.bounds),
-                        field,
-                    })
+        let block_view = self.context_block.as_ref().and_then(|id| {
+            if self.context_from_flyout {
+                let block = self.flyout.layout.block(id)?;
+                let model_block = self.flyout.workspace.blocks.get(id)?;
+                let local = self.context_at - block.at.to_vec2();
+                let field = block
+                    .measure
+                    .fields
+                    .iter()
+                    .find(|field| field.rect.contains(local))
+                    .map(|field| field.arg.name.clone());
+                Some(BlockView {
+                    id,
+                    opcode: &model_block.opcode,
+                    position: block.at,
+                    screen_rect: self.flyout_view(flyout).rect(block.bounds),
+                    field,
                 })
-            })
-            .flatten();
+            } else {
+                let block = self.layout.block(id)?;
+                let model_block = self.workspace.blocks.get(id)?;
+                let local = self.context_at - block.at.to_vec2();
+                let field = block
+                    .measure
+                    .fields
+                    .iter()
+                    .find(|field| field.rect.contains(local))
+                    .map(|field| field.arg.name.clone());
+                Some(BlockView {
+                    id,
+                    opcode: &model_block.opcode,
+                    position: block.at,
+                    screen_rect: self.view(workspace).rect(block.bounds),
+                    field,
+                })
+            }
+        });
         let mut items = Vec::new();
-        if !self.context_from_flyout
-            && let Some(hooks) = &self.hooks
-        {
+        if let Some(hooks) = &self.hooks {
             hooks.context_menu(block_view, &mut items);
         }
         use rw_addons::blocks::{BlockAction, Menu};
@@ -2411,14 +2482,30 @@ impl Editor {
                 && let Some(var_id) = block.fields.values().find_map(|f| f.id.clone())
             {
                 let list = block.opcode == "data_listcontents";
-                let kind = if list { "list" } else { "" };
+                let actual_kind = self
+                    .workspace
+                    .variables
+                    .get(&var_id)
+                    .map(|var| var.kind.as_str())
+                    .unwrap_or_default();
+                let kind = if list {
+                    if actual_kind.starts_with("array:") {
+                        "array"
+                    } else {
+                        "list"
+                    }
+                } else {
+                    ""
+                };
                 next_separator = true;
                 if !self.context_from_flyout {
                     let mut vars: Vec<_> = self
                         .workspace
                         .variables
                         .iter()
-                        .filter(|(vid, v)| v.kind == kind && *vid != &var_id)
+                        .filter(|(vid, v)| {
+                            toolbox::variable_kind_matches(&v.kind, kind) && *vid != &var_id
+                        })
                         .collect();
                     vars.sort_by(|(_, a), (_, b)| {
                         toolbox::compare_var_names(a.cloud, &a.name, b.cloud, &b.name)
@@ -3523,6 +3610,7 @@ impl Editor {
         let action = None;
         const NEW_BROADCAST: &str = "NEW_BROADCAST_MESSAGE_ID";
         const RENAME_BROADCAST: &str = "RENAME_BROADCAST_MESSAGE_ID";
+        const CREATE_VARIABLE: &str = "EZ_CREATE_VARIABLE_ID";
         let mut pending_delete: Option<Id> = None;
         let menu = layout::is_menu(arg);
         let broadcast_menu = arg.kind == "field_variable"
@@ -3964,10 +4052,13 @@ impl Editor {
                         };
                         let all_options = edit.cached_options.as_deref().unwrap_or(&[]);
                         let search_enabled = (arg.kind == "field_dropdown_search"
+                            || arg.kind == "field_variable"
                             || settings
                                 .as_deref()
                                 .is_some_and(|s| s.enabled("editor-searchable-dropdowns")))
-                            && (broadcast_menu || all_options.len() > 1);
+                            && (arg.kind == "field_variable"
+                                || broadcast_menu
+                                || all_options.len() > 1);
 
                         // Build localized variable/list action rows (hidden while searching,
                         // matching upstream editor-searchable-dropdowns SCRATCH_ITEMS_TO_HIDE).
@@ -4092,9 +4183,7 @@ impl Editor {
                             }
                         });
 
-                        let filtered: Option<Vec<(String, String)>> = if search_enabled
-                            && let Some(settings) = settings.as_deref()
-                        {
+                        let filtered: Option<Vec<(String, String)>> = if search_enabled {
                             let search_id = ui.make_persistent_id((
                                 "rw_dropdown_search",
                                 &edit.block,
@@ -4206,22 +4295,17 @@ impl Editor {
                             if trimmed.is_empty() {
                                 None
                             } else {
-                                let mut matched: Vec<(String, String)> = settings
-                                    .filter_dropdown(
-                                        trimmed,
-                                        all_options
-                                            .iter()
-                                            .map(|(label, value)| (value.clone(), label.clone())),
-                                    )
-                                    .into_iter()
-                                    .map(|(value, label)| (label, value))
+                                let query = trimmed.to_lowercase();
+                                let mut matched: Vec<(String, String)> = all_options
+                                    .iter()
+                                    .filter(|(label, _)| label.to_lowercase().contains(&query))
+                                    .cloned()
                                     .collect();
-                                let q_lower = trimmed.to_lowercase();
                                 matched.sort_by_key(|(label, _)| {
                                     let l = label.to_lowercase();
-                                    if l == q_lower {
+                                    if l == query {
                                         0_u8
-                                    } else if l.starts_with(&q_lower) {
+                                    } else if l.starts_with(&query) {
                                         1_u8
                                     } else {
                                         2_u8
@@ -4241,6 +4325,18 @@ impl Editor {
                                     )
                                     .replace("{name}", trimmed);
                                     matched.push((label, NEW_BROADCAST.to_owned()));
+                                } else if !broadcast_menu
+                                    && arg.kind == "field_variable"
+                                    && !self
+                                        .workspace
+                                        .variables
+                                        .values()
+                                        .any(|var| var.name == trimmed)
+                                {
+                                    matched.push((
+                                        format!("Create \"{trimmed}\""),
+                                        CREATE_VARIABLE.to_owned(),
+                                    ));
                                 }
                                 Some(matched)
                             }
@@ -4293,12 +4389,15 @@ impl Editor {
                                 scroll_to_highlighted = true;
                             }
                             if arg.kind != "field_numberdropdown"
-                                && ui.input_mut(|input| {
-                                    input.consume_key(egui::Modifiers::NONE, Key::Enter)
-                                })
+                                && ui.input(|input| input.key_pressed(Key::Enter))
                             {
                                 let pick_idx = edit.highlighted.or_else(|| {
-                                    (!edit.search.trim().is_empty()).then_some(0)
+                                    (!edit.search.trim().is_empty()).then(|| {
+                                        visible_options
+                                            .iter()
+                                            .position(|(_, value)| *value == CREATE_VARIABLE)
+                                            .unwrap_or(0)
+                                    })
                                 });
                                 if let Some((label, value)) =
                                     pick_idx.and_then(|i| visible_options.get(i))
@@ -4727,6 +4826,32 @@ impl Editor {
         let current_field_name = edit.field.arg.name.clone();
         let touch_mode = edit.touch;
         if let Some((label, value)) = selected {
+            if !broadcast_menu && value == CREATE_VARIABLE {
+                let name = edit.search.trim();
+                let kind = self.variable_creation_kind(&edit);
+                let dialog = Dialog::Variable {
+                    request: None,
+                    kind,
+                    id: None,
+                    value: name.to_owned(),
+                    cloud: false,
+                    local: false,
+                    target_block: (!from_flyout)
+                        .then(|| (current_block.clone(), current_field_name.clone())),
+                };
+                if name.is_empty() {
+                    self.dialog = Some(dialog);
+                } else if self.submit_dialog(&dialog, state, rt)
+                    && from_flyout
+                    && let Some((id, var)) = self.workspace.variables.iter().find(|(_, var)| {
+                        var.name == name && var.kind != "broadcast_msg"
+                    })
+                {
+                    let (label, value) = (var.name.clone(), id.clone());
+                    self.commit_field(ui.ctx(), state, palette, edit, label, value, rt);
+                }
+                return;
+            }
             if broadcast_menu && value == RENAME_BROADCAST {
                 self.rename_dialog(edit.value);
                 return;
@@ -5018,6 +5143,7 @@ impl Editor {
         // variable monitors behind the dialog (`popup-over-stage`).
         rw_theme::register_foreground_popup(ui.ctx(), ui.ctx().content_rect());
         if let Dialog::Procedure(procedure) = &mut dialog {
+            procedure.outputs_enabled |= self.procedure_outputs_enabled;
             let (accepted, cancelled) = self.show_procedure_dialog(ui, theme, procedure);
             if !cancelled && (!accepted || !self.submit_dialog(&dialog, state, rt)) {
                 self.dialog = Some(dialog);
@@ -5304,6 +5430,46 @@ impl Editor {
         };
         *request = Some(state.modals.request_prompt(prompt));
         self.dialog = Some(dialog);
+    }
+
+    fn variable_creation_kind(&self, edit: &FieldEdit) -> String {
+        let wanted = toolbox::variable_kind(&edit.field.arg);
+        if wanted == "list" {
+            return wanted.to_owned();
+        }
+        let workspace = if edit.from_flyout {
+            &self.flyout.workspace
+        } else {
+            &self.workspace
+        };
+        let Some(block) = workspace.blocks.get(&edit.block) else {
+            return wanted.to_owned();
+        };
+        let field = edit.field.arg.name.as_str();
+        let index_input = if field == "VAR" {
+            Some("INDEX".to_owned())
+        } else {
+            field
+                .strip_prefix("OUT")
+                .filter(|index| !index.is_empty() && index.chars().all(|c| c.is_ascii_digit()))
+                .map(|index| format!("OUTINDEX{index}"))
+        };
+        let Some(index_input) = index_input else {
+            return wanted.to_owned();
+        };
+        let Some(input) = block.inputs.get(&index_input) else {
+            return wanted.to_owned();
+        };
+        let len = input
+            .active
+            .as_ref()
+            .or(input.shadow.as_ref())
+            .and_then(|id| workspace.blocks.get(id))
+            .and_then(|block| block.fields.get("NUM"))
+            .and_then(|field| field.text.parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+            .map_or(1, |value| value.ceil().max(1.0) as usize);
+        format!("array:{len}")
     }
 
     fn submit_dialog(&mut self, dialog: &Dialog, state: &AppState, rt: &mut dyn Runtime) -> bool {
@@ -7958,4 +8124,135 @@ mod tests {
         assert!(rw_i18n::set_locale_code("ja"));
         assert_eq!(editor.switch_label(&debug, "log"), "警告");
     }
+
+    #[derive(Default)]
+    struct BlockEvents {
+        events: Vec<serde_json::Value>,
+    }
+
+    impl Runtime for BlockEvents {
+        fn send(&mut self, cmd: Command) {
+            if let Command::BlockEvent { json } = cmd
+                && let Ok(event) = serde_json::from_str(&json)
+            {
+                self.events.push(event);
+            }
+        }
+
+        fn poll(&mut self) -> Vec<Event> {
+            Vec::new()
+        }
+
+        fn set_stage_rect(&mut self, _rect: Option<[f32; 4]>) {}
+    }
+
+    #[test]
+    fn variable_creation_and_selection_share_one_undo_step() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let mut editor = Editor::new(None);
+        editor.workspace = Workspace::parse(
+            r#"<xml><block type="data_setvariableto" id="b"><field name="VAR"></field></block></xml>"#,
+        )
+        .expect("workspace xml");
+        let mut state = AppState::default();
+        let mut rt = BlockEvents::default();
+        let dialog = Dialog::Variable {
+            request: None,
+            kind: String::new(),
+            id: None,
+            value: "score".into(),
+            cloud: false,
+            local: false,
+            target_block: Some(("b".into(), "VAR".into())),
+        };
+
+        assert!(editor.submit_dialog(&dialog, &mut state, &mut rt));
+        let (id, variable) = editor
+            .workspace
+            .variables
+            .iter()
+            .find(|(_, variable)| variable.name == "score")
+            .expect("created variable");
+        assert_eq!(variable.kind, "");
+        let field = &editor.workspace.blocks["b"].fields["VAR"];
+        assert_eq!(field.text, "score");
+        assert_eq!(field.id.as_deref(), Some(id.as_str()));
+        assert_eq!(editor.history.undo.len(), 1, "作成と選択は1回で戻る");
+
+        let kinds: Vec<_> = rt
+            .events
+            .iter()
+            .filter_map(|event| event.get("type").and_then(|kind| kind.as_str()))
+            .collect();
+        assert!(kinds.contains(&"var_create"), "events: {kinds:?}");
+        assert!(kinds.contains(&"change"), "events: {kinds:?}");
+        let groups: std::collections::BTreeSet<_> = rt
+            .events
+            .iter()
+            .filter_map(|event| event.get("group").and_then(|group| group.as_str()))
+            .collect();
+        assert_eq!(groups.len(), 1, "イベントが同じundoグループに入る");
+
+        editor.history(false, &mut rt);
+        assert!(editor.workspace.variables.is_empty());
+        let field = &editor.workspace.blocks["b"].fields["VAR"];
+        assert!(field.id.is_none());
+        assert!(field.text.is_empty());
+    }
+
+    fn variable_field_edit(block: &str, name: &str, variable_type: &str) -> FieldEdit {
+        FieldEdit {
+            block: block.into(),
+            from_flyout: false,
+            field: FieldHit {
+                arg: definitions::Arg {
+                    kind: "field_variable".into(),
+                    name: name.into(),
+                    variable_types: if variable_type.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![serde_json::json!(variable_type)]
+                    },
+                    ..definitions::Arg::default()
+                },
+                rect: Rect::NOTHING,
+            },
+            value: String::new(),
+            search: String::new(),
+            highlighted: None,
+            anchor: Rect::NOTHING,
+            fresh: false,
+            touch: false,
+            popup_size: None,
+            opened_at: None,
+            hsv: None,
+            eyedropper: false,
+            matrix_painting: None,
+            cached_options: None,
+            displayed_octave: None,
+            last_glissando: None,
+            selection: None,
+        }
+    }
+
+    #[test]
+    fn variable_creation_kind_uses_the_indexed_output_length() {
+        let mut editor = Editor::new(None);
+        editor.workspace = Workspace::parse(
+            r#"<xml><block type="ez_call" id="b"><value name="OUTINDEX0"><shadow type="math_number" id="n"><field name="NUM">3</field></shadow></value></block></xml>"#,
+        )
+        .expect("workspace xml");
+        let output = variable_field_edit("b", "OUT0", "");
+        assert_eq!(editor.variable_creation_kind(&output), "array:3");
+
+        editor.workspace = Workspace::parse(
+            r#"<xml><block type="data_setvariableto" id="b"></block></xml>"#,
+        )
+        .expect("workspace xml");
+        let scalar = variable_field_edit("b", "VAR", "");
+        assert_eq!(editor.variable_creation_kind(&scalar), "");
+        let list = variable_field_edit("b", "LIST", "list");
+        assert_eq!(editor.variable_creation_kind(&list), "list");
+    }
+
 }

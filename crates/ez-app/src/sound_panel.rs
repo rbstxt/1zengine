@@ -4290,7 +4290,24 @@ impl SoundPanel {
                 themed_checkbox_width(ui.ctx(), "Beat ruler"),
             ]
         };
-        let numeric_rows = wrapped_rows(rect.width(), 8.0, &numeric_widths, 6.0);
+        // 範囲を選ぶ前から同じ行数を取り、上のボタンの位置を変えない。
+        let numeric_height_widths: Vec<f32> = if ready.is_some() {
+            vec![
+                text::width(ui.ctx(), "Start", text::NORMAL, false),
+                72.0,
+                text::width(ui.ctx(), "End", text::NORMAL, false),
+                72.0,
+                text::width(ui.ctx(), "Length", text::NORMAL, false),
+                72.0,
+                themed_button_width(ui.ctx(), "All"),
+                themed_button_width(ui.ctx(), "Fit selection"),
+                themed_checkbox_width(ui.ctx(), "Snap to beats"),
+                themed_checkbox_width(ui.ctx(), "Beat ruler"),
+            ]
+        } else {
+            numeric_widths.clone()
+        };
+        let numeric_rows = wrapped_rows(rect.width(), 8.0, &numeric_height_widths, 6.0);
         let numeric_h = 4.0 + numeric_rows as f32 * 26.0 + (numeric_rows - 1) as f32 * 6.0 + 4.0;
         let bottom_reserved = control_h + numeric_h + INFO_H + 18.0;
         let controls_top = (rect.bottom() - bottom_reserved).max(top + 48.0);

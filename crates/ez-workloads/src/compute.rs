@@ -63,6 +63,7 @@ pub fn build(scale: f64) -> EzFile {
         Function {
             name: "mid".to_owned(),
             params: vec!["v".to_owned(), "lo".to_owned(), "hi".to_owned()],
+            template: None,
             outputs: vec!["result".to_owned()],
             locals: vec!["r".to_owned()],
             body: mid_body,
@@ -76,6 +77,7 @@ pub fn build(scale: f64) -> EzFile {
                 "cy".to_owned(),
                 "rad".to_owned(),
             ],
+            template: None,
             outputs: vec!["ox".to_owned(), "oy".to_owned()],
             locals: Vec::new(),
             body: orbit_body,

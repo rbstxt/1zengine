@@ -1,8 +1,8 @@
 //! コスチューム一覧。見た目は scratch-gui の asset-panel/selector に合わせる。
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    sync::Arc,
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    sync::{Arc, mpsc},
 };
 
 use egui::load::SizedTexture;
@@ -26,8 +26,12 @@ const NARROW_TILE_WIDTH: f32 = 64.0;
 const TILE_MARGIN_Y: f32 = 8.0;
 const TILE_STRIDE: f32 = TILE_SIZE + TILE_MARGIN_Y * 2.0;
 const THUMBNAIL_SIDE: u32 = 64;
+/// これより大きい SVG は wasm では先に小さい絵を作る（1枚でフレームを止めないため）。
+const HEAVY_SVG_BYTES: usize = 256 * 1024;
+const SMALL_THUMBNAIL_SIDE: u32 = 16;
 const THUMBNAIL_BUDGET_SECONDS: f64 = 0.004;
 const MAX_THUMBNAILS: usize = 512;
+const MAX_THUMB_THREADS: usize = 2;
 const MAIN_BUTTON: f32 = 44.0;
 const NEW_BUTTONS_PADDING: f32 = 12.0;
 
@@ -99,17 +103,105 @@ enum Thumb {
     Failed,
 }
 
-/// 縮小版の生成を時間 budget つきで行う cache。原本は毎フレーム decode しない。
+struct ThumbJob {
+    file: String,
+    bytes: Arc<[u8]>,
+    format: CostumeFormat,
+}
+
+/// 縮小版の cache。ネイティブでは生成を別スレッドへ出すため、
+/// 1枚の decode がフレームを止めない。用意できるまでは空の枠になる。
+/// wasm ではスレッドを使えないため、時間 budget の中だけで同期生成する。
 #[derive(Default)]
 pub struct CostumeThumbnails {
     thumbnails: HashMap<String, Thumb>,
     thumbnail_hold: HashMap<String, (String, f64)>,
+    pending: HashSet<String>,
+    queue: VecDeque<ThumbJob>,
+    in_flight: usize,
+    thumb_sender: Option<mpsc::Sender<(String, Option<ez_render::FrameRgba>)>>,
+    thumb_receiver: Option<mpsc::Receiver<(String, Option<ez_render::FrameRgba>)>>,
 }
 
 impl CostumeThumbnails {
     pub fn clear(&mut self) {
         self.thumbnails.clear();
         self.thumbnail_hold.clear();
+        self.pending.clear();
+        self.queue.clear();
+        self.in_flight = 0;
+    }
+
+    fn intern(
+        &mut self,
+        ctx: &egui::Context,
+        file: &str,
+        decoded: Option<ez_render::FrameRgba>,
+    ) -> Option<TextureHandle> {
+        let thumb = match decoded {
+            Some(mut image) => {
+                unpremultiply(&mut image.pixels);
+                let color = egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width as usize, image.height as usize],
+                    &image.pixels,
+                );
+                let texture = ctx.load_texture(
+                    format!("costume-thumb/{file}"),
+                    color,
+                    TextureOptions::LINEAR,
+                );
+                Thumb::Ready(texture)
+            }
+            None => Thumb::Failed,
+        };
+        if self.thumbnails.len() >= MAX_THUMBNAILS {
+            self.thumbnails.clear();
+        }
+        let ready = match &thumb {
+            Thumb::Ready(texture) => Some(texture.clone()),
+            Thumb::Failed => None,
+        };
+        self.thumbnails.insert(file.to_owned(), thumb);
+        ctx.request_repaint();
+        ready
+    }
+
+    /// 別スレッドの結果を取り込み、空いた枠へ次の仕事を出す。
+    fn poll_thumbnails(&mut self, ctx: &egui::Context) {
+        let mut results = Vec::new();
+        if let Some(receiver) = &self.thumb_receiver {
+            while let Ok(result) = receiver.try_recv() {
+                results.push(result);
+            }
+        }
+        for (file, decoded) in results {
+            self.pending.remove(&file);
+            self.in_flight = self.in_flight.saturating_sub(1);
+            self.intern(ctx, &file, decoded);
+        }
+        self.start_thumbs();
+    }
+
+    fn start_thumbs(&mut self) {
+        while self.in_flight < MAX_THUMB_THREADS
+            && let Some(job) = self.queue.pop_front()
+        {
+            if self.thumb_receiver.is_none() {
+                let (sender, receiver) = mpsc::channel();
+                self.thumb_sender = Some(sender);
+                self.thumb_receiver = Some(receiver);
+            }
+            let Some(sender) = self.thumb_sender.clone() else {
+                break;
+            };
+            self.in_flight += 1;
+            std::thread::spawn(move || {
+                let options = rw_paint::paint_svg_options();
+                let decoded =
+                    ez_render::costume_preview(job.bytes, job.format, THUMBNAIL_SIDE, &options);
+                let _ = sender.send((job.file, decoded));
+            });
+        }
     }
 
     /// 編集で素材が入れ替わった直後は、古い絵を短時間だけ表示してちらつきを避ける。
@@ -137,6 +229,7 @@ impl CostumeThumbnails {
         options: &resvg::usvg::Options,
         deadline: f64,
     ) -> Option<TextureHandle> {
+        self.poll_thumbnails(ctx);
         if let Some((origin, until)) = self.thumbnail_hold.get(file).cloned() {
             let now = now_seconds();
             if now < until {
@@ -157,35 +250,34 @@ impl CostumeThumbnails {
                 Thumb::Failed => None,
             };
         }
-        if now_seconds() > deadline {
-            return None;
-        }
-        let thumb = match ez_render::costume_preview(bytes, format, THUMBNAIL_SIDE, options) {
-            Some(mut image) => {
-                unpremultiply(&mut image.pixels);
-                let color = egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width as usize, image.height as usize],
-                    &image.pixels,
-                );
-                let texture = ctx.load_texture(
-                    format!("costume-thumb/{file}"),
-                    color,
-                    TextureOptions::LINEAR,
-                );
-                Thumb::Ready(texture)
+        if cfg!(target_arch = "wasm32") {
+            // wasm では別スレッドにできないため、budget を過ぎていたら空の枠でよい。
+            if now_seconds() > deadline {
+                return None;
             }
-            None => Thumb::Failed,
-        };
-        if self.thumbnails.len() >= MAX_THUMBNAILS {
-            self.thumbnails.clear();
+            // 重い SVG は低い解像度で先に作り、タイルが空のまま止まらないようにする。
+            let side = if format == CostumeFormat::Svg && bytes.len() > HEAVY_SVG_BYTES {
+                SMALL_THUMBNAIL_SIDE
+            } else {
+                THUMBNAIL_SIDE
+            };
+            let decoded = ez_render::costume_preview(bytes, format, side, options);
+            self.intern(ctx, file, decoded)
+        } else {
+            if self.pending.contains(file) || self.pending.len() >= MAX_THUMBNAILS {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                return None;
+            }
+            self.pending.insert(file.to_owned());
+            self.queue.push_back(ThumbJob {
+                file: file.to_owned(),
+                bytes,
+                format,
+            });
+            self.start_thumbs();
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            None
         }
-        let ready = match &thumb {
-            Thumb::Ready(texture) => Some(texture.clone()),
-            Thumb::Failed => None,
-        };
-        self.thumbnails.insert(file.to_owned(), thumb);
-        ctx.request_repaint();
-        ready
     }
 }
 
@@ -301,6 +393,50 @@ pub fn move_items(order: &[usize], moving: &BTreeSet<usize>, insertion: usize) -
     next.extend(moving_items);
     next.extend_from_slice(&remaining[target..]);
     next
+}
+
+/// 戻す・やり直しで並びが変わっても、選択は同じコスチューム（名前と file）を追う。
+/// 名前か file が変わっただけのものは同じ番号で追い、なくなったものは外す。
+pub fn remap_selection(
+    before: &[(String, String)],
+    selection: &BTreeSet<usize>,
+    after: &[(String, String)],
+) -> BTreeSet<usize> {
+    let mut claimed = HashSet::new();
+    let mut out = BTreeSet::new();
+    for &index in selection {
+        let Some(key) = before.get(index) else {
+            continue;
+        };
+        let exact = after
+            .iter()
+            .enumerate()
+            .find(|(position, candidate)| !claimed.contains(position) && *candidate == key)
+            .map(|(position, _)| position);
+        let position = exact.or_else(|| {
+            (index < after.len()
+                && !claimed.contains(&index)
+                && (after[index].0 == key.0 || after[index].1 == key.1))
+                .then_some(index)
+        });
+        if let Some(position) = position {
+            claimed.insert(position);
+            out.insert(position);
+        }
+    }
+    out
+}
+
+/// 単一の選択を [`remap_selection`] と同じ規則で写す。
+pub fn remap_index(
+    before: &[(String, String)],
+    index: Option<usize>,
+    after: &[(String, String)],
+) -> Option<usize> {
+    let index = index?;
+    remap_selection(before, &BTreeSet::from([index]), after)
+        .into_iter()
+        .next()
 }
 
 fn digit_run(chars: &[char], start: usize) -> (usize, String) {
@@ -1283,6 +1419,60 @@ mod tests {
         values.sort_by(|a, b| natural_name_compare(a, b));
         assert_eq!(values, names(&["item1", "item1a", "item2", "item10"]));
         assert_eq!(indices, vec![3, 2, 1, 0]);
+    }
+
+    fn keys(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(name, file)| ((*name).to_owned(), (*file).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn remap_selection_follows_costumes_after_reorder_undo() {
+        let before = keys(&[
+            ("a", "a.svg"),
+            ("b", "b.svg"),
+            ("c", "c.svg"),
+            ("d", "d.svg"),
+        ]);
+        // グループを動かして戻した並び。選択は番号でなく中身を追う。
+        let after = keys(&[
+            ("b", "b.svg"),
+            ("a", "a.svg"),
+            ("d", "d.svg"),
+            ("c", "c.svg"),
+        ]);
+        let selection = BTreeSet::from([1, 3]);
+        assert_eq!(
+            remap_selection(&before, &selection, &after),
+            BTreeSet::from([0, 2])
+        );
+        assert_eq!(remap_index(&before, Some(3), &after), Some(2));
+        assert_eq!(remap_index(&before, None, &after), None);
+    }
+
+    #[test]
+    fn remap_selection_drops_gone_and_keeps_renamed_or_replaced() {
+        let before = keys(&[("a", "a.svg"), ("b", "b.svg"), ("c", "c.svg")]);
+        // b が消えて c が前に詰まった場合、番号だけ残して c を選ばない。
+        let after = keys(&[("a", "a.svg"), ("c", "c.svg")]);
+        assert!(remap_selection(&before, &BTreeSet::from([1]), &after).is_empty());
+        assert_eq!(
+            remap_selection(&before, &BTreeSet::from([2]), &after),
+            BTreeSet::from([1])
+        );
+        // 改名（file は同じ）と素材入替（名前は同じ）は同じ番号で追う。
+        let renamed = keys(&[("a2", "a.svg"), ("b", "b.svg"), ("c", "c.svg")]);
+        assert_eq!(
+            remap_selection(&before, &BTreeSet::from([0]), &renamed),
+            BTreeSet::from([0])
+        );
+        let replaced = keys(&[("a", "a2.svg"), ("b", "b.svg"), ("c", "c.svg")]);
+        assert_eq!(
+            remap_selection(&before, &BTreeSet::from([0]), &replaced),
+            BTreeSet::from([0])
+        );
     }
 
     #[test]

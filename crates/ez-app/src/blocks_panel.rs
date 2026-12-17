@@ -221,13 +221,13 @@ impl Panel for BlocksPanel {
             egui::Stroke::new(1.0, ctx.theme.ui_black_transparent),
         );
 
-        let sections = self.editor.section_labels();
+        let sections = self.editor.sections();
         let current = self.editor.section();
         let theme = ctx.theme;
         let mut chosen = None;
         ui.scope_builder(
             UiBuilder::new()
-                .id_salt("block-section-tabs")
+                .id_salt("block-section-select")
                 .max_rect(header.shrink2(vec2(4.0, 3.0))),
             |ui| {
                 egui::ScrollArea::horizontal()
@@ -235,7 +235,7 @@ impl Panel for BlocksPanel {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for (section, label) in sections {
-                                if section_tab(ui, label, section == current, theme) {
+                                if section_tab(ui, &label, section == current, theme) {
                                     chosen = Some(section);
                                 }
                             }
@@ -247,6 +247,7 @@ impl Panel for BlocksPanel {
             self.editor.set_section(section);
         }
 
+        self.editor.set_display_seconds(ctx.transport.seconds());
         let editor_rect = Rect::from_min_max(egui::pos2(rect.left(), header.bottom()), rect.max);
         if editor_rect.is_positive() {
             let events = ui

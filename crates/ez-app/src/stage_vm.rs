@@ -109,6 +109,8 @@ fn program_input(project: &Project) -> Project {
     for costume in &mut input.costumes {
         costume.file.clear();
         costume.center = [0.0; 2];
+        // グループは一覧の表示だけの情報で、絵には関係しない。
+        costume.group = None;
     }
     input
 }

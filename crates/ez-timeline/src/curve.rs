@@ -397,6 +397,8 @@ impl<'a> CurveEditor<'a> {
         );
 
         ui.add_space(CONTROL_GAP);
+        // 数字欄もグラフと同じ吸着にし、Alt のときは吸着せず丸める。
+        let disable_snap = ui.input(|input| input.modifiers.alt);
         let mut fields = vec![
             ("Start", displayed.start, CurveField::Start),
             ("Length", displayed.length, CurveField::Length),
@@ -413,7 +415,17 @@ impl<'a> CurveEditor<'a> {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             for (label, value, field) in fields {
-                number_input(ui, label, value, field, 0.1, input_width, &mut events);
+                number_input(
+                    ui,
+                    label,
+                    value,
+                    field,
+                    0.1,
+                    input_width,
+                    disable_snap,
+                    &displayed,
+                    &mut events,
+                );
             }
         });
         events
@@ -521,6 +533,44 @@ fn icon_value(kind: EasingKind, t: f64) -> f64 {
     }
 }
 
+/// 拍はタイムラインの帯と同じ吸着。吸着を外したときは小数3桁に丸める。
+fn snap_or_round_beat(beat: f64, disable_snap: bool) -> f64 {
+    if disable_snap {
+        (beat * 1000.0).round() / 1000.0
+    } else {
+        crate::timeline::snap_beat(beat)
+    }
+}
+
+/// 縦の値などは画面の細かさに合わせて小数2桁に丸める。
+fn round_value(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// 数字欄の入力を、欄の種類に応じた丸めと吸着に通す。
+/// 拍の欄は表示上の拍（`start + offset` 起点）で吸着する。
+fn numeric_value(field: CurveField, edited: f64, args: &EasingArgs, disable_snap: bool) -> f64 {
+    match field {
+        CurveField::Start => snap_or_round_beat(edited + args.offset, disable_snap) - args.offset,
+        CurveField::Length => {
+            let base = args.start + args.offset;
+            (snap_or_round_beat(base + edited, disable_snap) - base).max(MIN_LENGTH)
+        }
+        CurveField::Offset => snap_or_round_beat(args.start + edited, disable_snap) - args.start,
+        CurveField::From | CurveField::To | CurveField::Power | CurveField::Speed => {
+            round_value(edited)
+        }
+    }
+}
+
+fn field_decimals(field: CurveField) -> usize {
+    match field {
+        CurveField::Start | CurveField::Length | CurveField::Offset => 3,
+        CurveField::From | CurveField::To | CurveField::Power | CurveField::Speed => 2,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn number_input(
     ui: &mut Ui,
     label: &'static str,
@@ -528,6 +578,8 @@ fn number_input(
     field: CurveField,
     speed: f64,
     width: f32,
+    disable_snap: bool,
+    args: &EasingArgs,
     events: &mut Vec<CurveEvent>,
 ) {
     let mut edited = value;
@@ -535,8 +587,10 @@ fn number_input(
         vec2(width, INPUT_HEIGHT),
         egui::DragValue::new(&mut edited)
             .speed(speed)
+            .max_decimals(field_decimals(field))
             .prefix(format!("{label} ")),
     );
+    let edited = numeric_value(field, edited, args, disable_snap);
     if response.changed() {
         if response.dragged() {
             events.push(CurveEvent::ValueDragged {
@@ -624,7 +678,8 @@ fn process_curve_input(
     }
 
     if down && let Some(pos) = pointer {
-        update_curve_drag(state, pos, math, events);
+        let disable_snap = ui.input(|input| input.modifiers.alt);
+        update_curve_drag(state, pos, math, disable_snap, events);
     }
 
     if released && let Some(drag) = state.drag.take() {
@@ -665,10 +720,37 @@ fn field_value(args: &EasingArgs, field: CurveField) -> f64 {
     }
 }
 
+/// 端の点のドラッグ。拍は表示上の位置で吸着し、縦の値は丸める。
+/// 押下位置からの差分で計算するため、丸めた値で点が震えない。
+fn endpoint_dragged(
+    original: &EasingArgs,
+    target: CurveDragTarget,
+    beat_delta: f64,
+    value_delta: f64,
+    disable_snap: bool,
+) -> EasingArgs {
+    let mut current = *original;
+    let base = original.start + original.offset;
+    match target {
+        CurveDragTarget::StartPoint => {
+            current.start = snap_or_round_beat(base + beat_delta, disable_snap) - original.offset;
+            current.from = round_value(original.from + value_delta);
+        }
+        CurveDragTarget::EndPoint => {
+            let end = snap_or_round_beat(base + original.length + beat_delta, disable_snap);
+            current.length = (end - base).max(MIN_LENGTH);
+            current.to = round_value(original.to + value_delta);
+        }
+        CurveDragTarget::Power => {}
+    }
+    current
+}
+
 fn update_curve_drag(
     state: &mut CurveEditorState,
     pos: Pos2,
     math: &dyn CurveMath,
+    disable_snap: bool,
     events: &mut Vec<CurveEvent>,
 ) {
     let Some(drag) = state.drag.as_mut() else {
@@ -680,13 +762,14 @@ fn update_curve_drag(
     let value_len = (drag.position_range.1 - drag.position_range.0).max(1e-12);
     let value_delta = -f64::from(pos.y - drag.press.y) / f64::from(drag.height) * value_len;
     match drag.target {
-        CurveDragTarget::StartPoint => {
-            drag.current.start = drag.original.start + beat_delta;
-            drag.current.from = drag.original.from + value_delta;
-        }
-        CurveDragTarget::EndPoint => {
-            drag.current.length = (drag.original.length + beat_delta).max(MIN_LENGTH);
-            drag.current.to = drag.original.to + value_delta;
+        CurveDragTarget::StartPoint | CurveDragTarget::EndPoint => {
+            drag.current = endpoint_dragged(
+                &drag.original,
+                drag.target,
+                beat_delta,
+                value_delta,
+                disable_snap,
+            );
         }
         CurveDragTarget::Power => {
             let domain_len = (drag.domain.1 - drag.domain.0).max(1e-12);
@@ -698,7 +781,7 @@ fn update_curve_drag(
             let args = drag.current;
             let fitted = math.fit_power(&args, beat, value);
             let fallback = (drag.original.power - f64::from(pos.y - drag.press.y) / 40.0).max(0.01);
-            drag.current.power = fitted.unwrap_or(fallback);
+            drag.current.power = round_value(fitted.unwrap_or(fallback));
         }
     }
     let target = drag.target;
@@ -1001,4 +1084,84 @@ fn curve_points(
         }
     }
     points
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn beat_snaps_like_timeline_and_rounds_when_snap_is_off() {
+        assert!(close(snap_or_round_beat(2.24, false), 2.25));
+        assert!(close(snap_or_round_beat(2.34, false), 2.0 + 1.0 / 3.0));
+        assert!(close(snap_or_round_beat(8.471_581_569_115_816, false), 8.5));
+        assert!(close(
+            snap_or_round_beat(8.471_581_569_115_816, true),
+            8.472
+        ));
+        assert!(close(round_value(8.471_581_569_115_816), 8.47));
+        assert!(close(round_value(-1.234), -1.23));
+    }
+
+    #[test]
+    fn endpoint_drag_snaps_displayed_beat_and_rounds_value() {
+        let original = EasingArgs {
+            start: 1.0,
+            length: 2.0,
+            from: 0.0,
+            to: 1.0,
+            offset: 0.25,
+            power: 3.0,
+            speed: 1.0,
+            ..Default::default()
+        };
+        // 表示上の開始は 1.25。+0.31 で 1.56 になり、吸着で 1.5 へ寄る。
+        let moved = endpoint_dragged(&original, CurveDragTarget::StartPoint, 0.31, 0.456, false);
+        assert!(close(moved.start, 1.25));
+        assert!(close(moved.from, 0.46));
+        // Alt では吸着せず小数3桁に丸める。
+        let moved = endpoint_dragged(&original, CurveDragTarget::StartPoint, 0.3116, 0.454, true);
+        assert!(close(moved.start, 1.312));
+        assert!(close(moved.from, 0.45));
+        // 終端は表示上の終端 3.25 を起点に吸着する。
+        let moved = endpoint_dragged(&original, CurveDragTarget::EndPoint, 0.4, -0.006, false);
+        assert!(close(moved.start + moved.offset + moved.length, 11.0 / 3.0));
+        assert!(close(moved.to, 0.99));
+    }
+
+    #[test]
+    fn numeric_fields_use_the_same_rounding_as_the_graph() {
+        let args = EasingArgs {
+            start: 1.0,
+            offset: 0.25,
+            length: 2.0,
+            ..Default::default()
+        };
+        // Start は表示上の拍で吸着する。
+        assert!(close(
+            numeric_value(CurveField::Start, 1.31, &args, false),
+            1.25
+        ));
+        assert!(close(
+            numeric_value(CurveField::Start, 1.3116, &args, true),
+            1.312
+        ));
+        // Length は終端の拍で吸着する。
+        assert!(close(
+            numeric_value(CurveField::Length, 2.4, &args, false),
+            11.0 / 3.0 - 1.25
+        ));
+        assert!(close(
+            numeric_value(CurveField::From, 8.471_581, &args, false),
+            8.47
+        ));
+        assert!(close(
+            numeric_value(CurveField::Power, 3.456, &args, false),
+            3.46
+        ));
+    }
 }

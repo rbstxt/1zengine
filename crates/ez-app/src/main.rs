@@ -1,5 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    rw_i18n::force_english();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("1zengine")
