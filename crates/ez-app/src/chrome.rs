@@ -45,6 +45,7 @@ pub enum MenuAction {
     Redo,
     GoStart,
     ToggleTheme,
+    Version,
 }
 
 pub struct MenuRow {

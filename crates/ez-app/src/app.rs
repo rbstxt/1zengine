@@ -705,25 +705,7 @@ impl EditorApp {
                     (EditorMenu::File, BarIcon::File, "ファイル"),
                     (EditorMenu::Edit, BarIcon::Edit, "編集"),
                 ];
-                let menu_width: f32 = menu_items
-                    .iter()
-                    .map(|(_, _, label)| chrome::bar_item_width(ui.ctx(), label) + chrome::SPACE)
-                    .sum();
-                let divider_width = 1.0 + chrome::SPACE;
-                let title_min_width = 32.0;
-                let full_version_width =
-                    text::width(ui.ctx(), APP_TITLE, text::NORMAL, false) + 4.0;
-                let version_width = full_version_width.min(
-                    (left_rect.width() - 6.0 - 4.0 - menu_width - divider_width - title_min_width)
-                        .max(0.0),
-                );
-                let show_version = version_width >= 24.0;
-
                 ui.add_space(6.0);
-                if show_version {
-                    Self::menu_label_width(ui, APP_TITLE, version_width, &theme);
-                    ui.add_space(4.0);
-                }
                 for (menu, icon, label) in menu_items {
                     let width = chrome::bar_item_width(ui.ctx(), label);
                     if ui.available_width() < width {
@@ -786,15 +768,19 @@ impl EditorApp {
             };
             if let Some(anchor) = anchor {
                 let rows = match menu {
-                    EditorMenu::Settings => vec![MenuRow::new(
-                        if self.dark {
-                            "明るい配色"
-                        } else {
-                            "暗い配色"
-                        },
-                        MenuAction::ToggleTheme,
-                        true,
-                    )],
+                    EditorMenu::Settings => vec![
+                        MenuRow::new(APP_TITLE, MenuAction::Version, false),
+                        MenuRow::new(
+                            if self.dark {
+                                "明るい配色"
+                            } else {
+                                "暗い配色"
+                            },
+                            MenuAction::ToggleTheme,
+                            true,
+                        )
+                        .section(),
+                    ],
                     EditorMenu::File => vec![
                         MenuRow::new("開く", MenuAction::Open, true),
                         MenuRow::new("サンプルを開く", MenuAction::OpenSample, true),
@@ -827,6 +813,7 @@ impl EditorApp {
                         MenuAction::Redo => redo = can_redo,
                         MenuAction::GoStart => go_start = true,
                         MenuAction::ToggleTheme => toggle_theme = true,
+                        MenuAction::Version => {}
                     }
                     self.open_menu = None;
                 } else {
