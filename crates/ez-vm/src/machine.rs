@@ -61,6 +61,7 @@ pub struct Machine {
     clock: ClockNow,
     block: Option<BlockId>,
     steps: u32,
+    frame_step_limit: u32,
     step_kind: &'static str,
     bezier_cache: Option<(String, Arc<[Cubic]>)>,
     diags: Vec<Diagnostic>,
@@ -90,7 +91,7 @@ impl Machine {
         self.restore();
         self.effects = Effects::default();
         self.clock = self.program.clock.at(seconds);
-        self.steps = FRAME_STEP_LIMIT;
+        self.steps = self.frame_step_limit;
         self.step_kind = "フレーム";
         self.block = None;
     }
@@ -143,6 +144,12 @@ impl Machine {
         &self.diags
     }
 
+    /// 上限へ達するテストを短くする。作品の実行では既定値のままにする。
+    #[doc(hidden)]
+    pub fn set_frame_step_limit_for_test(&mut self, limit: u32) {
+        self.frame_step_limit = limit;
+    }
+
     fn blank(program: Arc<Program>) -> Self {
         let nums = program.num_init.clone();
         let vals = program
@@ -183,6 +190,7 @@ impl Machine {
             },
             block: None,
             steps: FRAME_STEP_LIMIT,
+            frame_step_limit: FRAME_STEP_LIMIT,
             step_kind: "初期化",
             bezier_cache: None,
             diags: Vec::new(),

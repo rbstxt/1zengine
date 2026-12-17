@@ -6,9 +6,14 @@ mod locals;
 use super::{DrawCommand, Machine, Program, RuntimeError};
 use crate::value::{BIN_MOD, bin_num, cmp_flag, compare_nums, un_num};
 use js_sys::{Function, Object, Reflect, WebAssembly};
+use std::cell::Cell;
 use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
+
+thread_local! {
+    static FAIL_EXEC: Cell<bool> = Cell::new(false);
+}
 
 /// 生成中も同じ Program の Machine で解釈実行できる。
 pub struct WasmFrame {
@@ -16,10 +21,23 @@ pub struct WasmFrame {
     run: Option<Function>,
     writes: Vec<u32>,
     bytes: usize,
+    fail_next: bool,
 }
 
 impl WasmFrame {
     pub async fn compile(program: Arc<Program>) -> Option<Self> {
+        if !encode::worth(&program.code) {
+            return None;
+        }
+        Self::compile_unchecked(program).await
+    }
+
+    /// 照合テストでは、軽い作品でも生成経路を確かめる。
+    pub async fn compile_forced(program: Arc<Program>) -> Option<Self> {
+        Self::compile_unchecked(program).await
+    }
+
+    async fn compile_unchecked(program: Arc<Program>) -> Option<Self> {
         let (bytes, writes) = encode::module(&program.code)?;
         let env = Object::new();
         let imports = Object::new();
@@ -51,6 +69,7 @@ impl WasmFrame {
             run: Some(run),
             writes,
             bytes: bytes.len(),
+            fail_next: false,
         })
     }
 
@@ -60,6 +79,11 @@ impl WasmFrame {
 
     pub fn active(&self) -> bool {
         self.run.is_some()
+    }
+
+    #[doc(hidden)]
+    pub fn fail_next_for_test(&mut self) {
+        self.fail_next = true;
     }
 
     pub fn frame(
@@ -72,17 +96,16 @@ impl WasmFrame {
             && Arc::ptr_eq(&machine.program, &self.program)
         {
             machine.begin_frame(seconds, out);
-            // 直接書くスロットは、分岐で書かなかった分も含め次回に戻す。
-            for &slot in &self.writes {
-                machine.num_stamp[slot as usize] = 1;
-            }
-            machine.dirty_nums.extend_from_slice(&self.writes);
             let clock = [
                 machine.clock.beat,
                 machine.clock.seconds,
                 machine.clock.section,
                 machine.clock.lyric,
             ];
+            let fail = std::mem::take(&mut self.fail_next);
+            if fail {
+                FAIL_EXEC.with(|flag| flag.set(true));
+            }
             // 数値の配列は実行中に伸縮しない。出力は再確保できるよう Vec 自体を渡す。
             let result = run.call6(
                 &JsValue::UNDEFINED,
@@ -93,18 +116,62 @@ impl WasmFrame {
                 &(clock.as_ptr() as u32).into(),
                 &(&raw mut machine.steps as u32).into(),
             );
+            if fail {
+                FAIL_EXEC.with(|flag| flag.set(false));
+            }
             if result.is_ok() {
+                self.record_writes(machine);
                 return Ok(());
             }
-            // 上限に達した場合も、元の命令単位で正確な停止位置を求め直す。
+            // 途中まで進んだ直接書き込みを、やり直す前にすべて戻せるようにする。
+            self.mark_all_writes(machine);
             self.run = None;
         }
         machine.frame(seconds, out)
     }
+
+    fn record_writes(&self, machine: &mut Machine) {
+        for &slot in &self.writes {
+            let index = slot as usize;
+            if machine.num_stamp.get(index).copied() != Some(0) {
+                continue;
+            }
+            let changed = match (
+                machine.nums.get(index).copied(),
+                machine.num_base.get(index).copied(),
+            ) {
+                (Some(current), Some(base)) => current.to_bits() != base.to_bits(),
+                _ => false,
+            };
+            if changed {
+                note_write(machine, slot);
+            }
+        }
+    }
+
+    fn mark_all_writes(&self, machine: &mut Machine) {
+        for &slot in &self.writes {
+            note_write(machine, slot);
+        }
+    }
+}
+
+fn note_write(machine: &mut Machine, slot: u32) {
+    let index = slot as usize;
+    if machine.num_stamp.get(index).copied() != Some(0) {
+        return;
+    }
+    machine.num_stamp[index] = 1;
+    machine.dirty_nums.push(slot);
 }
 
 extern "C" fn exec(machine: &mut Machine, out: &mut Vec<DrawCommand>, pc: u32) -> u32 {
-    let op = machine.program.code.ops[pc as usize];
+    if FAIL_EXEC.with(|flag| flag.replace(false)) {
+        return 1;
+    }
+    let Some(&op) = machine.program.code.ops.get(pc as usize) else {
+        return 1;
+    };
     u32::from(machine.exec(op, &mut 0, out).is_err())
 }
 

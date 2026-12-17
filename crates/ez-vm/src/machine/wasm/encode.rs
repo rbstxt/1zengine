@@ -15,6 +15,7 @@ const STEPS: u8 = 5;
 const FIRST: u8 = 6;
 const TEMP: u8 = 7;
 const IMPORTS: u32 = 4;
+const STRAIGHT_LINE_MIN: usize = 64;
 
 #[derive(Default)]
 struct Bytes {
@@ -114,6 +115,66 @@ impl Bytes {
     }
 }
 
+/// 繰り返しがない短い作品では、モジュールを呼ぶ手間が計算の短縮を上回る。
+/// 64命令は直線的な式や1枚の絵の切り替えより上、繰り返しを使う題材より下に置く。
+pub(super) fn worth(code: &Compiled) -> bool {
+    let Some(frame) = frame_range(code) else {
+        return true;
+    };
+    let mut pending = vec![frame];
+    let mut seen = vec![false; code.func_entry.len()];
+    let mut ops_total = 0_usize;
+    let mut repeated = false;
+    while let Some(range) = pending.pop() {
+        ops_total += (range.end - range.start) as usize;
+        for pc in range {
+            let Some(op) = code.ops.get(pc as usize).copied() else {
+                return true;
+            };
+            match op {
+                Op::Call { func } => {
+                    let index = func as usize;
+                    if let Some(mark) = seen.get_mut(index)
+                        && !*mark
+                    {
+                        *mark = true;
+                        let Some(range) = function_range(code, index) else {
+                            return true;
+                        };
+                        pending.push(range);
+                    }
+                }
+                Op::Batch(_) => repeated = true,
+                _ if branch(op).is_some_and(|target| target <= pc) => repeated = true,
+                _ => {}
+            }
+        }
+    }
+    repeated || ops_total >= STRAIGHT_LINE_MIN
+}
+
+fn function_range(code: &Compiled, index: usize) -> Option<Range<u32>> {
+    let start = code.func_entry.get(index).copied()?;
+    let end = code
+        .func_entry
+        .get(index + 1)
+        .copied()
+        .unwrap_or(code.init_ip);
+    valid_range(code, start, end)
+}
+
+fn frame_range(code: &Compiled) -> Option<Range<u32>> {
+    valid_range(code, code.frame_ip, code.ops.len() as u32)
+}
+
+fn valid_range(code: &Compiled, start: u32, end: u32) -> Option<Range<u32>> {
+    if start > end || end as usize > code.ops.len() {
+        None
+    } else {
+        Some(start..end)
+    }
+}
+
 pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
     let mut bytes = Bytes::default();
     bytes.put(b"\0asm\x01\0\0\0");
@@ -160,13 +221,13 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
     bodies.uint(count);
     let mut writes = BTreeSet::new();
     for i in 0..count as usize {
-        let range = if let Some(&start) = code.func_entry.get(i) {
-            start..code.func_entry.get(i + 1).copied().unwrap_or(code.init_ip)
+        let range = if i < code.func_entry.len() {
+            function_range(code, i)?
         } else {
-            code.frame_ip..code.ops.len() as u32
+            frame_range(code)?
         };
-        let locals =
-            super::locals::registers(code, &code.ops[range.start as usize..range.end as usize]);
+        let ops = code.ops.get(range.start as usize..range.end as usize)?;
+        let locals = super::locals::registers(code, ops);
         let mut instructions = Bytes {
             data: vec![2, 1, I32],
             locals,
@@ -181,12 +242,15 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
             bytes: instructions,
         };
         for pc in range.clone() {
-            if let Some(target) = branch(code.ops[pc as usize]) {
+            let Some(op) = code.ops.get(pc as usize).copied() else {
+                return None;
+            };
+            if let Some(target) = branch(op) {
                 if !range.contains(&target) {
                     return None;
                 }
                 if target <= pc {
-                    let repeat = matches!(code.ops[pc as usize], Op::JumpIf { .. });
+                    let repeat = matches!(op, Op::JumpIf { .. });
                     let start = target.checked_sub(u32::from(repeat))?;
                     if start < range.start || body.loops.insert(start, (pc, repeat)).is_some() {
                         return None;
@@ -218,8 +282,8 @@ struct Body<'a> {
 }
 
 impl Body<'_> {
-    fn op(&self, pc: u32) -> Op {
-        self.code.ops[pc as usize]
+    fn op(&self, pc: u32) -> Option<Op> {
+        self.code.ops.get(pc as usize).copied()
     }
 
     // 同じ深さの前方ジャンプは、行き先が遠い順に block を開く。
@@ -237,7 +301,7 @@ impl Body<'_> {
                 pc = last + 1;
                 continue;
             }
-            if let Some(ip) = branch(self.op(pc))
+            if let Some(ip) = branch(self.op(pc)?)
                 && ip > pc
             {
                 if ip > range.end {
@@ -261,7 +325,7 @@ impl Body<'_> {
             if let Some((last, repeat)) = self.loops.remove(&pc) {
                 if repeat {
                     // 回数指定は初回だけ本体を飛ばし、末尾の条件から始める。
-                    let Op::Jump(check) = self.op(pc) else {
+                    let Op::Jump(check) = self.op(pc)? else {
                         return None;
                     };
                     self.bytes.charge(1);
@@ -290,7 +354,7 @@ impl Body<'_> {
             }
             let start = pc;
             loop {
-                let op = self.op(pc);
+                let op = self.op(pc)?;
                 pc += 1;
                 if pc == range.end
                     || targets.contains(&pc)
@@ -319,7 +383,7 @@ impl Body<'_> {
     }
 
     fn instruction(&mut self, pc: u32) -> Option<()> {
-        let op = self.op(pc);
+        let op = self.op(pc)?;
         let w = &mut self.bytes;
         match op {
             Op::SetBlock(_) => {}
@@ -382,7 +446,7 @@ impl Body<'_> {
                     w.put(&[0x20, REGS]);
                 }
                 match op {
-                    Op::NImm { c, .. } => w.float(self.code.consts[c as usize]),
+                    Op::NImm { c, .. } => w.float(*self.code.consts.get(c as usize)?),
                     Op::NCopy { src, .. } => w.reg(src),
                     Op::NLoad { slot, .. } => w.load(NUMS, slot),
                     Op::Clock { kind, .. } => w.load(CLOCK, kind.into()),

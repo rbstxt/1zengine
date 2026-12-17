@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ez_core::DrawCommand;
+use ez_core::{DrawCommand, Project, VarKind};
 use ez_file::EzFile;
 use ez_render::Renderer;
 use wasm_bindgen::prelude::*;
@@ -583,7 +583,7 @@ struct Runner {
 
 #[cfg(feature = "vm")]
 impl Runner {
-    async fn new(project: &ez_core::Project, generate: bool) -> Result<Self, Error> {
+    async fn new(project: &Project, generate: bool, force: bool) -> Result<Self, Error> {
         let started = now();
         let program = Arc::new(Program::compile(project).map_err(|errors| {
             errors
@@ -596,7 +596,11 @@ impl Runner {
         let machine = Machine::new(program.clone())?;
         let initialized = now();
         let wasm = if generate {
-            WasmFrame::compile(program).await
+            if force {
+                WasmFrame::compile_forced(program).await
+            } else {
+                WasmFrame::compile(program).await
+            }
         } else {
             None
         };
@@ -630,38 +634,171 @@ impl Runner {
 }
 
 #[cfg(feature = "vm")]
+fn parse_project(bytes: &[u8], json: bool) -> Result<Project, Error> {
+    if json {
+        Ok(serde_json::from_slice(bytes)?)
+    } else {
+        Ok(EzFile::read(bytes)?.project)
+    }
+}
+
+#[cfg(feature = "vm")]
 #[wasm_bindgen(js_name = compareVm)]
 pub async fn compare_vm(bytes: Vec<u8>, json: bool) -> Result<usize, JsValue> {
-    compare_frames(&bytes, json)
+    let project = parse_project(&bytes, json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    compare_frames(&project, true, 0, false)
         .await
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 #[cfg(feature = "vm")]
-async fn compare_frames(bytes: &[u8], json: bool) -> Result<usize, Error> {
-    let project = if json {
-        serde_json::from_slice(bytes)?
-    } else {
-        EzFile::read(bytes)?.project
-    };
-    let mut reference = Runner::new(&project, false).await?;
-    let mut generated = Runner::new(&project, true).await?;
+#[wasm_bindgen(js_name = compareVmFallback)]
+pub async fn compare_vm_fallback(
+    bytes: Vec<u8>,
+    json: bool,
+    step_limit: u32,
+    fail_wasm: bool,
+) -> Result<usize, JsValue> {
+    let project = parse_project(&bytes, json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    compare_frames(&project, false, step_limit, fail_wasm)
+        .await
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[cfg(feature = "vm")]
+#[wasm_bindgen(js_name = wasmCompiles)]
+pub async fn wasm_compiles(bytes: Vec<u8>, json: bool) -> Result<bool, JsValue> {
+    let project = parse_project(&bytes, json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let program = Program::compile(&project).map_err(|errors| {
+        JsValue::from_str(
+            &errors
+                .iter()
+                .map(|error| error.message.clone())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })?;
+    Ok(WasmFrame::compile(Arc::new(program)).await.is_some())
+}
+
+#[cfg(feature = "vm")]
+async fn compare_frames(
+    project: &Project,
+    require_wasm: bool,
+    step_limit: u32,
+    fail_wasm: bool,
+) -> Result<usize, Error> {
+    let mut reference = Runner::new(project, false, false).await?;
+    let mut generated = Runner::new(project, true, true).await?;
+    if generated.wasm.is_none() {
+        return Err("wasm を生成できませんでした".into());
+    }
+    if step_limit != 0 {
+        reference.machine.set_frame_step_limit_for_test(step_limit);
+        generated.machine.set_frame_step_limit_for_test(step_limit);
+    }
     let (mut a, mut b) = (Vec::new(), Vec::new());
     let mut count = 0;
-    for time in [0., 1. / 60., 1., 3.125, 5.75, 9., 4., 0., 3.125] {
-        reference.frame(time, &mut a)?;
-        generated.frame(time, &mut b)?;
-        if generated.mode() != "wasm" {
+    for (index, time) in [0., 1. / 60., 1., 3.125, 5.75, 9., 4., 0., 3.125]
+        .into_iter()
+        .enumerate()
+    {
+        if index == 0 && fail_wasm {
+            let Some(wasm) = generated.wasm.as_mut() else {
+                return Err("失敗させる wasm がありません".into());
+            };
+            wasm.fail_next_for_test();
+        }
+        let result_a = reference.frame(time, &mut a);
+        let result_b = generated.frame(time, &mut b);
+        if result_a != result_b {
+            return Err(
+                format!("{time} 秒の実行結果が違います: {result_a:?} / {result_b:?}").into(),
+            );
+        }
+        if require_wasm && generated.mode() != "wasm" {
             return Err("wasm を実行できませんでした".into());
         }
-        if bytemuck::cast_slice::<_, u8>(&a) != bytemuck::cast_slice::<_, u8>(&b)
-            || reference.machine.diagnostics() != generated.machine.diagnostics()
-        {
-            return Err(format!("{time} 秒の描画命令または診断が違います").into());
+        if bytemuck::cast_slice::<_, u8>(&a) != bytemuck::cast_slice::<_, u8>(&b) {
+            return Err(format!("{time} 秒の描画命令が違います").into());
         }
+        if reference.machine.diagnostics() != generated.machine.diagnostics() {
+            return Err(format!("{time} 秒の診断が違います").into());
+        }
+        compare_state(project, &reference.machine, &generated.machine, time)?;
         count += a.len();
     }
     Ok(count)
+}
+
+#[cfg(feature = "vm")]
+fn compare_state(
+    project: &Project,
+    reference: &Machine,
+    generated: &Machine,
+    time: f64,
+) -> Result<(), Error> {
+    for var in &project.vars {
+        match &var.kind {
+            VarKind::Scalar => compare_value(reference, generated, &var.name, None, time)?,
+            VarKind::Array { len } => {
+                for index in 1..=*len {
+                    compare_value(reference, generated, &var.name, Some(index), time)?;
+                }
+            }
+            VarKind::List => {
+                for index in 1usize.. {
+                    let a = reference.value(&var.name, Some(index));
+                    let b = generated.value(&var.name, Some(index));
+                    if a.is_none() && b.is_none() {
+                        break;
+                    }
+                    if !same_value_opt(a.as_ref(), b.as_ref()) {
+                        return Err(
+                            format!("{time} 秒の {}[{index}] が違います: {a:?} / {b:?}").into()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "vm")]
+fn compare_value(
+    reference: &Machine,
+    generated: &Machine,
+    name: &str,
+    index: Option<usize>,
+    time: f64,
+) -> Result<(), Error> {
+    let a = reference.value(name, index);
+    let b = generated.value(name, index);
+    if !same_value_opt(a.as_ref(), b.as_ref()) {
+        let at = index.map_or(String::new(), |index| format!("[{index}]"));
+        return Err(format!("{time} 秒の {name}{at} が違います: {a:?} / {b:?}").into());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "vm")]
+fn same_value_opt(a: Option<&ez_vm::Value>, b: Option<&ez_vm::Value>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same_value(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+#[cfg(feature = "vm")]
+fn same_value(a: &ez_vm::Value, b: &ez_vm::Value) -> bool {
+    match (a, b) {
+        (ez_vm::Value::Num(a), ez_vm::Value::Num(b)) => a.to_bits() == b.to_bits(),
+        (ez_vm::Value::Text(a), ez_vm::Value::Text(b)) => a == b,
+        (ez_vm::Value::Bool(a), ez_vm::Value::Bool(b)) => a == b,
+        _ => false,
+    }
 }
 
 #[cfg(feature = "vm")]
@@ -783,7 +920,7 @@ async fn measure_vm(
     let started = now();
     let file = EzFile::read(bytes)?;
     let load_ms = now() - started;
-    let mut machine = Runner::new(&file.project, generate).await?;
+    let mut machine = Runner::new(&file.project, generate, false).await?;
 
     let gpu = setup_gpu(canvas).await?;
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
@@ -937,7 +1074,7 @@ async fn measure_vm_shot(
     let started = now();
     let file = EzFile::read(bytes)?;
     let load_ms = now() - started;
-    let mut machine = Runner::new(&file.project, generate).await?;
+    let mut machine = Runner::new(&file.project, generate, false).await?;
 
     let gpu = setup_gpu(canvas).await?;
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
