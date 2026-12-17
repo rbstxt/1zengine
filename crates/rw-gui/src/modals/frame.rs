@@ -155,7 +155,7 @@ impl ModalSpec {
         self
     }
 
-    pub(super) fn prompt(mut self, content_width: f32) -> Self {
+    pub fn prompt(mut self, content_width: f32) -> Self {
         self.prompt_width = Some(content_width);
         self
     }

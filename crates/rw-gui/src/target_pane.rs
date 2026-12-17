@@ -50,8 +50,9 @@ pub(crate) mod widgets;
 
 pub use sprite_info::SpriteInfoSize;
 pub use sprite_list::search_sprites_id;
-pub(crate) use widgets::ContextMenuItem;
-pub use widgets::show_drag_layer;
+pub use widgets::{
+    ContextMenuItem, open_context_menu, show_context_menu_local, show_drag_layer,
+};
 
 pub fn show(
     ui: &mut Ui,

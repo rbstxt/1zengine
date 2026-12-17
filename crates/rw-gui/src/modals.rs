@@ -29,7 +29,7 @@ pub mod data;
 mod dialogs;
 mod extension_gallery;
 mod fonts;
-mod frame;
+pub mod frame;
 pub mod stage_recording;
 mod library;
 pub mod loader;
