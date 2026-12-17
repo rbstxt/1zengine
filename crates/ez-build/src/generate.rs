@@ -81,7 +81,7 @@ pub struct Track {
 }
 
 impl Track {
-    fn frame_reset() -> Self {
+    pub(crate) fn frame_reset() -> Self {
         Self {
             ez: std::array::from_fn(|_| Some(SExpr::Num(0.0))),
             emitted: [Some(0.0); 7],
@@ -218,6 +218,9 @@ pub struct Gen<'a> {
     temps: HashMap<String, (String, String, bool)>,
     temp_lists: HashMap<String, (String, String)>,
     pub plans: HashMap<String, GlobalPlan>,
+    pub(crate) extra_defs: Vec<DefInfo>,
+    pub(crate) extra_def_base: usize,
+    pub(crate) hsva_proc_defs: HashMap<String, usize>,
     func_plans: Vec<FuncPlan>,
     func_by_name: HashMap<String, usize>,
     def_index_of_func: HashMap<usize, usize>,
@@ -416,6 +419,9 @@ impl<'a> Gen<'a> {
             temps: HashMap::new(),
             temp_lists: HashMap::new(),
             plans: HashMap::new(),
+            extra_defs: Vec::new(),
+            extra_def_base: 0,
+            hsva_proc_defs: HashMap::new(),
             func_plans: Vec::new(),
             func_by_name: HashMap::new(),
             def_index_of_func: HashMap::new(),
@@ -427,7 +433,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn next_id(&mut self) -> String {
+    pub(crate) fn next_id(&mut self) -> String {
         let id = self.next_id.to_string();
         self.next_id += 1;
         id
@@ -1401,6 +1407,8 @@ impl<'a> Gen<'a> {
             }
         }
 
+        self.extra_def_base = defs.len();
+
         // 本体を生成する。
         let init_body = {
             let mut stmts = self.init_prologue();
@@ -1434,6 +1442,8 @@ impl<'a> Gen<'a> {
         if !self.errors.is_empty() {
             return Err(std::mem::take(&mut self.errors));
         }
+        let mut defs = defs;
+        defs.extend(std::mem::take(&mut self.extra_defs));
         Ok(BuiltProgram {
             defs,
             flag_body,

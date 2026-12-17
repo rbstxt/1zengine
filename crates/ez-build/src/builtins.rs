@@ -3,7 +3,8 @@
 use ez_core::{Assign, Builtin, Clock, Expr, MathOp, Output, Place};
 
 use crate::generate::{
-    Ctx, EFF_BRIGHT, EFF_COLOR, EFF_FISHEYE, EFF_GHOST, EffectOverride, FlagSpec, Gen, Track,
+    Ctx, EFF_BRIGHT, EFF_COLOR, EFF_FISHEYE, EFF_GHOST, EFF_NAMES, EffectOverride, FlagSpec, Gen,
+    Track,
 };
 use crate::ir::{
     ConstVal, SExpr, SStmt, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt,
@@ -945,6 +946,131 @@ impl<'a> Gen<'a> {
 
     // ---------- HSVA ----------
 
+    fn hsva_effects_zero(track: &Track) -> bool {
+        track.ez.iter().all(|expr| {
+            matches!(
+                expr.as_ref().and_then(SExpr::const_val),
+                Some(ConstVal::Num(n)) if n == 0.0
+            )
+        })
+    }
+
+    fn hsva_zero_catchup(track: &mut Track) -> Vec<SStmt> {
+        let mut out = Vec::new();
+        for (i, effect) in EFF_NAMES.iter().enumerate() {
+            if track.emitted[i] != Some(0.0) {
+                out.push(SStmt::SetEffect {
+                    effect: *effect,
+                    value: SExpr::Num(0.0),
+                });
+            }
+            track.emitted[i] = Some(0.0);
+        }
+        out
+    }
+
+    fn hsva_proc_key(no_cam: &FlagSpec, no_hue: &FlagSpec, fisheye_input: bool) -> String {
+        fn flag_bit(value: Option<bool>) -> char {
+            match value {
+                Some(true) => 't',
+                Some(false) => 'f',
+                None => 'd',
+            }
+        }
+        format!(
+            "{}{}{}",
+            flag_bit(no_cam.konst),
+            flag_bit(no_hue.konst),
+            if fisheye_input { 'f' } else { '0' }
+        )
+    }
+
+    fn hsva_proc_def(
+        &mut self,
+        key: &str,
+        no_cam: &FlagSpec,
+        no_hue: &FlagSpec,
+        fisheye_input: bool,
+    ) -> usize {
+        if let Some(def) = self.hsva_proc_defs.get(key) {
+            return *def;
+        }
+        let serial = self.hsva_proc_defs.len();
+        let def_pos = self.extra_defs.len();
+        let def_index = self.extra_def_base + def_pos;
+        self.hsva_proc_defs.insert(key.to_owned(), def_index);
+
+        let mut names: Vec<&str> = vec!["x", "y", "d", "z", "c", "h", "s", "v", "a"];
+        if fisheye_input {
+            names.push("fe");
+        }
+        if no_hue.konst.is_none() {
+            names.push("nh");
+        }
+        if no_cam.konst.is_none() {
+            names.push("nc");
+        }
+        let placeholders = " %s".repeat(names.len());
+        let proccode = format!("~h{serial}{placeholders}");
+        let arg_ids = (0..names.len()).map(|_| self.next_id()).collect::<Vec<_>>();
+        self.extra_defs.push(crate::ir::DefInfo {
+            proccode,
+            direct_params: names.iter().map(|name| (*name).to_owned()).collect(),
+            arg_ids,
+            warp: true,
+            body: Vec::new(),
+        });
+
+        let arg = |name: &str| SExpr::Arg {
+            name: name.to_owned(),
+        };
+        let hp = HsvaParams {
+            h: arg("h"),
+            s: arg("s"),
+            v: arg("v"),
+            a: arg("a"),
+        };
+        let cam_spec = match no_cam.konst {
+            Some(value) => FlagSpec::konst(value),
+            None => FlagSpec {
+                expr: arg("nc"),
+                konst: None,
+            },
+        };
+        let hue_spec = match no_hue.konst {
+            Some(value) => FlagSpec::konst(value),
+            None => FlagSpec {
+                expr: arg("nh"),
+                konst: None,
+            },
+        };
+        let fisheye = if fisheye_input { Some(arg("fe")) } else { None };
+        let ctx = Ctx {
+            func: None,
+            in_loop: 0,
+        };
+        let mut proc_track = Track::frame_reset();
+        let mut body = self.hsva_stamp_inline(
+            &ctx,
+            &mut proc_track,
+            (arg("x"), arg("y"), arg("d"), arg("z")),
+            arg("c"),
+            &hp,
+            &cam_spec,
+            &hue_spec,
+            fisheye,
+        );
+        for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
+            body.push(SStmt::SetEffect {
+                effect,
+                value: SExpr::Num(0.0),
+            });
+        }
+        self.extra_defs[def_pos].body = body;
+        def_index
+    }
+
+    /// HSVA の計算は大きいので、効果が 0 の道では共有の手続きへ出す。
     #[allow(clippy::too_many_arguments)]
     fn hsva_stamp(
         &mut self,
@@ -960,6 +1086,61 @@ impl<'a> Gen<'a> {
         if matches!(hp.a.const_val(), Some(ConstVal::Num(n)) if n >= 100.0) {
             return Vec::new();
         }
+        if Self::hsva_effects_zero(track) {
+            let fisheye_zero = matches!(
+                fisheye_override.as_ref().and_then(SExpr::const_val),
+                Some(ConstVal::Num(n)) if n == 0.0
+            );
+            let fisheye_input = fisheye_override.is_some() && !fisheye_zero;
+            let key = Self::hsva_proc_key(no_cam, no_hue, fisheye_input);
+            let def = self.hsva_proc_def(&key, no_cam, no_hue, fisheye_input);
+            let mut args = vec![
+                raw.0,
+                raw.1,
+                raw.2,
+                raw.3,
+                costume,
+                hp.h.clone(),
+                hp.s.clone(),
+                hp.v.clone(),
+                hp.a.clone(),
+            ];
+            if fisheye_input {
+                args.push(fisheye_override.expect("fisheye がありません"));
+            }
+            if no_hue.konst.is_none() {
+                args.push(no_hue.expr.clone());
+            }
+            if no_cam.konst.is_none() {
+                args.push(no_cam.expr.clone());
+            }
+            let mut out = Self::hsva_zero_catchup(track);
+            out.push(SStmt::Call { def, args });
+            return out;
+        }
+        self.hsva_stamp_inline(
+            ctx,
+            track,
+            raw,
+            costume,
+            hp,
+            no_cam,
+            no_hue,
+            fisheye_override,
+        )
+    }
+
+    fn hsva_stamp_inline(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        raw: (SExpr, SExpr, SExpr, SExpr),
+        costume: SExpr,
+        hp: &HsvaParams,
+        no_cam: &FlagSpec,
+        no_hue: &FlagSpec,
+        fisheye_override: Option<SExpr>,
+    ) -> Vec<SStmt> {
         match no_cam.konst {
             Some(true) => self.hsva_once(ctx, track, raw, costume, hp, no_hue, fisheye_override),
             Some(false) => {
