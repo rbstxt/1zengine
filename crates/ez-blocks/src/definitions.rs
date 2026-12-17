@@ -324,8 +324,42 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
 fn add_builtin_definitions(definitions: &mut Vec<Value>, project: &Project) {
     let variable_options = variable_options(project, true);
     let costume_options = costume_options(project);
+    type Forms = std::collections::HashMap<Builtin, std::collections::BTreeSet<u8>>;
+    fn collect(forms: &mut Forms, blocks: &[ez_core::Block]) {
+        use ez_core::Stmt;
+        for block in blocks {
+            match &block.stmt {
+                Stmt::Builtin { builtin, args, .. } => {
+                    forms
+                        .entry(*builtin)
+                        .or_default()
+                        .insert(crate::schema::builtin_features(*builtin, args));
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    collect(forms, then);
+                    collect(forms, otherwise);
+                }
+                Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => collect(forms, body),
+                _ => {}
+            }
+        }
+    }
+    let mut forms = Forms::new();
+    collect(&mut forms, &project.init);
+    collect(&mut forms, &project.frame);
+    for function in &project.functions {
+        if function.role == ez_core::FunctionRole::User {
+            collect(&mut forms, &function.body);
+        }
+    }
     for builtin in Builtin::ALL {
-        for bits in 0..32 {
+        let used = forms.entry(builtin).or_default();
+        // パレットの既定形と、入力をすべて展開した形も編集時に使う。
+        used.insert(crate::schema::builtin_features(builtin, &[]));
+        used.insert(0);
+        for &bits in used.iter() {
             definitions.push(definition(
                 builtin_opcode(builtin, bits),
                 builtin_rows(builtin, bits, &variable_options, &costume_options),

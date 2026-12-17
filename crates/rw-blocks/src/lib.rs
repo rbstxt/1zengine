@@ -175,6 +175,7 @@ type PaletteSignature = (
 struct CachedTarget {
     target: Id,
     palette: PaletteSignature,
+    flatten: geometry::Flatten,
     binary_hash: Option<u64>,
     workspace: Workspace,
     layout: Layout,
@@ -332,7 +333,7 @@ pub struct Editor {
     hide_flyout_open_rect: Rect,
     hide_flyout_active: bool,
     hide_flyout_origin_offset: Vec2,
-    zoom_speed_multiplier: f32,
+    zoom_settle_at: f64,
     zoom_controls_alpha: f32,
     pending_copy_report: Option<Id>,
     pending_clipboard_text: Option<String>,
@@ -356,6 +357,8 @@ pub struct Editor {
     history: History,
     /// 埋め込み側が undo/redo を受け持つとき、内部履歴の操作を止める。
     external_history: bool,
+    local_edit: Option<bool>,
+    field_preview: Option<(Id, String, String)>,
     definitions: Definitions,
     extension_definitions: BTreeMap<Id, Definitions>,
     last_blocks_json: String,
@@ -517,7 +520,7 @@ impl Editor {
             hide_flyout_open_rect: Rect::NOTHING,
             hide_flyout_active: false,
             hide_flyout_origin_offset: Vec2::ZERO,
-            zoom_speed_multiplier: 1.0,
+            zoom_settle_at: 0.0,
             zoom_controls_alpha: 1.0,
             pending_copy_report: None,
             pending_clipboard_text: None,
@@ -536,6 +539,8 @@ impl Editor {
             workspace: Workspace::default(),
             history: History::default(),
             external_history: false,
+            local_edit: None,
+            field_preview: None,
             definitions: Definitions::default(),
             extension_definitions: BTreeMap::new(),
             last_blocks_json: String::new(),
@@ -679,6 +684,15 @@ impl Editor {
         self.drag.as_ref().and_then(|drag| drag.before.as_ref())
     }
 
+    /// 外部のドラッグ中だけ、配置済みの入力欄に仮の文字を重ねる。
+    pub fn preview_field(&mut self, block: Id, name: String, value: String) {
+        self.field_preview = Some((block, name, value));
+    }
+
+    pub fn clear_field_preview(&mut self) {
+        self.field_preview = None;
+    }
+
     /// 履歴と変更通知を作らずに表示値だけを直す。外側の文書が正本の埋め込み向け。
     pub fn patch_workspace(&mut self, update: impl FnOnce(&mut blocks_model::Workspace)) {
         update(&mut self.workspace);
@@ -703,6 +717,15 @@ impl Editor {
     /// undo/redo を埋め込み側に任せる。キーは消費せず、右クリックの履歴項目も出さない。
     pub fn set_external_history(&mut self, external: bool) {
         self.external_history = external;
+    }
+
+    /// モデルを直接読むエディターでは、VM 用の XML と JSON の生成を省く。
+    pub fn enable_local_edits(&mut self) {
+        self.local_edit = Some(false);
+    }
+
+    pub fn take_local_edit(&mut self) -> bool {
+        self.local_edit.as_mut().is_some_and(std::mem::take)
     }
 
     pub fn take_addon_actions(&mut self) -> Vec<AddonAction> {
@@ -960,6 +983,7 @@ impl Editor {
         for msg in self.pending_alerts.drain(..) {
             state.modals.alert(rw_core::Alert::warn(msg));
         }
+        let shared_palette = self.local_edit.is_some() && self.custom_toolbox_xml.is_some();
         if self.target != state.editing_target {
             self.cancel_drag();
             self.cancel_field(rt);
@@ -979,16 +1003,16 @@ impl Editor {
                     self.target_cache.push(CachedTarget {
                         target: old,
                         palette,
+                        flatten: self.flatten,
                         binary_hash,
                         workspace,
                         layout,
                     });
-                    if self.target_cache.len() > 6 {
-                        self.target_cache.remove(0);
-                    }
+
                 }
             }
             self.target.clone_from(&state.editing_target);
+            self.zoom_settle_at = 0.0;
             self.history = History::default();
             self.pending
                 .retain(|id, _| self.target.as_ref() == Some(id));
@@ -1012,9 +1036,13 @@ impl Editor {
                     })
                 })
                 .map(|idx| self.target_cache.remove(idx));
+            if self.target_cache.len() > 6 {
+                self.target_cache.remove(0);
+            }
             if let Some(cached) = restored {
                 self.workspace = cached.workspace;
                 self.layout = cached.layout;
+                self.flatten = cached.flatten;
                 self.binary_hash = cached.binary_hash;
                 self.layout_dirty = false;
                 self.search_generation = self.search_generation.wrapping_add(1);
@@ -1024,8 +1052,8 @@ impl Editor {
                 self.binary_hash = None;
                 self.layout_dirty = true;
             }
-            self.flyout_dirty = true;
-            if self.toolbox_target != self.target {
+            self.flyout_dirty |= !shared_palette;
+            if !shared_palette && self.toolbox_target != self.target {
                 rt.send(Command::GetToolbox {
                     target: self.target.clone(),
                 });
@@ -1067,14 +1095,14 @@ impl Editor {
             self.cancel_drag();
             self.workspace = next;
             self.layout_dirty = true;
-            self.flyout_dirty = true;
+            self.flyout_dirty |= !shared_palette;
             self.context_block = None;
             self.editing_comment = None;
             self.editing_comment_before = None;
             self.cancel_field(rt);
             self.drop_stale_dialog();
         }
-        if !state.procedure_returns_enabled
+        if !shared_palette && !state.procedure_returns_enabled
             && self.workspace.blocks.values().any(|b| {
                 b.opcode == "procedures_return"
                     || (b.opcode == "procedures_call"
@@ -1122,6 +1150,18 @@ impl Editor {
         self.dialog = None;
         self.script_glows.clear();
         self.block_glows.clear();
+    }
+
+    fn layout_after_edit(
+        &self, ctx: &Context, state: &AppState, palette: Palette, changed: [Option<&str>; 2],
+    ) -> Layout {
+        let previous = (self.local_edit.is_some() && !self.layout_dirty)
+            .then(|| (&self.layout, changed.map(|id| id.and_then(|id| self.layout.script_index_of(id)))));
+        Layout::build_reusing(
+            ctx, &self.workspace, &self.definitions, palette, None,
+            |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+            None, self.flatten, previous,
+        )
     }
 
     /// Rebuild the workspace layout from the current model and invalidate dependents.
@@ -1181,14 +1221,17 @@ impl Editor {
             self.layout_dirty = true;
             self.flyout_dirty = true;
         }
-        // Re-bake the outlines when the on-screen scale leaves its quantization bucket, so a
-        // corner or input cap keeps the authored arc's shape at every zoom (bug #1208). The
-        // flyout always renders at `BLOCKS_DEFAULT_SCALE` and is rebuilt only when its content
-        // changes, so it keeps its own flatten scale.
+        // 操作中は既存の頂点を拡大し、字形を更新する時刻に輪郭の精度も合わせる。
         let flatten = geometry::Flatten::new(self.zoom, ctx.pixels_per_point());
         if flatten != self.flatten {
-            self.flatten = flatten;
-            self.layout_dirty = true;
+            if !self.layout_dirty && self.last_time < self.zoom_settle_at {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                    self.zoom_settle_at - self.last_time,
+                ));
+            } else {
+                self.flatten = flatten;
+                self.layout_dirty = true;
+            }
         }
         let flyout_flatten = geometry::Flatten::new(START_SCALE, ctx.pixels_per_point());
         if flyout_flatten != self.flyout_flatten {
@@ -1196,12 +1239,15 @@ impl Editor {
             self.flyout_dirty = true;
         }
         layout::set_context_flatten(ctx, self.zoom, ctx.pixels_per_point());
-        let mut defaults = toolbox::Defaults::new(state);
-        defaults.set_xml_override(self.custom_toolbox_xml.clone());
-        if self.defaults.as_ref() != Some(&defaults) {
-            self.defaults = Some(defaults);
-            self.flyout_fields.clear();
-            self.flyout_dirty = true;
+        // 共通パレットの XML は set_toolbox_xml で変更時にだけ破棄する。
+        if self.defaults.is_none() || self.local_edit.is_none() || self.custom_toolbox_xml.is_none() {
+            let mut defaults = toolbox::Defaults::new(state);
+            defaults.set_xml_override(self.custom_toolbox_xml.clone());
+            if self.defaults.as_ref() != Some(&defaults) {
+                self.defaults = Some(defaults);
+                self.flyout_fields.clear();
+                self.flyout_dirty = true;
+            }
         }
         // `api.js:509-534` patches the addon-block colours/names only after the first `addBlock`
         // call, which the debugger addon makes; with the addon disabled TurboWarp draws those
@@ -1878,6 +1924,7 @@ impl Editor {
 
     fn zoom_to(&mut self, point: Pos2, workspace: Rect, zoom: f32) {
         let world = self.exact_view(workspace).world(point);
+        self.zoom_settle_at = self.last_time + render::ATLAS_ZOOM_DEBOUNCE_SECS;
         self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
         self.pan = point
             - workspace.min
@@ -1890,8 +1937,12 @@ impl Editor {
         if before == self.workspace {
             return;
         }
-        let group = self.new_id();
-        emit_changes(&before, &self.workspace, &group, rt);
+        if let Some(edited) = &mut self.local_edit {
+            *edited = true;
+        } else {
+            let group = self.new_id();
+            emit_changes(&before, &self.workspace, &group, rt);
+        }
         if before.variables != self.workspace.variables
             || procedures_changed(&before, &self.workspace)
         {
@@ -2020,7 +2071,6 @@ impl Editor {
         let origin_at = block.at;
         let offset = view.world(start) - origin_at;
         let at = self.view(workspace).world(start) - offset;
-        let source = source.clone();
         let mut floating = Workspace::default();
         let modifiers = ctx.input(|input| input.modifiers);
         let has_parent = source.parent_of(id.as_str()).is_some();
@@ -2040,6 +2090,7 @@ impl Editor {
         let duplicate_argument = src_shadow && src_opcode.starts_with("argument_reporter_");
         let is_duplicate =
             from_flyout || duplicate_argument || behavior.is_some_and(|behavior| behavior.duplicate);
+        let source = if from_flyout { source.duplicate_source(&id) } else { source.clone() };
         let (root, before, hidden_script) = if is_duplicate {
             let Some(root) = floating.import(&source, &id, Pos2::ZERO, !single, || self.new_id())
             else {
@@ -2082,7 +2133,12 @@ impl Editor {
             }
             self.workspace.remove_tree(&id);
             if root_script.is_none() {
-                self.layout_dirty = true;
+                if self.local_edit.is_some() {
+                    let layout = self.layout_after_edit(ctx, state, palette, [Some(&id), None]);
+                    self.adopt_layout(layout);
+                } else {
+                    self.layout_dirty = true;
+                }
             }
             (id, Some(source), root_script)
         };
@@ -2593,6 +2649,21 @@ mod tests {
         let (layouts, _, visibility, _) = take_counts();
         assert_eq!(layouts, 0);
         assert_eq!(visibility, 1, "panning only invalidates workspace culling");
+
+        let before = editor.layout.solid.clone();
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let anchor = pos2(515.0, 270.0);
+        let pivot = editor.exact_view(viewport).world(anchor);
+        editor.zoom_to(anchor, viewport, 1.4);
+        frame(&mut editor, &[]);
+        assert!(Arc::ptr_eq(&before, &editor.layout.solid));
+        assert!(editor.exact_view(viewport).point(pivot).distance(anchor) < 0.001);
+        editor.zoom_settle_at = 0.0;
+        editor.zoom = DEFAULT_START_ZOOM;
+        frame(&mut editor, &[]);
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&before.vertices),
+                   bytemuck::cast_slice::<_, u8>(&editor.layout.solid.vertices));
+        take_counts();
 
         // 0.8 is a `Flatten` bucket edge (1.25⁻¹), so 0.675 → 0.81 crosses it and 0.85 does not.
         editor.zoom = 0.81;
