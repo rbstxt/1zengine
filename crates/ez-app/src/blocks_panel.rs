@@ -235,7 +235,7 @@ impl Panel for BlocksPanel {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for (section, label) in sections {
-                                if section_tab(ui, &label, section == current, theme) {
+                                if section_tab(ui, label, section == current, theme) {
                                     chosen = Some(section);
                                 }
                             }
