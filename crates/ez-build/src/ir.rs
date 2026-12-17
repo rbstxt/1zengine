@@ -102,7 +102,7 @@ fn as_compare_number(value: &ConstVal) -> Option<f64> {
             }
         }
         ConstVal::Text(s) => string_number(s).filter(|n| !n.is_nan()),
-        ConstVal::Bool(_) => None,
+        ConstVal::Bool(value) => Some(if *value { 1.0 } else { 0.0 }),
     }
 }
 
@@ -118,10 +118,11 @@ pub fn scratch_cmp(a: &ConstVal, b: &ConstVal) -> std::cmp::Ordering {
 
 /// Scratch の剰余。符号は割る数に合わせる。
 pub fn scratch_mod(a: f64, b: f64) -> f64 {
-    if b == 0.0 {
-        return 0.0;
+    let mut result = a % b;
+    if result / b < 0.0 {
+        result += b;
     }
-    ((a % b) + b) % b
+    result
 }
 
 pub fn const_binary(op: BinaryOp, a: &ConstVal, b: &ConstVal) -> ConstVal {
@@ -496,4 +497,37 @@ pub struct DefInfo {
     pub arg_ids: Vec<String>,
     pub warp: bool,
     pub body: Vec<SStmt>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mod_by_zero_is_nan() {
+        assert!(scratch_mod(5.0, 0.0).is_nan());
+        assert!(scratch_mod(-5.0, 0.0).is_nan());
+        assert_eq!(scratch_mod(-5.0, 3.0), 1.0);
+        assert_eq!(scratch_mod(5.0, -3.0), -1.0);
+    }
+
+    #[test]
+    fn booleans_compare_as_numbers() {
+        assert_eq!(
+            const_binary(BinaryOp::Eq, &ConstVal::Bool(true), &ConstVal::Num(1.0)),
+            ConstVal::Bool(true)
+        );
+        assert_eq!(
+            const_binary(BinaryOp::Eq, &ConstVal::Bool(false), &ConstVal::Num(0.0)),
+            ConstVal::Bool(true)
+        );
+        assert_eq!(
+            const_binary(
+                BinaryOp::Eq,
+                &ConstVal::Bool(true),
+                &ConstVal::Text("true".to_owned())
+            ),
+            ConstVal::Bool(true)
+        );
+    }
 }

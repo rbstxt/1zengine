@@ -3,7 +3,8 @@
 use ez_core::{Assign, Builtin, Clock, Expr, MathOp, Output, Place};
 
 use crate::generate::{
-    Ctx, EFF_BRIGHT, EFF_COLOR, EFF_FISHEYE, EFF_GHOST, EffectOverride, FlagSpec, Gen, Track,
+    Ctx, EFF_BRIGHT, EFF_COLOR, EFF_FISHEYE, EFF_GHOST, EFF_NAMES, EffectOverride, FlagSpec, Gen,
+    Track,
 };
 use crate::ir::{
     ConstVal, SExpr, SStmt, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt,
@@ -84,6 +85,284 @@ impl<'a> Gen<'a> {
         None
     }
 
+    fn shared_builtin_def(
+        &mut self,
+        builtin: Builtin,
+        key: &str,
+        args: &[Expr],
+        zero_effects: bool,
+    ) -> usize {
+        let env_key = format!("{}|{}", key, if zero_effects { 'z' } else { 'u' });
+        if let Some(def) = self.builtin_proc_defs.get(&env_key) {
+            return *def;
+        }
+        let serial = self.builtin_proc_defs.len();
+        let def_pos = self.extra_defs.len();
+        let def_index = self.extra_def_base + def_pos;
+        self.builtin_proc_defs.insert(env_key, def_index);
+
+        let positions = crate::generate::Gen::shared_builtin_positions(builtin);
+        let baked = |pos: usize| {
+            positions.contains(&pos) && crate::generate::const_eval(&args[pos]).is_some()
+        };
+        let mut direct_params = Vec::new();
+        for pos in 0..builtin.params().len() {
+            if !baked(pos) {
+                direct_params.push(format!("p{pos}"));
+            }
+        }
+        let placeholders = " %s".repeat(direct_params.len());
+        let proccode = format!("~b{serial}{placeholders}");
+        let arg_ids = (0..direct_params.len())
+            .map(|_| self.next_id())
+            .collect::<Vec<_>>();
+        self.extra_defs.push(crate::ir::DefInfo {
+            proccode,
+            direct_params: direct_params.clone(),
+            arg_ids,
+            warp: true,
+            body: Vec::new(),
+        });
+
+        let mut body_args = Vec::new();
+        for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
+            if baked(pos) {
+                body_args.push(arg.clone());
+            } else {
+                body_args.push(Expr::Arg {
+                    name: format!("p{pos}"),
+                });
+            }
+        }
+        let ctx = Ctx {
+            func: None,
+            in_loop: 0,
+            proc_args: true,
+        };
+        let mut proc_track = if zero_effects {
+            Track::frame_reset()
+        } else {
+            Track::unknown()
+        };
+        self.suppress_shape_needs += 1;
+        let mut body = match builtin {
+            Builtin::Line => self.gen_line(&body_args, &ctx, &mut proc_track),
+            Builtin::Arc => self.gen_arc_builtin(&body_args, &ctx, &mut proc_track),
+            Builtin::Shape => self.gen_shape(&body_args, &ctx, &mut proc_track),
+            _ => Vec::new(),
+        };
+        self.suppress_shape_needs -= 1;
+        if zero_effects {
+            for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
+                body.push(SStmt::SetEffect {
+                    effect,
+                    value: SExpr::Num(0.0),
+                });
+            }
+        }
+        self.extra_defs[def_pos].body = body;
+        def_index
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shared_flag_dispatch(
+        &mut self,
+        builtin: Builtin,
+        args: &[Expr],
+        flag_positions: &[usize],
+        flag_exprs: &[SExpr],
+        depth: usize,
+        positions: &[usize],
+        ctx: &Ctx,
+        zero_effects: bool,
+    ) -> Vec<SStmt> {
+        if depth == flag_positions.len() {
+            let key = self
+                .shared_builtin_key(builtin, args)
+                .expect("共有する標準ブロックの鍵がありません");
+            let def = self.shared_builtin_def(builtin, &key, args, zero_effects);
+            let mut call_args = Vec::new();
+            for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
+                let is_baked =
+                    positions.contains(&pos) && crate::generate::const_eval(arg).is_some();
+                if !is_baked {
+                    call_args.push(self.lower_ez(arg, ctx));
+                }
+            }
+            return vec![SStmt::Call {
+                def,
+                args: call_args,
+            }];
+        }
+        let pos = flag_positions[depth];
+        let mut true_args = args.to_vec();
+        true_args[pos] = Expr::Bool { value: true };
+        let mut false_args = args.to_vec();
+        false_args[pos] = Expr::Bool { value: false };
+        let then = self.shared_flag_dispatch(
+            builtin,
+            &true_args,
+            flag_positions,
+            flag_exprs,
+            depth + 1,
+            positions,
+            ctx,
+            zero_effects,
+        );
+        let els = self.shared_flag_dispatch(
+            builtin,
+            &false_args,
+            flag_positions,
+            flag_exprs,
+            depth + 1,
+            positions,
+            ctx,
+            zero_effects,
+        );
+        vec![SStmt::If {
+            cond: flag_exprs[depth].clone(),
+            then,
+            els,
+        }]
+    }
+
+    fn record_shared_builtin_need(&mut self, builtin: Builtin, args: &[Expr], ctx: &Ctx) {
+        match builtin {
+            Builtin::Line => {
+                let weighted = crate::generate::const_eval(&args[9]).map(|v| v.to_bool());
+                let shadow = crate::generate::const_eval(&args[10]).map(|v| v.to_bool());
+                let weighted_possible = weighted != Some(false);
+                let shadow_possible = weighted != Some(true) && shadow != Some(false);
+                let normal_possible = weighted != Some(true) && shadow != Some(true);
+                if weighted_possible {
+                    self.needs.arc = true;
+                    if self.suppress_shape_needs == 0 {
+                        self.needs.arc_a_all = true;
+                    }
+                }
+                if shadow_possible {
+                    self.needs.shadow = true;
+                }
+                if normal_possible {
+                    self.needs.line = true;
+                    if self.suppress_shape_needs == 0 {
+                        match Self::line_level(&args[..5]) {
+                            Some(Some(level)) => {
+                                self.needs.line_levels.insert(level);
+                            }
+                            Some(None) => {}
+                            None => self.needs.line_all = true,
+                        }
+                    }
+                }
+            }
+            Builtin::Arc => {
+                self.needs.arc = true;
+                let start = self.lower_ez(&args[2], ctx);
+                let end = self.lower_ez(&args[3], ctx);
+                let inn = self.lower_ez(&args[4], ctx);
+                let out_s = self.lower_ez(&args[5], ctx);
+                self.record_arc_need(&start, &end, &inn, &out_s);
+            }
+            Builtin::Shape => {
+                let shape_const =
+                    crate::generate::const_eval(&args[0]).map(|v| v.to_scratch_string());
+                if let Some(name) = shape_const.as_deref()
+                    && !["Rect", "Hex", "StarA", "StarB", "Arrow"].contains(&name)
+                {
+                    return;
+                }
+                self.needs.shape = true;
+                if let Some(name) = shape_const.as_deref()
+                    && !self.needs.shape_kinds.contains(&name.to_owned())
+                {
+                    self.needs.shape_kinds.push(name.to_owned());
+                }
+                let inn = self.lower_ez(&args[3], ctx);
+                let out_s = self.lower_ez(&args[4], ctx);
+                self.record_shape_need(shape_const.as_deref(), &inn, &out_s);
+            }
+            _ => {}
+        }
+    }
+
+    fn try_shared_builtin(
+        &mut self,
+        builtin: Builtin,
+        args: &[Expr],
+        ctx: &Ctx,
+        track: &mut Track,
+    ) -> Option<Vec<SStmt>> {
+        if !matches!(builtin, Builtin::Line | Builtin::Arc | Builtin::Shape) {
+            return None;
+        }
+        let zero_effects = Self::hsva_effects_zero(track);
+        let key = self.shared_builtin_key(builtin, args)?;
+        if self.builtin_use_counts.get(&key).copied().unwrap_or(0) < 2 {
+            return None;
+        }
+        let positions = crate::generate::Gen::shared_builtin_positions(builtin);
+        self.record_shared_builtin_need(builtin, args, ctx);
+        let flag_positions = positions
+            .iter()
+            .copied()
+            .filter(|&pos| {
+                matches!(builtin.params()[pos].kind, ez_core::ParamKind::Flag)
+                    && crate::generate::const_eval(&args[pos]).is_none()
+            })
+            .collect::<Vec<_>>();
+        let mut prefix = if zero_effects {
+            Self::hsva_zero_catchup(track)
+        } else {
+            self.effect_catchup_only(ctx, track, &[3, 4, 5, 6])
+        };
+        if !flag_positions.is_empty() {
+            let mut flag_exprs = Vec::new();
+            for &pos in &flag_positions {
+                let key = format!("share_flag_{pos}");
+                let desired = format!("~share_flag{pos}");
+                let place = self.temp(&key, &desired, false);
+                let value = self.lower_ez(&args[pos], ctx);
+                prefix.push(self.set_temp_pub(&place, value));
+                flag_exprs.push(place);
+            }
+            prefix.extend(self.shared_flag_dispatch(
+                builtin,
+                args,
+                &flag_positions,
+                &flag_exprs,
+                0,
+                positions,
+                ctx,
+                zero_effects,
+            ));
+            if !zero_effects {
+                for emitted in track.emitted.iter_mut().take(4) {
+                    *emitted = None;
+                }
+            }
+            return Some(prefix);
+        }
+        let def = self.shared_builtin_def(builtin, &key, args, zero_effects);
+        let mut call_args = Vec::new();
+        for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
+            let is_baked = positions.contains(&pos) && crate::generate::const_eval(arg).is_some();
+            if !is_baked {
+                call_args.push(self.lower_ez(arg, ctx));
+            }
+        }
+        prefix.push(SStmt::Call {
+            def,
+            args: call_args,
+        });
+        if !zero_effects {
+            for emitted in track.emitted.iter_mut().take(4) {
+                *emitted = None;
+            }
+        }
+        Some(prefix)
+    }
+
     pub fn gen_builtin(
         &mut self,
         builtin: Builtin,
@@ -97,7 +376,10 @@ impl<'a> Gen<'a> {
             self.error(format!("{} の引数の数が合いません", builtin.label()));
         }
         let args = self.builtin_args(builtin, raw_args);
-        match builtin {
+        if let Some(shared) = self.try_shared_builtin(builtin, &args, ctx, track) {
+            return shared;
+        }
+        let out = match builtin {
             Builtin::Queue => self.gen_queue(&args, ctx, track),
             Builtin::HsvaQueue => self.gen_hsva_queue(&args, ctx, track),
             Builtin::Effect => {
@@ -174,7 +456,16 @@ impl<'a> Gen<'a> {
                 out
             }
             Builtin::Bezier => self.gen_bezier(&args, outputs, ctx),
-        }
+        };
+        let count = out
+            .iter()
+            .map(crate::generate::sstmt_block_count)
+            .sum::<usize>();
+        *self
+            .builtin_block_counts
+            .entry(builtin.label().to_owned())
+            .or_insert(0) += count;
+        out
     }
 
     fn set_temp_pub(&self, place: &SExpr, value: SExpr) -> SStmt {
@@ -945,6 +1236,145 @@ impl<'a> Gen<'a> {
 
     // ---------- HSVA ----------
 
+    fn hsva_effects_zero(track: &Track) -> bool {
+        track.ez.iter().all(|expr| {
+            matches!(
+                expr.as_ref().and_then(SExpr::const_val),
+                Some(ConstVal::Num(n)) if n == 0.0
+            )
+        })
+    }
+
+    fn hsva_zero_catchup(track: &mut Track) -> Vec<SStmt> {
+        let mut out = Vec::new();
+        for (i, effect) in EFF_NAMES.iter().enumerate() {
+            if track.emitted[i] != Some(0.0) {
+                out.push(SStmt::SetEffect {
+                    effect,
+                    value: SExpr::Num(0.0),
+                });
+            }
+            track.emitted[i] = Some(0.0);
+        }
+        out
+    }
+
+    fn hsva_proc_key(
+        no_cam: &FlagSpec,
+        no_hue: &FlagSpec,
+        fisheye_input: bool,
+        zero_effects: bool,
+    ) -> String {
+        fn flag_bit(value: Option<bool>) -> char {
+            match value {
+                Some(true) => 't',
+                Some(false) => 'f',
+                None => 'd',
+            }
+        }
+        format!(
+            "{}{}{}{}",
+            flag_bit(no_cam.konst),
+            flag_bit(no_hue.konst),
+            if fisheye_input { 'f' } else { '0' },
+            if zero_effects { 'z' } else { 'u' }
+        )
+    }
+
+    fn hsva_proc_def(
+        &mut self,
+        key: &str,
+        no_cam: &FlagSpec,
+        no_hue: &FlagSpec,
+        fisheye_input: bool,
+        zero_effects: bool,
+    ) -> usize {
+        if let Some(def) = self.hsva_proc_defs.get(key) {
+            return *def;
+        }
+        let serial = self.hsva_proc_defs.len();
+        let def_pos = self.extra_defs.len();
+        let def_index = self.extra_def_base + def_pos;
+        self.hsva_proc_defs.insert(key.to_owned(), def_index);
+
+        let mut names: Vec<&str> = vec!["x", "y", "d", "z", "c", "h", "s", "v", "a"];
+        if fisheye_input {
+            names.push("fe");
+        }
+        if no_hue.konst.is_none() {
+            names.push("nh");
+        }
+        if no_cam.konst.is_none() {
+            names.push("nc");
+        }
+        let placeholders = " %s".repeat(names.len());
+        let proccode = format!("~h{serial}{placeholders}");
+        let arg_ids = (0..names.len()).map(|_| self.next_id()).collect::<Vec<_>>();
+        self.extra_defs.push(crate::ir::DefInfo {
+            proccode,
+            direct_params: names.iter().map(|name| (*name).to_owned()).collect(),
+            arg_ids,
+            warp: true,
+            body: Vec::new(),
+        });
+
+        let arg = |name: &str| SExpr::Arg {
+            name: name.to_owned(),
+        };
+        let hp = HsvaParams {
+            h: arg("h"),
+            s: arg("s"),
+            v: arg("v"),
+            a: arg("a"),
+        };
+        let cam_spec = match no_cam.konst {
+            Some(value) => FlagSpec::konst(value),
+            None => FlagSpec {
+                expr: arg("nc"),
+                konst: None,
+            },
+        };
+        let hue_spec = match no_hue.konst {
+            Some(value) => FlagSpec::konst(value),
+            None => FlagSpec {
+                expr: arg("nh"),
+                konst: None,
+            },
+        };
+        let fisheye = if fisheye_input { Some(arg("fe")) } else { None };
+        let ctx = Ctx {
+            func: None,
+            in_loop: 0,
+            proc_args: false,
+        };
+        let mut proc_track = if zero_effects {
+            Track::frame_reset()
+        } else {
+            Track::unknown()
+        };
+        let mut body = self.hsva_stamp_inline(
+            &ctx,
+            &mut proc_track,
+            (arg("x"), arg("y"), arg("d"), arg("z")),
+            arg("c"),
+            &hp,
+            &cam_spec,
+            &hue_spec,
+            fisheye,
+        );
+        if zero_effects {
+            for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
+                body.push(SStmt::SetEffect {
+                    effect,
+                    value: SExpr::Num(0.0),
+                });
+            }
+        }
+        self.extra_defs[def_pos].body = body;
+        def_index
+    }
+
+    /// HSVA の計算は大きいので共有の手続きへ出す。効果が読めないときは、残す効果を手続きの外でそろえる。
     #[allow(clippy::too_many_arguments)]
     fn hsva_stamp(
         &mut self,
@@ -960,6 +1390,68 @@ impl<'a> Gen<'a> {
         if matches!(hp.a.const_val(), Some(ConstVal::Num(n)) if n >= 100.0) {
             return Vec::new();
         }
+        let zero_effects = Self::hsva_effects_zero(track);
+        let fisheye_zero = matches!(
+            fisheye_override.as_ref().and_then(SExpr::const_val),
+            Some(ConstVal::Num(n)) if n == 0.0
+        );
+        let fisheye_input = fisheye_override.is_some() && !fisheye_zero;
+        let key = Self::hsva_proc_key(no_cam, no_hue, fisheye_input, zero_effects);
+        let def = self.hsva_proc_def(&key, no_cam, no_hue, fisheye_input, zero_effects);
+        let mut args = vec![
+            raw.0,
+            raw.1,
+            raw.2,
+            raw.3,
+            costume,
+            hp.h.clone(),
+            hp.s.clone(),
+            hp.v.clone(),
+            hp.a.clone(),
+        ];
+        if fisheye_input {
+            args.push(fisheye_override.expect("fisheye がありません"));
+        }
+        if no_hue.konst.is_none() {
+            args.push(no_hue.expr.clone());
+        }
+        if no_cam.konst.is_none() {
+            args.push(no_cam.expr.clone());
+        }
+        let mut out = if zero_effects {
+            Self::hsva_zero_catchup(track)
+        } else {
+            let indices: &[usize] = if fisheye_input {
+                &[4, 5, 6]
+            } else {
+                &[3, 4, 5, 6]
+            };
+            self.effect_catchup_only(ctx, track, indices)
+        };
+        out.push(SStmt::Call { def, args });
+        if !zero_effects {
+            for emitted in track.emitted.iter_mut().take(3) {
+                *emitted = None;
+            }
+            if fisheye_input {
+                track.emitted[EFF_FISHEYE] = None;
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hsva_stamp_inline(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        raw: (SExpr, SExpr, SExpr, SExpr),
+        costume: SExpr,
+        hp: &HsvaParams,
+        no_cam: &FlagSpec,
+        no_hue: &FlagSpec,
+        fisheye_override: Option<SExpr>,
+    ) -> Vec<SStmt> {
         match no_cam.konst {
             Some(true) => self.hsva_once(ctx, track, raw, costume, hp, no_hue, fisheye_override),
             Some(false) => {
@@ -1356,6 +1848,9 @@ impl<'a> Gen<'a> {
     }
 
     fn record_arc_need(&mut self, start: &SExpr, end: &SExpr, inn: &SExpr, out_s: &SExpr) {
+        if self.suppress_shape_needs > 0 {
+            return;
+        }
         let inner_const = Self::const_num(inn);
         let outer_const = Self::const_num(out_s);
         if let (Some(mut inner), Some(mut outer)) = (inner_const, outer_const) {
@@ -1438,6 +1933,9 @@ impl<'a> Gen<'a> {
     }
 
     fn record_shape_need(&mut self, shape_const: Option<&str>, inn: &SExpr, out_s: &SExpr) {
+        if self.suppress_shape_needs > 0 {
+            return;
+        }
         let Some(kind) = shape_const else {
             // 形は5種に絞れる。大きさが読めないので、各形の全段を残す。
             for kind in ["Rect", "Hex", "StarA", "StarB", "Arrow"] {
@@ -1480,6 +1978,16 @@ impl<'a> Gen<'a> {
 
     // ---------- Line, Arc, Shape ----------
 
+    fn const_nonneg_equal(a: &Expr, b: &Expr) -> bool {
+        let (Some(x), Some(y)) = (
+            crate::generate::const_eval(a),
+            crate::generate::const_eval(b),
+        ) else {
+            return false;
+        };
+        x.to_number().max(0.0) == y.to_number().max(0.0)
+    }
+
     fn gen_arc_builtin(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
         let hp = HsvaParams {
             h: self.lower_ez(&args[6], ctx),
@@ -1494,6 +2002,9 @@ impl<'a> Gen<'a> {
         let end = self.lower_ez(&args[3], ctx);
         let inn = self.lower_ez(&args[4], ctx);
         let out_s = self.lower_ez(&args[5], ctx);
+        if Self::const_nonneg_equal(&args[4], &args[5]) {
+            return Vec::new();
+        }
         self.gen_arc(ctx, track, x, y, start, end, inn, out_s, &hp, &no_cam)
     }
 
@@ -2350,6 +2861,9 @@ impl<'a> Gen<'a> {
         let inn_s = self.lower_ez(&args[3], ctx);
         let out_s_v = self.lower_ez(&args[4], ctx);
         let dir_s = self.lower_ez(&args[5], ctx);
+        if Self::const_nonneg_equal(&args[3], &args[4]) {
+            return Vec::new();
+        }
         self.gen_shape_core(
             type_s,
             shape_const,
@@ -2571,6 +3085,22 @@ impl<'a> Gen<'a> {
             ),
         ));
         let static_line_level = Self::line_level(&args[..5]);
+        let width_const = crate::generate::const_eval(&args[4]).map(|v| v.to_number());
+        let len_const = if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+            crate::generate::const_eval(&args[0]),
+            crate::generate::const_eval(&args[1]),
+            crate::generate::const_eval(&args[2]),
+            crate::generate::const_eval(&args[3]),
+        ) {
+            let dx = x2.to_number() - x1.to_number();
+            let dy = y2.to_number() - y1.to_number();
+            Some((dx * dx + dy * dy).sqrt())
+        } else {
+            None
+        };
+        if width_const.is_some_and(|width| width <= 0.0) || len_const == Some(0.0) {
+            return Vec::new();
+        }
         let entry = track.clone();
         let build_weighted = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
             let mut stmts: Vec<SStmt> = Vec::new();
@@ -2678,12 +3208,14 @@ impl<'a> Gen<'a> {
         };
         let build_normal = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
             g.needs.line = true;
-            match static_line_level {
-                Some(Some(level)) => {
-                    g.needs.line_levels.insert(level);
+            if g.suppress_shape_needs == 0 {
+                match static_line_level {
+                    Some(Some(level)) => {
+                        g.needs.line_levels.insert(level);
+                    }
+                    Some(None) => {}
+                    None => g.needs.line_all = true,
                 }
-                Some(None) => {}
-                None => g.needs.line_all = true,
             }
             let mut stmts: Vec<SStmt> = vec![g.set_temp_pub(
                 &n_t,
@@ -2808,7 +3340,27 @@ impl<'a> Gen<'a> {
                 }]
             }
         };
-        out.extend(branch_stmts);
+        let mut conditions = Vec::new();
+        if width_const.is_none() {
+            conditions.push(s_gt(w.clone(), SExpr::Num(0.0)));
+        }
+        if len_const.is_none() {
+            conditions.push(s_not(s_eq(len.clone(), SExpr::Num(0.0))));
+        }
+        if conditions.is_empty() {
+            out.extend(branch_stmts);
+        } else {
+            let mut iter = conditions.into_iter();
+            let mut cond = iter.next().expect("条件があります");
+            for part in iter {
+                cond = s_and(cond, part);
+            }
+            out.push(SStmt::If {
+                cond,
+                then: branch_stmts,
+                els: Vec::new(),
+            });
+        }
         out
     }
 

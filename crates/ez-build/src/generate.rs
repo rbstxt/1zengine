@@ -43,6 +43,8 @@ pub struct BuiltProgram {
     pub costume_exact: HashSet<String>,
     pub costume_prefixes: Vec<String>,
     pub costume_unknown: bool,
+    pub function_block_counts: BTreeMap<String, usize>,
+    pub builtin_block_counts: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
 }
 
@@ -50,6 +52,8 @@ pub struct BuiltProgram {
 pub struct Ctx {
     pub func: Option<usize>,
     pub in_loop: usize,
+    /// 共有にした標準ブロックの手続き引数を読めるようにする。
+    pub proc_args: bool,
 }
 
 impl Ctx {
@@ -57,18 +61,21 @@ impl Ctx {
         Self {
             func: None,
             in_loop: 0,
+            proc_args: false,
         }
     }
     fn in_function(index: usize) -> Self {
         Self {
             func: Some(index),
             in_loop: 0,
+            proc_args: false,
         }
     }
     fn loop_ctx(&self) -> Self {
         Self {
             func: self.func,
             in_loop: self.in_loop + 1,
+            proc_args: self.proc_args,
         }
     }
 }
@@ -81,13 +88,13 @@ pub struct Track {
 }
 
 impl Track {
-    fn frame_reset() -> Self {
+    pub(crate) fn frame_reset() -> Self {
         Self {
             ez: std::array::from_fn(|_| Some(SExpr::Num(0.0))),
             emitted: [Some(0.0); 7],
         }
     }
-    fn unknown() -> Self {
+    pub(crate) fn unknown() -> Self {
         Self {
             ez: [None, None, None, None, None, None, None],
             emitted: [None; 7],
@@ -142,6 +149,7 @@ struct FuncPlan {
     locals: HashMap<String, LocalPlan>,
     outputs: HashMap<String, (String, String)>,
     effect_writes: [bool; 7],
+    draw_writes: bool,
     global_writes: HashSet<String>,
 }
 
@@ -218,13 +226,22 @@ pub struct Gen<'a> {
     temps: HashMap<String, (String, String, bool)>,
     temp_lists: HashMap<String, (String, String)>,
     pub plans: HashMap<String, GlobalPlan>,
+    pub(crate) extra_defs: Vec<DefInfo>,
+    pub(crate) extra_def_base: usize,
+    pub(crate) hsva_proc_defs: HashMap<String, usize>,
+    pub(crate) builtin_proc_defs: HashMap<String, usize>,
+    pub(crate) builtin_use_counts: HashMap<String, usize>,
     func_plans: Vec<FuncPlan>,
     func_by_name: HashMap<String, usize>,
     def_index_of_func: HashMap<usize, usize>,
     pub needs: ShapeNeeds,
+    pub(crate) suppress_shape_needs: usize,
     costume_exact: HashSet<String>,
     costume_prefixes: Vec<String>,
     costume_unknown: bool,
+    integer_vars: HashSet<String>,
+    function_block_counts: BTreeMap<String, usize>,
+    pub(crate) builtin_block_counts: BTreeMap<String, usize>,
     music_sound: Option<String>,
 }
 
@@ -348,6 +365,162 @@ fn call_targets(stmts: &[Block], out: &mut Vec<String>) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum ParamConstState {
+    Value(ConstVal),
+    Conflict,
+}
+
+fn const_to_expr(value: &ConstVal) -> Expr {
+    match value {
+        ConstVal::Num(n) => Expr::Num { value: *n },
+        ConstVal::Text(text) => Expr::Text {
+            value: text.clone(),
+        },
+        ConstVal::Bool(value) => Expr::Bool { value: *value },
+    }
+}
+
+fn substitute_param_consts(expr: &Expr, consts: &HashMap<String, ConstVal>) -> Expr {
+    match expr {
+        Expr::Num { value } => Expr::Num { value: *value },
+        Expr::Text { value } => Expr::Text {
+            value: value.clone(),
+        },
+        Expr::Bool { value } => Expr::Bool { value: *value },
+        Expr::Read { place } => Expr::Read {
+            place: substitute_place_consts(place, consts),
+        },
+        Expr::Arg { name } => consts
+            .get(name)
+            .map(const_to_expr)
+            .unwrap_or_else(|| Expr::Arg { name: name.clone() }),
+        Expr::Clock { clock } => Expr::Clock { clock: *clock },
+        Expr::Binary { kind, a, b } => Expr::Binary {
+            kind: *kind,
+            a: Box::new(substitute_param_consts(a, consts)),
+            b: Box::new(substitute_param_consts(b, consts)),
+        },
+        Expr::Not { a } => Expr::Not {
+            a: Box::new(substitute_param_consts(a, consts)),
+        },
+        Expr::Math { kind, a } => Expr::Math {
+            kind: *kind,
+            a: Box::new(substitute_param_consts(a, consts)),
+        },
+        Expr::Length { a } => Expr::Length {
+            a: Box::new(substitute_param_consts(a, consts)),
+        },
+        Expr::ListLength { list } => Expr::ListLength { list: list.clone() },
+    }
+}
+
+fn substitute_place_consts(place: &Place, consts: &HashMap<String, ConstVal>) -> Place {
+    Place {
+        var: place.var.clone(),
+        index: place
+            .index
+            .as_ref()
+            .map(|index| Box::new(substitute_param_consts(index, consts))),
+    }
+}
+
+fn rewrite_stmts_param_consts(stmts: &mut Vec<Block>, consts: &HashMap<String, ConstVal>) {
+    if consts.is_empty() {
+        return;
+    }
+    for block in stmts.iter_mut() {
+        match &mut block.stmt {
+            Stmt::Assign { to, value, .. } => {
+                *to = substitute_place_consts(to, consts);
+                *value = substitute_param_consts(value, consts);
+            }
+            Stmt::Push { value, .. } => {
+                *value = substitute_param_consts(value, consts);
+            }
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                *cond = substitute_param_consts(cond, consts);
+                rewrite_stmts_param_consts(then, consts);
+                rewrite_stmts_param_consts(otherwise, consts);
+            }
+            Stmt::Repeat { times, body } => {
+                *times = substitute_param_consts(times, consts);
+                rewrite_stmts_param_consts(body, consts);
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                *cond = substitute_param_consts(cond, consts);
+                rewrite_stmts_param_consts(body, consts);
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for arg in args {
+                    *arg = substitute_param_consts(arg, consts);
+                }
+                for output in outputs {
+                    output.to = substitute_place_consts(&output.to, consts);
+                }
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for arg in args.iter_mut().flatten() {
+                    *arg = substitute_param_consts(arg, consts);
+                }
+                for output in outputs {
+                    output.to = substitute_place_consts(&output.to, consts);
+                }
+            }
+            Stmt::Return | Stmt::Comment { .. } | Stmt::Clear { .. } => {}
+        }
+    }
+
+    let mut rewritten = Vec::with_capacity(stmts.len());
+    for mut block in std::mem::take(stmts) {
+        if let Stmt::If {
+            cond,
+            then,
+            otherwise,
+        } = &mut block.stmt
+            && let Some(value) = const_eval(cond)
+        {
+            let mut chosen = if value.to_bool() {
+                std::mem::take(then)
+            } else {
+                std::mem::take(otherwise)
+            };
+            rewritten.append(&mut chosen);
+            continue;
+        }
+        rewritten.push(block);
+    }
+    *stmts = rewritten;
+}
+
+fn collect_call_sites(
+    stmts: &[Block],
+    func: Option<usize>,
+    out: &mut Vec<(Option<usize>, String, Vec<Expr>)>,
+) {
+    for block in stmts {
+        match &block.stmt {
+            Stmt::Call { function, args, .. } => {
+                out.push((func, function.clone(), args.clone()));
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                collect_call_sites(then, func, out);
+                collect_call_sites(otherwise, func, out);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                collect_call_sites(body, func, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn collect_arg_calls(stmts: &[Block], func_name: &str, param_index: usize, out: &mut Vec<Expr>) {
     for block in stmts {
         match &block.stmt {
@@ -371,6 +544,90 @@ fn collect_arg_calls(stmts: &[Block], func_name: &str, param_index: usize, out: 
             }
             _ => {}
         }
+    }
+}
+
+fn num_is_integer(n: f64) -> bool {
+    n.is_finite() && n.fract() == 0.0
+}
+
+fn expr_is_integer(expr: &Expr, integer_vars: &HashSet<String>) -> bool {
+    match expr {
+        Expr::Num { value } => num_is_integer(*value),
+        Expr::Bool { .. } => true,
+        Expr::Text { .. } => false,
+        Expr::Read { place } => integer_vars.contains(&place.var),
+        Expr::Arg { .. } => false,
+        Expr::Clock { clock } => matches!(clock, Clock::Section | Clock::Lyric),
+        Expr::Binary { kind, a, b } => match kind {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                expr_is_integer(a, integer_vars) && expr_is_integer(b, integer_vars)
+            }
+            BinaryOp::Mod => expr_is_integer(a, integer_vars) && expr_is_integer(b, integer_vars),
+            BinaryOp::Lt
+            | BinaryOp::Gt
+            | BinaryOp::Eq
+            | BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Contains => true,
+            BinaryOp::Div | BinaryOp::Join | BinaryOp::LetterOf => false,
+        },
+        Expr::Not { .. } => true,
+        Expr::Math { kind, a } => match kind {
+            MathOp::Floor | MathOp::Ceiling | MathOp::Round => true,
+            MathOp::Abs => expr_is_integer(a, integer_vars),
+            _ => false,
+        },
+        Expr::Length { .. } | Expr::ListLength { .. } => true,
+    }
+}
+
+/// 出力ブロック数の目安。定数と変数は短い入力になるので数えない。
+pub(crate) fn sexpr_block_count(expr: &SExpr) -> usize {
+    match expr {
+        SExpr::Num(_) | SExpr::Text(_) | SExpr::Bool(_) | SExpr::Var { .. } => 0,
+        SExpr::Arg { .. } | SExpr::Timer | SExpr::ListLen { .. } => 1,
+        SExpr::ListItem { index, .. } => 1 + sexpr_block_count(index),
+        SExpr::ListContains { item, .. } => 1 + sexpr_block_count(item),
+        SExpr::Binary { a, b, .. } => 1 + sexpr_block_count(a) + sexpr_block_count(b),
+        SExpr::Not(a) | SExpr::Math { a, .. } | SExpr::Length(a) => 1 + sexpr_block_count(a),
+    }
+}
+
+pub(crate) fn sstmt_block_count(stmt: &SStmt) -> usize {
+    let exprs = |items: &[&SExpr]| items.iter().map(|e| sexpr_block_count(e)).sum::<usize>();
+    match stmt {
+        SStmt::SetVar { value, .. }
+        | SStmt::SetEffect { value, .. }
+        | SStmt::PointDir { dir: value }
+        | SStmt::SetSize { size: value }
+        | SStmt::SwitchCostume { costume: value }
+        | SStmt::PlaySound { name: value }
+        | SStmt::AddToList { item: value, .. } => 1 + sexpr_block_count(value),
+        SStmt::Goto { x, y } => 1 + exprs(&[x, y]),
+        SStmt::If { cond, then, els } => {
+            1 + sexpr_block_count(cond)
+                + then.iter().map(sstmt_block_count).sum::<usize>()
+                + els.iter().map(sstmt_block_count).sum::<usize>()
+        }
+        SStmt::Repeat { times, body } => {
+            1 + sexpr_block_count(times) + body.iter().map(sstmt_block_count).sum::<usize>()
+        }
+        SStmt::RepeatUntil { cond, body } => {
+            1 + sexpr_block_count(cond) + body.iter().map(sstmt_block_count).sum::<usize>()
+        }
+        SStmt::Call { args, .. } => 1 + args.iter().map(sexpr_block_count).sum::<usize>(),
+        SStmt::DeleteList { index, .. } => 1 + sexpr_block_count(index),
+        SStmt::ReplaceList { index, item, .. } => {
+            1 + sexpr_block_count(index) + sexpr_block_count(item)
+        }
+        SStmt::Stamp
+        | SStmt::PenClear
+        | SStmt::Hide
+        | SStmt::ResetTimer
+        | SStmt::ClearGfx
+        | SStmt::Stop
+        | SStmt::ClearList { .. } => 1,
     }
 }
 
@@ -416,21 +673,39 @@ impl<'a> Gen<'a> {
             temps: HashMap::new(),
             temp_lists: HashMap::new(),
             plans: HashMap::new(),
+            extra_defs: Vec::new(),
+            extra_def_base: 0,
+            hsva_proc_defs: HashMap::new(),
+            builtin_proc_defs: HashMap::new(),
+            builtin_use_counts: HashMap::new(),
             func_plans: Vec::new(),
             func_by_name: HashMap::new(),
             def_index_of_func: HashMap::new(),
             needs: ShapeNeeds::default(),
+            suppress_shape_needs: 0,
             costume_exact: HashSet::new(),
             costume_prefixes: Vec::new(),
             costume_unknown: false,
+            integer_vars: HashSet::new(),
+            function_block_counts: BTreeMap::new(),
+            builtin_block_counts: BTreeMap::new(),
             music_sound: None,
         }
     }
 
-    fn next_id(&mut self) -> String {
-        let id = self.next_id.to_string();
+    pub(crate) fn next_id(&mut self) -> String {
+        const DIGITS: &[u8; 64] =
+            b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-";
+        let mut n = self.next_id;
         self.next_id += 1;
-        id
+        let mut chars = vec![DIGITS[n % 64]];
+        n /= 64;
+        while n > 0 {
+            chars.push(DIGITS[n % 64]);
+            n /= 64;
+        }
+        chars.reverse();
+        String::from_utf8(chars).expect("IDの文字が不正です")
     }
 
     pub fn error(&mut self, message: impl Into<String>) {
@@ -864,6 +1139,7 @@ impl<'a> Gen<'a> {
                 locals,
                 outputs,
                 effect_writes: [false; 7],
+                draw_writes: false,
                 global_writes: HashSet::new(),
             });
         }
@@ -874,6 +1150,7 @@ impl<'a> Gen<'a> {
     fn summarize_functions(&mut self) {
         let functions: Vec<Function> = self.project().functions.clone();
         let mut effect_direct: Vec<[bool; 7]> = Vec::new();
+        let mut draw_direct: Vec<bool> = Vec::new();
         let mut global_direct: Vec<HashSet<String>> = Vec::new();
         let mut calls_of: Vec<Vec<String>> = Vec::new();
         for function in &functions {
@@ -905,6 +1182,39 @@ impl<'a> Gen<'a> {
             }
             scan_eff(&function.body, &mut eff);
             effect_direct.push(eff);
+
+            let mut draw = false;
+            fn scan_draw(stmts: &[Block], draw: &mut bool) {
+                for block in stmts {
+                    match &block.stmt {
+                        Stmt::Builtin { builtin, .. } => {
+                            if matches!(
+                                builtin,
+                                Builtin::Queue
+                                    | Builtin::HsvaQueue
+                                    | Builtin::Line
+                                    | Builtin::Arc
+                                    | Builtin::Shape
+                                    | Builtin::Shockwave
+                            ) {
+                                *draw = true;
+                            }
+                        }
+                        Stmt::If {
+                            then, otherwise, ..
+                        } => {
+                            scan_draw(then, draw);
+                            scan_draw(otherwise, draw);
+                        }
+                        Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                            scan_draw(body, draw);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            scan_draw(&function.body, &mut draw);
+            draw_direct.push(draw);
 
             let mut places = Vec::new();
             places_in_stmts(&function.body, &mut places);
@@ -965,6 +1275,7 @@ impl<'a> Gen<'a> {
             let mut changed = false;
             for i in 0..functions.len() {
                 let mut eff = effect_direct[i];
+                let mut draw = draw_direct[i];
                 let mut globals = global_direct[i].clone();
                 for callee_name in &calls_of[i] {
                     if let Some(&callee) = self.func_by_name.get(callee_name) {
@@ -974,15 +1285,18 @@ impl<'a> Gen<'a> {
                                 eff[k] = true;
                             }
                         }
+                        draw |= plan.draw_writes;
                         for name in &plan.global_writes {
                             globals.insert(name.clone());
                         }
                     }
                 }
                 if eff != self.func_plans[i].effect_writes
+                    || draw != self.func_plans[i].draw_writes
                     || globals != self.func_plans[i].global_writes
                 {
                     self.func_plans[i].effect_writes = eff;
+                    self.func_plans[i].draw_writes = draw;
                     self.func_plans[i].global_writes = globals;
                     changed = true;
                 }
@@ -1078,7 +1392,7 @@ impl<'a> Gen<'a> {
 
     /// 全体の入口。
     pub fn run(mut self, options: &BuildOptions) -> Result<BuiltProgram, Vec<BuildError>> {
-        let project = self.project().clone();
+        let mut project = self.project().clone();
         if !project.timeline.bpm.is_finite() || project.timeline.bpm <= 0.0 {
             self.error("タイムラインの bpm が正しくありません");
         }
@@ -1196,6 +1510,8 @@ impl<'a> Gen<'a> {
         }
 
         self.make_func_plans(&used_funcs);
+        let param_consts = self.evaluate_param_consts(&project, &used_funcs);
+        self.rewrite_param_consts(&mut project, &param_consts);
         self.summarize_functions();
 
         // 全体変数の走査。
@@ -1337,6 +1653,8 @@ impl<'a> Gen<'a> {
         }
 
         self.prepare_restore();
+        self.compute_integer_vars();
+        self.count_shared_builtin_uses(&project, &used_funcs);
 
         // 定義を作る。
         let mut defs: Vec<DefInfo> = Vec::new();
@@ -1401,6 +1719,8 @@ impl<'a> Gen<'a> {
             }
         }
 
+        self.extra_def_base = defs.len();
+
         // 本体を生成する。
         let init_body = {
             let mut stmts = self.init_prologue();
@@ -1410,6 +1730,10 @@ impl<'a> Gen<'a> {
             stmts.extend(body);
             stmts
         };
+        self.function_block_counts.insert(
+            "init".to_owned(),
+            init_body.iter().map(sstmt_block_count).sum(),
+        );
         defs[0].body = init_body;
         let frame_body = {
             let mut stmts = self.frame_prologue();
@@ -1419,6 +1743,10 @@ impl<'a> Gen<'a> {
             stmts.extend(body);
             stmts
         };
+        self.function_block_counts.insert(
+            "frame".to_owned(),
+            frame_body.iter().map(sstmt_block_count).sum(),
+        );
         defs[1].body = frame_body;
         for &idx in &func_order {
             let body_blocks = project.functions[idx].body.clone();
@@ -1426,6 +1754,10 @@ impl<'a> Gen<'a> {
             let mut track = Track::unknown();
             let body = self.gen_stmts(&body_blocks, &ctx, &mut track);
             let def_idx = self.def_index_of_func[&idx];
+            self.function_block_counts.insert(
+                project.functions[idx].name.clone(),
+                body.iter().map(sstmt_block_count).sum(),
+            );
             defs[def_idx].body = body;
         }
 
@@ -1434,6 +1766,8 @@ impl<'a> Gen<'a> {
         if !self.errors.is_empty() {
             return Err(std::mem::take(&mut self.errors));
         }
+        defs.extend(std::mem::take(&mut self.extra_defs));
+        crate::dedupe::share_repeated_sequences(&mut defs, &mut || self.next_id());
         Ok(BuiltProgram {
             defs,
             flag_body,
@@ -1444,6 +1778,8 @@ impl<'a> Gen<'a> {
             costume_exact: std::mem::take(&mut self.costume_exact),
             costume_prefixes: std::mem::take(&mut self.costume_prefixes),
             costume_unknown: self.costume_unknown,
+            function_block_counts: std::mem::take(&mut self.function_block_counts),
+            builtin_block_counts: std::mem::take(&mut self.builtin_block_counts),
             warnings: std::mem::take(&mut self.warnings),
         })
     }
@@ -2475,6 +2811,8 @@ impl<'a> Gen<'a> {
                             SExpr::Text(String::new())
                         }
                     }
+                } else if ctx.proc_args {
+                    SExpr::Arg { name: name.clone() }
                 } else {
                     self.error("関数の引数は関数の外で読めません");
                     SExpr::Text(String::new())
@@ -2622,10 +2960,15 @@ impl<'a> Gen<'a> {
         out
     }
 
-    /// 関数に入る前に、効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
-    fn effect_catchup(&mut self, ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+    /// 効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
+    pub(crate) fn effect_catchup_only(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        indices: &[usize],
+    ) -> Vec<SStmt> {
         let mut out = Vec::new();
-        for i in 0..7 {
+        for &i in indices {
             let Some(target) = track.ez[i].clone() else {
                 continue;
             };
@@ -2644,6 +2987,11 @@ impl<'a> Gen<'a> {
             track.emitted[i] = const_value;
         }
         out
+    }
+
+    /// 関数に入る前に、効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
+    pub(crate) fn effect_catchup(&mut self, ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        self.effect_catchup_only(ctx, track, &[0, 1, 2, 3, 4, 5, 6])
     }
 
     fn gen_call(
@@ -2739,7 +3087,287 @@ impl<'a> Gen<'a> {
                 track.emitted[i] = None;
             }
         }
+        if plan.draw_writes {
+            for emitted in track.emitted.iter_mut().take(4) {
+                *emitted = None;
+            }
+        }
         out
+    }
+
+    fn evaluate_param_consts(
+        &self,
+        project: &Project,
+        used_funcs: &HashSet<usize>,
+    ) -> HashMap<usize, HashMap<String, ConstVal>> {
+        let mut calls = Vec::new();
+        collect_call_sites(&project.init, None, &mut calls);
+        collect_call_sites(&project.frame, None, &mut calls);
+        for (index, function) in project.functions.iter().enumerate() {
+            if used_funcs.contains(&index) {
+                collect_call_sites(&function.body, Some(index), &mut calls);
+            }
+        }
+
+        let mut states: HashMap<(usize, String), ParamConstState> = HashMap::new();
+        let caller_values =
+            |caller: Option<usize>, states: &HashMap<(usize, String), ParamConstState>| {
+                let mut values = HashMap::new();
+                if let Some(caller) = caller {
+                    for ((func, name), state) in states {
+                        if *func == caller
+                            && matches!(
+                                self.func_plans[caller].params.get(name),
+                                Some(ParamPlan::Direct)
+                            )
+                            && let ParamConstState::Value(value) = state
+                        {
+                            values.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
+                values
+            };
+
+        loop {
+            let mut changed = false;
+            for (caller, target_name, args) in &calls {
+                let Some(&target) = self.func_by_name.get(target_name) else {
+                    continue;
+                };
+                let values = caller_values(*caller, &states);
+                for (pos, param) in project.functions[target].params.iter().enumerate() {
+                    let key = (target, param.clone());
+                    if matches!(states.get(&key), Some(ParamConstState::Conflict)) {
+                        continue;
+                    }
+                    let Some(arg) = args.get(pos) else {
+                        states.insert(key, ParamConstState::Conflict);
+                        changed = true;
+                        continue;
+                    };
+                    let substituted = substitute_param_consts(arg, &values);
+                    let Some(value) = const_eval(&substituted) else {
+                        continue;
+                    };
+                    match states.get(&key) {
+                        None => {
+                            states.insert(key, ParamConstState::Value(value));
+                            changed = true;
+                        }
+                        Some(ParamConstState::Value(old)) if old == &value => {}
+                        Some(ParamConstState::Value(_)) => {
+                            states.insert(key, ParamConstState::Conflict);
+                            changed = true;
+                        }
+                        Some(ParamConstState::Conflict) => {}
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // 最後まで読めない呼び出しが1つでもあれば定数にしない。
+        for (caller, target_name, args) in &calls {
+            let Some(&target) = self.func_by_name.get(target_name) else {
+                continue;
+            };
+            let values = caller_values(*caller, &states);
+            for (pos, param) in project.functions[target].params.iter().enumerate() {
+                let key = (target, param.clone());
+                let Some(ParamConstState::Value(value)) = states.get(&key) else {
+                    continue;
+                };
+                let resolved = args
+                    .get(pos)
+                    .and_then(|arg| const_eval(&substitute_param_consts(arg, &values)));
+                if resolved.as_ref() != Some(value) {
+                    states.insert(key, ParamConstState::Conflict);
+                }
+            }
+        }
+
+        let mut out: HashMap<usize, HashMap<String, ConstVal>> = HashMap::new();
+        for ((func, name), state) in states {
+            if let ParamConstState::Value(value) = state {
+                out.entry(func).or_default().insert(name, value);
+            }
+        }
+        out
+    }
+
+    fn rewrite_param_consts(
+        &self,
+        project: &mut Project,
+        consts: &HashMap<usize, HashMap<String, ConstVal>>,
+    ) {
+        for (func, values) in consts {
+            let mut direct_only = HashMap::new();
+            for (name, value) in values {
+                if matches!(
+                    self.func_plans[*func].params.get(name),
+                    Some(ParamPlan::Direct)
+                ) {
+                    direct_only.insert(name.clone(), value.clone());
+                }
+            }
+            rewrite_stmts_param_consts(&mut project.functions[*func].body, &direct_only);
+        }
+    }
+
+    pub(crate) fn shared_builtin_positions(builtin: Builtin) -> &'static [usize] {
+        match builtin {
+            Builtin::Line => &[9, 10, 11],
+            Builtin::Arc => &[10],
+            Builtin::Shape => &[0, 10],
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn shared_builtin_key(&self, builtin: Builtin, args: &[Expr]) -> Option<String> {
+        let positions = Self::shared_builtin_positions(builtin);
+        if positions.is_empty() {
+            return None;
+        }
+        let mut key = format!("{builtin:?}");
+        for &pos in positions {
+            key.push('|');
+            match args.get(pos).and_then(const_eval) {
+                Some(value) => key.push_str(&format!("{value:?}")),
+                None => key.push('*'),
+            }
+        }
+        Some(key)
+    }
+
+    fn count_shared_builtin_uses(&mut self, project: &Project, used_funcs: &HashSet<usize>) {
+        fn scan(g: &Gen<'_>, stmts: &[Block], counts: &mut HashMap<String, usize>) {
+            for block in stmts {
+                match &block.stmt {
+                    Stmt::Builtin { builtin, args, .. } => {
+                        let full_args = g.builtin_args(*builtin, args);
+                        if let Some(key) = g.shared_builtin_key(*builtin, &full_args) {
+                            *counts.entry(key).or_insert(0) += 1;
+                        }
+                    }
+                    Stmt::If {
+                        then, otherwise, ..
+                    } => {
+                        scan(g, then, counts);
+                        scan(g, otherwise, counts);
+                    }
+                    Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                        scan(g, body, counts);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut counts = HashMap::new();
+        scan(self, &project.init, &mut counts);
+        scan(self, &project.frame, &mut counts);
+        for (index, function) in project.functions.iter().enumerate() {
+            if used_funcs.contains(&index) {
+                scan(self, &function.body, &mut counts);
+            }
+        }
+        self.builtin_use_counts = counts;
+    }
+
+    fn compute_integer_vars(&mut self) {
+        let project = self.project().clone();
+        let mut integer_vars: HashSet<String> = project
+            .vars
+            .iter()
+            .filter(|var| !matches!(&var.kind, ez_core::VarKind::List))
+            .map(|var| var.name.clone())
+            .collect();
+        loop {
+            let before = integer_vars.len();
+            self.invalidate_integer_writes(&project.init, None, &mut integer_vars);
+            self.invalidate_integer_writes(&project.frame, None, &mut integer_vars);
+            for (index, function) in project.functions.iter().enumerate() {
+                self.invalidate_integer_writes(&function.body, Some(index), &mut integer_vars);
+            }
+            if integer_vars.len() == before {
+                break;
+            }
+        }
+        self.integer_vars = integer_vars;
+    }
+
+    fn invalidate_integer_writes(
+        &self,
+        stmts: &[Block],
+        func: Option<usize>,
+        integer_vars: &mut HashSet<String>,
+    ) {
+        for block in stmts {
+            match &block.stmt {
+                Stmt::Assign { to, how, value } => {
+                    if self.is_shadowed(func, &to.var) || !integer_vars.contains(&to.var) {
+                        continue;
+                    }
+                    let keeps_integer = match how {
+                        Assign::Set => expr_is_integer(value, integer_vars),
+                        Assign::Add | Assign::Mul => expr_is_integer(value, integer_vars),
+                        Assign::Join => false,
+                    };
+                    if !keeps_integer {
+                        integer_vars.remove(&to.var);
+                    }
+                }
+                Stmt::Call { outputs, .. } | Stmt::Builtin { outputs, .. } => {
+                    for output in outputs {
+                        if !self.is_shadowed(func, &output.to.var) {
+                            integer_vars.remove(&output.to.var);
+                        }
+                    }
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    self.invalidate_integer_writes(then, func, integer_vars);
+                    self.invalidate_integer_writes(otherwise, func, integer_vars);
+                }
+                Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                    self.invalidate_integer_writes(body, func, integer_vars);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 小さい整数の範囲に絞れるコスチューム名の末尾を数える。
+    fn small_costume_values(&self, expr: &Expr) -> Option<Vec<String>> {
+        if let Some(value) = const_eval(expr) {
+            return Some(vec![value.to_scratch_string()]);
+        }
+        let Expr::Binary {
+            kind: BinaryOp::Mod,
+            a,
+            b,
+        } = expr
+        else {
+            return None;
+        };
+        let ConstVal::Num(divisor) = const_eval(b)? else {
+            return None;
+        };
+        if !num_is_integer(divisor) || !(1.0..=240.0).contains(&divisor) {
+            return None;
+        }
+        if !expr_is_integer(a, &self.integer_vars) {
+            return None;
+        }
+        let count = divisor as usize;
+        Some(
+            (0..count)
+                .map(|n| crate::ir::format_num(n as f64))
+                .collect(),
+        )
     }
 
     /// コスチューム名の使い方を記録する。
@@ -2757,29 +3385,31 @@ impl<'a> Gen<'a> {
                 kind: BinaryOp::Join,
                 a,
                 b,
-            } => {
-                match const_eval(a) {
-                    Some(prefix) => {
-                        let prefix = prefix.to_scratch_string();
-                        self.costume_prefixes.push(prefix);
-                        // 右側が定数なら、その部分も接頭辞にできる場合がある。
-                        let _ = b;
-                    }
-                    None => {
-                        if matches!(
-                            **a,
-                            Expr::Binary {
-                                kind: BinaryOp::Join,
-                                ..
-                            }
-                        ) {
-                            self.record_costume(a, ctx);
-                        } else {
-                            self.costume_unknown = true;
+            } => match const_eval(a) {
+                Some(prefix) => {
+                    let prefix = prefix.to_scratch_string();
+                    if let Some(values) = self.small_costume_values(b) {
+                        for value in values {
+                            self.costume_exact.insert(format!("{prefix}{value}"));
                         }
+                    } else {
+                        self.costume_prefixes.push(prefix);
                     }
                 }
-            }
+                None => {
+                    if matches!(
+                        **a,
+                        Expr::Binary {
+                            kind: BinaryOp::Join,
+                            ..
+                        }
+                    ) {
+                        self.record_costume(a, ctx);
+                    } else {
+                        self.costume_unknown = true;
+                    }
+                }
+            },
             Expr::Arg { name } => {
                 if let Some(func_idx) = ctx.func {
                     let function_name = self.project().functions[func_idx].name.clone();

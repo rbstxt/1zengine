@@ -33,6 +33,11 @@ fn read(name: &str) -> Expr {
         },
     }
 }
+fn arg(name: &str) -> Expr {
+    Expr::Arg {
+        name: name.to_owned(),
+    }
+}
 fn read_idx(name: &str, index: Expr) -> Expr {
     Expr::Read {
         place: Place {
@@ -104,6 +109,39 @@ fn queue(
             Some(costume),
             Some(boolean(no_cam)),
             Some(boolean(no_color)),
+        ],
+        Vec::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn line_expr(
+    id: u32,
+    x1: Expr,
+    y1: Expr,
+    x2: Expr,
+    y2: Expr,
+    width: Expr,
+    weighted: bool,
+    shadow: bool,
+    no_cam: bool,
+) -> Block {
+    builtin(
+        id,
+        Builtin::Line,
+        vec![
+            Some(x1),
+            Some(y1),
+            Some(x2),
+            Some(y2),
+            Some(width),
+            Some(num(20.0)),
+            Some(num(80.0)),
+            Some(num(90.0)),
+            Some(num(0.0)),
+            Some(boolean(weighted)),
+            Some(boolean(shadow)),
+            Some(boolean(no_cam)),
         ],
         Vec::new(),
     )
@@ -1374,6 +1412,277 @@ fn shapes_parity_case() -> Project {
     project
 }
 
+fn shared_effect_case() -> Project {
+    let mut project = base_project("sharedeffect", vec![]);
+    project.functions = vec![Function {
+        name: "dirty fish".to_owned(),
+        params: Vec::new(),
+        outputs: Vec::new(),
+        locals: Vec::new(),
+        body: vec![builtin(
+            1,
+            Builtin::Arc,
+            vec![
+                Some(num(-100.0)),
+                Some(num(100.0)),
+                Some(num(0.0)),
+                Some(num(90.0)),
+                Some(num(20.0)),
+                Some(num(80.0)),
+                Some(num(20.0)),
+                Some(num(80.0)),
+                Some(num(90.0)),
+                Some(num(0.0)),
+                Some(boolean(false)),
+            ],
+            Vec::new(),
+        )],
+        role: Default::default(),
+    }];
+    let valid_line = |id| {
+        line_expr(
+            id,
+            num(-40.0),
+            num(0.0),
+            num(40.0),
+            num(0.0),
+            num(6.0),
+            false,
+            false,
+            false,
+        )
+    };
+    project.init = vec![
+        blk(
+            1,
+            Stmt::Call {
+                function: "dirty fish".to_owned(),
+                args: Vec::new(),
+                outputs: Vec::new(),
+            },
+        ),
+        valid_line(2),
+        valid_line(3),
+    ];
+    project
+}
+
+fn draw_edges_case() -> Project {
+    let mut project = base_project("drawedges", vec![]);
+    project.init = vec![
+        line_expr(
+            1,
+            num(-100.0),
+            num(100.0),
+            num(-50.0),
+            num(100.0),
+            num(0.0),
+            false,
+            false,
+            false,
+        ),
+        line_expr(
+            2,
+            num(0.0),
+            num(100.0),
+            num(0.0),
+            num(100.0),
+            num(5.0),
+            true,
+            false,
+            false,
+        ),
+        line_expr(
+            3,
+            num(50.0),
+            num(100.0),
+            num(100.0),
+            num(100.0),
+            num(-5.0),
+            false,
+            true,
+            false,
+        ),
+        line_expr(
+            4,
+            num(-100.0),
+            num(40.0),
+            num(-50.0),
+            num(40.0),
+            Expr::Clock { clock: Clock::Beat },
+            false,
+            true,
+            false,
+        ),
+        line_expr(
+            5,
+            Expr::Clock { clock: Clock::Beat },
+            num(0.0),
+            Expr::Clock { clock: Clock::Beat },
+            num(0.0),
+            num(5.0),
+            false,
+            false,
+            false,
+        ),
+        builtin(
+            6,
+            Builtin::Arc,
+            vec![
+                Some(num(100.0)),
+                Some(num(40.0)),
+                Some(num(0.0)),
+                Some(num(90.0)),
+                Some(num(30.0)),
+                Some(num(30.0)),
+                Some(num(20.0)),
+                Some(num(80.0)),
+                Some(num(90.0)),
+                Some(num(0.0)),
+                Some(boolean(false)),
+            ],
+            Vec::new(),
+        ),
+        builtin(
+            7,
+            Builtin::Shape,
+            vec![
+                Some(txt("Rect")),
+                Some(num(100.0)),
+                Some(num(0.0)),
+                Some(num(-20.0)),
+                Some(num(0.0)),
+                Some(num(90.0)),
+                Some(num(20.0)),
+                Some(num(80.0)),
+                Some(num(90.0)),
+                Some(num(0.0)),
+                Some(boolean(false)),
+            ],
+            Vec::new(),
+        ),
+        builtin(
+            8,
+            Builtin::Arc,
+            vec![
+                Some(num(100.0)),
+                Some(num(-40.0)),
+                Some(num(0.0)),
+                Some(num(90.0)),
+                Some(Expr::Clock { clock: Clock::Beat }),
+                Some(Expr::Clock { clock: Clock::Beat }),
+                Some(num(20.0)),
+                Some(num(80.0)),
+                Some(num(90.0)),
+                Some(num(0.0)),
+                Some(boolean(false)),
+            ],
+            Vec::new(),
+        ),
+        builtin(
+            9,
+            Builtin::Shape,
+            vec![
+                Some(txt("Rect")),
+                Some(num(-100.0)),
+                Some(num(-40.0)),
+                Some(Expr::Clock { clock: Clock::Beat }),
+                Some(Expr::Clock { clock: Clock::Beat }),
+                Some(num(90.0)),
+                Some(num(20.0)),
+                Some(num(80.0)),
+                Some(num(90.0)),
+                Some(num(0.0)),
+                Some(boolean(false)),
+            ],
+            Vec::new(),
+        ),
+        line_expr(
+            10,
+            num(-30.0),
+            num(-80.0),
+            num(30.0),
+            num(-80.0),
+            num(6.0),
+            false,
+            false,
+            false,
+        ),
+    ];
+    project
+}
+
+fn flag_line_function(name: &str, y: f64, first_id: u32) -> Function {
+    let line = |id: u32, dx1: f64, dx2: f64, dy: f64| {
+        builtin(
+            id,
+            Builtin::Line,
+            vec![
+                Some(bin(BinaryOp::Add, arg("x"), num(dx1))),
+                Some(num(y + dy)),
+                Some(bin(BinaryOp::Add, arg("x"), num(dx2))),
+                Some(num(y + dy + 18.0)),
+                Some(num(7.0)),
+                Some(num(20.0)),
+                Some(num(80.0)),
+                Some(num(90.0)),
+                Some(num(0.0)),
+                Some(arg("weighted")),
+                Some(arg("shadow")),
+                Some(arg("no_cam")),
+            ],
+            Vec::new(),
+        )
+    };
+    Function {
+        name: name.to_owned(),
+        params: vec![
+            "weighted".to_owned(),
+            "shadow".to_owned(),
+            "no_cam".to_owned(),
+            "x".to_owned(),
+        ],
+        outputs: Vec::new(),
+        locals: Vec::new(),
+        body: vec![
+            line(first_id + 1, 0.0, 25.0, 0.0),
+            line(first_id + 2, 35.0, 60.0, 8.0),
+        ],
+        role: Default::default(),
+    }
+}
+
+fn flag_lines_case() -> Project {
+    let mut project = base_project("flaglines", vec![]);
+    project.functions = vec![
+        flag_line_function("line a", 40.0, 100),
+        flag_line_function("line b", -30.0, 200),
+        flag_line_function("line dynamic", -80.0, 300),
+    ];
+    let call = |id: u32, function: &str, weighted: Expr, no_cam: Expr, x: f64| {
+        blk(
+            id,
+            Stmt::Call {
+                function: function.to_owned(),
+                args: vec![weighted, boolean(false), no_cam, num(x)],
+                outputs: Vec::new(),
+            },
+        )
+    };
+    project.frame = vec![
+        call(1, "line a", boolean(false), boolean(false), -180.0),
+        call(2, "line b", boolean(false), boolean(false), -80.0),
+        call(
+            3,
+            "line dynamic",
+            bin(BinaryOp::Gt, Expr::Clock { clock: Clock::Beat }, num(0.5)),
+            bin(BinaryOp::Gt, Expr::Clock { clock: Clock::Beat }, num(0.75)),
+            60.0,
+        ),
+    ];
+    project
+}
+
 fn assets() -> BTreeMap<String, Arc<[u8]>> {
     let mut map = BTreeMap::new();
     map.insert(
@@ -1461,13 +1770,13 @@ fn scratch_cmp_text(a: &Value, b: &Value) -> std::cmp::Ordering {
         match v {
             Value::Num(n) if !n.is_nan() => Some(*n),
             Value::Text(s) => {
-                let t = s.trim();
-                if t.is_empty() {
+                if s.trim().is_empty() {
                     None
                 } else {
-                    t.parse::<f64>().ok().filter(|n| !n.is_nan())
+                    Some(cast::parse_number(s)).filter(|n| !n.is_nan())
                 }
             }
+            Value::Bool(value) => Some(if *value { 1.0 } else { 0.0 }),
             _ => None,
         }
     }
@@ -1480,10 +1789,11 @@ fn scratch_cmp_text(a: &Value, b: &Value) -> std::cmp::Ordering {
 }
 
 fn scratch_mod(a: f64, b: f64) -> f64 {
-    if b == 0.0 {
-        return 0.0;
+    let mut result = a % b;
+    if result / b < 0.0 {
+        result += b;
     }
-    ((a % b) + b) % b
+    result
 }
 
 fn eval_binary(op: BinaryOp, a: &Value, b: &Value) -> Value {
@@ -2178,18 +2488,12 @@ impl Interp {
         no_cam: bool,
         inner_angle: f64,
     ) {
-        if inn == out {
-            return;
-        }
-        let mut inn = inn;
-        let mut out = out;
+        let mut inn = inn.max(0.0);
+        let mut out = out.max(0.0);
         if inn > out {
             std::mem::swap(&mut inn, &mut out);
         }
-        if inn < 0.0 {
-            inn = 0.0;
-        }
-        if out < 0.0 {
+        if inn == out {
             return;
         }
         let n = (scratch_log10((inn / out).ln() * -499.74995831248634) * LOG2_10).ceil();
@@ -2660,7 +2964,13 @@ impl Interp {
                 let weighted = boo(9);
                 let shadow = boo(10);
                 let no_cam = boo(11);
+                if w <= 0.0 {
+                    return;
+                }
                 let len = ((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt();
+                if len == 0.0 {
+                    return;
+                }
                 if weighted {
                     let ang = atan_deg(w / len);
                     let dir = direction_deg(x1, y1, x2, y2);
@@ -3148,6 +3458,9 @@ fn main() {
         costume_case(),
         cast_clock_case(),
         shapes_parity_case(),
+        flag_lines_case(),
+        shared_effect_case(),
+        draw_edges_case(),
     ];
     for project in &cases {
         let name = project.name.clone();
