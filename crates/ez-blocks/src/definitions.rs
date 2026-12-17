@@ -865,7 +865,7 @@ fn append_outputs(
         message.push(' ');
         message.push_str(&escape_message(output.as_ref()));
         message.push_str(&format!(
-            " の出力先 %{}、方法 %{}、番号 %{}",
+            " to %{} how %{} index %{}",
             args.len() + 1,
             args.len() + 2,
             args.len() + 3
@@ -877,7 +877,7 @@ fn append_outputs(
                 ("=".to_owned(), "set".to_owned()),
                 ("+=".to_owned(), "add".to_owned()),
                 ("*=".to_owned(), "mul".to_owned()),
-                ("つなぐ".to_owned(), "join".to_owned()),
+                ("join".to_owned(), "join".to_owned()),
             ],
         ));
         args.push(input(format!("OUTINDEX{index}")));
