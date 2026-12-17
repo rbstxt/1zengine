@@ -26,6 +26,40 @@ fn flyout_drag_toward_workspace(delta: egui::Vec2) -> bool {
     }
 }
 
+// scratch-blocks/core/workspace_svg.js の onMouseWheel_ と同じ単位で受け取る。
+fn wheel_input(input: &egui::InputState, step: f32) -> (Vec2, f32, bool) {
+    let mut scroll = Vec2::ZERO;
+    let mut zoom = 1.0;
+    let mut wheel = false;
+    for event in &input.events {
+        match event {
+            egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                wheel = true;
+                let delta = *delta * if *unit == egui::MouseWheelUnit::Line { 15.0 } else { 1.0 };
+                if modifiers.ctrl || modifiers.command {
+                    zoom *= step.powf(delta.y / 50.0);
+                } else if modifiers.shift && delta.x == 0.0 {
+                    scroll.x += delta.y;
+                } else {
+                    scroll += delta;
+                }
+            }
+            egui::Event::Zoom(factor) => {
+                // eframe の Web 版はトラックパッドのピンチを exp(deltaY / 100) に変換する。
+                #[cfg(target_arch = "wasm32")]
+                { zoom *= step.powf(2.0 * factor.ln()); }
+                #[cfg(not(target_arch = "wasm32"))]
+                { zoom *= *factor; }
+            }
+            _ => {}
+        }
+    }
+    if let Some(touch) = input.multi_touch() {
+        zoom = touch.zoom_delta;
+    }
+    (scroll, zoom, wheel)
+}
+
 impl Editor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn input(
@@ -48,8 +82,7 @@ impl Editor {
             middle_pressed,
             middle_released,
             middle_down,
-            zoom,
-            wheel,
+            (wheel, zoom, wheel_event),
             modifiers,
             escape,
         ) = ui.input(|input| {
@@ -62,8 +95,7 @@ impl Editor {
                 input.pointer.button_pressed(PointerButton::Middle),
                 input.pointer.button_released(PointerButton::Middle),
                 input.pointer.button_down(PointerButton::Middle),
-                input.zoom_delta(),
-                input.smooth_scroll_delta(),
+                wheel_input(input, self.options.zoom_step),
                 input.modifiers,
                 input.key_pressed(Key::Escape),
             )
@@ -177,12 +209,6 @@ impl Editor {
             }
             return;
         }
-        let wheel_event = ui.input(|input| {
-            input
-                .events
-                .iter()
-                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
-        });
         if inside
             && (workspace.contains(pointer) || in_flyout)
             && (wheel_event || zoom != 1.0)
@@ -223,21 +249,9 @@ impl Editor {
                 }
             } else if workspace.contains(pointer) {
                 if zoom != 1.0 {
-                    // Match scratch-blocks/core/workspace_svg.js:1755 (`Math.pow(scaleSpeed, amount)`):
-                    // `scaleSpeed = 1.2` by default (options.js:194), scaled by `custom-zoom` speed.
-                    let speed_scale = if (self.zoom_speed_multiplier - 1.0).abs() > 1e-4 {
-                        self.zoom_speed_multiplier
-                    } else {
-                        (self.options.zoom_step.ln() / DEFAULT_ZOOM_STEP.ln()).max(0.05)
-                    };
-                    self.zoom_to(pointer, workspace, self.zoom * zoom.powf(speed_scale));
-                } else if !modifiers.ctrl && !modifiers.command {
-                    if modifiers.shift && wheel.x == 0.0 && wheel.y != 0.0 {
-                        self.pan.x += wheel.y;
-                    } else {
-                        self.pan += wheel;
-                    }
+                    self.zoom_to(pointer, workspace, self.zoom * zoom);
                 }
+                self.pan += wheel;
             }
             // scratch-blocks ends the flyout and workspace wheel handlers with
             // `preventDefault` (`core/flyout_vertical.js:448-450`,
@@ -250,7 +264,7 @@ impl Editor {
             // egui's `ScrollArea` consumes `smooth_scroll_delta` the same way
             // (`egui-0.37 src/containers/scroll_area.rs:1361-1373`); zero it so the
             // page `ScrollArea` in `rw-app` does not also move.
-            if (workspace.contains(pointer) || in_flyout) && (wheel.x != 0.0 || wheel.y != 0.0) {
+            if (workspace.contains(pointer) || in_flyout) && ui.input(|i| i.smooth_scroll_delta != Vec2::ZERO) {
                 ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
@@ -1004,7 +1018,7 @@ impl Editor {
             return;
         };
         let dragged_from_workspace = drag.before.is_some();
-        let before = drag.before.unwrap_or_else(|| self.workspace.clone());
+        let before = drag.before.or_else(|| self.local_edit.is_none().then(|| self.workspace.clone()));
         let no_bumping = self
             .addon_settings
             .as_deref()
@@ -1024,6 +1038,10 @@ impl Editor {
                 comment.at += delta;
             }
             let fast_translate_script = drag.snap.is_none().then_some(drag.hidden_script).flatten();
+            let changed = drag.snap.as_ref().map(|snap| match &snap.dock {
+                connect::Dock::At(socket, _) => socket.parent().clone(),
+                connect::Dock::Before(id) | connect::Dock::Surround { target: id, .. } => id.clone(),
+            });
             connect::drop(
                 &mut self.workspace,
                 moving,
@@ -1033,13 +1051,6 @@ impl Editor {
                 &self.layout,
                 &self.definitions,
             );
-            let target_root = {
-                let mut cur = drag.root.clone();
-                while let Some(parent) = self.workspace.parent_of(&cur) {
-                    cur = parent.parent().clone();
-                }
-                cur
-            };
             if let Some(script_idx) = fast_translate_script
                 && self.layout.scripts.get(script_idx).is_some_and(|s| s.root == drag.root)
             {
@@ -1050,7 +1061,7 @@ impl Editor {
                         &mut self.workspace,
                         &self.layout,
                         &self.definitions,
-                        &target_root,
+                        &drag.root,
                     );
                     if !bumps.is_empty() {
                         for (idx, bump_delta) in bumps {
@@ -1060,7 +1071,7 @@ impl Editor {
                     }
                 }
                 self.selected_block = Some(drag.root);
-                self.finish(before, rt);
+                self.finish_drop(before, rt);
                 if did_snap && let Some(settings) = self.addon_settings.as_deref() {
                     settings.play_editor_sound("click");
                 }
@@ -1069,20 +1080,14 @@ impl Editor {
                 self.press = None;
                 return;
             }
-            let mut layout = Layout::build(
-                ctx,
-                &self.workspace,
-                &self.definitions,
-                palette,
-                None,
-                |b, a| toolbox::menu_options(&self.workspace, state, b, a),
-            );
-            if !no_bumping {
+            let mut layout = self.layout_after_edit(ctx, state, palette, [changed.as_deref(), Some(&drag.root)]);
+            if !no_bumping && let Some(index) = layout.script_index_of(&drag.root) {
+                let target_root = &layout.scripts[index].root;
                 let bumps = connect::bump_neighbours(
                     &mut self.workspace,
                     &layout,
                     &self.definitions,
-                    &target_root,
+                    target_root,
                 );
                 if !bumps.is_empty() {
                     for (script_idx, delta) in bumps {
@@ -1092,7 +1097,7 @@ impl Editor {
                 }
             }
             self.selected_block = Some(drag.root);
-            self.finish(before, rt);
+            self.finish_drop(before, rt);
             if did_snap && let Some(settings) = self.addon_settings.as_deref() {
                 settings.play_editor_sound("click");
             }
@@ -1102,11 +1107,20 @@ impl Editor {
         } else {
             self.selected_block = None;
         }
-        self.finish(before, rt);
+        self.finish_drop(before, rt);
         if dragged_from_workspace && let Some(settings) = self.addon_settings.as_deref() {
             settings.play_editor_sound("delete");
         }
         self.press = None;
+    }
+
+    fn finish_drop(&mut self, before: Option<Workspace>, rt: &mut dyn Runtime) {
+        if let Some(before) = before {
+            self.finish(before, rt);
+        } else {
+            self.local_edit = Some(true);
+            self.binary_hash = None;
+        }
     }
 
     fn drag_target(&self, mut id: Id, from_flyout: bool) -> Option<Id> {
@@ -1296,10 +1310,8 @@ impl Editor {
             self.selected_block = Some(block.id.clone());
             // `doBlockClick_` fires the scratch-specific stack-click event on the clicked
             // stack's root so the VM toggles the whole script (`core/gesture.js:756-761`).
-            let mut root = block.id.clone();
-            while let Some(parent) = self.workspace.parent_of(&root) {
-                root = parent.parent().clone();
-            }
+            let root = self.layout.script_index_of(&block.id)
+                .map_or(&block.id, |index| &self.layout.scripts[index].root);
             send(
                 rt,
                 json!({"type":"ui","element":"stackclick","blockId":root}),
@@ -2114,6 +2126,21 @@ fn comment_resize(comment: &model::Comment) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_wheel_matches_scratch_steps_without_residual_motion() {
+        let mut input = egui::InputState::default();
+        let wheel = |unit, delta, modifiers| egui::Event::MouseWheel {
+            unit, delta, modifiers, phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        input.events.push(wheel(egui::MouseWheelUnit::Point, vec2(0.0, 50.0), egui::Modifiers::CTRL));
+        input.events.push(wheel(egui::MouseWheelUnit::Line, vec2(0.0, -2.0), egui::Modifiers::SHIFT));
+        assert_eq!(wheel_input(&input, 1.2), (vec2(-30.0, 0.0), 1.2, true));
+        input.events.clear();
+        input.smooth_scroll_delta = vec2(0.0, -21.0);
+        assert_eq!(wheel_input(&input, 1.2), (Vec2::ZERO, 1.0, false));
+    }
 
     #[test]
     fn paired_scrollbars_leave_the_corner_in_ltr_and_rtl() {
