@@ -1142,6 +1142,22 @@ fn ez_checkbox_checked(workspace: &Workspace, block: &Block, input_name: &str) -
         .is_some_and(|field| field.text == "true")
 }
 
+fn non_default_number(block: &Block, workspace: &Workspace, name: &str, default: f64) -> bool {
+    block
+        .inputs
+        .get(name)
+        .and_then(|input| input.visible())
+        .and_then(|id| workspace.blocks.get(id))
+        .is_some_and(|input| {
+            input.opcode != "math_number"
+                || input
+                    .fields
+                    .get("NUM")
+                    .and_then(|field| field.text.parse::<f64>().ok())
+                    != Some(default)
+        })
+}
+
 fn hide_ez_arg(block: &Block, workspace: &Workspace, arg: &Arg) -> bool {
     if let Some(index) = output_index_label_number(&arg.name) {
         return !output_target_is_indexed(block, workspace, index);
@@ -1161,12 +1177,7 @@ fn hide_ez_arg(block: &Block, workspace: &Workspace, arg: &Arg) -> bool {
         && (block.opcode.starts_with("ez_builtin_easing_")
             || block.opcode.starts_with("ez_builtin_batch_easing_"))
     {
-        let explicit = block
-            .inputs
-            .get("P_speed")
-            .and_then(|input| input.active.as_ref())
-            .is_some();
-        return !explicit
+        return !non_default_number(block, workspace, "P_speed", 1.0)
             && block
                 .fields
                 .get("F_kind")
@@ -1178,12 +1189,7 @@ fn hide_ez_arg(block: &Block, workspace: &Workspace, arg: &Arg) -> bool {
     if matches!(arg.name.as_str(), "P_grid" | "L_GRID_PERCENT")
         && block.opcode.starts_with("ez_builtin_shockwave_")
     {
-        let explicit = block
-            .inputs
-            .get("P_grid")
-            .and_then(|input| input.active.as_ref())
-            .is_some();
-        return !explicit
+        return !non_default_number(block, workspace, "P_grid", 0.0)
             && block
                 .fields
                 .get("F_shape")
@@ -1192,15 +1198,11 @@ fn hide_ez_arg(block: &Block, workspace: &Workspace, arg: &Arg) -> bool {
     if matches!(arg.name.as_str(), "P_offset_power" | "L_OFFSET_POWER")
         && block.opcode.starts_with("ez_builtin_batch_easing_")
     {
-        let explicit = block
-            .inputs
-            .get("P_offset_power")
-            .and_then(|input| input.active.as_ref())
-            .is_some();
-        return !explicit
-            && block.fields.get("F_order").is_some_and(|field| {
-                !matches!(field.text.as_str(), "curve_in" | "curve_out")
-            });
+        return !non_default_number(block, workspace, "P_offset_power", 1.0)
+            && block
+                .fields
+                .get("F_order")
+                .is_some_and(|field| !matches!(field.text.as_str(), "curve_in" | "curve_out"));
     }
     false
 }
