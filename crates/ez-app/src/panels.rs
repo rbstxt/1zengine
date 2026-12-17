@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use egui::{Align2, Color32, Rect, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
-use ez_core::{BlockId, Builtin, DrawCommand};
+use ez_core::{BlockId, DrawCommand};
 use ez_timeline::{
     CurveEditor, CurveEditorState, CurveEvent, EzCurveMath, Timeline, TimelineEvent, TimelineInput,
     TimelineState, Track, TrackId,
@@ -21,7 +21,7 @@ use crate::{
     text,
     time_ranges::{
         CURVE_GROUP_SALT, RANGE_GROUP_SALT, TimeRange, collect_time_ranges, easing_args,
-        edit_group, set_curve_field, set_curve_kind, set_range,
+        edit_group, ranges_for_selected, set_curve_field, set_curve_kind, set_range,
     },
     transport::Transport,
 };
@@ -70,6 +70,8 @@ pub struct TimelinePanel {
     state: TimelineState,
     cache_key: Option<(u64, u64)>,
     ranges: Vec<TimeRange>,
+    tracks_key: Option<(u64, u64, Option<TrackId>)>,
+    tracks: Vec<Track>,
     active_drag: Option<TrackId>,
 }
 
@@ -173,18 +175,16 @@ impl Panel for CurvePanel {
             return;
         }
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            if let Some((block, _)) = *ctx.selected_time_arg
+                && *ctx.selected_block != Some(block)
+            {
+                *ctx.selected_time_arg = None;
+            }
             let selected = (*ctx.selected_time_arg).map(|(block, param)| TrackId { block, param });
             let Some(id) = selected else {
-                paint_hint(
-                    ui,
-                    inner,
-                    "タイムラインでイージングを選んでください",
-                    ctx.theme,
-                );
                 return;
             };
             let Some((_, args)) = easing_args(ctx.document.project(), id) else {
-                paint_hint(ui, inner, "選んだ範囲には曲線がありません", ctx.theme);
                 return;
             };
             let playback = ctx.transport.beat(&ctx.document.project().timeline);
@@ -246,31 +246,8 @@ fn theme_panel_fill(theme: &Theme) -> Color32 {
     theme.ui_white
 }
 
-fn paint_hint(ui: &Ui, rect: Rect, label: &str, theme: &Theme) {
-    text::paint(
-        ui.painter(),
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        text::SMALL,
-        false,
-        theme.text_primary_transparent,
-    );
-}
-
-fn track_color(theme: &Theme, builtin: Builtin) -> Color32 {
-    match builtin {
-        Builtin::Easing | Builtin::BatchEasing => theme.motion_primary,
-        Builtin::Queue | Builtin::HsvaQueue | Builtin::Effect => theme.control_primary,
-        Builtin::Cbg | Builtin::Line | Builtin::Arc | Builtin::Shape | Builtin::Shockwave => {
-            theme.looks_secondary
-        }
-        Builtin::Rotate
-        | Builtin::Distance
-        | Builtin::Direction
-        | Builtin::Clamp
-        | Builtin::Bezier => theme.sound_primary,
-    }
+fn track_color(theme: &Theme) -> Color32 {
+    theme.motion_primary
 }
 
 fn selected_track(ctx: &PanelContext<'_>) -> Option<TrackId> {
@@ -295,28 +272,43 @@ impl Panel for TimelinePanel {
             }
         }
 
+        // コード欄で別のブロックを選んだら、前のEasingの行は消す。
+        if let Some((block, _)) = *ctx.selected_time_arg
+            && *ctx.selected_block != Some(block)
+        {
+            *ctx.selected_time_arg = None;
+        }
+
         let selected = selected_track(ctx);
-        let tracks: Vec<Track> = self
-            .ranges
+        let tracks_key = (cache_key.0, cache_key.1, selected);
+        if self.tracks_key != Some(tracks_key) {
+            self.tracks_key = Some(tracks_key);
+            self.tracks = match selected {
+                Some(id) => ranges_for_selected(&self.ranges, id)
+                    .iter()
+                    .enumerate()
+                    .map(|(index, range)| Track {
+                        id: range.id,
+                        label: range.label.clone(),
+                        group: None,
+                        color: track_color(ctx.theme),
+                        start: range.start,
+                        end: range.end,
+                        has_range: range.has_range,
+                        expression_range: range.expression_range,
+                        editable: range.editable,
+                        selected: index == 0,
+                        faint: index > 0,
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+        }
+        let tracks = &self.tracks;
+        let pending = tracks
             .iter()
-            .map(|range| Track {
-                id: range.id,
-                label: range.label.clone(),
-                group: range.group.clone(),
-                color: track_color(ctx.theme, range.builtin),
-                start: range.start,
-                end: range.end,
-                has_range: range.has_range,
-                expression_range: range.expression_range,
-                editable: range.editable,
-                selected: Some(range.id) == selected,
-            })
-            .collect();
-        let pending = self
-            .ranges
-            .iter()
-            .find(|range| Some(range.id) == selected && !range.has_range && range.editable)
-            .map(|range| range.id);
+            .find(|track| !track.faint && !track.has_range && track.editable)
+            .map(|track| track.id);
 
         let events = {
             let project = ctx.document.project();
