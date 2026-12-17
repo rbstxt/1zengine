@@ -282,7 +282,7 @@ pub fn move_items(order: &[usize], moving: &BTreeSet<usize>, insertion: usize) -
         .filter(|index| moving.contains(index))
         .count();
     let target = insertion - before_insertion;
-    let mut remaining: Vec<usize> = order
+    let remaining: Vec<usize> = order
         .iter()
         .copied()
         .filter(|index| !moving.contains(index))

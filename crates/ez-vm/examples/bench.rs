@@ -228,13 +228,16 @@ fn synthetic_project() -> Project {
         functions: vec![],
         init: vec![],
         frame,
-        costumes: vec![ez_core::Costume {
-            group: None,
-            name: "dot".into(),
-            file: "dot.svg".into(),
-            center: [0.0, 0.0],
-            size: [8.0, 8.0],
-        }],
+        // 計測CIはこの例をmain側へ写して動かす。`group` の有無に左右されないようJSONから作る。
+        costumes: vec![
+            serde_json::from_value(serde_json::json!({
+                "name": "dot",
+                "file": "dot.svg",
+                "center": [0.0, 0.0],
+                "size": [8.0, 8.0],
+            }))
+            .unwrap(),
+        ],
         sounds: vec![],
     }
 }
