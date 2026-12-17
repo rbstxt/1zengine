@@ -4,6 +4,7 @@ mod encode;
 mod locals;
 
 use super::{DrawCommand, Machine, Program, RuntimeError};
+use crate::easing::EaseIn;
 use crate::op::Compiled;
 use crate::value::{BIN_MOD, bin_num, cmp_flag, compare_nums, un_num};
 use ez_core::Project;
@@ -54,6 +55,7 @@ impl WasmFrame {
             ("compare", compare as *const () as u32),
             ("exec_many", exec_many as *const () as u32),
             ("ease", ease as *const () as u32),
+            ("ease_values", ease_values as *const () as u32),
             ("draw", draw as *const () as u32),
         ] {
             let function = table.get(index).ok()?;
@@ -253,6 +255,37 @@ extern "C" fn ease(machine: &mut Machine, index: u32) -> u32 {
         return 1;
     };
     machine.exec_ease::<true>(inst);
+    0
+}
+
+extern "C" fn ease_values(
+    machine: &mut Machine,
+    index: u32,
+    start: f64,
+    length: f64,
+    from: f64,
+    to: f64,
+    offset: f64,
+    power: f64,
+    speed: f64,
+) -> u32 {
+    if fail_exec() {
+        return 1;
+    }
+    let Some(inst) = machine.exec_code().eases.get(index as usize).copied() else {
+        return 1;
+    };
+    let input = EaseIn {
+        beat: machine.clock.beat,
+        start,
+        length,
+        from,
+        to,
+        offset,
+        power,
+        speed,
+    };
+    machine.exec_ease_input::<true>(inst, input);
     0
 }
 

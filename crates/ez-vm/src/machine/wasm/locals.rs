@@ -1,4 +1,5 @@
 //! 本体の関数と受け渡さない数値レジスタだけを wasm の局所変数にする。
+use crate::easing::DYN;
 use crate::op::{Compiled, CostumeSrc, Dest, Op};
 use std::collections::BTreeSet;
 
@@ -50,8 +51,10 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
             }
             Op::Ease(i) => {
                 let e = code.eases[i as usize];
-                shared.extend([e.start, e.length, e.from, e.to, e.offset, e.power, e.speed]);
-                shared.extend(index(e.dest));
+                if e.kind == DYN || !matches!(e.dest, Dest::Num(_) | Dest::Val(_)) {
+                    shared.extend([e.start, e.length, e.from, e.to, e.offset, e.power, e.speed]);
+                    shared.extend(index(e.dest));
+                }
             }
             Op::Batch(i) => {
                 let b = code.batches[i as usize];

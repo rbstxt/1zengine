@@ -1154,11 +1154,16 @@ impl Machine {
     }
 
     fn exec_ease<const TRACK: bool>(&mut self, inst: crate::op::EaseInst) {
+        let input = self.ease_in(inst);
+        self.exec_ease_input::<TRACK>(inst, input);
+    }
+
+    fn exec_ease_input<const TRACK: bool>(&mut self, inst: crate::op::EaseInst, input: EaseIn) {
         let Some(kind) = self.ease_kind(inst.kind, inst.kind_reg) else {
             self.apply_num::<TRACK>(inst.dest, inst.how, 0.0);
             return;
         };
-        let (value, inn, outn) = self.eval_ease(kind, self.ease_in(inst));
+        let (value, inn, outn) = self.eval_ease(kind, input);
         if inst.how == HOW_MUL && kind == CurveKind::InOut {
             let current = num(self.dest_num(inst.dest));
             self.dest_set_num::<TRACK>(inst.dest, current * num(inn) + num(outn));

@@ -1,5 +1,6 @@
 //! 基本命令から、関数ごとに wasm のブロックとループを組み立てる。
-use crate::op::{Compiled, Op};
+use crate::easing::DYN;
+use crate::op::{Compiled, Dest, Op};
 use crate::value::{BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT, num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -17,10 +18,11 @@ const ITMP: u8 = 7;
 const TEMP: u8 = 8;
 const TEMP2: u8 = 9;
 const REG_LOCAL_START: u32 = 10;
-const IMPORTS: u32 = 7;
+const IMPORTS: u32 = 8;
 const EXEC_MANY: u8 = 4;
 const EASE: u8 = 5;
-const DRAW: u8 = 6;
+const EASE_VALUES: u8 = 6;
+const DRAW: u8 = 7;
 const STRAIGHT_LINE_MIN: usize = 64;
 
 #[derive(Default)]
@@ -273,14 +275,14 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
     bytes.put(b"\0asm\x01\0\0\0");
     let mut types = Bytes::default();
     types.put(&[
-        6, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
+        7, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
         F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0, 0x60, 4, I32, I32, I32, I32, 1, I32, 0x60,
-        2, I32, I32, 1, I32,
+        2, I32, I32, 1, I32, 0x60, 9, I32, I32, F64, F64, F64, F64, F64, F64, F64, 1, I32,
     ]);
     bytes.section(1, &types);
 
     let mut imports = Bytes::default();
-    imports.put(&[8]);
+    imports.put(&[9]);
     for (name, ty) in [
         ("exec", 0),
         ("binary", 1),
@@ -288,6 +290,7 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
         ("compare", 1),
         ("exec_many", 4),
         ("ease", 5),
+        ("ease_values", 6),
         ("draw", 0),
         ("memory", 3),
     ] {
@@ -395,12 +398,15 @@ fn unsupported_branch(op: Op) -> bool {
     )
 }
 
+fn direct_ease(inst: crate::op::EaseInst) -> bool {
+    inst.kind != DYN && matches!(inst.dest, Dest::Num(_) | Dest::Val(_))
+}
+
 // プログラムカウンタと残り回数を外から変えない、ホストへ任せる描画と変形の命令。
 fn host_group(op: Op) -> bool {
     matches!(
         op,
-        Op::Ease(_)
-            | Op::Bezier(_)
+        Op::Bezier(_)
             | Op::Rotate(_)
             | Op::Distance(_)
             | Op::Direction(_)
@@ -752,7 +758,23 @@ impl Body<'_> {
             Op::Ease(index) => {
                 w.put(&[0x20, 0]);
                 w.int(index.into());
-                w.put(&[0x10, EASE]);
+                let inst = code.eases.get(index as usize).copied()?;
+                if direct_ease(inst) {
+                    for r in [
+                        inst.start,
+                        inst.length,
+                        inst.from,
+                        inst.to,
+                        inst.offset,
+                        inst.power,
+                        inst.speed,
+                    ] {
+                        w.raw_operand(r, const_reg(code, r));
+                    }
+                    w.put(&[0x10, EASE_VALUES]);
+                } else {
+                    w.put(&[0x10, EASE]);
+                }
                 w.trap_if();
             }
             Op::Draw(index) => {
