@@ -324,9 +324,11 @@ impl TimelineState {
         self.pixels_per_beat = pixels_per_beat.clamp(MIN_PIXELS_PER_BEAT, MAX_PIXELS_PER_BEAT);
     }
 
-    fn clamp_view(&mut self, end: f64, min_view_beat: f64) {
-        let end = end.max(0.0) + 4.0;
-        self.view_start = self.view_start.clamp(min_view_beat.min(-4.0), end);
+    fn clamp_view(&mut self, end: f64, min_view_beat: f64, visible_beats: f64) {
+        let lower = min_view_beat.min(-4.0);
+        // 終わりが画面の中央より右へ行かない位置で止める。
+        let upper = (end.max(0.0) - visible_beats * 0.5).max(lower);
+        self.view_start = self.view_start.clamp(lower, upper);
     }
 }
 
@@ -438,7 +440,11 @@ impl<'a> Timeline<'a> {
             pos2(time_right, body_rect.bottom()),
         );
 
-        state.clamp_view(input.end, input.min_view_beat);
+        state.clamp_view(
+            input.end,
+            input.min_view_beat,
+            f64::from(time_rect.width()) / state.pixels_per_beat,
+        );
         if let Some(id) = input.reveal
             && let Some(track) = input.tracks.iter().find(|track| track.id == id)
             && let Some(group) = &track.group
@@ -511,7 +517,11 @@ impl<'a> Timeline<'a> {
                 let vertical = if modifiers.shift { 0.0 } else { wheel.y };
                 if horizontal != 0.0 {
                     state.view_start -= f64::from(horizontal) / state.pixels_per_beat;
-                    state.clamp_view(input.end, input.min_view_beat);
+                    state.clamp_view(
+                        input.end,
+                        input.min_view_beat,
+                        f64::from(time_right - time_left) / state.pixels_per_beat,
+                    );
                 }
                 if vertical != 0.0 {
                     state.row_scroll = (state.row_scroll - vertical).clamp(0.0, max_scroll);
@@ -763,7 +773,7 @@ fn reveal_track(
     }
     let center = (track.start + track.end) / 2.0;
     state.view_start = center - width / state.pixels_per_beat / 2.0;
-    state.clamp_view(view.end, view.min_start);
+    state.clamp_view(view.end, view.min_start, width / state.pixels_per_beat);
 }
 
 fn zoom_at(state: &mut TimelineState, pointer_x: f32, origin_x: f32, zoom: f32) {

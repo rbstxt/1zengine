@@ -8,7 +8,7 @@ mod fill;
 pub use fill::FillMode;
 mod geom;
 mod plan;
-pub use plan::PlanSession;
+pub use plan::{PlanSession, RasterCache};
 mod raster;
 
 use std::sync::Arc;
@@ -116,6 +116,7 @@ pub struct Renderer {
     range: std::ops::Range<u32>,
     created: u64,
     max_buffer_size: u64,
+    raster_cache: Option<plan::RasterCache>,
 }
 
 impl Renderer {
@@ -345,12 +346,18 @@ impl Renderer {
             range: 0..0,
             created: 0,
             max_buffer_size: device.limits().max_buffer_size,
+            raster_cache: None,
         }
     }
 
     /// 計測用。次の plan または prepare から使う。
     pub fn set_fill_mode(&mut self, mode: FillMode) {
         self.mode = mode;
+    }
+
+    /// 描いた絵の使い回し先。計画を作り直しても、中身と大きさが同じ絵は再描画しない。
+    pub fn set_raster_cache(&mut self, cache: plan::RasterCache) {
+        self.raster_cache = Some(cache);
     }
 
     /// 返り値は、今ある計画の座標系を保てるか。false なら計画を作り直す。

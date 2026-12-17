@@ -577,12 +577,23 @@ fn parse_call(
         .unwrap_or_else(|| count_numbered_inputs(block, "ARG"));
     let args = (0..argc)
         .map(|index| {
-            input_expr(
-                workspace,
-                block,
-                &format!("ARG{index}"),
-                Expr::Num { value: 0.0 },
-            )
+            let name = format!("ARG{index}");
+            let active = block
+                .inputs
+                .get(&name)
+                .and_then(|input| input.active.as_ref())
+                .and_then(|id| workspace.blocks.get(id))
+                .map(|child| parse_expr(workspace, child));
+            if let Some(expr) = active {
+                return expr;
+            }
+            // チェックボックスで切り替えた真偽値は B_ の欄に入る。
+            if let Some(text) = field(block, &format!("B_ARG{index}")) {
+                return Expr::Bool {
+                    value: text == "true",
+                };
+            }
+            input_expr(workspace, block, &name, Expr::Num { value: 0.0 })
         })
         .collect();
     let outc = attr(block, "ez_outc")
