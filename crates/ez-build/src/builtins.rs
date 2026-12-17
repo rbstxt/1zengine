@@ -8,7 +8,7 @@ use crate::generate::{
 };
 use crate::ir::{
     ConstVal, SExpr, SStmt, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt,
-    s_math, s_mod, s_mul, s_not, s_or, s_pow, s_sub,
+    s_math, s_mod, s_mul, s_not, s_or, s_pow, s_sub, scratch_mod,
 };
 use crate::shapes::ShockwaveNeed;
 
@@ -1282,6 +1282,127 @@ impl<'a> Gen<'a> {
         })
     }
 
+    fn const_hsva_number(expr: &SExpr) -> Option<f64> {
+        expr.const_val().map(|value| value.to_number())
+    }
+
+    /// 定数の HSVA を、状態を持つ v167 が影響しない場合だけ計算する。
+    /// 戻り値は color、1回目の brightness、2回目の brightness、1回目の ghost、2回目の ghost、次に残す v167。
+    fn const_hsva_effects(&self, hp: &HsvaParams, no_hue: &FlagSpec) -> Option<[f64; 6]> {
+        let h = Self::const_hsva_number(&hp.h)?;
+        let s = Self::const_hsva_number(&hp.s)?;
+        let v = Self::const_hsva_number(&hp.v)?;
+        let a = Self::const_hsva_number(&hp.a)?;
+        let hue_term = match no_hue.konst {
+            Some(true) => 0.0,
+            Some(false) => self.camera_var_pub("hue").const_val()?.to_number(),
+            None => return None,
+        };
+
+        let hdeg = (h + hue_term) * 3.6;
+        let s1 = s * 0.01;
+        let v1 = v * 0.01;
+        let c = s1 * v1;
+        let xch = c * (1.0 - (scratch_mod(hdeg * 0.016666, 2.0) - 1.0).abs());
+        let m = v1 - c;
+        let sector = (hdeg * 0.016666).floor();
+        let channel = |offset: f64| {
+            let idx = scratch_mod(sector + offset, 6.0);
+            let term = if idx == 0.0 || idx == 5.0 {
+                c
+            } else if idx == 1.0 || idx == 4.0 {
+                xch
+            } else {
+                0.0
+            };
+            255.0 * (m + term)
+        };
+        let r = channel(0.0);
+        let g = channel(4.0);
+        let b = channel(2.0);
+        let alpha = (100.0 - a) * 0.01;
+
+        let v163;
+        let v164;
+        let v165;
+        let v166;
+        let v167;
+        let mut v167_assigned = true;
+        if r < g || r < b {
+            if g < r || g < b {
+                v163 = b;
+                v166 = 133.3333;
+                if r > g {
+                    v164 = r;
+                    v165 = g;
+                    v167 = 33.3333;
+                } else {
+                    v164 = g;
+                    v165 = r;
+                    v167 = -33.3333;
+                }
+            } else {
+                v163 = g;
+                v166 = 66.6666;
+                if r > b {
+                    v164 = r;
+                    v165 = b;
+                    v167 = -33.3333;
+                } else {
+                    v164 = b;
+                    v165 = r;
+                    v167 = 33.3333;
+                }
+            }
+        } else {
+            v163 = r;
+            if g > b {
+                v166 = 0.0;
+                v164 = g;
+                v165 = b;
+                v167 = 33.3333;
+            } else {
+                v166 = 200.0;
+                v164 = b;
+                v165 = g;
+                v167 = 0.0;
+                v167_assigned = false;
+            }
+        }
+        if !v167_assigned {
+            return None;
+        }
+
+        let (mut v169, v170, mut v172, v168);
+        if v163 < 128.0 {
+            v170 = 100.0;
+            let raw = 255.0 * (v163 - v165) / (255.0 - v165);
+            v168 =
+                v166 + v167 * (((255.0 * (v164 - v165)) / (255.0 - v165) + (255.0 - raw)) / 255.0);
+            v169 = 0.39215686274509803 * raw - 100.0;
+            v172 = 100.0 - 0.39215686274509803 * v165;
+        } else {
+            v170 = -100.0;
+            v169 = 100.0 * (v165 / v163);
+            v168 = v166 + v167 * ((v164 - v165) / v163);
+            v172 = 0.39215686274509803 * v163;
+        }
+        let mut v171;
+        if alpha == 0.0 || alpha >= 1.0 || alpha.is_nan() {
+            v171 = 0.0;
+        } else if alpha > 0.0 {
+            v171 = 100.0 - 100.0 * ((alpha * v172) / (100.0 - alpha * (100.0 - v172)));
+            v172 = 100.0 - alpha * (100.0 - v172);
+        } else {
+            v171 = 100.0;
+            v172 = 100.0;
+        }
+        if !(v172 > 0.0) {
+            v171 = 100.0;
+        }
+        Some([v168, v169, v170, v171, v172, v167])
+    }
+
     fn hsva_zero_catchup(track: &mut Track) -> Vec<SStmt> {
         let mut out = Vec::new();
         for (i, effect) in EFF_NAMES.iter().enumerate() {
@@ -1411,6 +1532,116 @@ impl<'a> Gen<'a> {
         def_index
     }
 
+    /// 定数に畳めた HSVA の2枚重ね。座標以外の計算は生成時に終わっている。
+    #[allow(clippy::too_many_arguments)]
+    fn hsva_const_pair(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        coords: (SExpr, SExpr, SExpr, SExpr),
+        costume: SExpr,
+        effects: [f64; 6],
+        fisheye_override: Option<SExpr>,
+    ) -> Vec<SStmt> {
+        let overrides1 = EffectOverride {
+            brightness: Some(SExpr::Num(effects[1])),
+            ghost: Some(SExpr::Num(effects[3])),
+            fisheye: fisheye_override,
+            ..EffectOverride::default()
+        };
+        let mut out = self.stamp_once(
+            ctx,
+            track,
+            coords.0,
+            coords.1,
+            coords.2,
+            coords.3,
+            costume,
+            Some(SExpr::Num(effects[0])),
+            &overrides1,
+        );
+        out.push(SStmt::SetEffect {
+            effect: EFF_NAMES[EFF_BRIGHT],
+            value: SExpr::Num(effects[2]),
+        });
+        out.push(SStmt::SetEffect {
+            effect: EFF_NAMES[EFF_GHOST],
+            value: SExpr::Num(effects[4]),
+        });
+        out.push(SStmt::Stamp);
+        track.emitted[EFF_BRIGHT] = Some(effects[2]);
+        track.emitted[EFF_GHOST] = Some(effects[4]);
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hsva_const_stamp(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        raw: (SExpr, SExpr, SExpr, SExpr),
+        costume: SExpr,
+        no_cam: &FlagSpec,
+        effects: [f64; 6],
+        fisheye_override: Option<SExpr>,
+    ) -> Vec<SStmt> {
+        let hv167 = self.temp("hv_167", "~hv167", true);
+        let mut out = vec![self.set_temp_pub(&hv167, SExpr::Num(effects[5]))];
+        match no_cam.konst {
+            Some(true) => out.extend(self.hsva_const_pair(
+                ctx,
+                track,
+                raw,
+                costume,
+                effects,
+                fisheye_override,
+            )),
+            Some(false) => {
+                let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
+                out.extend(self.hsva_const_pair(
+                    ctx,
+                    track,
+                    transformed,
+                    costume,
+                    effects,
+                    fisheye_override,
+                ));
+            }
+            None => {
+                let x = self.temp("hsva_cam_x", "~hvcx", true);
+                let y = self.temp("hsva_cam_y", "~hvcy", true);
+                let d = self.temp("hsva_cam_d", "~hvcd", true);
+                let z = self.temp("hsva_cam_z", "~hvcz", true);
+                out.extend(vec![
+                    self.set_temp_pub(&x, raw.0.clone()),
+                    self.set_temp_pub(&y, raw.1.clone()),
+                    self.set_temp_pub(&d, raw.2.clone()),
+                    self.set_temp_pub(&z, raw.3.clone()),
+                ]);
+                let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
+                out.push(SStmt::If {
+                    cond: no_cam.expr.clone(),
+                    then: Vec::new(),
+                    els: vec![
+                        self.set_temp_pub(&x, transformed.0),
+                        self.set_temp_pub(&y, transformed.1),
+                        self.set_temp_pub(&d, transformed.2),
+                        self.set_temp_pub(&z, transformed.3),
+                    ],
+                });
+                out.extend(self.hsva_const_pair(
+                    ctx,
+                    track,
+                    (x, y, d, z),
+                    costume,
+                    effects,
+                    fisheye_override,
+                ));
+            }
+        }
+        out
+    }
+
     /// HSVA の計算は大きいので共有の手続きへ出す。効果が読めないときは、残す効果を手続きの外でそろえる。
     #[allow(clippy::too_many_arguments)]
     fn hsva_stamp(
@@ -1426,6 +1657,17 @@ impl<'a> Gen<'a> {
     ) -> Vec<SStmt> {
         if matches!(hp.a.const_val(), Some(ConstVal::Num(n)) if n >= 100.0) {
             return Vec::new();
+        }
+        if let Some(effects) = self.const_hsva_effects(hp, no_hue) {
+            return self.hsva_const_stamp(
+                ctx,
+                track,
+                raw,
+                costume,
+                no_cam,
+                effects,
+                fisheye_override,
+            );
         }
         let zero_effects = Self::hsva_effects_zero(track);
         let fisheye_zero = matches!(
