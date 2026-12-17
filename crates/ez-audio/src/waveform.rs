@@ -62,7 +62,7 @@ pub struct WaveformPeaksBuilder {
 impl WaveformPeaksBuilder {
     pub fn new(sample_rate: u32, channels: usize, frames: usize) -> Self {
         let channels = channels.clamp(1, 2);
-        let columns = frames / BASE_FRAMES_PER_COLUMN;
+        let columns = frames.div_ceil(BASE_FRAMES_PER_COLUMN);
         Self {
             sample_rate: sample_rate.max(1),
             frames,
@@ -120,7 +120,12 @@ impl WaveformPeaksBuilder {
                 .all(|&pushed| pushed >= self.frames)
     }
 
-    pub fn finish(self) -> WaveformPeaks {
+    pub fn finish(mut self) -> WaveformPeaks {
+        for (channel, (count, peak)) in self.pending.iter().enumerate() {
+            if *count > 0 {
+                self.base[channel].push(*peak);
+            }
+        }
         let mut levels = Vec::new();
         if !self.base.is_empty() {
             levels.push(WaveformLevel {
@@ -139,12 +144,16 @@ impl WaveformPeaksBuilder {
                 .iter()
                 .map(|channel| {
                     channel
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|pair| MinMax {
-                            min: pair[0].min.min(pair[1].min),
-                            max: pair[0].max.max(pair[1].max),
+                        .chunks(2)
+                        .map(|pair| {
+                            if pair.len() == 2 {
+                                MinMax {
+                                    min: pair[0].min.min(pair[1].min),
+                                    max: pair[0].max.max(pair[1].max),
+                                }
+                            } else {
+                                pair[0]
+                            }
                         })
                         .collect::<Vec<_>>()
                 })
