@@ -1412,12 +1412,6 @@ fn flag_line_function(name: &str, y: f64, first_id: u32) -> Function {
         outputs: Vec::new(),
         locals: Vec::new(),
         body: vec![
-            builtin(
-                first_id,
-                Builtin::Cbg,
-                vec![Some(num(0.0)), Some(num(0.0)), Some(num(0.0))],
-                Vec::new(),
-            ),
             line(first_id + 1, 0.0, 25.0, 0.0),
             line(first_id + 2, 35.0, 60.0, 8.0),
         ],

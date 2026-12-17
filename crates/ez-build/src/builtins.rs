@@ -85,14 +85,21 @@ impl<'a> Gen<'a> {
         None
     }
 
-    fn shared_builtin_def(&mut self, builtin: Builtin, key: &str, args: &[Expr]) -> usize {
-        if let Some(def) = self.builtin_proc_defs.get(key) {
+    fn shared_builtin_def(
+        &mut self,
+        builtin: Builtin,
+        key: &str,
+        args: &[Expr],
+        zero_effects: bool,
+    ) -> usize {
+        let env_key = format!("{}|{}", key, if zero_effects { 'z' } else { 'u' });
+        if let Some(def) = self.builtin_proc_defs.get(&env_key) {
             return *def;
         }
         let serial = self.builtin_proc_defs.len();
         let def_pos = self.extra_defs.len();
         let def_index = self.extra_def_base + def_pos;
-        self.builtin_proc_defs.insert(key.to_owned(), def_index);
+        self.builtin_proc_defs.insert(env_key, def_index);
 
         let positions = crate::generate::Gen::shared_builtin_positions(builtin);
         let baked = |pos: usize| {
@@ -132,7 +139,11 @@ impl<'a> Gen<'a> {
             in_loop: 0,
             proc_args: true,
         };
-        let mut proc_track = Track::frame_reset();
+        let mut proc_track = if zero_effects {
+            Track::frame_reset()
+        } else {
+            Track::unknown()
+        };
         self.suppress_shape_needs += 1;
         let mut body = match builtin {
             Builtin::Line => self.gen_line(&body_args, &ctx, &mut proc_track),
@@ -141,11 +152,13 @@ impl<'a> Gen<'a> {
             _ => Vec::new(),
         };
         self.suppress_shape_needs -= 1;
-        for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
-            body.push(SStmt::SetEffect {
-                effect,
-                value: SExpr::Num(0.0),
-            });
+        if zero_effects {
+            for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
+                body.push(SStmt::SetEffect {
+                    effect,
+                    value: SExpr::Num(0.0),
+                });
+            }
         }
         self.extra_defs[def_pos].body = body;
         def_index
@@ -161,12 +174,13 @@ impl<'a> Gen<'a> {
         depth: usize,
         positions: &[usize],
         ctx: &Ctx,
+        zero_effects: bool,
     ) -> Vec<SStmt> {
         if depth == flag_positions.len() {
             let key = self
                 .shared_builtin_key(builtin, args)
                 .expect("共有する標準ブロックの鍵がありません");
-            let def = self.shared_builtin_def(builtin, &key, args);
+            let def = self.shared_builtin_def(builtin, &key, args, zero_effects);
             let mut call_args = Vec::new();
             for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
                 let is_baked =
@@ -193,6 +207,7 @@ impl<'a> Gen<'a> {
             depth + 1,
             positions,
             ctx,
+            zero_effects,
         );
         let els = self.shared_flag_dispatch(
             builtin,
@@ -202,6 +217,7 @@ impl<'a> Gen<'a> {
             depth + 1,
             positions,
             ctx,
+            zero_effects,
         );
         vec![SStmt::If {
             cond: flag_exprs[depth].clone(),
@@ -280,9 +296,7 @@ impl<'a> Gen<'a> {
         if !matches!(builtin, Builtin::Line | Builtin::Arc | Builtin::Shape) {
             return None;
         }
-        if !Self::hsva_effects_zero(track) {
-            return None;
-        }
+        let zero_effects = Self::hsva_effects_zero(track);
         let key = self.shared_builtin_key(builtin, args)?;
         if self.builtin_use_counts.get(&key).copied().unwrap_or(0) < 2 {
             return None;
@@ -297,18 +311,22 @@ impl<'a> Gen<'a> {
                     && crate::generate::const_eval(&args[pos]).is_none()
             })
             .collect::<Vec<_>>();
+        let mut prefix = if zero_effects {
+            Vec::new()
+        } else {
+            self.effect_catchup_only(ctx, track, &[3, 4, 5, 6])
+        };
         if !flag_positions.is_empty() {
-            let mut out = Vec::new();
             let mut flag_exprs = Vec::new();
             for &pos in &flag_positions {
                 let key = format!("share_flag_{pos}");
                 let desired = format!("~share_flag{pos}");
                 let place = self.temp(&key, &desired, false);
                 let value = self.lower_ez(&args[pos], ctx);
-                out.push(self.set_temp_pub(&place, value));
+                prefix.push(self.set_temp_pub(&place, value));
                 flag_exprs.push(place);
             }
-            out.extend(self.shared_flag_dispatch(
+            prefix.extend(self.shared_flag_dispatch(
                 builtin,
                 args,
                 &flag_positions,
@@ -316,10 +334,16 @@ impl<'a> Gen<'a> {
                 0,
                 positions,
                 ctx,
+                zero_effects,
             ));
-            return Some(out);
+            if !zero_effects {
+                for emitted in track.emitted.iter_mut().take(4) {
+                    *emitted = None;
+                }
+            }
+            return Some(prefix);
         }
-        let def = self.shared_builtin_def(builtin, &key, args);
+        let def = self.shared_builtin_def(builtin, &key, args, zero_effects);
         let mut call_args = Vec::new();
         for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
             let is_baked = positions.contains(&pos) && crate::generate::const_eval(arg).is_some();
@@ -327,10 +351,16 @@ impl<'a> Gen<'a> {
                 call_args.push(self.lower_ez(arg, ctx));
             }
         }
-        Some(vec![SStmt::Call {
+        prefix.push(SStmt::Call {
             def,
             args: call_args,
-        }])
+        });
+        if !zero_effects {
+            for emitted in track.emitted.iter_mut().take(4) {
+                *emitted = None;
+            }
+        }
+        Some(prefix)
     }
 
     pub fn gen_builtin(
@@ -1229,7 +1259,12 @@ impl<'a> Gen<'a> {
         out
     }
 
-    fn hsva_proc_key(no_cam: &FlagSpec, no_hue: &FlagSpec, fisheye_input: bool) -> String {
+    fn hsva_proc_key(
+        no_cam: &FlagSpec,
+        no_hue: &FlagSpec,
+        fisheye_input: bool,
+        zero_effects: bool,
+    ) -> String {
         fn flag_bit(value: Option<bool>) -> char {
             match value {
                 Some(true) => 't',
@@ -1238,10 +1273,11 @@ impl<'a> Gen<'a> {
             }
         }
         format!(
-            "{}{}{}",
+            "{}{}{}{}",
             flag_bit(no_cam.konst),
             flag_bit(no_hue.konst),
-            if fisheye_input { 'f' } else { '0' }
+            if fisheye_input { 'f' } else { '0' },
+            if zero_effects { 'z' } else { 'u' }
         )
     }
 
@@ -1251,6 +1287,7 @@ impl<'a> Gen<'a> {
         no_cam: &FlagSpec,
         no_hue: &FlagSpec,
         fisheye_input: bool,
+        zero_effects: bool,
     ) -> usize {
         if let Some(def) = self.hsva_proc_defs.get(key) {
             return *def;
@@ -1310,7 +1347,11 @@ impl<'a> Gen<'a> {
             in_loop: 0,
             proc_args: false,
         };
-        let mut proc_track = Track::frame_reset();
+        let mut proc_track = if zero_effects {
+            Track::frame_reset()
+        } else {
+            Track::unknown()
+        };
         let mut body = self.hsva_stamp_inline(
             &ctx,
             &mut proc_track,
@@ -1321,17 +1362,19 @@ impl<'a> Gen<'a> {
             &hue_spec,
             fisheye,
         );
-        for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
-            body.push(SStmt::SetEffect {
-                effect,
-                value: SExpr::Num(0.0),
-            });
+        if zero_effects {
+            for effect in ["COLOR", "BRIGHTNESS", "GHOST", "FISHEYE"] {
+                body.push(SStmt::SetEffect {
+                    effect,
+                    value: SExpr::Num(0.0),
+                });
+            }
         }
         self.extra_defs[def_pos].body = body;
         def_index
     }
 
-    /// HSVA の計算は大きいので、効果が 0 の道では共有の手続きへ出す。
+    /// HSVA の計算は大きいので共有の手続きへ出す。効果が読めないときは、残す効果を手続きの外でそろえる。
     #[allow(clippy::too_many_arguments)]
     fn hsva_stamp(
         &mut self,
@@ -1347,48 +1390,54 @@ impl<'a> Gen<'a> {
         if matches!(hp.a.const_val(), Some(ConstVal::Num(n)) if n >= 100.0) {
             return Vec::new();
         }
-        if Self::hsva_effects_zero(track) {
-            let fisheye_zero = matches!(
-                fisheye_override.as_ref().and_then(SExpr::const_val),
-                Some(ConstVal::Num(n)) if n == 0.0
-            );
-            let fisheye_input = fisheye_override.is_some() && !fisheye_zero;
-            let key = Self::hsva_proc_key(no_cam, no_hue, fisheye_input);
-            let def = self.hsva_proc_def(&key, no_cam, no_hue, fisheye_input);
-            let mut args = vec![
-                raw.0,
-                raw.1,
-                raw.2,
-                raw.3,
-                costume,
-                hp.h.clone(),
-                hp.s.clone(),
-                hp.v.clone(),
-                hp.a.clone(),
-            ];
-            if fisheye_input {
-                args.push(fisheye_override.expect("fisheye がありません"));
-            }
-            if no_hue.konst.is_none() {
-                args.push(no_hue.expr.clone());
-            }
-            if no_cam.konst.is_none() {
-                args.push(no_cam.expr.clone());
-            }
-            let mut out = Self::hsva_zero_catchup(track);
-            out.push(SStmt::Call { def, args });
-            return out;
-        }
-        self.hsva_stamp_inline(
-            ctx,
-            track,
-            raw,
+        let zero_effects = Self::hsva_effects_zero(track);
+        let fisheye_zero = matches!(
+            fisheye_override.as_ref().and_then(SExpr::const_val),
+            Some(ConstVal::Num(n)) if n == 0.0
+        );
+        let fisheye_input = fisheye_override.is_some() && !fisheye_zero;
+        let key = Self::hsva_proc_key(no_cam, no_hue, fisheye_input, zero_effects);
+        let def = self.hsva_proc_def(&key, no_cam, no_hue, fisheye_input, zero_effects);
+        let mut args = vec![
+            raw.0,
+            raw.1,
+            raw.2,
+            raw.3,
             costume,
-            hp,
-            no_cam,
-            no_hue,
-            fisheye_override,
-        )
+            hp.h.clone(),
+            hp.s.clone(),
+            hp.v.clone(),
+            hp.a.clone(),
+        ];
+        if fisheye_input {
+            args.push(fisheye_override.expect("fisheye がありません"));
+        }
+        if no_hue.konst.is_none() {
+            args.push(no_hue.expr.clone());
+        }
+        if no_cam.konst.is_none() {
+            args.push(no_cam.expr.clone());
+        }
+        let mut out = if zero_effects {
+            Self::hsva_zero_catchup(track)
+        } else {
+            let indices: &[usize] = if fisheye_input {
+                &[4, 5, 6]
+            } else {
+                &[3, 4, 5, 6]
+            };
+            self.effect_catchup_only(ctx, track, indices)
+        };
+        out.push(SStmt::Call { def, args });
+        if !zero_effects {
+            for emitted in track.emitted.iter_mut().take(3) {
+                *emitted = None;
+            }
+            if fisheye_input {
+                track.emitted[EFF_FISHEYE] = None;
+            }
+        }
+        out
     }
 
     #[allow(clippy::too_many_arguments)]

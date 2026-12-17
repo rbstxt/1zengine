@@ -94,7 +94,7 @@ impl Track {
             emitted: [Some(0.0); 7],
         }
     }
-    fn unknown() -> Self {
+    pub(crate) fn unknown() -> Self {
         Self {
             ez: [None, None, None, None, None, None, None],
             emitted: [None; 7],
@@ -2920,10 +2920,15 @@ impl<'a> Gen<'a> {
         out
     }
 
-    /// 関数に入る前に、効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
-    fn effect_catchup(&mut self, ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+    /// 効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
+    pub(crate) fn effect_catchup_only(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        indices: &[usize],
+    ) -> Vec<SStmt> {
         let mut out = Vec::new();
-        for i in 0..7 {
+        for &i in indices {
             let Some(target) = track.ez[i].clone() else {
                 continue;
             };
@@ -2942,6 +2947,11 @@ impl<'a> Gen<'a> {
             track.emitted[i] = const_value;
         }
         out
+    }
+
+    /// 関数に入る前に、効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
+    pub(crate) fn effect_catchup(&mut self, ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        self.effect_catchup_only(ctx, track, &[0, 1, 2, 3, 4, 5, 6])
     }
 
     fn gen_call(
