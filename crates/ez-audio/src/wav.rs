@@ -42,7 +42,6 @@ struct WavResampleState {
 /// 16bit PCMのWAVを少しずつ作る器。完了後に `finish` でバイト列を返す。
 pub struct WavEncoder {
     clip: Option<AudioClip>,
-    sample_rate: u32,
     frames: usize,
     channels: usize,
     data_len: usize,
@@ -109,7 +108,6 @@ impl WavEncoder {
 
         Ok(Self {
             clip: Some(clip),
-            sample_rate,
             frames,
             channels,
             data_len,
