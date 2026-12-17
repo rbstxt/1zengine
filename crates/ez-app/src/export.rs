@@ -353,7 +353,7 @@ impl ExportExtract {
                     index as i32,
                     start as u32,
                 )
-                .map_err(|error| format!("音を読めませんでした: {error:?}"))?;
+                .map_err(|error| format!("Could not read the sound: {error:?}"))?;
         }
         self.next_frame += len;
         Ok(self.next_frame >= self.frames)
@@ -392,7 +392,7 @@ impl ExportAudioPrep {
                     continue;
                 };
                 let Some(bytes) = input.assets.get(&sound.file).cloned() else {
-                    return Err(format!("音の素材がありません: {}", sound.file));
+                    return Err(format!("Missing sound asset: {}", sound.file));
                 };
                 self.current = Some(start_export_decode(bytes, target)?);
             }
@@ -469,13 +469,13 @@ impl ExportSoundWork {
             Self::Rendering { mut job, target } => {
                 if !job
                     .step(1_048_576)
-                    .map_err(|error| format!("音の編集を適用できませんでした: {error}"))?
+                    .map_err(|error| format!("Could not apply the sound edits: {error}"))?
                 {
                     return Ok(ExportSoundStep::Working(Self::Rendering { job, target }));
                 }
                 let mut clip = job
                     .finish()
-                    .map_err(|error| format!("音の編集を適用できませんでした: {error}"))?;
+                    .map_err(|error| format!("Could not apply the sound edits: {error}"))?;
                 if clip.channel_count() == 1
                     && let Some(channel) = clip.channel(0).map(<[f32]>::to_vec)
                 {
@@ -511,10 +511,10 @@ fn export_audio_context() -> Result<web_sys::AudioContext, String> {
     CONTEXT.with(|stored| {
         let mut stored = stored.borrow_mut();
         if stored.is_none() {
-            *stored = Some(
-                web_sys::AudioContext::new()
-                    .map_err(|error| format!("音を出す環境を作れませんでした: {error:?}"))?,
-            );
+            *stored =
+                Some(web_sys::AudioContext::new().map_err(|error| {
+                    format!("Could not create the audio environment: {error:?}")
+                })?);
         }
         Ok(stored.as_ref().expect("context was initialized").clone())
     })
@@ -529,7 +529,7 @@ fn start_export_decode(
     let array = js_sys::Uint8Array::from(&bytes[..]);
     let promise = context
         .decode_audio_data(&array.buffer())
-        .map_err(|error| format!("音の復号を始められませんでした: {error:?}"))?;
+        .map_err(|error| format!("Could not start decoding the sound: {error:?}"))?;
     let outcome = std::rc::Rc::new(std::cell::RefCell::new(None));
     let pending = std::rc::Rc::clone(&outcome);
     let fallback_context = context.clone();
@@ -538,14 +538,14 @@ fn start_export_decode(
         let result = match JsFuture::from(promise).await {
             Ok(value) => value
                 .dyn_into::<web_sys::AudioBuffer>()
-                .map_err(|value| format!("音の復号結果が不正です: {value:?}")),
+                .map_err(|value| format!("The decoded sound is invalid: {value:?}")),
             Err(error) => match crate::audio_fallback::decode_legacy_buffer(
                 &fallback_context,
                 &fallback_bytes,
                 None,
             ) {
                 Ok(buffer) => Ok(buffer),
-                Err(fallback) => Err(format!("音を復号できませんでした: {error:?}。{fallback}")),
+                Err(fallback) => Err(format!("Could not decode the sound: {error:?}. {fallback}")),
             },
         };
         *pending.borrow_mut() = Some(result);

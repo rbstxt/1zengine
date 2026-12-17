@@ -11,7 +11,7 @@ use egui::{
 };
 use ez_audio::{AudioClip, EditList, EditOp, WaveformPeaks, WaveformWindow};
 #[cfg(target_arch = "wasm32")]
-use ez_audio::{RenderJob, WaveformPeaksBuilder, WaveformRangeUpdate};
+use ez_audio::{RenderJob, WaveformPeaksBuilder, WaveformPyramidBuilder, WaveformRangeUpdate};
 use ez_core::{Project, Sound, Timeline};
 #[cfg(not(target_arch = "wasm32"))]
 use rw_native_audio::AudioBackend;
@@ -35,13 +35,15 @@ const RULER_H: f32 = 22.0;
 const BEAT_RULER_H: f32 = 16.0;
 const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
 #[cfg(target_arch = "wasm32")]
-const PEAK_CHUNK_FRAMES: usize = 131_072;
+const PEAK_CHUNK_FRAMES: usize = 32_768;
 #[cfg(target_arch = "wasm32")]
 const RENDER_CHUNK_FRAMES: usize = 32_768;
 #[cfg(target_arch = "wasm32")]
 const WEB_WORK_BUDGET_MS: f64 = 4.0;
 #[cfg(target_arch = "wasm32")]
 const WEB_WORK_MAX_CHUNKS: usize = 32;
+#[cfg(target_arch = "wasm32")]
+const WEB_BYTE_COPY_CHUNK: usize = 262_144;
 
 #[cfg(target_arch = "wasm32")]
 fn web_performance_now() -> f64 {
@@ -541,49 +543,89 @@ enum SoundEvent {
 
 #[cfg(target_arch = "wasm32")]
 struct PeakBuild {
-    inner: WaveformPeaksBuilder,
+    base: Option<WaveformPeaksBuilder>,
+    pyramid: Option<WaveformPyramidBuilder>,
     next_frame: usize,
+    frames: usize,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl PeakBuild {
     fn new(clip: &AudioClip) -> Self {
         Self {
-            inner: WaveformPeaksBuilder::new(
+            base: Some(WaveformPeaksBuilder::new(
                 clip.sample_rate(),
                 clip.channel_count(),
                 clip.frame_count(),
-            ),
+            )),
+            pyramid: None,
             next_frame: 0,
+            frames: clip.frame_count(),
         }
+    }
+
+    fn progress_ratio(&self) -> f32 {
+        if let Some(pyramid) = &self.pyramid {
+            return 0.85 + 0.15 * pyramid.progress_ratio();
+        }
+        if self.frames == 0 {
+            return 0.85;
+        }
+        0.85 * (self.next_frame as f32 / self.frames as f32)
     }
 
     fn poll(&mut self, clip: &AudioClip) -> bool {
         let started_ms = web_performance_now();
         let mut chunks = 0;
-        loop {
-            let start = self.next_frame;
-            let len = (clip.frame_count() - start).min(PEAK_CHUNK_FRAMES);
-            if len == 0 {
-                return self.inner.is_complete();
-            }
-            let end = start + len;
-            for channel in 0..clip.channel_count() {
-                if let Some(samples) = clip.channel(channel) {
-                    self.inner.push_frames(channel, &samples[start..end]);
+        if self.pyramid.is_none() {
+            let Some(builder) = self.base.as_mut() else {
+                return true;
+            };
+            loop {
+                let start = self.next_frame;
+                let len = (clip.frame_count() - start).min(PEAK_CHUNK_FRAMES);
+                if len == 0 {
+                    break;
+                }
+                let end = start + len;
+                for channel in 0..clip.channel_count() {
+                    if let Some(samples) = clip.channel(channel) {
+                        builder.push_frames(channel, &samples[start..end]);
+                    }
+                }
+                builder.advance_frames(len);
+                self.next_frame = end;
+                chunks += 1;
+                if builder.is_complete() || web_work_done(started_ms, chunks) {
+                    break;
                 }
             }
-            self.inner.advance_frames(len);
-            self.next_frame = end;
-            chunks += 1;
-            if self.inner.is_complete() || web_work_done(started_ms, chunks) {
-                return self.inner.is_complete();
+            if !builder.is_complete() {
+                return false;
             }
+            let builder = self.base.take().expect("base builder was checked");
+            self.pyramid = Some(builder.finish_base());
+        }
+        match self.pyramid.as_mut() {
+            Some(pyramid) => loop {
+                let complete = pyramid.poll(16_384);
+                chunks += 1;
+                if complete || web_work_done(started_ms, chunks) {
+                    return complete;
+                }
+            },
+            None => true,
         }
     }
 
     fn finish(self) -> WaveformPeaks {
-        self.inner.finish()
+        if let Some(pyramid) = self.pyramid {
+            pyramid.finish()
+        } else if let Some(base) = self.base {
+            base.finish()
+        } else {
+            WaveformPeaksBuilder::new(1, 1, 0).finish()
+        }
     }
 }
 
@@ -643,9 +685,23 @@ impl WebExtract {
 }
 
 #[cfg(target_arch = "wasm32")]
+type WebDecodeOutcome =
+    std::rc::Rc<std::cell::RefCell<Option<Result<web_sys::AudioBuffer, String>>>>;
+
+#[cfg(target_arch = "wasm32")]
+struct WebDecodeCopy {
+    bytes: Arc<[u8]>,
+    extension: Option<String>,
+    target: js_sys::Uint8Array,
+    next: usize,
+    repaint: egui::Context,
+}
+
+#[cfg(target_arch = "wasm32")]
 enum WebSource {
     Idle,
-    Decoding(std::rc::Rc<std::cell::RefCell<Option<Result<web_sys::AudioBuffer, String>>>>),
+    Copying(WebDecodeCopy),
+    Decoding(WebDecodeOutcome),
     Extracting {
         buffer: web_sys::AudioBuffer,
         extract: WebExtract,
@@ -1005,17 +1061,53 @@ fn decode_context() -> Result<web_sys::AudioContext, wasm_bindgen::JsValue> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn start_web_decode(
+impl WebDecodeCopy {
+    fn new(bytes: Arc<[u8]>, extension: Option<&str>, repaint: egui::Context) -> Self {
+        Self {
+            target: js_sys::Uint8Array::new_with_length(bytes.len().min(u32::MAX as usize) as u32),
+            extension: extension.map(str::to_owned),
+            next: 0,
+            bytes,
+            repaint,
+        }
+    }
+
+    fn poll(&mut self) -> Result<Option<WebDecodeOutcome>, String> {
+        let started_ms = web_performance_now();
+        let mut chunks = 0;
+        while self.next < self.bytes.len() {
+            let end = (self.next + WEB_BYTE_COPY_CHUNK).min(self.bytes.len());
+            self.target
+                .subarray(self.next as u32, end as u32)
+                .copy_from(&self.bytes[self.next..end]);
+            self.next = end;
+            chunks += 1;
+            if self.next < self.bytes.len() && web_work_done(started_ms, chunks) {
+                return Ok(None);
+            }
+        }
+        begin_web_decode(
+            &self.target,
+            self.bytes.clone(),
+            self.extension.as_deref(),
+            self.repaint.clone(),
+        )
+        .map(Some)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn begin_web_decode(
+    array: &js_sys::Uint8Array,
     bytes: Arc<[u8]>,
     extension: Option<&str>,
     repaint: egui::Context,
-) -> Result<std::rc::Rc<std::cell::RefCell<Option<Result<web_sys::AudioBuffer, String>>>>, String> {
+) -> Result<WebDecodeOutcome, String> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
     let context = decode_context()
         .map_err(|error| format!("Could not create the audio environment: {error:?}"))?;
-    let array = js_sys::Uint8Array::from(&bytes[..]);
     let promise = context
         .decode_audio_data(&array.buffer())
         .map_err(|error| format!("Could not start decoding the sound: {error:?}"))?;
@@ -1045,6 +1137,17 @@ fn start_web_decode(
 }
 
 #[cfg(target_arch = "wasm32")]
+fn start_web_decode(
+    bytes: Arc<[u8]>,
+    extension: Option<&str>,
+    repaint: egui::Context,
+) -> Result<WebSource, String> {
+    Ok(WebSource::Copying(WebDecodeCopy::new(
+        bytes, extension, repaint,
+    )))
+}
+
+#[cfg(target_arch = "wasm32")]
 fn web_render_progress(render: &WebRender) -> Option<usize> {
     match render {
         WebRender::Copying { copy, .. } => {
@@ -1054,10 +1157,7 @@ fn web_render_progress(render: &WebRender) -> Option<usize> {
         WebRender::PeakUpdate { update, .. } => {
             Some(80 + (update.progress_ratio() * 19.0) as usize)
         }
-        WebRender::Peaks { build, .. } => {
-            let frames = build.inner.frames().max(1);
-            Some((85 + build.inner.next_frame() * 14 / frames).min(99))
-        }
+        WebRender::Peaks { build, .. } => Some((build.progress_ratio() * 100.0) as usize),
         _ => None,
     }
 }
@@ -1230,6 +1330,17 @@ impl SoundPanel {
         let mut working = false;
         let source = std::mem::replace(&mut entry.source, WebSource::Idle);
         entry.source = match source {
+            WebSource::Copying(mut copy) => match copy.poll() {
+                Ok(Some(outcome)) => {
+                    working = true;
+                    WebSource::Decoding(outcome)
+                }
+                Ok(None) => {
+                    working = true;
+                    WebSource::Copying(copy)
+                }
+                Err(error) => WebSource::Failed(error),
+            },
             WebSource::Decoding(outcome) => {
                 let result = outcome.borrow_mut().take();
                 match result {
@@ -1553,9 +1664,10 @@ impl SoundPanel {
             #[cfg(not(target_arch = "wasm32"))]
             SourceState::Failed(error) => Some(error.clone()),
             #[cfg(target_arch = "wasm32")]
-            WebSource::Decoding(_) | WebSource::Extracting { .. } | WebSource::Peaks { .. } => {
-                Some("Loading sound".to_owned())
-            }
+            WebSource::Copying(_)
+            | WebSource::Decoding(_)
+            | WebSource::Extracting { .. }
+            | WebSource::Peaks { .. } => Some("Loading sound".to_owned()),
             #[cfg(target_arch = "wasm32")]
             WebSource::Failed(error) => Some(error.clone()),
             _ => None,
@@ -1900,23 +2012,110 @@ struct LoadedSoundAsset {
     bytes: Vec<u8>,
 }
 
+#[cfg(target_arch = "wasm32")]
+struct PendingSoundCopy {
+    name: String,
+    source: js_sys::Uint8Array,
+    bytes: Vec<u8>,
+    total: usize,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl PendingSoundCopy {
+    fn new(name: String, source: js_sys::Uint8Array) -> Self {
+        let total = source.length() as usize;
+        Self {
+            name,
+            bytes: Vec::with_capacity(total),
+            total,
+            source,
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        let started_ms = web_performance_now();
+        let mut chunks = 0;
+        loop {
+            let start = self.bytes.len();
+            let end = (start + WEB_BYTE_COPY_CHUNK).min(self.total);
+            if start >= end {
+                return true;
+            }
+            {
+                let target = &mut self.bytes.spare_capacity_mut()[..end - start];
+                self.source
+                    .subarray(start as u32, end as u32)
+                    .copy_to_uninit(target);
+            }
+            // copy_to_uninit が埋めた範囲までだけを確定させる。
+            unsafe { self.bytes.set_len(end) };
+            chunks += 1;
+            if end >= self.total || web_work_done(started_ms, chunks) {
+                return end >= self.total;
+            }
+        }
+    }
+
+    fn finish(self) -> LoadedSoundAsset {
+        LoadedSoundAsset {
+            name: self.name,
+            bytes: self.bytes,
+        }
+    }
+}
+
+#[derive(Default)]
+struct SoundInboxState {
+    ready: Vec<LoadedSoundAsset>,
+    #[cfg(target_arch = "wasm32")]
+    copying: Vec<PendingSoundCopy>,
+}
+
 #[derive(Clone, Default)]
-struct SoundInbox(Arc<Mutex<Vec<LoadedSoundAsset>>>);
+struct SoundInbox(Arc<Mutex<SoundInboxState>>);
 
 impl SoundInbox {
     fn push(&self, asset: LoadedSoundAsset) {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ready
             .push(asset);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn push_copy(&self, name: String, source: js_sys::Uint8Array) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .copying
+            .push(PendingSoundCopy::new(name, source));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn poll(&self, ctx: &egui::Context) {
+        let mut inner = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(copy) = inner.copying.first_mut()
+            && copy.poll()
+        {
+            let copy = inner.copying.remove(0);
+            inner.ready.push(copy.finish());
+        }
+        if !inner.copying.is_empty() {
+            ctx.request_repaint();
+        }
     }
 
     fn take(&self) -> Vec<LoadedSoundAsset> {
         std::mem::take(
-            &mut *self
+            &mut self
                 .0
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .ready,
         )
     }
 }
@@ -1989,10 +2188,7 @@ fn request_sound_file(inbox: SoundInbox, ctx: &egui::Context) {
         };
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                inbox.push(LoadedSoundAsset {
-                    name: file.name(),
-                    bytes: js_sys::Uint8Array::new(&buffer).to_vec(),
-                });
+                inbox.push_copy(file.name(), js_sys::Uint8Array::new(&buffer));
                 ctx.request_repaint();
             }
         });
@@ -2009,13 +2205,24 @@ fn receive_dropped_sound(
     name: String,
     ctx: &egui::Context,
 ) {
+    use wasm_bindgen_futures::JsFuture;
+
     let ctx = ctx.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        if let Ok(bytes) = file.bytes_async().await {
-            inbox.push(LoadedSoundAsset { name, bytes });
-            ctx.request_repaint();
-        }
-    });
+    if let Some(web_file) = file.web_file().cloned() {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(buffer) = JsFuture::from(web_file.array_buffer()).await {
+                inbox.push_copy(name, js_sys::Uint8Array::new(&buffer));
+                ctx.request_repaint();
+            }
+        });
+    } else {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(bytes) = file.bytes_async().await {
+                inbox.push(LoadedSoundAsset { name, bytes });
+                ctx.request_repaint();
+            }
+        });
+    }
 }
 
 fn consume_sound_keys(ctx: &egui::Context) -> Vec<SoundAction> {
@@ -2091,7 +2298,9 @@ impl SoundPanel {
         self.status = None;
     }
 
-    fn receive_assets(&mut self, document: &mut Document) {
+    fn receive_assets(&mut self, document: &mut Document, _egui_ctx: &egui::Context) {
+        #[cfg(target_arch = "wasm32")]
+        self.inbox.poll(_egui_ctx);
         for asset in self.inbox.take() {
             self.insert_sound(document, asset.name, asset.bytes);
         }
@@ -4006,7 +4215,7 @@ impl Panel for SoundPanel {
         let egui_ctx = ui.ctx().clone();
         self.ensure_cache(ctx, &egui_ctx);
         self.receive_drops(ctx.sound_drops, &egui_ctx);
-        self.receive_assets(ctx.document);
+        self.receive_assets(ctx.document, &egui_ctx);
         self.preview.set_volume(ctx.output_volume, ctx.output_muted);
         if ctx.transport.is_playing() && self.preview.playing() {
             self.preview.stop();
