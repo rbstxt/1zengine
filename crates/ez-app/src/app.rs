@@ -84,14 +84,7 @@ pub struct EditorApp {
 }
 
 fn install_editor_language() {
-    #[cfg(target_arch = "wasm32")]
-    rw_i18n::install_locale_pack(
-        "ja",
-        include_bytes!("../../rw-i18n/data/gui/ja.bin").to_vec(),
-        include_bytes!("../../rw-i18n/data/blocks/ja.bin").to_vec(),
-        include_bytes!("../../rw-i18n/data/addons/ja.bin").to_vec(),
-    );
-    rw_i18n::init_locale_code("ja");
+    rw_i18n::init_locale_code("en");
 }
 
 impl EditorApp {
@@ -258,11 +251,11 @@ impl EditorApp {
             match event {
                 FileEvent::Loaded(loaded) => {
                     if !is_project_name(&loaded.name) {
-                        self.status = Some("開けるのは `.1z` だけです".into());
+                        self.status = Some("Only .1z files can be opened".into());
                         continue;
                     }
                     if self.pending_open.is_some() {
-                        self.status = Some("開く確認を先に決めてください".into());
+                        self.status = Some("Finish the open confirmation first".into());
                     } else if self.document.is_dirty() {
                         self.pending_open = Some(PendingOpen::File(loaded));
                     } else {
@@ -288,7 +281,7 @@ impl EditorApp {
             let file = dropped
                 .into_iter()
                 .nth(index)
-                .expect("index は調べた範囲内");
+                .expect("index is within the checked range");
             self.files.drop_open(vec![file], ctx);
             return;
         }
@@ -307,7 +300,7 @@ impl EditorApp {
                 }
             }
             if rejected {
-                self.status = Some("コスチュームに追加できるのは SVG、PNG、JPEGだけです".into());
+                self.status = Some("Only SVG, PNG, and JPEG files can be added to costumes".into());
             }
         } else {
             self.files.drop_open(dropped, ctx);
@@ -450,7 +443,7 @@ impl EditorApp {
     }
 
     fn mute_button(ui: &mut Ui, muted: bool, theme: &Theme) -> egui::Response {
-        let label = if muted { "消音解除" } else { "消音" };
+        let label = if muted { "Unmute" } else { "Mute" };
         let (rect, response) = ui.allocate_exact_size(vec2(34.0, 24.0), Sense::click());
         if response.hovered() {
             ui.painter()
@@ -613,7 +606,7 @@ impl EditorApp {
             text_color,
         )
         .id(id)
-        .hint_text("無題")
+        .hint_text("Untitled")
         .hint_color(self.theme.ui_white_dim)
         .hint_when_focused()
         .char_limit(100);
@@ -672,7 +665,7 @@ impl EditorApp {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(8.0);
                     if self.document.is_dirty()
-                        && Self::menu_button(ui, "保存", true, &theme).clicked()
+                        && Self::menu_button(ui, "Save to your computer", true, &theme).clicked()
                     {
                         save = true;
                     }
@@ -686,7 +679,7 @@ impl EditorApp {
                         volume_changed = true;
                     }
                     ui.add_space(8.0);
-                    Self::menu_label(ui, "音量", &theme);
+                    Self::menu_label(ui, "Volume", &theme);
                 },
             )
             .response
@@ -701,9 +694,9 @@ impl EditorApp {
             |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let menu_items = [
-                    (EditorMenu::Settings, BarIcon::Settings, "設定"),
-                    (EditorMenu::File, BarIcon::File, "ファイル"),
-                    (EditorMenu::Edit, BarIcon::Edit, "編集"),
+                    (EditorMenu::Settings, BarIcon::Settings, "Settings"),
+                    (EditorMenu::File, BarIcon::File, "File"),
+                    (EditorMenu::Edit, BarIcon::Edit, "Edit"),
                 ];
                 ui.add_space(6.0);
                 for (menu, icon, label) in menu_items {
@@ -772,9 +765,9 @@ impl EditorApp {
                         MenuRow::new(APP_TITLE, MenuAction::Version, false),
                         MenuRow::new(
                             if self.dark {
-                                "明るい配色"
+                                "Switch To Light Mode"
                             } else {
-                                "暗い配色"
+                                "Switch To Dark Mode"
                             },
                             MenuAction::ToggleTheme,
                             true,
@@ -782,14 +775,14 @@ impl EditorApp {
                         .section(),
                     ],
                     EditorMenu::File => vec![
-                        MenuRow::new("開く", MenuAction::Open, true),
-                        MenuRow::new("サンプルを開く", MenuAction::OpenSample, true),
-                        MenuRow::new("保存", MenuAction::Save, true),
+                        MenuRow::new("Load from your computer", MenuAction::Open, true),
+                        MenuRow::new("Open sample", MenuAction::OpenSample, true),
+                        MenuRow::new("Save to your computer", MenuAction::Save, true),
                         MenuRow::new(
                             if export_busy {
-                                "sb3に書き出しています"
+                                "Exporting .sb3"
                             } else {
-                                "sb3に書き出す"
+                                "Export as .sb3"
                             },
                             MenuAction::Export,
                             !export_busy,
@@ -797,9 +790,9 @@ impl EditorApp {
                         .section(),
                     ],
                     EditorMenu::Edit => vec![
-                        MenuRow::new("戻す", MenuAction::Undo, can_undo),
-                        MenuRow::new("やり直す", MenuAction::Redo, can_redo),
-                        MenuRow::new("先頭へ", MenuAction::GoStart, true).section(),
+                        MenuRow::new("Undo", MenuAction::Undo, can_undo),
+                        MenuRow::new("Redo", MenuAction::Redo, can_redo),
+                        MenuRow::new("Go to start", MenuAction::GoStart, true).section(),
                     ],
                 };
                 let outcome = chrome::show_dropdown(ui.ctx(), menu, anchor, &rows, &theme);
@@ -929,7 +922,7 @@ impl EditorApp {
             ui.painter(),
             pos2(dialog.left() + 14.0, dialog.top() + 23.0),
             Align2::LEFT_CENTER,
-            "未保存の変更があります",
+            "You have unsaved changes",
             text::NORMAL,
             true,
             self.theme.text_primary,
@@ -943,8 +936,8 @@ impl EditorApp {
             pos2(dialog.right() - 102.0, dialog.bottom() - 36.0),
             vec2(92.0, 24.0),
         );
-        let cancel_clicked = Self::dialog_button(ui, cancel, "やめる", false, &self.theme);
-        let open_clicked = Self::dialog_button(ui, open, "破棄して開く", true, &self.theme);
+        let cancel_clicked = Self::dialog_button(ui, cancel, "Cancel", false, &self.theme);
+        let open_clicked = Self::dialog_button(ui, open, "Discard and open", true, &self.theme);
         let escape = ui.input(|input| input.key_pressed(Key::Escape));
         if cancel_clicked || escape {
             self.pending_open = None;
@@ -998,17 +991,17 @@ impl EditorApp {
         let playing = self.transport.is_playing();
         let flag_response =
             Self::stage_control_button(ui, "stage-green-flag", flag, playing, &theme)
-                .on_hover_text("先頭から再生");
+                .on_hover_text("Play from start");
         chrome::paint_stage_icon(ui, chrome::StageIcon::GreenFlag, flag.shrink(6.0), None);
         let stop_response = Self::stage_control_button(ui, "stage-stop-all", stop, playing, &theme)
-            .on_hover_text("その場で停止");
+            .on_hover_text("Stop");
         let stop_tint = (!playing).then(|| Color32::from_white_alpha(128));
         chrome::paint_stage_icon(ui, chrome::StageIcon::StopAll, stop.shrink(6.0), stop_tint);
         let pause_response = Self::stage_control_button(ui, "stage-pause", pause, false, &theme)
             .on_hover_text(if playing {
-                "一時停止"
+                "Pause"
             } else {
-                "今の位置から再生"
+                "Play from current position"
             });
         chrome::paint_stage_icon(
             ui,
@@ -1021,8 +1014,8 @@ impl EditorApp {
             None,
         );
 
-        if rect.width() > x - rect.left() + 118.0 {
-            let time_rect = Rect::from_min_size(pos2(x, rect.center().y - 12.0), vec2(110.0, 24.0));
+        if rect.width() > x - rect.left() + 140.0 {
+            let time_rect = Rect::from_min_size(pos2(x, rect.center().y - 12.0), vec2(132.0, 24.0));
             ui.painter().rect(
                 time_rect,
                 4.0,
@@ -1032,7 +1025,7 @@ impl EditorApp {
             );
             let timeline = &self.document.project().timeline;
             let label = format!(
-                "{:.2}拍 {:.2}秒",
+                "{:.2} beats, {:.2} s",
                 self.transport.beat(timeline),
                 self.transport.seconds()
             );
@@ -1135,9 +1128,9 @@ impl EditorApp {
         ui.painter().rect_filled(strip, 0.0, self.theme.ui_primary);
 
         let tabs = [
-            (LeftTab::Code, chrome::TabIcon::Code, "コード"),
-            (LeftTab::Costumes, chrome::TabIcon::Costumes, "コスチューム"),
-            (LeftTab::Sounds, chrome::TabIcon::Sounds, "音"),
+            (LeftTab::Code, chrome::TabIcon::Code, "Code"),
+            (LeftTab::Costumes, chrome::TabIcon::Costumes, "Costumes"),
+            (LeftTab::Sounds, chrome::TabIcon::Sounds, "Sounds"),
         ];
         let overlap = 0.5 * rw_theme::REM;
         let padding_x = 1.25 * rw_theme::REM;
@@ -1283,7 +1276,7 @@ impl EditorApp {
                     dialog.top() + 48.0 + rows as f32 * 18.0,
                 ),
                 Align2::LEFT_CENTER,
-                &format!("ほか{more}件"),
+                &format!("{more} more"),
                 text::SMALL,
                 false,
                 self.theme.text_primary_transparent,
@@ -1294,7 +1287,7 @@ impl EditorApp {
             pos2(dialog.right() - 88.0, dialog.bottom() - 36.0),
             vec2(74.0, 24.0),
         );
-        let close_clicked = Self::dialog_button(ui, close, "閉じる", true, &self.theme);
+        let close_clicked = Self::dialog_button(ui, close, "Close", true, &self.theme);
         let escape = ui.input(|input| input.key_pressed(Key::Escape));
         if close_clicked || escape {
             self.exporter.clear_notice();

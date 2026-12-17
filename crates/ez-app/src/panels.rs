@@ -175,16 +175,11 @@ impl Panel for CurvePanel {
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             let selected = (*ctx.selected_time_arg).map(|(block, param)| TrackId { block, param });
             let Some(id) = selected else {
-                paint_hint(
-                    ui,
-                    inner,
-                    "タイムラインでイージングを選んでください",
-                    ctx.theme,
-                );
+                paint_hint(ui, inner, "Select an easing in the timeline", ctx.theme);
                 return;
             };
             let Some((_, args)) = easing_args(ctx.document.project(), id) else {
-                paint_hint(ui, inner, "選んだ範囲には曲線がありません", ctx.theme);
+                paint_hint(ui, inner, "The selected range has no curve", ctx.theme);
                 return;
             };
             let playback = ctx.transport.beat(&ctx.document.project().timeline);
