@@ -206,10 +206,10 @@ fn vs_main(input_data: VsIn) -> VsOut {
         }
     } else if (kind == KIND_LINE) {
         let width = max(abs(input_data.b.x), margin);
-        stage = line_corner(input_data.corner, input_data.a, width * 0.5 + margin, margin);
+        stage = line_corner(input_data.corner, input_data.a, width * 0.5 + margin * 0.55, margin * 0.55);
     } else if (kind == KIND_SOFT) {
         let radius = select(abs(input_data.b.x) * 0.5, abs(input_data.b.y), abs(input_data.b.y) > 0.0);
-        let reach = max(radius, margin) + margin;
+        let reach = max(radius, margin) + margin * 0.05;
         stage = line_corner(input_data.corner, input_data.a, reach, reach);
     } else if (kind == KIND_ARC) {
         let outer = max(max(input_data.a.z, 0.0), max(input_data.a.w, 0.0)) + margin;
@@ -276,6 +276,40 @@ fn span_of(start: f32, end: f32) -> f32 {
         return 360.0;
     }
     return wrap360(end - start);
+}
+
+@vertex
+fn vs_band(v: VsIn) -> VsOut {
+    let inner = max(min(v.a.z, v.a.w), 0.0);
+    let outer = max(v.a.z, v.a.w);
+    let outside = v.corner.y > 0.0;
+    let pixel = px();
+    var stage: vec2<f32>;
+    if (v.info.x == KIND_ARC) {
+        // 細い線は1画素まで広げてから境界をぼかす。
+        let hole = max(inner - pixel, 0.0);
+        let span = span_of(v.b.x, v.b.y);
+        let pad = pixel / max(hole, 0.001);
+        let sweep = select(radians(span) + 2.0 * pad, 2.0 * PI, hole < pixel || span >= 359.999);
+        let step = min(sweep, 2.0 * PI) / 16.0;
+        let i = select(v.corner.x, 0.0, v.corner.x == 16.0 && sweep >= 2.0 * PI);
+        let angle = radians(wrap360(v.b.x)) - pad + step * i;
+        let radius = select(hole, (outer + pixel) / cos(step * 0.5), outside);
+        stage = v.a.xy + vec2<f32>(sin(angle), cos(angle)) * radius;
+    } else {
+        let kind = u32(round(v.b.y));
+        let i = select(0u, u32(v.corner.x), u32(v.corner.x) < shape_count(kind));
+        let p = shape_pt(kind, i);
+        // 矢印の原点は頂点なので、内側の点を中心にして余白を取る。
+        let center = select(vec2<f32>(0.0), vec2<f32>(1.5, 0.0), kind == 4u);
+        let pad = select(2.0, 3.0, kind == 4u) * pixel;
+        let hole = select(inner, 0.0, v.b.w != 0.0);
+        let scale = select(hole, outer, outside);
+        let extent = select(max(hole - pad, 0.0), outer + pad, outside);
+        stage = shape_world(center * scale + (p - center) * extent, v.a.xy, v.b.x, 1.0);
+    }
+    let clip = vec4<f32>(stage.x / STAGE_HALF_W, stage.y / STAGE_HALF_H, 0.0, 1.0);
+    return VsOut(clip, stage, v.corner, v.a, v.b, v.c, v.info);
 }
 
 fn sd_arc(p: vec2<f32>, inner: f32, outer: f32, start: f32, end: f32) -> f32 {

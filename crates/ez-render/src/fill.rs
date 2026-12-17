@@ -17,6 +17,7 @@ pub(super) enum Shader {
     Fish,
     Solid,
     Bright,
+    Band,
 }
 
 pub(super) struct Batch {
@@ -234,7 +235,11 @@ pub(super) fn compile(
         let mut shader = Shader::General;
         let mut strips = &[][..];
         let index = output.len() as u32;
-        if mode == FillMode::Full && simple(&c) {
+        if mode == FillMode::Full
+            && (c.kind == DrawKind::Arc as u32 || c.kind == DrawKind::Shape as u32)
+        {
+            shader = Shader::Band;
+        } else if mode == FillMode::Full && simple(&c) {
             shader = Shader::Image;
             let coverage = atlas.coverage(c.costume);
             c.b = atlas.items()[c.costume as usize].crop;
