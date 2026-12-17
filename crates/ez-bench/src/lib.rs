@@ -657,10 +657,10 @@ pub async fn compare_vm_fallback(
     bytes: Vec<u8>,
     json: bool,
     step_limit: u32,
-    fail_wasm: bool,
+    fail_after: u32,
 ) -> Result<usize, JsValue> {
     let project = parse_project(&bytes, json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    compare_frames(&project, false, step_limit, fail_wasm)
+    compare_frames(&project, false, step_limit, fail_after)
         .await
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -686,7 +686,7 @@ async fn compare_frames(
     project: &Project,
     require_wasm: bool,
     step_limit: u32,
-    fail_wasm: bool,
+    fail_after: u32,
 ) -> Result<usize, Error> {
     let mut reference = Runner::new(project, false, false).await?;
     let mut generated = Runner::new(project, true, true).await?;
@@ -703,11 +703,11 @@ async fn compare_frames(
         .into_iter()
         .enumerate()
     {
-        if index == 0 && fail_wasm {
+        if index == 0 && fail_after != 0 {
             let Some(wasm) = generated.wasm.as_mut() else {
                 return Err("失敗させる wasm がありません".into());
             };
-            wasm.fail_next_for_test();
+            wasm.fail_next_for_test_after(fail_after);
         }
         let result_a = reference.frame(time, &mut a);
         let result_b = generated.frame(time, &mut b);

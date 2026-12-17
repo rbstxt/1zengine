@@ -44,8 +44,9 @@ const repeatUntil = (cond, body) => block({op:'repeat_until', cond, body});
 const call = (fn, args=[], outputs=[]) => block({op:'call', function:fn, args, outputs});
 const output = (variable, index) => ({to:place(variable, index), how:'set'});
 const ret = () => block({op:'return'});
-const draw = x => block({op:'builtin', builtin:'queue',
-  args:[x, num(0), num(90), num(100), text('a'), bool(true), bool(true)]});
+const drawCostume = (x, costume) => block({op:'builtin', builtin:'queue',
+  args:[x, num(0), num(90), num(100), text(costume), bool(true), bool(true)]});
+const draw = x => drawCostume(x, 'a');
 const project = (vars, functions, initBlocks, frame) => ({
   format:1, name:'wasm照合', stage:{width:480,height:360,fps:60},
   timeline:{bpm:120,offset:0,end:20,music:null,sync:[],sections:[],lyrics:[]},
@@ -194,7 +195,7 @@ const stepLimit = project(
     ]),
   ],
 );
-assert(await compareVmFallback(json(stepLimit), true, 25, false) > 0);
+assert(await compareVmFallback(json(stepLimit), true, 25, 0) > 0);
 console.log('step_limit', 'ok');
 
 const failMiddle = project(
@@ -203,11 +204,12 @@ const failMiddle = project(
   [],
   [
     set('n', num(1)),
+    drawCostume(read('n'), 'missing'),
     push('items', read('n')),
     set('n', num(2)),
     draw(read('n')),
     push('items', read('n')),
   ],
 );
-assert(await compareVmFallback(json(failMiddle), true, 0, true) > 0);
+assert(await compareVmFallback(json(failMiddle), true, 0, 2) > 0);
 console.log('fail_middle', 'ok');

@@ -12,7 +12,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 thread_local! {
-    static FAIL_EXEC: Cell<bool> = Cell::new(false);
+    static FAIL_EXEC: Cell<u32> = Cell::new(0);
 }
 
 /// 生成中も同じ Program の Machine で解釈実行できる。
@@ -21,7 +21,7 @@ pub struct WasmFrame {
     run: Option<Function>,
     writes: Vec<u32>,
     bytes: usize,
-    fail_next: bool,
+    fail_next: u32,
 }
 
 impl WasmFrame {
@@ -69,7 +69,7 @@ impl WasmFrame {
             run: Some(run),
             writes,
             bytes: bytes.len(),
-            fail_next: false,
+            fail_next: 0,
         })
     }
 
@@ -82,8 +82,8 @@ impl WasmFrame {
     }
 
     #[doc(hidden)]
-    pub fn fail_next_for_test(&mut self) {
-        self.fail_next = true;
+    pub fn fail_next_for_test_after(&mut self, calls: u32) {
+        self.fail_next = calls;
     }
 
     pub fn frame(
@@ -103,8 +103,8 @@ impl WasmFrame {
                 machine.clock.lyric,
             ];
             let fail = std::mem::take(&mut self.fail_next);
-            if fail {
-                FAIL_EXEC.with(|flag| flag.set(true));
+            if fail != 0 {
+                FAIL_EXEC.with(|flag| flag.set(fail));
             }
             // 数値の配列は実行中に伸縮しない。出力は再確保できるよう Vec 自体を渡す。
             let result = run.call6(
@@ -116,8 +116,8 @@ impl WasmFrame {
                 &(clock.as_ptr() as u32).into(),
                 &(&raw mut machine.steps as u32).into(),
             );
-            if fail {
-                FAIL_EXEC.with(|flag| flag.set(false));
+            if fail != 0 {
+                FAIL_EXEC.with(|flag| flag.set(0));
             }
             if result.is_ok() {
                 self.record_writes(machine);
@@ -166,8 +166,12 @@ fn note_write(machine: &mut Machine, slot: u32) {
 }
 
 extern "C" fn exec(machine: &mut Machine, out: &mut Vec<DrawCommand>, pc: u32) -> u32 {
-    if FAIL_EXEC.with(|flag| flag.replace(false)) {
-        return 1;
+    let remaining = FAIL_EXEC.with(|flag| flag.get());
+    if remaining != 0 {
+        FAIL_EXEC.with(|flag| flag.set(remaining - 1));
+        if remaining == 1 {
+            return 1;
+        }
     }
     let Some(&op) = machine.program.code.ops.get(pc as usize) else {
         return 1;
