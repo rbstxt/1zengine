@@ -355,8 +355,8 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
 }
 
 /// 作品で実際に使う標準ブロックの形（入力のまとめ方のビット）。
-pub(crate) fn builtin_forms(project: &Project) -> std::collections::BTreeSet<(Builtin, u8)> {
-    fn collect(forms: &mut std::collections::BTreeSet<(Builtin, u8)>, blocks: &[ez_core::Block]) {
+pub(crate) fn builtin_forms(project: &Project) -> std::collections::HashSet<(Builtin, u8)> {
+    fn collect(forms: &mut std::collections::HashSet<(Builtin, u8)>, blocks: &[ez_core::Block]) {
         use ez_core::Stmt;
         for block in blocks {
             match &block.stmt {
@@ -374,7 +374,7 @@ pub(crate) fn builtin_forms(project: &Project) -> std::collections::BTreeSet<(Bu
             }
         }
     }
-    let mut forms = std::collections::BTreeSet::new();
+    let mut forms = std::collections::HashSet::new();
     collect(&mut forms, &project.init);
     collect(&mut forms, &project.frame);
     for function in &project.functions {

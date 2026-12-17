@@ -1405,7 +1405,7 @@ mod tests {
             workspace.blocks.insert(
                 block_ref(id),
                 rw_blocks::blocks_model::Block {
-                    opcode: builtin_opcode(Builtin::Easing, 0),
+                    opcode: crate::schema::builtin_opcode(Builtin::Easing, 0),
                     ..Default::default()
                 },
             );
