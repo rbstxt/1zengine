@@ -234,9 +234,9 @@ impl VmFrameSource {
         };
         let shared = Arc::clone(&self.shared);
         wasm_bindgen_futures::spawn_local(async move {
-            let _measure = perf::measure("1z:wasm-compile");
+            let measure = perf::measure("1z:wasm-compile");
             let compiled = WasmFrame::compile(program).await;
-            drop(_measure);
+            drop(measure);
             let mut shared = lock_vm(&shared);
             if shared.wasm_compiling != Some(version) {
                 return;

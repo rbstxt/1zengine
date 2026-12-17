@@ -298,7 +298,7 @@ impl Renderer {
     ) -> Result<bool, &'static str> {
         let mut sync = None;
         let mut worked = false;
-        let mut complete = false;
+        let complete: bool;
         {
             let p = self.plan.as_mut().ok_or("計画がありません")?;
             while !p.ready
