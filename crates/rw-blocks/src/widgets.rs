@@ -1942,7 +1942,7 @@ impl Editor {
                 (id.clone(), comment.clone(), view, anchor, false)
             })
             .collect();
-        self.paint_comments(ui, painter, view, rt, jobs);
+        self.paint_comments(ui, painter, rt, jobs);
     }
 
     /// Attached comments of a dragged stack ride along with it (scratch-blocks
@@ -1974,14 +1974,13 @@ impl Editor {
                 (id.clone(), comment, drag_view, anchor, true)
             })
             .collect();
-        self.paint_comments(ui, painter, drag_view, rt, jobs);
+        self.paint_comments(ui, painter, rt, jobs);
     }
 
     fn paint_comments(
         &mut self,
         ui: &mut egui::Ui,
         painter: &Painter,
-        view: View,
         rt: &mut dyn Runtime,
         jobs: Vec<(Id, Comment, View, Option<(Rect, Color32)>, bool)>,
     ) {
@@ -3519,7 +3518,7 @@ impl Editor {
         let mut selected = None;
         let mut hex_commit = false;
         let mut close = false;
-        let mut action = None;
+        let action = None;
         const NEW_BROADCAST: &str = "NEW_BROADCAST_MESSAGE_ID";
         const RENAME_BROADCAST: &str = "RENAME_BROADCAST_MESSAGE_ID";
         let mut pending_delete: Option<Id> = None;

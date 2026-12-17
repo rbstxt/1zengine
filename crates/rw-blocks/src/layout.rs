@@ -922,7 +922,8 @@ impl Layout {
                             }),
                     );
                     solid.indices.extend(
-                        old.solid.indices[prev.index_range.clone()]
+                        old.solid.indices
+                            [prev.index_range.start as usize..prev.index_range.end as usize]
                             .iter()
                             .map(|&index| index - prev.path_vertices.start as u32 + v_start as u32),
                     );
