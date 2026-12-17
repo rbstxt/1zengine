@@ -170,7 +170,7 @@ impl WaveformPeaksBuilder {
         let merged = {
             let peaks = &mut self.levels[level].channels[channel];
             peaks.push(peak);
-            if peaks.len() % 2 == 0 {
+            if peaks.len().is_multiple_of(2) {
                 let first = peaks[peaks.len() - 2];
                 let second = peaks[peaks.len() - 1];
                 Some((first.0.min(second.0), first.1.max(second.1)))
@@ -231,7 +231,7 @@ impl WaveformPeaksBuilder {
             for channel in 0..self.channel_count {
                 let odd_peak = {
                     let peaks = &self.levels[level].channels[channel];
-                    if peaks.len() % 2 == 1 {
+                    if !peaks.len().is_multiple_of(2) {
                         peaks.last().copied()
                     } else {
                         None
