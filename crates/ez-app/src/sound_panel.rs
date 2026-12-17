@@ -4,11 +4,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use egui::{
-    Align2, Color32, CursorIcon, Key, PointerButton, Rect, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, pos2, vec2,
+    Align2, Color32, CursorIcon, Key, PointerButton, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2,
 };
-use ez_audio::{AudioClip, EditList, EditOp, RenderJob, WaveformPeaks, WaveformPeaksBuilder};
+use ez_audio::{AudioClip, EditList, EditOp, WaveformPeaks};
+#[cfg(target_arch = "wasm32")]
+use ez_audio::{RenderJob, WaveformPeaksBuilder};
 use ez_core::{Project, Sound, Timeline};
+#[cfg(not(target_arch = "wasm32"))]
+use rw_native_audio::AudioBackend;
 use rw_theme::Theme;
 
 use crate::{
@@ -70,12 +73,12 @@ fn asset_file_name(name: &str, assets: &Assets) -> String {
         .unwrap_or((name, String::new()));
     let stem = if stem.is_empty() { "sound" } else { stem };
     let mut candidate = format!("{stem}{extension}");
-    if !assets.contains_key(&candidate) {
+    if assets.get(&candidate).is_none() {
         return candidate;
     }
     for number in 2..10_000 {
         candidate = format!("{stem}_{number}{extension}");
-        if !assets.contains_key(&candidate) {
+        if assets.get(&candidate).is_none() {
             return candidate;
         }
     }
@@ -2113,7 +2116,7 @@ impl SoundPanel {
                     let ready = self.ready_for(index, sound);
                     let duration = ready.as_ref().map_or_else(
                         || "--".to_owned(),
-                        |ready| format_duration(ready.clip.duration_secs()),
+                        |ready| format_duration(ready.clip.duration_seconds()),
                     );
                     text::paint(
                         ui.painter(),
@@ -2498,7 +2501,7 @@ impl SoundPanel {
                 }
             }
         }
-        if response.drag_released() {
+        if response.drag_stopped() {
             if let Some((start, end)) = self.selection
                 && start == end
             {
@@ -2543,13 +2546,13 @@ impl SoundPanel {
             );
             return;
         };
-        let Some((name, file)) = ctx.document.project().sounds.get(index).map(|sound| {
-            (
-                sound.name.clone(),
-                sound.file.clone(),
-                sound.edits.ops.len(),
-            )
-        }) else {
+        let Some((name, file)) = ctx
+            .document
+            .project()
+            .sounds
+            .get(index)
+            .map(|sound| (sound.name.clone(), sound.file.clone()))
+        else {
             text::paint(
                 ui.painter(),
                 rect.center(),
@@ -2575,6 +2578,10 @@ impl SoundPanel {
         };
         let ready = self.ready_for(index, sound);
         let message = self.cache_message(index, sound);
+        let has_selection = ready.as_ref().is_some_and(|ready| {
+            self.normalized_selection(ready.clip.frame_count())
+                .is_some()
+        });
         if let Some(ready) = &ready
             && self.view.frames_per_pixel == 128.0
             && self.view.start == 0.0
@@ -2611,7 +2618,7 @@ impl SoundPanel {
                 if let Some(ready) = &ready {
                     let info = format!(
                         "{}  {}Hz  {}",
-                        format_duration(ready.clip.duration_secs()),
+                        format_duration(ready.clip.duration_seconds()),
                         ready.clip.sample_rate(),
                         if ready.clip.channel_count() == 2 {
                             "ステレオ"
@@ -2626,10 +2633,6 @@ impl SoundPanel {
             });
             ui.horizontal_wrapped(|ui| {
                 let has_ready = ready.is_some();
-                let has_selection = ready.as_ref().is_some_and(|ready| {
-                    self.normalized_selection(ready.clip.frame_count())
-                        .is_some()
-                });
                 for (label, action, enabled) in [
                     ("切り取り", SoundAction::Cut, has_selection),
                     ("コピー", SoundAction::Copy, has_selection),
@@ -2723,7 +2726,7 @@ impl SoundPanel {
                 if let Some(ready) = &ready {
                     let len = ready.clip.frame_count();
                     let rate = ready.clip.sample_rate();
-                    let duration = ready.clip.duration_secs();
+                    let duration = ready.clip.duration_seconds();
                     if let Some((start, end)) = self.normalized_selection(len) {
                         let mut start_seconds = frame_seconds(start, rate);
                         let mut end_seconds = frame_seconds(end, rate);
