@@ -55,6 +55,12 @@ struct JoinKey {
     b: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EaseKey {
+    kind: u8,
+    values: [u64; 8],
+}
+
 struct LetterScan {
     _owner: Arc<str>,
     units: Vec<u16>,
@@ -86,6 +92,8 @@ pub struct Machine {
     trig_cache: [(u64, f64, f64); 8],
     trig_cache_len: usize,
     trig_cache_next: usize,
+    ease_cache: [Option<(EaseKey, (f64, f64, f64))>; 4],
+    ease_cache_next: usize,
     cam_cache: Option<Cam>,
     letter_cache: HashMap<u16, Arc<str>>,
     letter_scan: HashMap<usize, LetterScan>,
@@ -295,6 +303,8 @@ impl Machine {
             trig_cache: [(0.0f64.to_bits(), 1.0, 0.0); 8],
             trig_cache_len: 1,
             trig_cache_next: 1,
+            ease_cache: [None; 4],
+            ease_cache_next: 0,
             cam_cache: None,
             letter_cache: HashMap::new(),
             letter_scan: HashMap::new(),
@@ -1048,12 +1058,38 @@ impl Machine {
         Ok(steps)
     }
 
+    fn eval_ease(&mut self, kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
+        let key = EaseKey {
+            kind: kind as u8,
+            values: [
+                num(input.beat).to_bits(),
+                num(input.start).to_bits(),
+                num(input.length).to_bits(),
+                num(input.from).to_bits(),
+                num(input.to).to_bits(),
+                num(input.offset).to_bits(),
+                num(input.power).to_bits(),
+                num(input.speed).to_bits(),
+            ],
+        };
+        for entry in self.ease_cache.iter().flatten() {
+            if entry.0 == key {
+                return entry.1;
+            }
+        }
+        let value = eval(kind, input);
+        let at = self.ease_cache_next;
+        self.ease_cache_next = (self.ease_cache_next + 1) % self.ease_cache.len();
+        self.ease_cache[at] = Some((key, value));
+        value
+    }
+
     fn exec_ease(&mut self, inst: crate::op::EaseInst) {
         let Some(kind) = self.ease_kind(inst.kind, inst.kind_reg) else {
             self.apply_num(inst.dest, inst.how, 0.0);
             return;
         };
-        let (value, inn, outn) = eval(kind, self.ease_in(inst));
+        let (value, inn, outn) = self.eval_ease(kind, self.ease_in(inst));
         if inst.how == HOW_MUL && kind == CurveKind::InOut {
             let current = num(self.dest_num(inst.dest));
             self.dest_set_num(inst.dest, current * num(inn) + num(outn));
