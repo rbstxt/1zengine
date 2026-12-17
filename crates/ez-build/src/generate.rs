@@ -199,6 +199,8 @@ struct RestoreList {
     dirty_index_name: String,
     dirty_value_id: String,
     dirty_value_name: String,
+    dirty_flag_id: String,
+    dirty_flag_name: String,
     len_id: String,
     len_name: String,
     length_changes: bool,
@@ -2222,6 +2224,8 @@ impl<'a> Gen<'a> {
                         self.alloc_list(&format!("~dirtyi:{name}"));
                     let (dirty_value_id, dirty_value_name) =
                         self.alloc_list(&format!("~dirtyv:{name}"));
+                    let (dirty_flag_id, dirty_flag_name) =
+                        self.alloc_list(&format!("~dirtyf:{name}"));
                     let (len_id, len_name) = self.alloc_scalar(&format!("~initlen:{name}"));
                     self.restore_lists.push(RestoreList {
                         source_id: id,
@@ -2230,6 +2234,8 @@ impl<'a> Gen<'a> {
                         dirty_index_name,
                         dirty_value_id,
                         dirty_value_name,
+                        dirty_flag_id,
+                        dirty_flag_name,
                         len_id,
                         len_name,
                         length_changes: changes_length,
@@ -2242,13 +2248,24 @@ impl<'a> Gen<'a> {
     /// リストの1つを変える前に、init 直後の値を控える。
     fn backup_list_cell_stmts(item: &RestoreList, index: SExpr) -> Vec<SStmt> {
         let len = SExpr::var(&item.len_id, &item.len_name, true);
+        let flag = SExpr::ListItem {
+            id: item.dirty_flag_id.clone(),
+            name: item.dirty_flag_name.clone(),
+            index: Box::new(index.clone()),
+        };
         let in_range = s_and(
             s_not(s_lt(index.clone(), SExpr::Num(1.0))),
             s_not(s_gt(index.clone(), len)),
         );
         vec![SStmt::If {
-            cond: in_range,
+            cond: s_and(in_range, s_not(flag)),
             then: vec![
+                SStmt::ReplaceList {
+                    id: item.dirty_flag_id.clone(),
+                    name: item.dirty_flag_name.clone(),
+                    index: index.clone(),
+                    item: SExpr::Num(1.0),
+                },
                 SStmt::AddToList {
                     id: item.dirty_index_id.clone(),
                     name: item.dirty_index_name.clone(),
@@ -2283,8 +2300,21 @@ impl<'a> Gen<'a> {
                 body: vec![
                     self.set_temp(&index, s_add(index.clone(), SExpr::Num(1.0))),
                     SStmt::If {
-                        cond: s_not(s_gt(index.clone(), source_len)),
+                        cond: s_and(
+                            s_not(s_gt(index.clone(), source_len)),
+                            s_not(SExpr::ListItem {
+                                id: item.dirty_flag_id.clone(),
+                                name: item.dirty_flag_name.clone(),
+                                index: Box::new(index.clone()),
+                            }),
+                        ),
                         then: vec![
+                            SStmt::ReplaceList {
+                                id: item.dirty_flag_id.clone(),
+                                name: item.dirty_flag_name.clone(),
+                                index: index.clone(),
+                                item: SExpr::Num(1.0),
+                            },
                             SStmt::AddToList {
                                 id: item.dirty_index_id.clone(),
                                 name: item.dirty_index_name.clone(),
@@ -2325,6 +2355,7 @@ impl<'a> Gen<'a> {
             });
         }
         for item in self.restore_lists.clone() {
+            let len = SExpr::var(&item.len_id, &item.len_name, true);
             out.push(SStmt::SetVar {
                 id: item.len_id,
                 name: item.len_name,
@@ -2332,6 +2363,18 @@ impl<'a> Gen<'a> {
                     id: item.source_id.clone(),
                     name: item.source_name.clone(),
                 },
+            });
+            out.push(SStmt::ClearList {
+                id: item.dirty_flag_id.clone(),
+                name: item.dirty_flag_name.clone(),
+            });
+            out.push(SStmt::Repeat {
+                times: len,
+                body: vec![SStmt::AddToList {
+                    id: item.dirty_flag_id,
+                    name: item.dirty_flag_name,
+                    item: SExpr::Num(0.0),
+                }],
             });
             out.push(SStmt::ClearList {
                 id: item.dirty_index_id,
@@ -2412,8 +2455,14 @@ impl<'a> Gen<'a> {
                     SStmt::ReplaceList {
                         id: item.source_id.clone(),
                         name: item.source_name.clone(),
-                        index: at,
+                        index: at.clone(),
                         item: value,
+                    },
+                    SStmt::ReplaceList {
+                        id: item.dirty_flag_id.clone(),
+                        name: item.dirty_flag_name.clone(),
+                        index: at,
+                        item: SExpr::Num(0.0),
                     },
                 ],
             });
