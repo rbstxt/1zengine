@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+use crate::resample::SincResampler;
 use crate::{AudioClip, AudioError};
 
 /// メモリ不足で止まる前に、変換後の長さを制限する。3分48kHzステレオの4倍弱まで。
-const MAX_RENDER_FRAMES: usize = 32_000_000;
+const MAX_RENDER_FRAMES: usize = crate::MAX_AUDIO_FRAMES;
 
 /// 音声へ順に適用する操作。範囲はフレーム番号で、終わりは含まない。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -32,6 +33,7 @@ pub enum EditOp {
         end: usize,
         at: usize,
     },
+    /// `db` は-120から60の範囲に収める。
     Gain {
         start: usize,
         end: usize,
@@ -55,13 +57,14 @@ pub enum EditOp {
         end: usize,
     },
     SwapChannels,
+    /// モノラルでは `left_db` だけを使う。音量は-120から60dBの範囲に収める。
     ChannelGain {
         start: usize,
         end: usize,
         left_db: f32,
         right_db: f32,
     },
-    /// 線形補間で速さだけを変える。音の高さも一緒に変わる。
+    /// 窓付きsincで速さだけを変える。音の高さも一緒に変わる。
     Speed {
         start: usize,
         end: usize,
@@ -179,7 +182,8 @@ impl<'a> RenderJob<'a> {
                 let op = self.edits[self.next_op].clone();
                 self.next_op += 1;
                 if is_fast_structural(&op) {
-                    apply_fast_structural(&op, &mut self.clip, &mut self.len)?;
+                    let used = apply_fast_structural(&op, &mut self.clip, &mut self.len)?;
+                    remaining = remaining.saturating_sub(used);
                     continue;
                 }
                 if let Some(state) = OpState::new(&op, self.len)? {
@@ -241,13 +245,7 @@ fn db_factor(db: f32) -> Result<f32, AudioError> {
             "音量が数値ではありません".to_owned(),
         ));
     }
-    let factor = 10.0f32.powf(db / 20.0);
-    if !factor.is_finite() {
-        return Err(AudioError::InvalidOperation(
-            "音量が大きすぎます".to_owned(),
-        ));
-    }
-    Ok(factor)
+    Ok(10.0f32.powf(db.clamp(-120.0, 60.0) / 20.0))
 }
 
 fn clean_sample(sample: f32) -> f32 {
@@ -269,42 +267,47 @@ fn apply_fast_structural(
     op: &EditOp,
     clip: &mut AudioClip,
     len: &mut usize,
-) -> Result<(), AudioError> {
+) -> Result<usize, AudioError> {
+    let channels = clip.channel_count();
+    let cost = |frames: usize| frames.saturating_mul(channels).max(1);
     match *op {
         EditOp::Trim { start, end } => {
-            let (start, end) = clamp_range(start, end, *len);
-            if start == end {
-                for channel in clip.channels_mut() {
-                    channel.clear();
-                }
-                *len = 0;
-            } else {
-                for channel in clip.channels_mut() {
-                    channel.truncate(end);
-                    if start > 0 {
-                        channel.drain(..start);
-                    }
-                }
-                *len = end - start;
+            if start >= end || start >= *len {
+                return Ok(1);
             }
+            let end = end.min(*len);
+            let kept = end - start;
+            for channel in clip.channels_mut() {
+                channel.truncate(end);
+                if start > 0 {
+                    channel.drain(..start);
+                }
+            }
+            *len = kept;
+            Ok(cost(kept))
         }
         EditOp::Delete { start, end } => {
             let (start, end) = clamp_range(start, end, *len);
             if start < end {
+                let moved = *len - end;
                 for channel in clip.channels_mut() {
                     channel.drain(start..end);
                 }
                 *len -= end - start;
+                Ok(cost(moved))
+            } else {
+                Ok(1)
             }
         }
         EditOp::InsertSilence { at, len: count } => {
             if count == 0 {
-                return Ok(());
+                return Ok(1);
             }
             let at = at.min(*len);
             let new_len = checked_len((*len).checked_add(count).ok_or_else(|| {
                 AudioError::InvalidOperation("編集後の音声が長すぎます".to_owned())
             })?)?;
+            let moved = *len - at + count;
             for channel in clip.channels_mut() {
                 let old_len = channel.len();
                 channel.resize(new_len, 0.0);
@@ -316,32 +319,35 @@ fn apply_fast_structural(
                 }
             }
             *len = new_len;
+            Ok(cost(moved))
         }
         EditOp::InsertCopy { start, end, at } => {
             let (start, end) = clamp_range(start, end, *len);
             let count = end - start;
             if count == 0 {
-                return Ok(());
+                return Ok(1);
             }
             let at = at.min(*len);
             let new_len = checked_len((*len).checked_add(count).ok_or_else(|| {
                 AudioError::InvalidOperation("編集後の音声が長すぎます".to_owned())
             })?)?;
+            let moved = count + (*len - at);
             for channel in clip.channels_mut() {
                 let copied = channel[start..end].to_vec();
                 channel.splice(at..at, copied);
             }
             *len = new_len;
+            Ok(cost(moved))
         }
         EditOp::SwapChannels => {
             let channels = clip.channels_mut();
             if channels.len() == 2 {
                 channels.swap(0, 1);
             }
+            Ok(1)
         }
         _ => unreachable!(),
     }
-    Ok(())
 }
 
 enum OpState {
@@ -425,14 +431,15 @@ impl OpState {
                 }
                 let new_len = (scaled.round() as usize).max(1);
                 checked_len(len - range_len + new_len)?;
+                let resampler = SincResampler::new(f64::from(factor), new_len)?;
                 Ok(Some(Self::Speed(SpeedState {
                     start,
                     end,
-                    factor,
                     new_len,
                     channel: 0,
                     output: Vec::with_capacity(new_len),
                     written: 0,
+                    resampler,
                 })))
             }
             EditOp::Trim { .. }
@@ -597,6 +604,9 @@ impl NormalizeState {
             } else {
                 1.0
             };
+            if scale == 1.0 {
+                return Progress { used, done: true };
+            }
             self.apply = Some(ProcessState::new(
                 ProcessKind::Normalize(scale),
                 self.scan.start,
@@ -681,11 +691,11 @@ impl ReverseState {
 struct SpeedState {
     start: usize,
     end: usize,
-    factor: f32,
     new_len: usize,
     channel: usize,
     output: Vec<f32>,
     written: usize,
+    resampler: SincResampler,
 }
 
 impl SpeedState {
@@ -698,18 +708,11 @@ impl SpeedState {
             }
             if self.written < self.new_len {
                 let amount = (self.new_len - self.written).min(budget - used);
-                let samples = &clip.channels()[self.channel];
-                for _ in 0..amount {
-                    self.output.push(speed_sample(
-                        samples,
-                        self.start,
-                        self.end,
-                        self.written,
-                        self.factor,
-                    ));
-                    self.written += 1;
-                }
-                used += amount;
+                let before = self.output.len();
+                let input = &clip.channels()[self.channel][self.start..self.end];
+                self.resampler.write(input, &mut self.output, amount);
+                self.written = self.output.len();
+                used += self.written - before;
             }
             if self.written == self.new_len {
                 let output = std::mem::take(&mut self.output);
@@ -720,29 +723,12 @@ impl SpeedState {
                     self.written = 0;
                 }
             }
+            if used == 0 {
+                break;
+            }
         }
         Progress { used, done: false }
     }
-}
-
-fn speed_sample(
-    samples: &[f32],
-    start: usize,
-    end: usize,
-    output_index: usize,
-    factor: f32,
-) -> f32 {
-    let position = start as f64 + output_index as f64 * f64::from(factor);
-    if position <= start as f64 {
-        return samples[start];
-    }
-    let last = end - 1;
-    if position >= last as f64 {
-        return samples[last];
-    }
-    let index = position.floor() as usize;
-    let fraction = (position - index as f64) as f32;
-    clean_sample(samples[index] * (1.0 - fraction) + samples[index + 1] * fraction)
 }
 
 #[cfg(test)]
@@ -831,30 +817,131 @@ mod tests {
 
     #[test]
     fn speed_changes_length_and_pitch_by_resampling() {
-        let source = AudioClip::new(48_000, vec![vec![0.0, 1.0, 2.0, 3.0]]).unwrap();
+        let samples = (0..20).map(|frame| frame as f32 / 20.0).collect();
+        let source = AudioClip::new(48_000, vec![samples]).unwrap();
         let fast = render(
             &source,
             &edit(EditOp::Speed {
                 start: 0,
-                end: 4,
+                end: 20,
                 factor: 2.0,
             }),
         )
         .unwrap();
-        assert_eq!(fast.channel(0), Some(&[0.0, 2.0][..]));
+        assert_eq!(fast.frame_count(), 10);
+        for output in 2..8 {
+            let expected = output as f32 * 2.0 / 20.0;
+            assert!(
+                (fast.channel(0).unwrap()[output] - expected).abs() < 0.005,
+                "fast output {output}"
+            );
+        }
+
         let slow = render(
             &source,
             &edit(EditOp::Speed {
                 start: 0,
-                end: 4,
+                end: 20,
                 factor: 0.5,
             }),
         )
         .unwrap();
-        assert_eq!(
-            slow.channel(0),
-            Some(&[0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.0][..])
-        );
+        assert_eq!(slow.frame_count(), 40);
+        for output in 10..30 {
+            let expected = output as f32 * 0.5 / 20.0;
+            assert!(
+                (slow.channel(0).unwrap()[output] - expected).abs() < 0.005,
+                "slow output {output}"
+            );
+        }
+    }
+
+    #[test]
+    fn fast_speed_suppresses_aliasing() {
+        let samples = (0..8_192)
+            .map(|frame| (2.0 * std::f64::consts::PI * 0.4 * frame as f64).sin() as f32)
+            .collect();
+        let source = AudioClip::new(48_000, vec![samples]).unwrap();
+        let out = render(
+            &source,
+            &edit(EditOp::Speed {
+                start: 0,
+                end: 8_192,
+                factor: 2.0,
+            }),
+        )
+        .unwrap();
+        let samples = out.channel(0).unwrap();
+        let start = samples.len() / 4;
+        let end = samples.len() * 3 / 4;
+        let power = samples[start..end]
+            .iter()
+            .map(|sample| f64::from(*sample) * f64::from(*sample))
+            .sum::<f64>()
+            / (end - start) as f64;
+        assert!(power.sqrt() < 0.001, "折り返しが残っています");
+    }
+
+    #[test]
+    fn incremental_speed_render_matches_render() {
+        let samples = (0..200).map(|frame| (frame as f32 * 0.17).sin()).collect();
+        let source = AudioClip::new(48_000, vec![samples]).unwrap();
+        let edits = edit(EditOp::Speed {
+            start: 10,
+            end: 190,
+            factor: 1.3,
+        });
+        let whole = render(&source, &edits).unwrap();
+        let mut job = RenderJob::new(&source, &edits);
+        while !job.step(1).unwrap() {}
+        assert_eq!(job.finish().unwrap(), whole);
+    }
+
+    #[test]
+    fn empty_or_reversed_trim_is_a_noop() {
+        let source = stereo();
+        for range in [(2, 1), (4, 99), (2, 2)] {
+            let out = render(
+                &source,
+                &edit(EditOp::Trim {
+                    start: range.0,
+                    end: range.1,
+                }),
+            )
+            .unwrap();
+            assert_eq!(out, source);
+        }
+    }
+
+    #[test]
+    fn gain_db_is_clamped() {
+        let source = AudioClip::new(48_000, vec![vec![0.1]]).unwrap();
+        let out = render(
+            &source,
+            &edit(EditOp::Gain {
+                start: 0,
+                end: 1,
+                db: 1_000.0,
+            }),
+        )
+        .unwrap();
+        assert!((out.channel(0).unwrap()[0] - 100.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn structural_operations_consume_step_budget() {
+        let source = AudioClip::with_len(48_000, 1, 10).unwrap();
+        let edits = EditList {
+            ops: vec![
+                EditOp::InsertSilence { at: 0, len: 10 },
+                EditOp::InsertSilence { at: 0, len: 10 },
+            ],
+        };
+        let mut job = RenderJob::new(&source, &edits);
+        assert!(!job.step(20).unwrap());
+        assert_eq!(job.operation_index(), 1);
+        assert!(job.step(30).unwrap());
+        assert_eq!(job.finish().unwrap().frame_count(), 30);
     }
 
     #[test]

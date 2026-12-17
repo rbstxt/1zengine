@@ -1,4 +1,4 @@
-use crate::{AudioClip, AudioError};
+use crate::{AudioClip, AudioError, MAX_AUDIO_FRAMES};
 
 /// WAVとMP3をチャンネル別のPCMへ復号する。`format_hint` は拡張子。
 pub fn decode_audio(bytes: &[u8], format_hint: Option<&str>) -> Result<AudioClip, AudioError> {
@@ -94,6 +94,9 @@ fn decode_wav(bytes: &[u8]) -> Result<AudioClip, AudioError> {
     let data = find_wav_chunk(bytes, b"data")
         .ok_or_else(|| AudioError::UnsupportedFormat("WAVにdataチャンクがありません".to_owned()))?;
     let frames = data.len() / block_align;
+    if frames > MAX_AUDIO_FRAMES {
+        return Err(AudioError::DecodeFailed("WAVが長すぎます".to_owned()));
+    }
     let mut out = vec![Vec::with_capacity(frames); channels];
     for frame in 0..frames {
         let frame_start = frame * block_align;
@@ -119,6 +122,28 @@ fn decode_wav(bytes: &[u8]) -> Result<AudioClip, AudioError> {
         }
     }
     AudioClip::new(sample_rate, out)
+}
+
+fn checked_decoded_len(current: usize, additional: usize) -> Result<usize, AudioError> {
+    let Some(total) = current.checked_add(additional) else {
+        return Err(AudioError::DecodeFailed(
+            "復号後の音声が長すぎます".to_owned(),
+        ));
+    };
+    if total > MAX_AUDIO_FRAMES {
+        Err(AudioError::DecodeFailed(
+            "復号後の音声が長すぎます".to_owned(),
+        ))
+    } else {
+        Ok(total)
+    }
+}
+
+fn append_silence(out: &mut [Vec<f32>], frames: usize) {
+    for channel in out {
+        let len = channel.len();
+        channel.resize(len + frames, 0.0);
+    }
 }
 
 fn decode_with_symphonia(bytes: &[u8], format_hint: Option<&str>) -> Result<AudioClip, AudioError> {
@@ -157,6 +182,10 @@ fn decode_with_symphonia(bytes: &[u8], format_hint: Option<&str>) -> Result<Audi
         .as_ref()
         .and_then(|params| params.audio())
         .ok_or_else(|| AudioError::UnsupportedFormat("音声の情報がありません".to_owned()))?;
+    let fallback_packet_frames = params
+        .max_frames_per_packet
+        .or(params.frames_per_block)
+        .unwrap_or(0);
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(|error| AudioError::UnsupportedFormat(error.to_string()))?;
@@ -171,6 +200,7 @@ fn decode_with_symphonia(bytes: &[u8], format_hint: Option<&str>) -> Result<Audi
     let mut out = vec![Vec::new(); initial_channels.clamp(1, 2)];
     let mut packet_channels: Vec<Vec<f32>> = Vec::new();
     let mut decoded_frames = 0usize;
+    let mut pending_silence = 0usize;
 
     loop {
         let packet = match format.next_packet() {
@@ -208,18 +238,43 @@ fn decode_with_symphonia(bytes: &[u8], format_hint: Option<&str>) -> Result<Audi
                     stream_format = Some((rate, channels));
                     out = vec![Vec::new(); channels];
                 }
+
+                let frames = audio.frames();
+                let additional = pending_silence.checked_add(frames).ok_or_else(|| {
+                    AudioError::DecodeFailed("復号後の音声が長すぎます".to_owned())
+                })?;
+                checked_decoded_len(out.first().map_or(0, Vec::len), additional)?;
+                if pending_silence > 0 {
+                    append_silence(&mut out, pending_silence);
+                    pending_silence = 0;
+                }
                 audio.copy_to_vecs_planar(&mut packet_channels);
                 for channel in 0..channels {
                     out[channel].extend_from_slice(&packet_channels[channel]);
                 }
-                decoded_frames += audio.frames();
+                decoded_frames += frames;
             }
-            Err(SymphoniaError::DecodeError(_)) => {}
+            Err(SymphoniaError::DecodeError(_)) => {
+                // 壊れたパケットの長さだけ無音にし、後ろの音声の時刻を保つ。
+                let duration = if packet.dur.get() == 0 {
+                    fallback_packet_frames
+                } else {
+                    packet.dur.get()
+                };
+                let missing = usize::try_from(duration).unwrap_or(MAX_AUDIO_FRAMES + 1);
+                if missing > 0 {
+                    pending_silence = checked_decoded_len(pending_silence, missing)?;
+                }
+            }
             Err(SymphoniaError::IoError(_)) => break,
             Err(error) => return Err(AudioError::DecodeFailed(error.to_string())),
         }
     }
 
+    if pending_silence > 0 && stream_format.is_some() {
+        checked_decoded_len(out.first().map_or(0, Vec::len), pending_silence)?;
+        append_silence(&mut out, pending_silence);
+    }
     if decoded_frames == 0 {
         return Err(AudioError::DecodeFailed(
             "音声サンプルを読めませんでした".to_owned(),

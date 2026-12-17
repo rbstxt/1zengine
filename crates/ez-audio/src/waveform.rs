@@ -3,6 +3,9 @@ use crate::AudioClip;
 /// 波形の一段目で1列が受け持つフレーム数。段はここから2の累乗で粗くなる。
 pub const BASE_FRAMES_PER_COLUMN: usize = 64;
 
+/// 1回の問い合わせで返す列数の上限。
+pub const MAX_WAVEFORM_COLUMNS: usize = 16_384;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MinMax {
     pub min: f32,
@@ -206,6 +209,7 @@ impl WaveformPeaks {
         }
         let end = end_frame.min(self.frames);
         let start = start_frame.min(end);
+        let columns = columns.min(MAX_WAVEFORM_COLUMNS);
         let mut channels = vec![Vec::new(); self.channels];
         if columns == 0 || end <= start {
             return Some(WaveformWindow {
@@ -382,5 +386,15 @@ mod tests {
         assert!(builder.is_complete());
         let incremental = builder.finish();
         assert_eq!(whole.levels[0].channels, incremental.levels[0].channels);
+    }
+
+    #[test]
+    fn waveform_columns_have_a_limit() {
+        let clip = clip(300);
+        let peaks = WaveformPeaks::from_clip(&clip);
+        let window = peaks
+            .min_max(&clip, 0, 300, MAX_WAVEFORM_COLUMNS + 1)
+            .unwrap();
+        assert_eq!(window.channels[0].len(), MAX_WAVEFORM_COLUMNS);
     }
 }
