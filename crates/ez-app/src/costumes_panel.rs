@@ -35,6 +35,9 @@ fn clamp_list_width(total: f32, width: f32) -> f32 {
 fn list_button(ui: &mut Ui, label: &str, theme: &rw_theme::Theme) -> bool {
     let width = (text::width(ui.ctx(), label, text::NORMAL, false) + 18.0).max(36.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
     let fill = if response.hovered() {
         theme.ui_tertiary
     } else {
@@ -639,6 +642,7 @@ impl CostumesPanel {
         let loaded = self.inbox.take();
         for asset in loaded {
             self.add_asset(document, asset);
+            ctx.request_repaint();
         }
     }
 
@@ -742,6 +746,7 @@ impl CostumesPanel {
                 query.is_empty() || project.costumes[index].name.to_lowercase().contains(&query)
             })
             .collect();
+        ui.spacing_mut().item_spacing.y = 0.0;
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("costume-list")
             .auto_shrink([false, false]);
@@ -896,6 +901,7 @@ impl Panel for CostumesPanel {
         }
         if duplicate_requested && let Some(index) = self.selected {
             self.duplicate(ctx.document, index);
+            ui.ctx().request_repaint();
         }
         if delete_requested && let Some(index) = self.selected {
             if ctx
@@ -918,6 +924,7 @@ impl Panel for CostumesPanel {
             let loaded = self.inbox.take();
             for asset in loaded {
                 self.add_asset(ctx.document, asset);
+                ui.ctx().request_repaint();
             }
         }
 
@@ -969,7 +976,7 @@ impl Panel for CostumesPanel {
         );
         let splitter_response = ui.interact(
             splitter,
-            egui::Id::new("costume-list-splitter"),
+            egui::Id::unique("costume-list-splitter"),
             Sense::drag(),
         );
         if splitter_response.hovered() || splitter_response.dragged() {
