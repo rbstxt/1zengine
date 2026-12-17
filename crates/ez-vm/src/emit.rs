@@ -981,6 +981,7 @@ impl<'a> Emit<'a> {
                 }
                 out
             }
+            Expr::Not { a } => self.emit_true_jumps(a),
             _ => vec![self.emit_simple_jump(expr, false)],
         }
     }
@@ -1015,6 +1016,7 @@ impl<'a> Emit<'a> {
                 }
                 out
             }
+            Expr::Not { a } => self.emit_false_jumps(a),
             _ => vec![self.emit_simple_jump(expr, true)],
         }
     }
