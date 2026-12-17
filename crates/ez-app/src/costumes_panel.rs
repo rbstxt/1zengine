@@ -6,61 +6,20 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use egui::{
-    Align2, Color32, CursorIcon, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions,
-    Ui, UiBuilder, pos2, vec2,
-};
+use egui::{Align2, Rect, Ui, UiBuilder, pos2, vec2};
 use ez_core::{BinaryOp, Block, Builtin, Costume, Expr, ParamKind, Project, Stmt};
 use ez_render::CostumeFormat;
 use rw_paint::{PaintCostume, PaintEdit, PaintEditor, PaintHistory};
 
 use crate::{
     archive::Assets,
+    costume_list::{self, CostumeListState, CostumeThumbnails, costume_format, format_extension},
     document::{Document, Edit},
     panels::{Panel, PanelContext},
     text,
 };
 
-const ROW_HEIGHT: f32 = 38.0;
-const THUMBNAIL_SIDE: u32 = 64;
-const THUMBNAIL_BUDGET_SECONDS: f64 = 0.004;
-const MAX_THUMBNAILS: usize = 512;
-
-fn clamp_list_width(total: f32, width: f32) -> f32 {
-    let min = 140.0;
-    let max = (total - 320.0).max(min);
-    width.clamp(min, max)
-}
-
-fn list_button(ui: &mut Ui, label: &str, theme: &rw_theme::Theme) -> bool {
-    let width = (text::width(ui.ctx(), label, text::NORMAL, false) + 12.0).max(36.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let fill = if response.hovered() {
-        theme.ui_tertiary
-    } else {
-        theme.input_background
-    };
-    ui.painter().rect(
-        rect,
-        4.0,
-        fill,
-        Stroke::new(1.0, theme.ui_black_transparent),
-        StrokeKind::Inside,
-    );
-    text::paint(
-        ui.painter(),
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        text::NORMAL,
-        false,
-        theme.text_primary,
-    );
-    response.clicked()
-}
+const MAX_MEASUREMENTS: usize = 512;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LeftTab {
@@ -400,17 +359,6 @@ impl AssetInbox {
     }
 }
 
-enum Thumb {
-    Ready(TextureHandle),
-    Failed,
-}
-
-struct ThumbSource<'a> {
-    file: &'a str,
-    bytes: Arc<[u8]>,
-    format: CostumeFormat,
-}
-
 #[derive(Clone)]
 struct PendingDelete {
     name: String,
@@ -430,19 +378,14 @@ struct PendingRename {
 pub struct CostumesPanel {
     paint: PaintEditor,
     selected: Option<usize>,
-    search: String,
     generation: Option<u64>,
     measurements: HashMap<String, Option<[f32; 2]>>,
-    thumbnails: HashMap<String, Thumb>,
-    thumbnail_hold: HashMap<String, (String, f64)>,
+    thumbnails: CostumeThumbnails,
+    list: CostumeListState,
     paint_cache_key: Option<(u64, Option<usize>)>,
     paint_costumes: Vec<PaintCostume>,
     inbox: AssetInbox,
     pending_delete: Option<PendingDelete>,
-    drag_from: Option<usize>,
-    drag_target: Option<usize>,
-    reveal_selected: bool,
-    list_width: Option<f32>,
     error: Option<String>,
     pending_rename: Option<PendingRename>,
     empty_bytes: Arc<[u8]>,
@@ -453,19 +396,14 @@ impl Default for CostumesPanel {
         Self {
             paint: PaintEditor::default(),
             selected: None,
-            search: String::new(),
             generation: None,
             measurements: HashMap::new(),
-            thumbnails: HashMap::new(),
-            thumbnail_hold: HashMap::new(),
+            thumbnails: CostumeThumbnails::default(),
+            list: CostumeListState::default(),
             paint_cache_key: None,
             paint_costumes: Vec::new(),
             inbox: AssetInbox::default(),
             pending_delete: None,
-            drag_from: None,
-            drag_target: None,
-            reveal_selected: false,
-            list_width: None,
             error: None,
             pending_rename: None,
             empty_bytes: Arc::from(Vec::<u8>::new().into_boxed_slice()),
@@ -482,38 +420,6 @@ pub fn is_costume_file_name(name: &str) -> bool {
         || lower.ends_with(".jpeg")
 }
 
-fn costume_format(file: &str, bytes: &[u8]) -> CostumeFormat {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return CostumeFormat::Png;
-    }
-    if bytes.starts_with(&[0xff, 0xd8]) {
-        return CostumeFormat::Jpeg;
-    }
-    let head_len = bytes.len().min(256);
-    if bytes[..head_len]
-        .windows(4)
-        .any(|part| part.eq_ignore_ascii_case(b"<svg"))
-    {
-        return CostumeFormat::Svg;
-    }
-    let lower = file.to_ascii_lowercase();
-    if lower.ends_with(".svg") {
-        CostumeFormat::Svg
-    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-        CostumeFormat::Jpeg
-    } else {
-        CostumeFormat::Png
-    }
-}
-
-fn format_extension(format: CostumeFormat) -> &'static str {
-    match format {
-        CostumeFormat::Svg => "svg",
-        CostumeFormat::Png => "png",
-        CostumeFormat::Jpeg => "jpg",
-    }
-}
-
 /// 生成専用の素材を一覧から外す。現在の `.1z` には入らないが、将来の印に備える。
 fn user_costume(costume: &Costume) -> bool {
     !costume.name.starts_with("__1z") && !costume.file.starts_with("__1z")
@@ -521,7 +427,7 @@ fn user_costume(costume: &Costume) -> bool {
 
 fn unique_name_except(project: &Project, base: &str, ignore: Option<usize>) -> String {
     let base = if base.trim().is_empty() {
-        "コスチューム"
+        "costume"
     } else {
         base.trim()
     };
@@ -693,54 +599,6 @@ pub(crate) fn costume_prefix_used(project: &Project, name: &str) -> bool {
             .any(|function| blocks_use_costume_prefix(&function.body, name))
 }
 
-fn unpremultiply(pixels: &mut [u8]) {
-    for px in pixels.as_chunks_mut::<4>().0 {
-        let alpha = u32::from(px[3]);
-        if alpha == 0 {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-        } else if alpha != 255 {
-            for channel in &mut px[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-            }
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn now_seconds() -> f64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_secs_f64()
-}
-
-#[cfg(target_arch = "wasm32")]
-fn now_seconds() -> f64 {
-    web_sys::window()
-        .and_then(|window| window.performance())
-        .map_or(0.0, |clock| clock.now() / 1000.0)
-}
-
-fn thumbnail_dest_rect(frame: Rect, pixels: [usize; 2]) -> Rect {
-    let width = pixels[0].max(1) as f32;
-    let height = pixels[1].max(1) as f32;
-    let scale = (frame.width() / width).min(frame.height() / height);
-    let size = vec2((width * scale).max(1.0), (height * scale).max(1.0));
-    Rect::from_center_size(frame.center(), size)
-}
-
-fn paint_thumbnail(ui: &Ui, frame: Rect, texture: &TextureHandle) {
-    ui.painter().image(
-        texture.id(),
-        thumbnail_dest_rect(frame, texture.size()),
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-        Color32::WHITE,
-    );
-}
-
 impl CostumesPanel {
     /// アプリ全体の戻す/やり直しのあと、編集器を文書へ合わせる。
     pub fn reload_paint(&mut self) {
@@ -768,7 +626,7 @@ impl CostumesPanel {
             return *size;
         }
         let size = ez_render::measure_costume(bytes, format, options);
-        if self.measurements.len() >= MAX_THUMBNAILS {
+        if self.measurements.len() >= MAX_MEASUREMENTS {
             self.measurements.clear();
         }
         self.measurements.insert(file.to_owned(), size);
@@ -961,7 +819,7 @@ impl CostumesPanel {
                     } else {
                         document.edit(prepared);
                     }
-                    self.defer_thumbnail(&before_file, &after_file);
+                    self.thumbnails.defer(&before_file, &after_file);
                 }
             }
         }
@@ -972,13 +830,16 @@ impl CostumesPanel {
 
     fn add_asset(&mut self, document: &mut Document, loaded: LoadedAsset) {
         if !is_costume_file_name(&loaded.name) {
-            self.error = Some(format!("SVG、PNG、JPEGだけ追加できます: {}", loaded.name));
+            self.error = Some(format!(
+                "Only SVG, PNG and JPEG files can be added: {}",
+                loaded.name
+            ));
             return;
         }
         let format = costume_format(&loaded.name, &loaded.bytes);
         let options = rw_paint::paint_svg_options();
         let Some(size) = ez_render::measure_costume(&loaded.bytes, format, &options) else {
-            self.error = Some(format!("画像を読めませんでした: {}", loaded.name));
+            self.error = Some(format!("Could not read image: {}", loaded.name));
             return;
         };
         let extension = loaded
@@ -990,7 +851,7 @@ impl CostumesPanel {
         let stem = PathBuf::from(&loaded.name)
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "コスチューム".into());
+            .unwrap_or_else(|| "costume".into());
         let (index, edit) = {
             let project = document.project();
             let name = unique_name(project, &stem);
@@ -1019,7 +880,7 @@ impl CostumesPanel {
         };
         document.edit(edit);
         self.selected = Some(index);
-        self.reveal_selected = true;
+        self.list.reveal_selected = true;
         self.error = None;
     }
 
@@ -1039,7 +900,91 @@ impl CostumesPanel {
         };
         document.edit(edit);
         self.selected = Some(index + 1);
-        self.reveal_selected = true;
+        self.list.reveal_selected = true;
+    }
+
+    fn add_blank(&mut self, document: &mut Document) {
+        const EMPTY_COSTUME_SVG: &[u8] = include_bytes!(
+            "../../../assets/gui/lib/default-project/cd21514d0531fdffb22204e0ec5ed84a.svg"
+        );
+        let bytes_vec = EMPTY_COSTUME_SVG.to_vec();
+        let options = rw_paint::paint_svg_options();
+        let Some(size) = ez_render::measure_costume(&bytes_vec, CostumeFormat::Svg, &options)
+        else {
+            self.error = Some("Could not create a blank costume".into());
+            return;
+        };
+        let bytes: Arc<[u8]> = Arc::from(bytes_vec.into_boxed_slice());
+        let file = ez_file::asset_file_name(bytes.as_ref(), "svg");
+        let (index, edit) = {
+            let project = document.project();
+            let present_before = document.assets().get(&file).is_some();
+            let costume = Costume {
+                name: unique_name(project, "costume"),
+                file: file.clone(),
+                center: [0.0, 0.0],
+                size: size.map(f64::from),
+            };
+            let index = project.costumes.len();
+            (
+                index,
+                CostumeInsertEdit {
+                    index,
+                    costume,
+                    asset: Some(InsertedAsset {
+                        file,
+                        bytes,
+                        remove_on_revert: !present_before,
+                    }),
+                },
+            )
+        };
+        document.edit(edit);
+        self.selected = Some(index);
+        self.list.reveal_selected = true;
+        self.error = None;
+    }
+
+    fn export(&mut self, document: &Document, index: usize) {
+        let prepared = (|| {
+            let costume = document.project().costumes.get(index)?;
+            let bytes = document.assets().get(&costume.file)?.clone();
+            let extension = costume
+                .file
+                .rsplit('.')
+                .next()
+                .filter(|extension| !extension.is_empty())
+                .unwrap_or("bin");
+            Some((export_file_name(&costume.name, extension), bytes))
+        })();
+        let Some((file_name, bytes)) = prepared else {
+            self.error = Some("Could not export the costume".into());
+            return;
+        };
+        if let Err(error) = save_exported_costume(&file_name, &bytes) {
+            self.error = Some(error);
+        } else {
+            self.error = None;
+        }
+    }
+
+    fn request_delete(&mut self, document: &mut Document, index: usize) {
+        let Some(costume) = document.project().costumes.get(index) else {
+            return;
+        };
+        let name = costume.name.clone();
+        let file = costume.file.clone();
+        let constant = costume_name_used(document.project(), &name);
+        let dynamic = costume_prefix_used(document.project(), &name);
+        if constant || dynamic {
+            self.pending_delete = Some(PendingDelete {
+                name,
+                file,
+                dynamic: dynamic && !constant,
+            });
+        } else {
+            self.delete(document, index);
+        }
     }
 
     fn delete(&mut self, document: &mut Document, index: usize) {
@@ -1081,7 +1026,7 @@ impl CostumesPanel {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if !is_costume_file_name(&name) {
-                self.error = Some(format!("SVG、PNG、JPEGだけ追加できます: {name}"));
+                self.error = Some(format!("Only SVG, PNG and JPEG files can be added: {name}"));
                 continue;
             }
             receive_dropped_file(self.inbox.clone(), file, name, ctx);
@@ -1092,219 +1037,34 @@ impl CostumesPanel {
             ctx.request_repaint();
         }
     }
+}
 
-    fn defer_thumbnail(&mut self, before: &str, after: &str) {
-        if before == after {
-            return;
+fn export_file_name(name: &str, extension: &str) -> String {
+    let mut clean = String::new();
+    for ch in name.trim().chars() {
+        if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            clean.push('_');
+        } else {
+            clean.push(ch);
         }
-        let origin = self
-            .thumbnail_hold
-            .get(before)
-            .map_or_else(|| before.to_owned(), |(origin, _)| origin.clone());
-        if self.thumbnail_hold.len() >= MAX_THUMBNAILS {
-            self.thumbnail_hold.clear();
-        }
-        self.thumbnail_hold
-            .insert(after.to_owned(), (origin, now_seconds() + 0.2));
     }
-
-    fn measurement_thumb(
-        &mut self,
-        ui: &Ui,
-        rect: Rect,
-        source: ThumbSource<'_>,
-        options: &resvg::usvg::Options,
-        deadline: f64,
-    ) {
-        let file = source.file;
-        if let Some((origin, until)) = self.thumbnail_hold.get(file).cloned() {
-            let now = now_seconds();
-            if now < until {
-                if let Some(Thumb::Ready(texture)) = self.thumbnails.get(&origin) {
-                    paint_thumbnail(ui, rect, texture);
-                }
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs_f64(
-                        (until - now).max(0.01),
-                    ));
-                return;
-            }
-            self.thumbnail_hold.remove(file);
-        }
-        if let Some(thumb) = self.thumbnails.get(file) {
-            match thumb {
-                Thumb::Ready(texture) => paint_thumbnail(ui, rect, texture),
-                Thumb::Failed => {}
-            }
-            return;
-        }
-        if now_seconds() > deadline {
-            return;
-        }
-        let thumb = match ez_render::costume_preview(
-            source.bytes,
-            source.format,
-            THUMBNAIL_SIDE,
-            options,
-        ) {
-            Some(mut image) => {
-                unpremultiply(&mut image.pixels);
-                let color = egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width as usize, image.height as usize],
-                    &image.pixels,
-                );
-                let texture = ui.ctx().load_texture(
-                    format!("costume-thumb/{file}"),
-                    color,
-                    TextureOptions::LINEAR,
-                );
-                Thumb::Ready(texture)
-            }
-            None => Thumb::Failed,
-        };
-        if self.thumbnails.len() >= MAX_THUMBNAILS {
-            self.thumbnails.clear();
-        }
-        self.thumbnails.insert(file.to_owned(), thumb);
-        ui.ctx().request_repaint();
+    if clean.is_empty() {
+        clean.push_str("costume");
     }
+    format!("{clean}.{extension}")
+}
 
-    fn list_ui(
-        &mut self,
-        ui: &mut Ui,
-        ctx: &mut PanelContext,
-        visible: &[usize],
-    ) -> (Option<usize>, Option<usize>, bool, bool) {
-        let mut add = false;
-        let mut duplicate = false;
-        let mut delete = false;
-        let mut selected = None;
-        let theme = ctx.theme;
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            let width = (ui.available_width() - 8.0).max(40.0);
-            ui.add_sized(
-                vec2(width, 24.0),
-                egui::TextEdit::singleline(&mut self.search).hint_text("検索"),
-            );
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add_space(6.0);
-            add = list_button(ui, "追加", theme);
-            duplicate = list_button(ui, "複製", theme);
-            delete = list_button(ui, "削除", theme);
-        });
-        ui.add_space(4.0);
-        ui.painter().line_segment(
-            [ui.max_rect().left_top(), ui.max_rect().right_top()],
-            Stroke::new(1.0, theme.ui_black_transparent),
-        );
+#[cfg(not(target_arch = "wasm32"))]
+fn save_exported_costume(file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    let Some(path) = rfd::FileDialog::new().set_file_name(file_name).save_file() else {
+        return Ok(());
+    };
+    std::fs::write(&path, bytes).map_err(|error| format!("Could not save the costume: {error}"))
+}
 
-        let project = ctx.document.project();
-        let assets = ctx.document.assets();
-        let options = rw_paint::paint_svg_options();
-        let deadline = now_seconds() + THUMBNAIL_BUDGET_SECONDS;
-        let query = self.search.to_lowercase();
-        let filtered: Vec<usize> = visible
-            .iter()
-            .copied()
-            .filter(|&index| {
-                query.is_empty() || project.costumes[index].name.to_lowercase().contains(&query)
-            })
-            .collect();
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let mut scroll = egui::ScrollArea::vertical()
-            .id_salt("costume-list")
-            .auto_shrink([false, false]);
-        if self.reveal_selected {
-            if let Some(row) = self
-                .selected
-                .and_then(|selected| filtered.iter().position(|&index| index == selected))
-            {
-                let center = (ui.available_height() - ROW_HEIGHT).max(0.0) * 0.5;
-                let offset = (row as f32 * ROW_HEIGHT - center).max(0.0);
-                scroll = scroll.vertical_scroll_offset(offset);
-            }
-            self.reveal_selected = false;
-        }
-        scroll.show_rows(ui, ROW_HEIGHT, filtered.len(), |ui, range| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            for row in range {
-                let index = filtered[row];
-                let costume = &project.costumes[index];
-                let width = ui.available_width();
-                let (rect, response) =
-                    ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click_and_drag());
-                if response.drag_started() {
-                    self.drag_from = Some(index);
-                    self.drag_target = Some(index);
-                }
-                if self.drag_from.is_some() && response.hovered() {
-                    self.drag_target = Some(index);
-                }
-                if response.clicked() {
-                    selected = Some(index);
-                }
-                let is_selected = self.selected == Some(index);
-                if is_selected || response.hovered() {
-                    ui.painter().rect_filled(
-                        rect,
-                        3.0,
-                        if is_selected {
-                            theme.looks_transparent
-                        } else {
-                            theme.ui_black_transparent
-                        },
-                    );
-                }
-                let image_rect = Rect::from_center_size(
-                    pos2(rect.left() + 23.0, rect.center().y),
-                    vec2(30.0, 30.0),
-                );
-                ui.painter().rect(
-                    image_rect,
-                    2.0,
-                    theme.input_background,
-                    Stroke::new(1.0, theme.ui_black_transparent),
-                    StrokeKind::Inside,
-                );
-                let bytes = assets
-                    .get(&costume.file)
-                    .cloned()
-                    .unwrap_or_else(|| self.empty_bytes.clone());
-                let format = costume_format(&costume.file, &bytes);
-                self.measurement_thumb(
-                    ui,
-                    image_rect.shrink(1.0),
-                    ThumbSource {
-                        file: &costume.file,
-                        bytes: bytes.clone(),
-                        format,
-                    },
-                    &options,
-                    deadline,
-                );
-                text::paint(
-                    ui.painter(),
-                    pos2(rect.left() + 44.0, rect.center().y),
-                    Align2::LEFT_CENTER,
-                    &costume.name,
-                    text::NORMAL,
-                    false,
-                    theme.text_primary,
-                );
-            }
-        });
-        (
-            selected,
-            if add { Some(0) } else { None },
-            duplicate,
-            delete,
-        )
-    }
+#[cfg(target_arch = "wasm32")]
+fn save_exported_costume(file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    crate::files::download_bytes(file_name, bytes)
 }
 
 impl Panel for CostumesPanel {
@@ -1315,18 +1075,16 @@ impl Panel for CostumesPanel {
             self.selected = None;
             self.measurements.clear();
             self.thumbnails.clear();
-            self.thumbnail_hold.clear();
+            self.list.reset();
             self.paint_cache_key = None;
             self.paint_costumes.clear();
             self.pending_delete = None;
-            self.drag_from = None;
-            self.drag_target = None;
             self.error = None;
             self.pending_rename = None;
         }
 
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, ctx.theme.ui_white);
+        rw_gui::asset_list::draw_wrapper(ui.painter(), rect, ctx.theme);
         let visible: Vec<usize> = ctx
             .document
             .project()
@@ -1339,60 +1097,57 @@ impl Panel for CostumesPanel {
             self.selected = visible.first().copied();
         }
 
-        let default_width = (rect.width() * 0.3).clamp(140.0, 180.0);
-        let left_width = clamp_list_width(rect.width(), self.list_width.unwrap_or(default_width));
+        let left_width = rw_gui::asset_list::selector_width_for(
+            ui.ctx(),
+            rw_gui::asset_list::AssetKind::Costumes,
+            rect.width(),
+        );
         let list_rect = Rect::from_min_size(rect.min, vec2(left_width, rect.height()));
         let editor_rect =
             Rect::from_min_max(pos2(rect.left() + left_width + 1.0, rect.top()), rect.max);
-        ui.painter().line_segment(
-            [
-                pos2(list_rect.right(), rect.top()),
-                pos2(list_rect.right(), rect.bottom()),
-            ],
-            Stroke::new(1.0, ctx.theme.ui_black_transparent),
-        );
+        rw_gui::asset_list::draw_detail_border(ui.painter(), editor_rect, ctx.theme);
 
-        let mut selection = None;
-        let mut add_requested = false;
-        let mut duplicate_requested = false;
-        let mut delete_requested = false;
-        ui.scope_builder(
-            UiBuilder::new()
-                .id_salt("costume-list-pane")
-                .max_rect(list_rect),
-            |ui| {
-                let (chosen, add, duplicate, delete) = self.list_ui(ui, ctx, &visible);
-                selection = chosen;
-                add_requested = add.is_some();
-                duplicate_requested = duplicate;
-                delete_requested = delete;
-            },
-        );
-        if let Some(index) = selection {
+        let outcome = ui
+            .scope_builder(
+                UiBuilder::new()
+                    .id_salt("costume-list-pane")
+                    .max_rect(list_rect),
+                |ui| {
+                    costume_list::show(
+                        ui,
+                        &mut self.list,
+                        &mut self.thumbnails,
+                        &ctx.document.project().costumes,
+                        ctx.document.assets(),
+                        &visible,
+                        self.selected,
+                        ctx.theme,
+                    )
+                },
+            )
+            .inner;
+        if let Some(index) = outcome.selected {
             self.selected = Some(index);
         }
-        if add_requested {
+        if outcome.upload {
             request_asset_file(self.inbox.clone(), ui.ctx());
         }
-        if duplicate_requested && let Some(index) = self.selected {
+        if outcome.paint {
+            self.add_blank(ctx.document);
+            ui.ctx().request_repaint();
+        }
+        if let Some(index) = outcome.duplicate {
             self.duplicate(ctx.document, index);
             ui.ctx().request_repaint();
         }
-        if delete_requested
-            && let Some(index) = self.selected
-            && let Some(costume) = ctx.document.project().costumes.get(index)
-        {
-            let constant = costume_name_used(ctx.document.project(), &costume.name);
-            let dynamic = costume_prefix_used(ctx.document.project(), &costume.name);
-            if constant || dynamic {
-                self.pending_delete = Some(PendingDelete {
-                    name: costume.name.clone(),
-                    file: costume.file.clone(),
-                    dynamic: dynamic && !constant,
-                });
-            } else {
-                self.delete(ctx.document, index);
-            }
+        if let Some(index) = outcome.export {
+            self.export(ctx.document, index);
+        }
+        if let Some(index) = outcome.delete {
+            self.request_delete(ctx.document, index);
+        }
+        if let Some((from, to)) = outcome.reorder {
+            self.reorder(ctx.document, from, to);
         }
 
         if !ctx.costume_drops.is_empty() {
@@ -1442,7 +1197,7 @@ impl Panel for CostumesPanel {
                         ui.painter(),
                         editor_rect.center(),
                         Align2::CENTER_CENTER,
-                        "コスチュームを追加してください",
+                        "Add a costume",
                         text::NORMAL,
                         false,
                         ctx.theme.text_primary_transparent,
@@ -1450,25 +1205,6 @@ impl Panel for CostumesPanel {
                 }
             },
         );
-
-        // 行や編集画面よりあとに登録し、境目の近くでは幅変更を優先する。
-        let splitter = Rect::from_center_size(
-            pos2(list_rect.right(), rect.center().y),
-            vec2(7.0, rect.height()),
-        );
-        let splitter_response = ui.interact(
-            splitter,
-            egui::Id::unique("costume-list-splitter"),
-            Sense::drag(),
-        );
-        if splitter_response.hovered() || splitter_response.dragged() {
-            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-        }
-        if splitter_response.dragged()
-            && let Some(pointer) = ui.ctx().pointer_interact_pos()
-        {
-            self.list_width = Some(clamp_list_width(rect.width(), pointer.x - rect.left()));
-        }
 
         let edits = self.paint.take_edits();
         self.apply_paint_edits(ctx.document, edits);
@@ -1486,15 +1222,6 @@ impl Panel for CostumesPanel {
             None => {}
         }
 
-        if self.drag_from.is_some() && ui.input(|input| input.pointer.primary_released()) {
-            if let (Some(from), Some(to)) = (self.drag_from.take(), self.drag_target.take()) {
-                self.reorder(ctx.document, from, to);
-            } else {
-                self.drag_from = None;
-                self.drag_target = None;
-            }
-        }
-
         if let Some(pending) = self.pending_delete.clone() {
             let index =
                 ctx.document.project().costumes.iter().position(|costume| {
@@ -1508,21 +1235,21 @@ impl Panel for CostumesPanel {
             let mut cancel = false;
             let mut confirm = false;
             let use_text = if pending.dynamic {
-                "式から使われている可能性があります"
+                "may be used by an expression"
             } else {
-                "ブロックで使われています"
+                "is used by blocks"
             };
-            egui::Window::new("コスチュームを消す")
+            egui::Window::new("Delete Costume")
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
                 .show(ui.ctx(), |ui| {
-                    ui.label(format!("「{}」は{use_text}。消しますか？", pending.name));
+                    ui.label(format!("\"{}\" {use_text}. Delete it?", pending.name));
                     ui.horizontal(|ui| {
-                        if ui.button("やめる").clicked() {
+                        if ui.button("Cancel").clicked() {
                             cancel = true;
                         }
-                        if ui.button("消す").clicked() {
+                        if ui.button("Delete").clicked() {
                             confirm = true;
                         }
                     });
@@ -1550,21 +1277,21 @@ impl Panel for CostumesPanel {
                 let mut open = true;
                 let mut cancel = false;
                 let mut confirm = false;
-                egui::Window::new("コスチューム名の確認")
+                egui::Window::new("Rename Costume")
                     .collapsible(false)
                     .resizable(false)
                     .open(&mut open)
                     .show(ui.ctx(), |ui| {
-                        ui.label("式で組み立てる名前と重なる可能性があります。");
+                        ui.label("The new name may overlap a dynamically joined name.");
                         ui.label(format!(
-                            "「{}」から「{}」へ改名しますか？",
+                            "Rename \"{}\" to \"{}\"?",
                             pending.before, pending.after
                         ));
                         ui.horizontal(|ui| {
-                            if ui.button("やめる").clicked() {
+                            if ui.button("Cancel").clicked() {
                                 cancel = true;
                             }
-                            if ui.button("改名する").clicked() {
+                            if ui.button("Rename").clicked() {
                                 confirm = true;
                             }
                         });
@@ -1596,7 +1323,7 @@ impl Panel for CostumesPanel {
 #[cfg(not(target_arch = "wasm32"))]
 fn request_asset_file(inbox: AssetInbox, ctx: &egui::Context) {
     let Some(path) = rfd::FileDialog::new()
-        .add_filter("画像", &["svg", "png", "jpg", "jpeg"])
+        .add_filter("Images", &["svg", "png", "jpg", "jpeg"])
         .pick_file()
     else {
         return;
@@ -1607,7 +1334,7 @@ fn request_asset_file(inbox: AssetInbox, ctx: &egui::Context) {
         .unwrap_or_default();
     match std::fs::read(&path) {
         Ok(bytes) => inbox.push(LoadedAsset { name, bytes }),
-        Err(error) => log::error!("画像を読めませんでした: {error}"),
+        Err(error) => log::error!("Could not read image: {error}"),
     }
     ctx.request_repaint();
 }
@@ -1621,7 +1348,7 @@ fn receive_dropped_file(
 ) {
     match file.bytes() {
         Ok(bytes) => inbox.push(LoadedAsset { name, bytes }),
-        Err(error) => log::error!("画像を読めませんでした: {error}"),
+        Err(error) => log::error!("Could not read image: {error}"),
     }
     ctx.request_repaint();
 }
@@ -1776,20 +1503,6 @@ mod tests {
             bitmap_resolution: 1.0,
             group,
         }
-    }
-
-    #[test]
-    fn thumbnail_destination_keeps_aspect_and_minimum_thickness() {
-        let frame = Rect::from_min_size(pos2(10.0, 20.0), vec2(30.0, 30.0));
-        let wide = thumbnail_dest_rect(frame, [64, 16]);
-        assert!((wide.width() - 30.0).abs() < 0.001);
-        assert!((wide.height() - 7.5).abs() < 0.001);
-        assert_eq!(wide.center(), frame.center());
-
-        let thin = thumbnail_dest_rect(frame, [64, 1]);
-        assert!((thin.width() - 30.0).abs() < 0.001);
-        assert!((thin.height() - 1.0).abs() < 0.001);
-        assert_eq!(thin.center(), frame.center());
     }
 
     #[test]

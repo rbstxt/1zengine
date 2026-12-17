@@ -39,7 +39,7 @@ use rw_theme::{Theme, metrics};
 
 pub(crate) mod action_menu;
 pub(crate) mod folders_ui;
-pub(crate) mod selector_item;
+pub mod selector_item;
 mod sprite_info;
 mod sprite_list;
 mod stage_selector;
