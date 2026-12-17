@@ -983,9 +983,9 @@ impl EditorApp {
         let mut x = rect.left() + chrome::SPACE;
         let flag = Rect::from_min_size(pos2(x, y), vec2(size, size));
         x += size;
-        let stop = Rect::from_min_size(pos2(x, y), vec2(size, size));
-        x += size;
         let pause = Rect::from_min_size(pos2(x, y), vec2(size, size));
+        x += size;
+        let stop = Rect::from_min_size(pos2(x, y), vec2(size, size));
         x += size + chrome::SPACE;
 
         let playing = self.transport.is_playing();

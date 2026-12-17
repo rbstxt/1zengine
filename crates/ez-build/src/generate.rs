@@ -2642,7 +2642,10 @@ impl<'a> Gen<'a> {
                             let (id, name) = id_name[(n as usize) - 1].clone();
                             Resolved::Var { id, name }
                         } else {
-                            self.error(format!("Array '{}' index is out of range", place.var));
+                            self.error(format!(
+                                "The index of array '{}' is out of range",
+                                place.var
+                            ));
                             Resolved::Invalid
                         }
                     }
