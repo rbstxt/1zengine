@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use egui::{
-    Align2, Color32, CursorIcon, Key, PointerButton, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2,
+    Align2, Color32, CursorIcon, Key, PointerButton, Rect, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, pos2, vec2,
 };
 use ez_audio::{AudioClip, EditList, EditOp, WaveformPeaks};
 #[cfg(target_arch = "wasm32")]
@@ -18,12 +19,15 @@ use crate::{
     archive::Assets,
     document::{Document, Edit},
     panels::{Panel, PanelContext},
+    sound_icons::{SoundIcon, SoundIcons},
     text,
 };
 
 const LIST_WIDTH: f32 = 224.0;
 const LIST_ROW_H: f32 = 54.0;
-const TOOLBAR_H: f32 = 106.0;
+const TOOLBAR_H: f32 = 58.0;
+const CONTROL_H: f32 = 78.0;
+const NUMERIC_H: f32 = 30.0;
 const RULER_H: f32 = 22.0;
 const BEAT_RULER_H: f32 = 16.0;
 const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
@@ -31,6 +35,15 @@ const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
 const PEAK_CHUNK_FRAMES: usize = 65_536;
 #[cfg(target_arch = "wasm32")]
 const RENDER_CHUNK_FRAMES: usize = 32_768;
+
+fn blend_over(background: Color32, foreground: Color32, opacity: f32) -> Color32 {
+    let blend = |a, b| (f32::from(a) * (1.0 - opacity) + f32::from(b) * opacity).round() as u8;
+    Color32::from_rgb(
+        blend(background.r(), foreground.r()),
+        blend(background.g(), foreground.g()),
+        blend(background.b(), foreground.b()),
+    )
+}
 
 fn frame_seconds(frame: usize, sample_rate: u32) -> f64 {
     frame as f64 / f64::from(sample_rate.max(1))
@@ -542,6 +555,7 @@ pub struct SoundPanel {
     speed_factor: f64,
     status: Option<String>,
     inbox: SoundInbox,
+    icons: SoundIcons,
     #[cfg(not(target_arch = "wasm32"))]
     event_tx: Option<std::sync::mpsc::Sender<SoundEvent>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -575,6 +589,7 @@ impl Default for SoundPanel {
             speed_factor: 1.25,
             status: None,
             inbox: SoundInbox::default(),
+            icons: SoundIcons::default(),
             #[cfg(not(target_arch = "wasm32"))]
             event_tx: Some(event_tx),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1997,6 +2012,86 @@ fn nice_beat_step(beats_per_pixel: f64) -> f64 {
 }
 
 impl SoundPanel {
+    /// TurboWarpのアイコンボタン。透明な丸角ボタンに、上のアイコンと小さいラベルを置く。
+    fn icon_button(
+        &mut self,
+        ui: &mut Ui,
+        theme: &Theme,
+        icon: SoundIcon,
+        label: &str,
+        enabled: bool,
+    ) -> bool {
+        let width = text::width(ui.ctx(), label, text::SMALL, false).max(24.0) + 22.0;
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(width.max(48.0), 44.0),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if enabled && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if enabled && response.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(rect, 8.0, theme.looks_light_transparent);
+        }
+        let opacity = if enabled { 1.0 } else { 0.45 };
+        self.icons.paint(
+            ui,
+            icon,
+            Rect::from_center_size(pos2(rect.center().x, rect.top() + 15.0), vec2(22.0, 22.0)),
+            theme.looks_secondary,
+            opacity,
+        );
+        text::paint(
+            ui.painter(),
+            pos2(rect.center().x, rect.bottom() - 8.0),
+            Align2::CENTER_CENTER,
+            label,
+            text::SMALL,
+            false,
+            theme.text_primary.gamma_multiply(opacity),
+        );
+        enabled && response.clicked()
+    }
+
+    /// TurboWarpの大きい丸い再生ボタン。
+    fn play_button(&mut self, ui: &mut Ui, theme: &Theme, playing: bool, enabled: bool) -> bool {
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(52.0, 52.0),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if enabled && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let center = rect.center();
+        let color = if enabled {
+            theme.looks_secondary
+        } else {
+            theme.looks_secondary.gamma_multiply(0.45)
+        };
+        ui.painter().circle_filled(center, 24.0, color);
+        let icon = if playing {
+            SoundIcon::Stop
+        } else {
+            SoundIcon::Play
+        };
+        self.icons.paint(
+            ui,
+            icon,
+            Rect::from_center_size(center, vec2(23.0, 23.0)),
+            theme.looks_secondary,
+            1.0,
+        );
+        enabled && response.clicked()
+    }
+
     fn list_ui(
         &mut self,
         ui: &mut Ui,
@@ -2297,7 +2392,14 @@ impl SoundPanel {
         playhead: Option<f64>,
         theme: &Theme,
     ) {
-        painter.rect_filled(rect, 0.0, theme.sound_tertiary.gamma_multiply(0.32));
+        let wave_bg = blend_over(theme.assets_background, theme.sound_primary, 0.15);
+        painter.rect(
+            rect,
+            5.0,
+            wave_bg,
+            Stroke::new(1.0, theme.ui_black_transparent),
+            StrokeKind::Inside,
+        );
         let clip = &ready.clip;
         let len = clip.frame_count();
         if len == 0 {
@@ -2313,7 +2415,16 @@ impl SoundPanel {
                 pos2(x1.min(rect.right()), rect.bottom()),
             );
             if selection.width() > 0.0 {
-                painter.rect_filled(selection, 0.0, theme.sound_primary.gamma_multiply(0.22));
+                painter.rect_filled(
+                    selection,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(
+                        theme.looks_secondary.r(),
+                        theme.looks_secondary.g(),
+                        theme.looks_secondary.b(),
+                        128,
+                    ),
+                );
             }
         }
 
@@ -2344,7 +2455,7 @@ impl SoundPanel {
                     if points.len() >= 2 {
                         painter.add(egui::Shape::line(
                             points,
-                            Stroke::new(1.0, theme.sound_primary),
+                            Stroke::new(1.0, theme.sound_tertiary),
                         ));
                     }
                 }
@@ -2369,7 +2480,7 @@ impl SoundPanel {
                         let bottom = (center - min * half).max(top + 0.7);
                         painter.line_segment(
                             [pos2(x, top), pos2(x, bottom)],
-                            Stroke::new(1.0, theme.sound_primary),
+                            Stroke::new(1.0, theme.sound_tertiary),
                         );
                     }
                 }
@@ -2548,7 +2659,8 @@ impl SoundPanel {
         ctx: &mut PanelContext,
         actions: &mut Vec<SoundAction>,
     ) {
-        ui.painter().rect_filled(rect, 0.0, ctx.theme.ui_secondary);
+        ui.painter()
+            .rect_filled(rect, 0.0, ctx.theme.assets_background);
         let Some(index) = self.selected else {
             text::paint(
                 ui.painter(),
@@ -2608,12 +2720,15 @@ impl SoundPanel {
 
         let toolbar =
             Rect::from_min_size(rect.min, vec2(rect.width(), TOOLBAR_H.min(rect.height())));
+        ui.painter()
+            .rect_filled(toolbar, 0.0, ctx.theme.assets_background);
         ui.scope_builder(UiBuilder::new().max_rect(toolbar), |ui| {
-            ui.add_space(4.0);
+            ui.add_space(7.0);
             ui.horizontal_wrapped(|ui| {
+                ui.add_space(12.0);
                 let name_width = text::width(ui.ctx(), &name, text::NORMAL, true);
                 let (name_rect, _) =
-                    ui.allocate_exact_size(vec2(name_width + 8.0, 22.0), Sense::hover());
+                    ui.allocate_exact_size(vec2(name_width + 8.0, 34.0), Sense::hover());
                 text::paint(
                     ui.painter(),
                     name_rect.left_center(),
@@ -2623,47 +2738,24 @@ impl SoundPanel {
                     true,
                     ctx.theme.text_primary,
                 );
-                if ui.button("選択を再生").clicked() {
-                    actions.push(SoundAction::PlaySelection);
-                }
-                if ui.button("カーソルから").clicked() {
-                    actions.push(SoundAction::PlayCursor);
-                }
-                if ui.button("停止").clicked() {
-                    actions.push(SoundAction::StopPreview);
-                }
-                ui.checkbox(&mut self.loop_preview, "ループ");
-                if let Some(ready) = &ready {
-                    let info = format!(
-                        "{}  {}Hz  {}",
-                        format_duration(ready.clip.duration_seconds()),
-                        ready.clip.sample_rate(),
-                        if ready.clip.channel_count() == 2 {
-                            "ステレオ"
-                        } else {
-                            "モノラル"
-                        }
-                    );
-                    ui.label(info);
-                } else if let Some(message) = &message {
-                    ui.label(message);
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                let has_ready = current_ready.is_some();
-                for (label, action, enabled) in [
-                    ("切り取り", SoundAction::Cut, has_selection),
-                    ("コピー", SoundAction::Copy, has_selection),
+                ui.add_space(8.0);
+                for (icon, label, action, enabled) in [
+                    (SoundIcon::Copy, "コピー", SoundAction::Copy, has_selection),
                     (
+                        SoundIcon::Paste,
                         "貼り付け",
                         SoundAction::Paste,
-                        has_ready && self.clipboard.is_some(),
+                        current_ready.is_some() && self.clipboard.is_some(),
                     ),
-                    ("削除", SoundAction::DeleteRange, has_selection),
-                    ("トリム", SoundAction::Trim, has_selection),
-                    ("無音", SoundAction::Silence, has_ready),
+                    (SoundIcon::Trim, "トリム", SoundAction::Trim, has_selection),
+                    (
+                        SoundIcon::Delete,
+                        "削除",
+                        SoundAction::DeleteRange,
+                        has_selection,
+                    ),
                 ] {
-                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    if self.icon_button(ui, ctx.theme, icon, label, enabled) {
                         actions.push(action);
                     }
                 }
@@ -2692,17 +2784,14 @@ impl SoundPanel {
                             actions.push(SoundAction::Gain);
                         }
                     });
-                    if ui.button("フェードイン").clicked() {
-                        actions.push(SoundAction::FadeIn);
+                    if ui.button("切り取り").clicked() {
+                        actions.push(SoundAction::Cut);
                     }
-                    if ui.button("フェードアウト").clicked() {
-                        actions.push(SoundAction::FadeOut);
+                    if ui.button("無音にする").clicked() {
+                        actions.push(SoundAction::Silence);
                     }
                     if ui.button("ノーマライズ").clicked() {
                         actions.push(SoundAction::Normalize);
-                    }
-                    if ui.button("逆再生").clicked() {
-                        actions.push(SoundAction::Reverse);
                     }
                     if ui.button("左右を入れ替える").clicked() {
                         actions.push(SoundAction::SwapChannels);
@@ -2739,8 +2828,127 @@ impl SoundPanel {
                         }
                     });
                 });
+                ui.add_space(8.0);
+                if let Some(ready) = &ready {
+                    let info = format!(
+                        "{}  {}Hz  {}",
+                        format_duration(ready.clip.duration_seconds()),
+                        ready.clip.sample_rate(),
+                        if ready.clip.channel_count() == 2 {
+                            "ステレオ"
+                        } else {
+                            "モノラル"
+                        }
+                    );
+                    ui.label(info);
+                } else if let Some(message) = &message {
+                    ui.label(message);
+                }
             });
+        });
+
+        let mut top = toolbar.bottom();
+        let time_ruler = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), RULER_H));
+        if let Some(ready) = &ready {
+            self.paint_time_ruler(
+                &ui.painter().with_clip_rect(time_ruler),
+                time_ruler,
+                ready.clip.frame_count(),
+                ready.clip.sample_rate(),
+                ctx.theme,
+            );
+        } else {
+            ui.painter()
+                .rect_filled(time_ruler, 0.0, ctx.theme.ui_secondary);
+        }
+        top = time_ruler.bottom();
+        if self.show_beat_ruler {
+            let beat_ruler =
+                Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), BEAT_RULER_H));
+            if let Some(ready) = &ready {
+                self.paint_beat_ruler(
+                    &ui.painter().with_clip_rect(beat_ruler),
+                    beat_ruler,
+                    ready.clip.sample_rate(),
+                    &ctx.document.project().timeline,
+                    ctx.theme,
+                );
+            } else {
+                ui.painter()
+                    .rect_filled(beat_ruler, 0.0, ctx.theme.ui_tertiary);
+            }
+            top = beat_ruler.bottom();
+        }
+        let bottom_reserved = CONTROL_H + NUMERIC_H + 18.0;
+        let controls_top = (rect.bottom() - bottom_reserved).max(top + 48.0);
+        let controls_rect = Rect::from_min_max(
+            pos2(rect.left(), controls_top),
+            pos2(rect.right(), controls_top + CONTROL_H),
+        );
+        ui.painter()
+            .rect_filled(controls_rect, 0.0, ctx.theme.assets_background);
+        ui.painter().hline(
+            controls_rect.left()..=controls_rect.right(),
+            controls_rect.top(),
+            Stroke::new(1.0, ctx.theme.ui_black_transparent),
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(controls_rect), |ui| {
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
+                ui.add_space(10.0);
+                let playing = self.preview.playing();
+                if self.play_button(ui, ctx.theme, playing, current_ready.is_some()) {
+                    actions.push(if playing {
+                        SoundAction::StopPreview
+                    } else if has_selection {
+                        SoundAction::PlaySelection
+                    } else {
+                        SoundAction::PlayCursor
+                    });
+                }
+                ui.add_space(8.0);
+                let has_ready = current_ready.is_some();
+                for (icon, label, action) in [
+                    (SoundIcon::FadeIn, "フェードイン", SoundAction::FadeIn),
+                    (SoundIcon::FadeOut, "フェードアウト", SoundAction::FadeOut),
+                    (SoundIcon::Reverse, "逆再生", SoundAction::Reverse),
+                    (SoundIcon::Faster, "速さ", SoundAction::Speed),
+                    (SoundIcon::Louder, "音量", SoundAction::Gain),
+                    (SoundIcon::Mute, "無音", SoundAction::Silence),
+                ] {
+                    if self.icon_button(ui, ctx.theme, icon, label, has_ready) {
+                        actions.push(action);
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label("音量");
+                ui.add(
+                    egui::DragValue::new(&mut self.gain_db)
+                        .speed(0.1)
+                        .range(-120.0..=60.0)
+                        .suffix("dB"),
+                );
+                ui.label("速さ");
+                ui.add(
+                    egui::DragValue::new(&mut self.speed_factor)
+                        .speed(0.01)
+                        .range(0.05..=20.0)
+                        .suffix("倍"),
+                );
+                ui.checkbox(&mut self.loop_preview, "ループ");
+            });
+        });
+
+        let numeric_rect = Rect::from_min_max(
+            pos2(rect.left(), controls_rect.bottom()),
+            pos2(rect.right(), controls_rect.bottom() + NUMERIC_H),
+        );
+        ui.painter()
+            .rect_filled(numeric_rect, 0.0, ctx.theme.ui_secondary);
+        ui.scope_builder(UiBuilder::new().max_rect(numeric_rect), |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
                 if let Some(ready) = &ready {
                     let len = ready.clip.frame_count();
                     let rate = ready.clip.sample_rate();
@@ -2826,41 +3034,9 @@ impl SoundPanel {
             });
         });
 
-        let mut top = toolbar.bottom();
-        let time_ruler = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), RULER_H));
-        if let Some(ready) = &ready {
-            self.paint_time_ruler(
-                &ui.painter().with_clip_rect(time_ruler),
-                time_ruler,
-                ready.clip.frame_count(),
-                ready.clip.sample_rate(),
-                ctx.theme,
-            );
-        } else {
-            ui.painter()
-                .rect_filled(time_ruler, 0.0, ctx.theme.ui_secondary);
-        }
-        top = time_ruler.bottom();
-        if self.show_beat_ruler {
-            let beat_ruler =
-                Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), BEAT_RULER_H));
-            if let Some(ready) = &ready {
-                self.paint_beat_ruler(
-                    &ui.painter().with_clip_rect(beat_ruler),
-                    beat_ruler,
-                    ready.clip.sample_rate(),
-                    &ctx.document.project().timeline,
-                    ctx.theme,
-                );
-            } else {
-                ui.painter()
-                    .rect_filled(beat_ruler, 0.0, ctx.theme.ui_tertiary);
-            }
-            top = beat_ruler.bottom();
-        }
         let wave_rect = Rect::from_min_max(
             pos2(rect.left() + 6.0, top + 4.0),
-            pos2(rect.right() - 6.0, rect.bottom() - 22.0),
+            pos2(rect.right() - 6.0, controls_top - 4.0),
         );
         if wave_rect.height() > 8.0 {
             if let Some(ready) = &ready {
