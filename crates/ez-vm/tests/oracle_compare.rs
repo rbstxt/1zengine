@@ -1061,3 +1061,20 @@ fn random_projects_match_oracle_bit_exactly() {
         }
     }
 }
+
+#[test]
+fn shockwave_without_length_matches_oracle() {
+    let mut project = fixed_num_overflow_project();
+    project.timeline.bpm = 150.0;
+    project.timeline.end = 4.0;
+    project.timeline.offset = 0.0;
+    project.frame = vec![Block {
+        id: bid(1),
+        stmt: Stmt::Builtin {
+            builtin: Builtin::Shockwave,
+            args: vec![None; Builtin::Shockwave.params().len()],
+            outputs: Vec::new(),
+        },
+    }];
+    compare_frames(&project, &[0.1, 0.6, 1.19, 1.21]).unwrap();
+}
