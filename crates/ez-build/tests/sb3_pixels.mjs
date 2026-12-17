@@ -106,47 +106,59 @@ for (const frame of frames) {
     process.exit(1);
   }
   const diff = new PNG({width: w, height: h});
-  let over = 0, sum = 0, max = 0;
-  for (let i = 0; i < tw.data.length; i += 4) {
-    const d = Math.max(...[0, 1, 2].map(c => Math.abs(tw.data[i + c] - ez.data[i + c])));
-    sum += d; max = Math.max(max, d);
-    const gray = Math.round((tw.data[i] + tw.data[i + 1] + tw.data[i + 2]) / 3 * 0.3 + 178);
-    if (d > threshold) {
-      over++;
-      diff.data.set([255, 0, 0, 255], i);
-    } else {
-      diff.data.set([gray, gray, gray, 255], i);
+  const chan = (a, i, b, j) => Math.max(
+    Math.abs(a[i] - b[j]), Math.abs(a[i + 1] - b[j + 1]), Math.abs(a[i + 2] - b[j + 2]));
+  // ふちの滑らかさ（アンチエイリアス）は2つのレンダラーで1画素ほどずれる。
+  // 相手の絵の周り1画素に近い色があれば、その画素は違うと数えない。
+  const near = (a, b, x, y) => {
+    const i = (y * w + x) * 4;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        if (chan(a, i, b, (ny * w + nx) * 4) <= threshold) return true;
+      }
+    }
+    return false;
+  };
+  let raw = 0, over = 0, sum = 0, max = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const d = chan(tw.data, i, ez.data, i);
+      sum += d; max = Math.max(max, d);
+      const gray = Math.round((tw.data[i] + tw.data[i + 1] + tw.data[i + 2]) / 3 * 0.3 + 178);
+      if (d <= threshold) {
+        diff.data.set([gray, gray, gray, 255], i);
+      } else if (near(tw.data, ez.data, x, y) && near(ez.data, tw.data, x, y)) {
+        // ふちのずれだけの画素は黄色。
+        raw++;
+        diff.data.set([255, 200, 0, 255], i);
+      } else {
+        raw++; over++;
+        diff.data.set([255, 0, 0, 255], i);
+      }
     }
   }
   const ratio = over / (w * h);
-  // 原因を追いやすいよう、平均の色と数か所の画素をログに出す。
-  const meanOf = data => [0, 1, 2].map(c => {
-    let t = 0;
-    for (let i = c; i < data.length; i += 4) t += data[i];
-    return Math.round(t / (w * h));
-  });
-  const at = (data, x, y) => Array.from(data.subarray((y * w + x) * 4, (y * w + x) * 4 + 4)).join(',');
-  const spots = [[5, 5], [w >> 1, h >> 1], [w - 5, h - 5], [w >> 2, h >> 2]];
-  console.log(`t=${frame.label} TurboWarp 平均=${meanOf(tw.data)} 点=${spots.map(([x, y]) => at(tw.data, x, y)).join(' / ')}`);
-  console.log(`t=${frame.label} ez        平均=${meanOf(ez.data)} 点=${spots.map(([x, y]) => at(ez.data, x, y)).join(' / ')}`);
   const ok = ratio <= maxRatio;
   failed ||= !ok;
   const name = `t${frame.label}`;
   fs.writeFileSync(path.join(args.out, `${name}.turbowarp.png`), PNG.sync.write(tw));
   fs.copyFileSync(path.join(args.ez, `${name}.png`), path.join(args.out, `${name}.ez.png`));
   fs.writeFileSync(path.join(args.out, `${name}.diff.png`), PNG.sync.write(diff));
-  rows.push({label: frame.label, timer: frame.timer, ratio, mean: sum / (w * h), max, ok});
+  rows.push({label: frame.label, timer: frame.timer, raw: raw / (w * h), ratio, mean: sum / (w * h), max, ok});
 }
 
 const mode = limits ? '制限あり（既定）' : '制限なし';
 const lines = [
   `### ${mode}`,
   '',
-  `色の差が ${threshold} を超える画素が ${(maxRatio * 100).toFixed(2)}% を超えたら失敗。`,
+  `色の差が ${threshold} を超え、周り1画素にも近い色がない画素（diff の赤）が ${(maxRatio * 100).toFixed(2)}% を超えたら失敗。ふちのずれだけの画素は黄色で、数えない。`,
   '',
-  '| 秒 | timer | 違う画素 | 平均の差 | 最大の差 | 結果 |',
-  '| ---: | ---: | ---: | ---: | ---: | --- |',
-  ...rows.map(r => `| ${r.label} | ${r.timer.toFixed(3)} | ${(r.ratio * 100).toFixed(3)}% | ${r.mean.toFixed(2)} | ${r.max} | ${r.ok ? '一致' : '不一致'} |`),
+  '| 秒 | timer | 違う画素 | うち ふち以外 | 平均の差 | 最大の差 | 結果 |',
+  '| ---: | ---: | ---: | ---: | ---: | ---: | --- |',
+  ...rows.map(r => `| ${r.label} | ${r.timer.toFixed(3)} | ${(r.raw * 100).toFixed(3)}% | ${(r.ratio * 100).toFixed(3)}% | ${r.mean.toFixed(2)} | ${r.max} | ${r.ok ? '一致' : '不一致'} |`),
   '',
 ];
 fs.writeFileSync(path.join(args.out, 'summary.md'), lines.join('\n'));
