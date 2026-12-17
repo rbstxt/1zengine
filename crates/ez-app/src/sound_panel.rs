@@ -27,10 +27,7 @@ use crate::{
 
 const LIST_WIDTH: f32 = 224.0;
 const LIST_ROW_H: f32 = 54.0;
-const TOOLBAR_H: f32 = 58.0;
 const INFO_H: f32 = 20.0;
-const CONTROL_H: f32 = 78.0;
-const NUMERIC_H: f32 = 30.0;
 const RULER_H: f32 = 22.0;
 const BEAT_RULER_H: f32 = 16.0;
 const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
@@ -952,6 +949,7 @@ pub struct SoundPanel {
     snap_beat: bool,
     show_beat_ruler: bool,
     loop_preview: bool,
+    more_open: bool,
     clipboard: Option<Clipboard>,
     rename_index: Option<usize>,
     rename_text: String,
@@ -990,6 +988,7 @@ impl Default for SoundPanel {
             snap_beat: false,
             show_beat_ruler: false,
             loop_preview: false,
+            more_open: false,
             clipboard: None,
             rename_index: None,
             rename_text: String::new(),
@@ -2010,6 +2009,8 @@ impl PreviewPlayer {
 struct LoadedSoundAsset {
     name: String,
     bytes: Vec<u8>,
+    /// 読み込み中に少しずつ計算した名前。未計算なら挿入時にまとめて計算する。
+    file_name: Option<String>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2018,6 +2019,7 @@ struct PendingSoundCopy {
     source: js_sys::Uint8Array,
     bytes: Vec<u8>,
     total: usize,
+    hasher: ez_file::AssetNameHasher,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2029,6 +2031,7 @@ impl PendingSoundCopy {
             bytes: Vec::with_capacity(total),
             total,
             source,
+            hasher: ez_file::AssetNameHasher::new(),
         }
     }
 
@@ -2049,6 +2052,7 @@ impl PendingSoundCopy {
             }
             // copy_to_uninit が埋めた範囲までだけを確定させる。
             unsafe { self.bytes.set_len(end) };
+            self.hasher.update(&self.bytes[start..end]);
             chunks += 1;
             if end >= self.total || web_work_done(started_ms, chunks) {
                 return end >= self.total;
@@ -2057,9 +2061,29 @@ impl PendingSoundCopy {
     }
 
     fn finish(self) -> LoadedSoundAsset {
+        let extension = self.name.rsplit('.').next().unwrap_or("wav").to_owned();
         LoadedSoundAsset {
+            file_name: Some(self.hasher.finish_name(&extension)),
             name: self.name,
             bytes: self.bytes,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PendingSoundHash {
+    asset: LoadedSoundAsset,
+    hasher: ez_file::AssetNameHasher,
+    next: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PendingSoundHash {
+    fn new(asset: LoadedSoundAsset) -> Self {
+        Self {
+            asset,
+            hasher: ez_file::AssetNameHasher::new(),
+            next: 0,
         }
     }
 }
@@ -2069,6 +2093,8 @@ struct SoundInboxState {
     ready: Vec<LoadedSoundAsset>,
     #[cfg(target_arch = "wasm32")]
     copying: Vec<PendingSoundCopy>,
+    #[cfg(not(target_arch = "wasm32"))]
+    hashing: Vec<PendingSoundHash>,
 }
 
 #[derive(Clone, Default)]
@@ -2076,11 +2102,14 @@ struct SoundInbox(Arc<Mutex<SoundInboxState>>);
 
 impl SoundInbox {
     fn push(&self, asset: LoadedSoundAsset) {
-        self.0
+        let mut inner = self
+            .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ready
-            .push(asset);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(target_arch = "wasm32")]
+        inner.ready.push(asset);
+        #[cfg(not(target_arch = "wasm32"))]
+        inner.hashing.push(PendingSoundHash::new(asset));
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -2092,20 +2121,56 @@ impl SoundInbox {
             .push(PendingSoundCopy::new(name, source));
     }
 
-    #[cfg(target_arch = "wasm32")]
     fn poll(&self, ctx: &egui::Context) {
         let mut inner = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(copy) = inner.copying.first_mut()
-            && copy.poll()
+        #[cfg(target_arch = "wasm32")]
         {
-            let copy = inner.copying.remove(0);
-            inner.ready.push(copy.finish());
+            if let Some(copy) = inner.copying.first_mut()
+                && copy.poll()
+            {
+                let copy = inner.copying.remove(0);
+                inner.ready.push(copy.finish());
+            }
+            if !inner.copying.is_empty() {
+                ctx.request_repaint();
+            }
         }
-        if !inner.copying.is_empty() {
-            ctx.request_repaint();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let started = std::time::Instant::now();
+            while !inner.hashing.is_empty() {
+                let complete = {
+                    let pending = &mut inner.hashing[0];
+                    let end = (pending.next + 65_536).min(pending.asset.bytes.len());
+                    pending
+                        .hasher
+                        .update(&pending.asset.bytes[pending.next..end]);
+                    pending.next = end;
+                    end >= pending.asset.bytes.len()
+                };
+                if !complete {
+                    if started.elapsed() >= std::time::Duration::from_millis(4) {
+                        break;
+                    }
+                    continue;
+                }
+                let mut pending = inner.hashing.remove(0);
+                let extension = pending
+                    .asset
+                    .name
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("wav")
+                    .to_owned();
+                pending.asset.file_name = Some(pending.hasher.finish_name(&extension));
+                inner.ready.push(pending.asset);
+            }
+            if !inner.hashing.is_empty() {
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -2132,11 +2197,18 @@ fn request_sound_file(inbox: SoundInbox, ctx: &egui::Context) {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    match std::fs::read(&path) {
-        Ok(bytes) => inbox.push(LoadedSoundAsset { name, bytes }),
-        Err(error) => log::error!("Could not read the sound: {error}"),
-    }
-    ctx.request_repaint();
+    let repaint = ctx.clone();
+    std::thread::spawn(move || {
+        match std::fs::read(&path) {
+            Ok(bytes) => inbox.push(LoadedSoundAsset {
+                name,
+                bytes,
+                file_name: None,
+            }),
+            Err(error) => log::error!("Could not read the sound: {error}"),
+        }
+        repaint.request_repaint();
+    });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2146,11 +2218,30 @@ fn receive_dropped_sound(
     name: String,
     ctx: &egui::Context,
 ) {
-    match file.bytes() {
-        Ok(bytes) => inbox.push(LoadedSoundAsset { name, bytes }),
-        Err(error) => log::error!("Could not read the sound: {error}"),
+    let repaint = ctx.clone();
+    if let Some(path) = file.path().cloned() {
+        std::thread::spawn(move || {
+            match std::fs::read(&path) {
+                Ok(bytes) => inbox.push(LoadedSoundAsset {
+                    name,
+                    bytes,
+                    file_name: None,
+                }),
+                Err(error) => log::error!("Could not read the sound: {error}"),
+            }
+            repaint.request_repaint();
+        });
+    } else {
+        match file.bytes() {
+            Ok(bytes) => inbox.push(LoadedSoundAsset {
+                name,
+                bytes,
+                file_name: None,
+            }),
+            Err(error) => log::error!("Could not read the sound: {error}"),
+        }
+        repaint.request_repaint();
     }
-    ctx.request_repaint();
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2218,7 +2309,11 @@ fn receive_dropped_sound(
     } else {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok(bytes) = file.bytes_async().await {
-                inbox.push(LoadedSoundAsset { name, bytes });
+                inbox.push(LoadedSoundAsset {
+                    name,
+                    bytes,
+                    file_name: None,
+                });
                 ctx.request_repaint();
             }
         });
@@ -2265,13 +2360,18 @@ fn consume_sound_keys(ctx: &egui::Context) -> Vec<SoundAction> {
 }
 
 impl SoundPanel {
-    fn insert_sound(&mut self, document: &mut Document, name: String, bytes: Vec<u8>) {
+    fn insert_sound(&mut self, document: &mut Document, asset: LoadedSoundAsset) {
+        let LoadedSoundAsset {
+            name,
+            bytes,
+            file_name,
+        } = asset;
         if !is_sound_file_name(&name) {
             self.status = Some("Only WAV and MP3 files can be added".to_owned());
             return;
         }
         let extension = name.rsplit('.').next().unwrap_or("wav");
-        let file = ez_file::asset_file_name(&bytes, extension);
+        let file = file_name.unwrap_or_else(|| ez_file::asset_file_name(&bytes, extension));
         let remove_on_revert = document.assets().get(&file).is_none();
         let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
         let sound_name = unique_name(stem, |candidate| {
@@ -2290,7 +2390,7 @@ impl SoundPanel {
         document.edit(SoundInsertEdit {
             index,
             sound,
-            asset: Some((file, Arc::from(bytes.into_boxed_slice()), remove_on_revert)),
+            asset: Some((file, Arc::from(bytes.as_slice()), remove_on_revert)),
         });
         self.selected = Some(index);
         self.cursor = 0;
@@ -2299,10 +2399,9 @@ impl SoundPanel {
     }
 
     fn receive_assets(&mut self, document: &mut Document, _egui_ctx: &egui::Context) {
-        #[cfg(target_arch = "wasm32")]
         self.inbox.poll(_egui_ctx);
         for asset in self.inbox.take() {
-            self.insert_sound(document, asset.name, asset.bytes);
+            self.insert_sound(document, asset);
         }
     }
 
@@ -2881,6 +2980,32 @@ fn paint_small_waveform(
     }
 }
 
+fn themed_button_width(ctx: &egui::Context, label: &str) -> f32 {
+    (text::width(ctx, label, text::NORMAL, false) + 16.0).max(36.0)
+}
+
+fn themed_checkbox_width(ctx: &egui::Context, label: &str) -> f32 {
+    20.0 + text::width(ctx, label, text::NORMAL, false)
+}
+
+fn icon_button_width(ctx: &egui::Context, label: &str) -> f32 {
+    (text::width(ctx, label, text::SMALL, false) + 22.0).max(48.0)
+}
+
+/// 折り返し配置になる行数を幅から見積もる。
+fn wrapped_rows(available: f32, start_x: f32, widths: &[f32], gap: f32) -> usize {
+    let mut rows = 1usize;
+    let mut x = start_x;
+    for &width in widths {
+        if x > start_x && x + width > available {
+            rows += 1;
+            x = start_x;
+        }
+        x += width + gap;
+    }
+    rows
+}
+
 fn nice_beat_step(beats_per_pixel: f64) -> f64 {
     let want = beats_per_pixel * 54.0;
     let mut step = 1.0;
@@ -2978,6 +3103,121 @@ impl SoundPanel {
         enabled && response.clicked()
     }
 
+    /// rw-themeの書体で描く小さなボタン。本家の小さなボタンに寄せる。
+    fn themed_button(
+        &self,
+        ui: &mut Ui,
+        theme: &Theme,
+        label: &str,
+        enabled: bool,
+    ) -> (bool, Rect) {
+        let width = themed_button_width(ui.ctx(), label);
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(width, 26.0),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if enabled && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let pressed = enabled && response.is_pointer_button_down_on();
+        ui.painter().rect(
+            rect,
+            5.0,
+            if pressed {
+                theme.looks_light_transparent
+            } else {
+                theme.input_background
+            },
+            Stroke::new(1.0, theme.ui_black_transparent),
+            StrokeKind::Inside,
+        );
+        text::paint(
+            ui.painter(),
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            text::NORMAL,
+            false,
+            theme
+                .text_primary
+                .gamma_multiply(if enabled { 1.0 } else { 0.45 }),
+        );
+        (enabled && response.clicked(), rect)
+    }
+
+    /// rw-themeの書体で描くラベル。
+    fn themed_label(&self, ui: &mut Ui, theme: &Theme, label: &str) {
+        let width = text::width(ui.ctx(), label, text::NORMAL, false);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+        text::paint(
+            ui.painter(),
+            pos2(rect.left(), rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            text::NORMAL,
+            false,
+            theme.text_primary,
+        );
+    }
+
+    /// rw-themeの書体で描くチェック箱。
+    fn themed_checkbox(&self, ui: &mut Ui, theme: &Theme, value: &mut bool, label: &str) -> bool {
+        let width = themed_checkbox_width(ui.ctx(), label);
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+        let mut changed = false;
+        if response.clicked() {
+            *value = !*value;
+            changed = true;
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let box_rect =
+            Rect::from_min_size(pos2(rect.left(), rect.center().y - 7.0), vec2(14.0, 14.0));
+        ui.painter().rect(
+            box_rect,
+            3.0,
+            if *value {
+                theme.looks_secondary
+            } else {
+                theme.input_background
+            },
+            Stroke::new(1.0, theme.ui_black_transparent),
+            StrokeKind::Inside,
+        );
+        if *value {
+            let center_y = box_rect.center().y;
+            ui.painter().line_segment(
+                [
+                    pos2(box_rect.left() + 3.0, center_y),
+                    pos2(box_rect.center().x - 1.0, box_rect.bottom() - 3.0),
+                ],
+                Stroke::new(2.0, Color32::WHITE),
+            );
+            ui.painter().line_segment(
+                [
+                    pos2(box_rect.center().x - 1.0, box_rect.bottom() - 3.0),
+                    pos2(box_rect.right() - 3.0, box_rect.top() + 3.0),
+                ],
+                Stroke::new(2.0, Color32::WHITE),
+            );
+        }
+        text::paint(
+            ui.painter(),
+            pos2(box_rect.right() + 6.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            text::NORMAL,
+            false,
+            theme.text_primary,
+        );
+        changed
+    }
+
     /// TurboWarpの大きい丸い再生ボタン。
     fn play_button(&mut self, ui: &mut Ui, theme: &Theme, playing: bool, enabled: bool) -> bool {
         let (rect, response) = ui.allocate_exact_size(
@@ -3029,28 +3269,44 @@ impl SoundPanel {
             [rect.right_top(), rect.right_bottom()],
             Stroke::new(1.0, ctx.theme.ui_black_transparent),
         );
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), 58.0));
+        let header_widths = [
+            themed_button_width(ui.ctx(), "Duplicate"),
+            themed_button_width(ui.ctx(), "Delete"),
+            themed_button_width(ui.ctx(), "Set as music"),
+        ];
+        let header_rows = wrapped_rows(rect.width(), 10.0, &header_widths, 6.0);
+        let header_h = 4.0 + header_rows as f32 * 26.0 + (header_rows - 1) as f32 * 6.0 + 4.0;
+        let header = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
         ui.scope_builder(UiBuilder::new().max_rect(header), |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(10.0);
                 let selected = self.selected;
                 ui.add_enabled_ui(selected.is_some(), |ui| {
-                    if ui.button("Duplicate").clicked()
+                    if self
+                        .themed_button(ui, ctx.theme, "Duplicate", selected.is_some())
+                        .0
                         && let Some(index) = selected
                     {
                         actions.push(SoundAction::Duplicate(index));
                     }
-                    if ui.button("Delete").clicked()
+                    if self
+                        .themed_button(ui, ctx.theme, "Delete", selected.is_some())
+                        .0
                         && let Some(index) = selected
                     {
                         actions.push(SoundAction::Delete(index));
                     }
                     let music = selected
                         .is_some_and(|index| ctx.document.project().timeline.music == Some(index));
-                    if ui
-                        .button(if music { "Unset music" } else { "Set as music" })
-                        .clicked()
+                    if self
+                        .themed_button(
+                            ui,
+                            ctx.theme,
+                            if music { "Unset music" } else { "Set as music" },
+                            selected.is_some(),
+                        )
+                        .0
                         && let Some(index) = selected
                     {
                         actions.push(SoundAction::ToggleMusic(index));
@@ -3714,16 +3970,28 @@ impl SoundPanel {
             self.view.fit(ready.frame_count(), wave_width);
         }
 
+        let name_width = (rect.width() * 0.32).clamp(80.0, 140.0);
+        let toolbar_widths = [
+            text::width(ui.ctx(), "Sound", text::NORMAL, false),
+            name_width + 8.0,
+            62.0 + 16.0,
+            icon_button_width(ui.ctx(), "Copy")
+                + icon_button_width(ui.ctx(), "Paste")
+                + icon_button_width(ui.ctx(), "Copy to New"),
+            16.0 + icon_button_width(ui.ctx(), "Delete"),
+            themed_button_width(ui.ctx(), "More"),
+        ];
+        let toolbar_rows = wrapped_rows(rect.width(), 12.0, &toolbar_widths, 6.0);
+        let toolbar_h = 7.0 + toolbar_rows as f32 * 44.0 + (toolbar_rows - 1) as f32 * 6.0 + 7.0;
         let toolbar =
-            Rect::from_min_size(rect.min, vec2(rect.width(), TOOLBAR_H.min(rect.height())));
+            Rect::from_min_size(rect.min, vec2(rect.width(), toolbar_h.min(rect.height())));
         ui.painter()
             .rect_filled(toolbar, 0.0, ctx.theme.assets_background);
         ui.scope_builder(UiBuilder::new().max_rect(toolbar), |ui| {
             ui.add_space(7.0);
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(12.0);
-                ui.label("Sound");
-                let name_width = 140.0;
+                self.themed_label(ui, ctx.theme, "Sound");
                 let (name_rect, name_response) =
                     ui.allocate_exact_size(vec2(name_width, 32.0), Sense::click());
                 ui.painter().rect(
@@ -3813,78 +4081,114 @@ impl SoundPanel {
                 if self.icon_button(ui, ctx.theme, SoundIcon::Delete, "Delete", has_selection) {
                     actions.push(SoundAction::DeleteRange);
                 }
-                ui.menu_button("More", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Silence length");
-                        ui.add(
-                            egui::DragValue::new(&mut self.insert_silence_seconds)
-                                .speed(0.05)
-                                .range(0.0..=600.0)
-                                .suffix("s"),
-                        );
-                        if ui.button("Insert").clicked() {
-                            actions.push(SoundAction::InsertSilence);
-                        }
+                let (more_clicked, more_rect) = self.themed_button(ui, ctx.theme, "More", true);
+                if more_clicked {
+                    self.more_open = !self.more_open;
+                }
+                if self.more_open {
+                    let mut close_more = false;
+                    let area = egui::Area::new(egui::Id::new("sound-more-menu"))
+                        .fixed_pos(pos2(more_rect.left(), more_rect.bottom() + 4.0))
+                        .constrain(true)
+                        .order(egui::Order::Foreground)
+                        .show(ui.ctx(), |ui| {
+                            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                ui.set_min_width(190.0);
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        self.themed_label(ui, ctx.theme, "Silence length");
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.insert_silence_seconds)
+                                                .speed(0.05)
+                                                .range(0.0..=600.0)
+                                                .suffix("s"),
+                                        );
+                                        if self.themed_button(ui, ctx.theme, "Insert", true).0 {
+                                            actions.push(SoundAction::InsertSilence);
+                                            close_more = true;
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        self.themed_label(ui, ctx.theme, "Volume");
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.gain_db)
+                                                .speed(0.1)
+                                                .range(-120.0..=60.0)
+                                                .suffix("dB"),
+                                        );
+                                        if self.themed_button(ui, ctx.theme, "Apply", true).0 {
+                                            actions.push(SoundAction::Gain);
+                                            close_more = true;
+                                        }
+                                    });
+                                    for (label, act) in [
+                                        ("Trim", SoundAction::Trim),
+                                        ("Cut", SoundAction::Cut),
+                                        ("Mute", SoundAction::Silence),
+                                        ("Normalize", SoundAction::Normalize),
+                                        ("Swap channels", SoundAction::SwapChannels),
+                                    ] {
+                                        ui.horizontal(|ui| {
+                                            if self.themed_button(ui, ctx.theme, label, true).0 {
+                                                actions.push(act);
+                                                close_more = true;
+                                            }
+                                        });
+                                    }
+                                    ui.horizontal(|ui| {
+                                        self.themed_label(ui, ctx.theme, "Left");
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.left_gain_db)
+                                                .speed(0.1)
+                                                .range(-120.0..=60.0)
+                                                .suffix("dB"),
+                                        );
+                                        self.themed_label(ui, ctx.theme, "Right");
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.right_gain_db)
+                                                .speed(0.1)
+                                                .range(-120.0..=60.0)
+                                                .suffix("dB"),
+                                        );
+                                        if self
+                                            .themed_button(
+                                                ui,
+                                                ctx.theme,
+                                                "Apply channel volume",
+                                                true,
+                                            )
+                                            .0
+                                        {
+                                            actions.push(SoundAction::ChannelGain);
+                                            close_more = true;
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        self.themed_label(ui, ctx.theme, "Speed");
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.speed_factor)
+                                                .speed(0.01)
+                                                .range(0.05..=20.0)
+                                                .suffix("\u{00d7}"),
+                                        );
+                                        if self.themed_button(ui, ctx.theme, "Apply", true).0 {
+                                            actions.push(SoundAction::Speed);
+                                            close_more = true;
+                                        }
+                                    });
+                                });
+                            });
+                        });
+                    let outside_click = ui.input(|input| {
+                        input.pointer.primary_pressed()
+                            && input.pointer.hover_pos().is_some_and(|pos| {
+                                !area.response.rect.contains(pos) && !more_rect.contains(pos)
+                            })
                     });
-                    ui.horizontal(|ui| {
-                        ui.label("Volume");
-                        ui.add(
-                            egui::DragValue::new(&mut self.gain_db)
-                                .speed(0.1)
-                                .range(-120.0..=60.0)
-                                .suffix("dB"),
-                        );
-                        if ui.button("Apply").clicked() {
-                            actions.push(SoundAction::Gain);
-                        }
-                    });
-                    if ui.button("Trim").clicked() {
-                        actions.push(SoundAction::Trim);
+                    if close_more || outside_click {
+                        self.more_open = false;
                     }
-                    if ui.button("Cut").clicked() {
-                        actions.push(SoundAction::Cut);
-                    }
-                    if ui.button("Mute").clicked() {
-                        actions.push(SoundAction::Silence);
-                    }
-                    if ui.button("Normalize").clicked() {
-                        actions.push(SoundAction::Normalize);
-                    }
-                    if ui.button("Swap channels").clicked() {
-                        actions.push(SoundAction::SwapChannels);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Left");
-                        ui.add(
-                            egui::DragValue::new(&mut self.left_gain_db)
-                                .speed(0.1)
-                                .range(-120.0..=60.0)
-                                .suffix("dB"),
-                        );
-                        ui.label("Right");
-                        ui.add(
-                            egui::DragValue::new(&mut self.right_gain_db)
-                                .speed(0.1)
-                                .range(-120.0..=60.0)
-                                .suffix("dB"),
-                        );
-                        if ui.button("Apply channel volume").clicked() {
-                            actions.push(SoundAction::ChannelGain);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Speed");
-                        ui.add(
-                            egui::DragValue::new(&mut self.speed_factor)
-                                .speed(0.01)
-                                .range(0.05..=20.0)
-                                .suffix("×"),
-                        );
-                        if ui.button("Apply").clicked() {
-                            actions.push(SoundAction::Speed);
-                        }
-                    });
-                });
+                }
             });
         });
 
@@ -3955,11 +4259,55 @@ impl SoundPanel {
             }
             top = beat_ruler.bottom();
         }
-        let bottom_reserved = CONTROL_H + NUMERIC_H + INFO_H + 18.0;
+        let control_widths: Vec<f32> = std::iter::once(52.0 + 8.0)
+            .chain(
+                [
+                    "Faster", "Slower", "Louder", "Softer", "Mute", "Fade in", "Fade out",
+                    "Reverse",
+                ]
+                .iter()
+                .map(|label| icon_button_width(ui.ctx(), label)),
+            )
+            .chain(std::iter::once(
+                4.0 + themed_checkbox_width(ui.ctx(), "Loop"),
+            ))
+            .collect();
+        let control_rows = wrapped_rows(rect.width(), 10.0, &control_widths, 6.0);
+        let control_h = 6.0 + control_rows as f32 * 52.0 + (control_rows - 1) as f32 * 6.0 + 6.0;
+        let numeric_has_selection = ready
+            .as_ref()
+            .is_some_and(|ready| self.normalized_selection(ready.frame_count()).is_some());
+        let numeric_widths: Vec<f32> = if ready.is_none() {
+            vec![themed_button_width(ui.ctx(), "All")]
+        } else if numeric_has_selection {
+            vec![
+                text::width(ui.ctx(), "Start", text::NORMAL, false),
+                72.0,
+                text::width(ui.ctx(), "End", text::NORMAL, false),
+                72.0,
+                text::width(ui.ctx(), "Length", text::NORMAL, false),
+                72.0,
+                themed_button_width(ui.ctx(), "All"),
+                themed_button_width(ui.ctx(), "Fit selection"),
+                themed_checkbox_width(ui.ctx(), "Snap to beats"),
+                themed_checkbox_width(ui.ctx(), "Beat ruler"),
+            ]
+        } else {
+            vec![
+                text::width(ui.ctx(), "No selection", text::NORMAL, false),
+                themed_button_width(ui.ctx(), "All"),
+                themed_button_width(ui.ctx(), "Fit selection"),
+                themed_checkbox_width(ui.ctx(), "Snap to beats"),
+                themed_checkbox_width(ui.ctx(), "Beat ruler"),
+            ]
+        };
+        let numeric_rows = wrapped_rows(rect.width(), 8.0, &numeric_widths, 6.0);
+        let numeric_h = 4.0 + numeric_rows as f32 * 26.0 + (numeric_rows - 1) as f32 * 6.0 + 4.0;
+        let bottom_reserved = control_h + numeric_h + INFO_H + 18.0;
         let controls_top = (rect.bottom() - bottom_reserved).max(top + 48.0);
         let controls_rect = Rect::from_min_max(
             pos2(rect.left(), controls_top),
-            pos2(rect.right(), controls_top + CONTROL_H),
+            pos2(rect.right(), controls_top + control_h),
         );
         ui.painter()
             .rect_filled(controls_rect, 0.0, ctx.theme.assets_background);
@@ -3999,13 +4347,13 @@ impl SoundPanel {
                     }
                 }
                 ui.add_space(4.0);
-                ui.checkbox(&mut self.loop_preview, "Loop");
+                self.themed_checkbox(ui, ctx.theme, &mut self.loop_preview, "Loop");
             });
         });
 
         let numeric_rect = Rect::from_min_max(
             pos2(rect.left(), controls_rect.bottom()),
-            pos2(rect.right(), controls_rect.bottom() + NUMERIC_H),
+            pos2(rect.right(), controls_rect.bottom() + numeric_h),
         );
         ui.painter()
             .rect_filled(numeric_rect, 0.0, ctx.theme.ui_secondary);
@@ -4021,7 +4369,7 @@ impl SoundPanel {
                         let mut start_seconds = frame_seconds(start, rate);
                         let mut end_seconds = frame_seconds(end, rate);
                         let mut length_seconds = frame_seconds(end - start, rate);
-                        ui.label("Start");
+                        self.themed_label(ui, ctx.theme, "Start");
                         let start_changed = ui
                             .add(
                                 egui::DragValue::new(&mut start_seconds)
@@ -4030,7 +4378,7 @@ impl SoundPanel {
                                     .suffix("s"),
                             )
                             .changed();
-                        ui.label("End");
+                        self.themed_label(ui, ctx.theme, "End");
                         let end_changed = ui
                             .add(
                                 egui::DragValue::new(&mut end_seconds)
@@ -4039,7 +4387,7 @@ impl SoundPanel {
                                     .suffix("s"),
                             )
                             .changed();
-                        ui.label("Length");
+                        self.themed_label(ui, ctx.theme, "Length");
                         let length_changed = ui
                             .add(
                                 egui::DragValue::new(&mut length_seconds)
@@ -4074,14 +4422,14 @@ impl SoundPanel {
                             self.cursor = next_start;
                         }
                     } else {
-                        ui.label("No selection");
+                        self.themed_label(ui, ctx.theme, "No selection");
                     }
-                    if ui.button("All").clicked() {
+                    if self.themed_button(ui, ctx.theme, "All", true).0 {
                         self.view.fit(len, rect.width() - 12.0);
                     }
-                    if ui
-                        .add_enabled(has_selection, egui::Button::new("Fit selection"))
-                        .clicked()
+                    if self
+                        .themed_button(ui, ctx.theme, "Fit selection", has_selection)
+                        .0
                         && let Some((start, end)) = self.normalized_selection(len)
                     {
                         let width = (rect.width() - 12.0).max(1.0);
@@ -4092,8 +4440,8 @@ impl SoundPanel {
                         self.view.start = start as f64 - (visible - span) / 2.0;
                         self.view.clamp(len, width);
                     }
-                    ui.checkbox(&mut self.snap_beat, "Snap to beats");
-                    ui.checkbox(&mut self.show_beat_ruler, "Beat ruler");
+                    self.themed_checkbox(ui, ctx.theme, &mut self.snap_beat, "Snap to beats");
+                    self.themed_checkbox(ui, ctx.theme, &mut self.show_beat_ruler, "Beat ruler");
                 }
             });
         });
@@ -4192,12 +4540,12 @@ impl SoundPanel {
                         "This sound is used as the project music. Deleting it will unset the music.",
                     );
                 }
-                ui.label(format!("Delete {name}?"));
+                self.themed_label(ui, ctx.theme, &format!("Delete {name}?"));
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if self.themed_button(ui, ctx.theme, "Cancel", true).0 {
                         cancel = true;
                     }
-                    if ui.button("Delete").clicked() {
+                    if self.themed_button(ui, ctx.theme, "Delete", true).0 {
                         confirm = true;
                     }
                 });

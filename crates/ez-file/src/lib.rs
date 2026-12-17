@@ -118,24 +118,53 @@ fn compression_method(name: &str) -> CompressionMethod {
     }
 }
 
+/// 素材ファイル名を作るためのSHA-256。読み込みと同時に少しずつ進められる。
+pub struct AssetNameHasher {
+    inner: Sha256,
+}
+
+impl AssetNameHasher {
+    pub fn new() -> Self {
+        Self {
+            inner: Sha256::new(),
+        }
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.inner.update(bytes);
+    }
+
+    pub fn finish_name(self, extension: &str) -> String {
+        let digest = self.inner.finalize();
+        let mut name = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            name.push_str(&format!("{byte:02x}"));
+        }
+        let extension: String = extension
+            .trim_start_matches('.')
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if !extension.is_empty() {
+            name.push('.');
+            name.push_str(&extension);
+        }
+        name
+    }
+}
+
+impl Default for AssetNameHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// 中身のSHA-256と拡張子から素材ファイル名を作る。
 pub fn asset_file_name(bytes: &[u8], extension: &str) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut name = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        name.push_str(&format!("{byte:02x}"));
-    }
-    let extension: String = extension
-        .trim_start_matches('.')
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if !extension.is_empty() {
-        name.push('.');
-        name.push_str(&extension);
-    }
-    name
+    let mut hasher = AssetNameHasher::new();
+    hasher.update(bytes);
+    hasher.finish_name(extension)
 }
 
 impl EzFile {
