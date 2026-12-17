@@ -311,6 +311,11 @@ impl Renderer {
                 pic.rect,
             )
             .ok_or("素材を描けません")?;
+            let image = if pic.warp {
+                image
+            } else {
+                raster::shrink_smooth(image)
+            };
             let texture = self.atlas.texture().clone();
             let slot = self
                 .atlas

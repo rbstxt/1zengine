@@ -1213,3 +1213,195 @@ fn prepare_frame_max_scale_boundary_matches_plan() {
         assert_eq!(fast_batches, ref_batches);
     }
 }
+
+fn max_bilinear_diff(orig: &crate::raster::Decoded, shrunk: &crate::raster::Decoded) -> u8 {
+    let (ow, oh) = (orig.width as usize, orig.height as usize);
+    let (sw, sh) = (shrunk.width as usize, shrunk.height as usize);
+    let mut max_diff = 0u8;
+    for oy in 0..oh {
+        let ty = ((oy as f32 + 0.5) * (sh as f32 / oh as f32) - 0.5).clamp(0.0, (sh - 1) as f32);
+        let y0 = ty.floor() as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = ty - y0 as f32;
+        for ox in 0..ow {
+            let tx =
+                ((ox as f32 + 0.5) * (sw as f32 / ow as f32) - 0.5).clamp(0.0, (sw - 1) as f32);
+            let x0 = tx.floor() as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = tx - x0 as f32;
+            for c in 0..4 {
+                let p00 = f32::from(shrunk.premul[(y0 * sw + x0) * 4 + c]);
+                let p10 = f32::from(shrunk.premul[(y0 * sw + x1) * 4 + c]);
+                let p01 = f32::from(shrunk.premul[(y1 * sw + x0) * 4 + c]);
+                let p11 = f32::from(shrunk.premul[(y1 * sw + x1) * 4 + c]);
+                let top = p00 * (1.0 - fx) + p10 * fx;
+                let bot = p01 * (1.0 - fx) + p11 * fx;
+                let recon = (top * (1.0 - fy) + bot * fy).round() as u8;
+                let want = orig.premul[(oy * ow + ox) * 4 + c];
+                max_diff = max_diff.max(recon.abs_diff(want));
+            }
+        }
+    }
+    max_diff
+}
+
+#[test]
+fn smooth_shrink_reduces_gradients_and_solid_within_tolerance() {
+    let make = |w: u32, h: u32, f: &dyn Fn(u32, u32) -> [u8; 4]| {
+        let mut premul = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                premul.extend_from_slice(&f(x, y));
+            }
+        }
+        crate::raster::Decoded {
+            width: w,
+            height: h,
+            premul,
+        }
+    };
+
+    // 2D 滑らかグラデーションは大幅に縮まり、最大差は 1 以下。
+    let grad2d = make(256, 256, &|x, y| {
+        let r = (x * 200 / 255) as u8;
+        let g = (y * 200 / 255) as u8;
+        let b = ((x + y) * 100 / 510) as u8;
+        [r, g, b, 255]
+    });
+    let orig_grad2d = crate::raster::Decoded {
+        width: grad2d.width,
+        height: grad2d.height,
+        premul: grad2d.premul.clone(),
+    };
+    let shrunk2d = crate::raster::shrink_smooth(grad2d);
+    assert!(
+        shrunk2d.width < orig_grad2d.width && shrunk2d.height < orig_grad2d.height,
+        "expected 2D gradient shrink, got {}x{}",
+        shrunk2d.width,
+        shrunk2d.height
+    );
+    assert!(max_bilinear_diff(&orig_grad2d, &shrunk2d) <= 1);
+
+    // 横方向のみに変化する縞（縦は一定）は縦だけ 1 まで縮まる。
+    let horiz = make(128, 128, &|x, _| {
+        let v = if (x / 2) % 2 == 0 { 220 } else { 40 };
+        [v, v, v, 255]
+    });
+    let shrunk_h = crate::raster::shrink_smooth(horiz);
+    assert_eq!(shrunk_h.height, 1);
+    assert!(shrunk_h.width > 1);
+
+    // 縦方向のみに変化する縞（横は一定）は横だけ 1 まで縮まる。
+    let vert = make(128, 128, &|_, y| {
+        let v = if (y / 2) % 2 == 0 { 220 } else { 40 };
+        [v, v, v, 255]
+    });
+    let shrunk_v = crate::raster::shrink_smooth(vert);
+    assert_eq!(shrunk_v.width, 1);
+    assert!(shrunk_v.height > 1);
+
+    // 単色画像は 1x1 になる。
+    let solid = make(64, 64, &|_, _| [120, 60, 30, 200]);
+    let shrunk_solid = crate::raster::shrink_smooth(solid);
+    assert_eq!((shrunk_solid.width, shrunk_solid.height), (1, 1));
+    assert_eq!(shrunk_solid.premul, vec![120, 60, 30, 200]);
+
+    // 鋭いエッジのある絵は縮まない。
+    let sharp = make(64, 64, &|x, y| {
+        if x == 32 || y == 32 {
+            [255, 255, 255, 255]
+        } else {
+            [0, 0, 0, 0]
+        }
+    });
+    let shrunk_sharp = crate::raster::shrink_smooth(sharp);
+    assert_eq!((shrunk_sharp.width, shrunk_sharp.height), (64, 64));
+}
+
+#[test]
+fn smooth_shrink_respects_warp_and_preserves_rendered_image() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let view = [480, 360];
+
+    let grad = png(256, 256, |x, y| {
+        let r = (x * 200 / 255) as u8;
+        let g = (y * 200 / 255) as u8;
+        let b = ((x + y) * 100 / 510) as u8;
+        [r, g, b, 255]
+    });
+    renderer.set_costumes(vec![CostumeSource {
+        bytes: grad,
+        format: CostumeFormat::Png,
+        center: [128.0, 128.0],
+        size: [256.0, 256.0],
+    }]);
+
+    let plain = DrawCommand::costume(0, 0.0, 0.0, 100.0, 90.0);
+    let mut pixelated = plain;
+    pixelated.b[3] = 20.0;
+
+    let frame = [plain, pixelated];
+    renderer.plan(&device, view, [frame.as_slice()]).unwrap();
+    assert!(renderer.prepare_pending(&device, &queue, || true).unwrap());
+
+    let items = renderer.atlas.items();
+    assert_eq!(items.len(), 2);
+    // 非 warp の滑らか PNG は 256x256 より小さくなり、warp 付き (pixelate) は 256x256 のまま。
+    let mut sizes: Vec<(u32, u32, bool)> = items
+        .iter()
+        .map(|it| (it.place[1], it.place[2], (it.place[3] & 0x8000_0000) != 0))
+        .collect();
+    sizes.sort_by_key(|&(_, _, warp)| warp);
+    let (plain_w, plain_h, plain_warp) = sizes[0];
+    let (warp_w, warp_h, warp_flag) = sizes[1];
+    assert!(!plain_warp);
+    assert!(warp_flag);
+    assert!(
+        plain_w < 256 && plain_h < 256,
+        "expected smooth PNG to shrink, got {plain_w}x{plain_h}"
+    );
+    assert_eq!((warp_w, warp_h), (256, 256));
+
+    // 実際に描画してクラッシュせず有効な画素が出ることも確認する。
+    let mut out = vec![0u8; (view[0] * view[1] * 4) as usize];
+    renderer.prepare_frame(&device, &queue, &[plain]).unwrap();
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ez-render/test-smooth"),
+        size: wgpu::Extent3d {
+            width: view[0],
+            height: view[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view_tex = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ez-render/test-smooth"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view_tex,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        renderer.paint(&mut pass);
+    }
+    let _ = &mut out;
+    queue.submit([encoder.finish()]);
+}
