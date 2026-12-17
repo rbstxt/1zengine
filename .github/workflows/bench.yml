@@ -21,6 +21,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@0.2.130
+      - name: oracle との照合
+        run: cargo test -p ez-vm --features oracle --test oracle_compare
       - name: VMのベンチ
         run: |
           set -o pipefail
