@@ -2895,9 +2895,10 @@ impl SoundPanel {
         let ready = self.display_for(index, sound);
         let current_ready = self.current_ready_for(index, sound);
         let message = self.cache_message(index, sound);
-        let has_selection = current_ready
-            .as_ref()
-            .is_some_and(|ready| self.normalized_selection(ready.frame_count()).is_some());
+        let has_selection = current_ready.as_ref().is_some_and(|ready| {
+            self.normalized_selection(ready.clip.frame_count())
+                .is_some()
+        });
         if let Some(ready) = &ready
             && self.view.frames_per_pixel == 128.0
             && self.view.start == 0.0
