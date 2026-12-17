@@ -2787,6 +2787,94 @@ mod tests {
         assert!(visibility > 0, "zooming invalidates culling");
     }
 
+    /// 600個の鎖の真ん中をつかんで60回動かしても、配置を作り直さない。
+    #[test]
+    fn long_stack_drag_rebuilds_no_layout_per_move() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut xml = String::from(
+            r#"<xml><block id="hat" type="event_whenflagclicked" x="40" y="40"><next>"#,
+        );
+        for i in 0..600 {
+            xml += &format!(
+                r#"<block id="b{i}" type="motion_movesteps"><field name="STEPS">1</field>"#
+            );
+            if i + 1 < 600 {
+                xml += "<next>";
+            }
+        }
+        xml += "</block>";
+        for _ in 0..600 {
+            xml += "</next></block>";
+        }
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml,
+        });
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut frame = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.show(ui, &mut state, runtime, &theme),
+            )
+            .drop_without_applying_deltas();
+        };
+        frame(&mut editor, &mut runtime, vec![]);
+        frame(&mut editor, &mut runtime, vec![]);
+        assert!(editor.block_count() >= 601, "600個の鎖が読み込めていない");
+        assert!(editor.focus_block_start("b100"), "対象ブロックが配置されていない");
+        frame(&mut editor, &mut runtime, vec![]);
+        let workspace = editor.workspace_rect;
+        let block_at = editor.layout.block("b100").unwrap().at;
+        let button = |at: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let screen_at = editor.view(workspace).point(block_at + vec2(24.0, 12.0));
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(screen_at), button(screen_at, true)],
+        );
+        let mut at = screen_at + vec2(80.0, 0.0);
+        frame(&mut editor, &mut runtime, vec![egui::Event::PointerMoved(at)]);
+        assert!(editor.drag.is_some(), "ドラッグが始まらなかった");
+        LAYOUT_BUILDS.replace(0);
+        for _ in 0..60 {
+            at += vec2(2.0, 0.0);
+            frame(&mut editor, &mut runtime, vec![egui::Event::PointerMoved(at)]);
+        }
+        assert!(editor.drag.is_some(), "ドラッグが続いていない");
+        assert_eq!(LAYOUT_BUILDS.replace(0), 0, "移動のたびに配置を作り直している");
+        frame(&mut editor, &mut runtime, vec![button(at, false)]);
+        assert!(editor.drag.is_none());
+        assert!(editor.block_count() >= 601, "離したあともブロックが残っている");
+        assert!(
+            editor.layout.block("b100").unwrap().at.x > block_at.x + 100.0,
+            "離した塊が新しい場所に配置されていない"
+        );
+    }
+
     /// Loading a project must not reset the block palette's scroll position: upstream's
     /// `onWorkspaceUpdate` re-lays-out the same flyout and leaves the scrollbar handle alone
     /// (`containers/blocks.jsx:465-510`, `core/flyout_base.js:469-604`).

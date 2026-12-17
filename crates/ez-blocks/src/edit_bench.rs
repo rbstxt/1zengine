@@ -74,4 +74,165 @@ fn edit_frames() {
         assert!(editor.preview_time_range(&project, id, param));
         draw(&mut editor);
     });
+
+    // ブロック600個の1本で、真ん中より手前の塊をつかんで動かし、離すまでの時間。
+    {
+        let (mut drag_project, _) = reveal_test_project();
+        drag_project.functions[0].body = (0..600)
+            .map(|n| ProjectBlock {
+                id: BlockId(1000 + n),
+                stmt: Stmt::Comment {
+                    text: format!("項目{n}"),
+                },
+            })
+            .collect();
+        let mut drag_editor =
+            BlocksEditor::new(drag_project, Some(wgpu::TextureFormat::Rgba8Unorm));
+        drag_editor.set_section(BlockSection::Function(0));
+        let button = |at: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        fn drag_frame(
+            ctx: &Context,
+            editor: &mut BlocksEditor,
+            theme: &Theme,
+            screen: Rect,
+            events: Vec<egui::Event>,
+        ) {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = editor.show_with_theme(ui, theme);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        for _ in 0..2 {
+            draw(&mut drag_editor);
+        }
+        drag_editor.editor.set_pan_zoom(vec2(0.0, 0.0), 0.675);
+        for _ in 0..2 {
+            draw(&mut drag_editor);
+        }
+        let target = BlockId(1100);
+        let internal = drag_editor.internal_id(target);
+        assert!(
+            drag_editor.editor.focus_block_start(&internal),
+            "対象ブロックが配置されていない"
+        );
+        for _ in 0..2 {
+            draw(&mut drag_editor);
+        }
+        // 画面の下端にそろった対象を、クリックで選べる位置から探す（計測には入れない）。
+        let mut grab_at = None;
+        for x in (340..=560).step_by(16) {
+            for y in [681.0, 695.0] {
+                let at = pos2(x as f32, y);
+                drag_frame(
+                    &ctx,
+                    &mut drag_editor,
+                    &theme,
+                    screen,
+                    vec![egui::Event::PointerMoved(at), button(at, true)],
+                );
+                drag_frame(
+                    &ctx,
+                    &mut drag_editor,
+                    &theme,
+                    screen,
+                    vec![button(at, false)],
+                );
+                if drag_editor.editor.selected_block() == Some(internal.as_str()) {
+                    grab_at = Some(at);
+                    break;
+                }
+            }
+            if grab_at.is_some() {
+                break;
+            }
+        }
+        let grab_at = grab_at.expect("対象ブロックをクリックで選べなかった");
+        if drag_editor.editor.editing_field().is_some() {
+            drag_frame(
+                &ctx,
+                &mut drag_editor,
+                &theme,
+                screen,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            for _ in 0..2 {
+                draw(&mut drag_editor);
+            }
+        }
+        let grab_start = Instant::now();
+        drag_frame(
+            &ctx,
+            &mut drag_editor,
+            &theme,
+            screen,
+            vec![egui::Event::PointerMoved(grab_at), button(grab_at, true)],
+        );
+        let moved_at = grab_at + vec2(80.0, 0.0);
+        drag_frame(
+            &ctx,
+            &mut drag_editor,
+            &theme,
+            screen,
+            vec![egui::Event::PointerMoved(moved_at)],
+        );
+        let grab_ms = grab_start.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            drag_editor.editor.dragging_script(),
+            "ドラッグが始まらなかった"
+        );
+        let mut move_ms = Vec::new();
+        let mut at = moved_at;
+        for _ in 0..60 {
+            at += vec2(2.0, 0.0);
+            let start = Instant::now();
+            drag_frame(
+                &ctx,
+                &mut drag_editor,
+                &theme,
+                screen,
+                vec![egui::Event::PointerMoved(at)],
+            );
+            move_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        let drop_start = Instant::now();
+        drag_frame(
+            &ctx,
+            &mut drag_editor,
+            &theme,
+            screen,
+            vec![button(at, false)],
+        );
+        let drop_ms = drop_start.elapsed().as_secs_f64() * 1000.0;
+        assert!(!drag_editor.editor.dragging_script());
+        assert_eq!(drag_editor.editor.selected_block(), Some(internal.as_str()));
+        assert!(
+            drag_editor.project().functions[0]
+                .body
+                .iter()
+                .any(|b| b.id == target)
+        );
+        move_ms.sort_by(f64::total_cmp);
+        eprintln!(
+            "EDIT ブロックドラッグ つかむ={:.3}ms 移動p50={:.3}ms 移動p95={:.3}ms 移動最大={:.3}ms 離す={:.3}ms",
+            grab_ms, move_ms[29], move_ms[56], move_ms[59], drop_ms
+        );
+    }
 }
