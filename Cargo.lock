@@ -964,6 +964,7 @@ dependencies = [
  "ez-vm",
  "js-sys",
  "rfd",
+ "rw-native-audio",
  "rw-theme",
  "serde",
  "wasm-bindgen",

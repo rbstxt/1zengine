@@ -1,0 +1,501 @@
+//! Web版の曲再生。復号は `decodeAudioData` に任せ、位置は `AudioContext.currentTime` から読む。
+
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use ez_core::{Project, Timeline};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use wasm_bindgen_futures::JsFuture;
+
+use crate::{
+    archive::Assets,
+    audio::{AudioClock, WaveformPeaks, WaveformPeaksBuilder, sound_position_at},
+    transport::Transport,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MusicKey {
+    generation: u64,
+    index: usize,
+    file: String,
+}
+
+struct DecodeSuccess {
+    buffer: web_sys::AudioBuffer,
+    waveform: Option<Arc<WaveformPeaks>>,
+    waveform_builder: Option<WebWaveformBuilder>,
+    duration: f64,
+}
+
+const WAVEFORM_COPY_FRAMES: usize = 8192;
+const WAVEFORM_MAX_CHUNKS_PER_FRAME: usize = 8;
+const WAVEFORM_BUDGET_MS: f64 = 3.0;
+
+struct WebWaveformBuilder {
+    inner: WaveformPeaksBuilder,
+    scratch: Vec<f32>,
+}
+
+impl WebWaveformBuilder {
+    fn new(sample_rate: u32, channels: usize, frames: usize) -> Self {
+        Self {
+            inner: WaveformPeaksBuilder::new(sample_rate, channels, frames),
+            scratch: vec![0.0; WAVEFORM_COPY_FRAMES],
+        }
+    }
+
+    /// 時間を決めて少しずつ作る。完了したときだけ `true`。
+    fn poll(&mut self, buffer: &web_sys::AudioBuffer, started_ms: f64) -> Result<bool, JsValue> {
+        let mut chunks = 0;
+        loop {
+            if self.inner.is_complete() {
+                return Ok(true);
+            }
+            let start = self.inner.next_frame();
+            let len = (self.inner.frames() - start).min(WAVEFORM_COPY_FRAMES);
+            if len == 0 {
+                return Ok(self.inner.is_complete());
+            }
+            for channel in 0..self.inner.channel_count() {
+                buffer.copy_from_channel_with_start_in_channel(
+                    &mut self.scratch[..len],
+                    channel as i32,
+                    start as u32,
+                )?;
+                self.inner.push_frames(channel, &self.scratch[..len]);
+            }
+            self.inner.advance_frames(len);
+            chunks += 1;
+            if self.inner.is_complete() {
+                return Ok(true);
+            }
+            if chunks >= WAVEFORM_MAX_CHUNKS_PER_FRAME
+                || performance_now() - started_ms >= WAVEFORM_BUDGET_MS
+            {
+                return Ok(false);
+            }
+        }
+    }
+}
+
+impl DecodeSuccess {
+    /// 波形作成を進める。まだ残っているとき `true`。
+    fn poll_waveform(&mut self) -> Result<bool, String> {
+        if self.waveform.is_some() {
+            return Ok(false);
+        }
+        let Some(mut builder) = self.waveform_builder.take() else {
+            return Ok(false);
+        };
+        let complete = builder
+            .poll(&self.buffer, performance_now())
+            .map_err(|error| format!("波形を読めませんでした: {error:?}"))?;
+        if complete {
+            self.waveform = Some(builder.inner.finish());
+        } else {
+            self.waveform_builder = Some(builder);
+        }
+        Ok(!complete)
+    }
+}
+
+struct PendingDecode {
+    outcome: Rc<RefCell<Option<Result<DecodeSuccess, String>>>>,
+}
+
+struct WebPlayback {
+    source: web_sys::AudioBufferSourceNode,
+    start_context_time: f64,
+    start_project: f64,
+    end_project: f64,
+    clock: AudioClock,
+}
+
+pub struct AppAudio {
+    repaint: egui::Context,
+    key: Option<MusicKey>,
+    pending: Option<PendingDecode>,
+    decoded: Option<DecodeSuccess>,
+    context: Option<web_sys::AudioContext>,
+    context_interrupted: Rc<RefCell<bool>>,
+    state_callback: Option<Closure<dyn FnMut(web_sys::Event)>>,
+    gain: Option<web_sys::GainNode>,
+    playback: Option<WebPlayback>,
+    wall_now: f64,
+    restart_audio: bool,
+    restart_when_running: bool,
+    was_playing: bool,
+    scrub_stopped: bool,
+    start_blocked: bool,
+    volume: f32,
+    muted: bool,
+    error: Option<String>,
+}
+
+impl AppAudio {
+    pub fn new(repaint: egui::Context) -> Self {
+        Self {
+            repaint,
+            key: None,
+            pending: None,
+            decoded: None,
+            context: None,
+            context_interrupted: Rc::new(RefCell::new(false)),
+            state_callback: None,
+            gain: None,
+            playback: None,
+            wall_now: 0.0,
+            restart_audio: false,
+            restart_when_running: false,
+            was_playing: false,
+            scrub_stopped: false,
+            start_blocked: false,
+            volume: 100.0,
+            muted: false,
+            error: None,
+        }
+    }
+
+    /// 開いている作品の曲を用意する。同じ曲なら何もしない。
+    pub fn ensure_project(&mut self, project: &Project, assets: &Assets, generation: u64) {
+        let Some(index) = project.timeline.music else {
+            if self.key.is_some() {
+                self.clear_project();
+            }
+            return;
+        };
+        let file = project
+            .sounds
+            .get(index)
+            .map(|sound| sound.file.clone())
+            .unwrap_or_default();
+        let key = MusicKey {
+            generation,
+            index,
+            file,
+        };
+        if self.key.as_ref() == Some(&key) {
+            return;
+        }
+        self.clear_project();
+        self.key = Some(key);
+        let Some(sound) = project.sounds.get(index) else {
+            self.error = Some("タイムラインの曲の番号が範囲外です".into());
+            return;
+        };
+        let Some(bytes) = assets.get(&sound.file).cloned() else {
+            self.error = Some(format!("曲の素材がありません: {}", sound.file));
+            return;
+        };
+        let Some(context) = self.context() else {
+            return;
+        };
+        let array = js_sys::Uint8Array::from(&bytes[..]);
+        let promise = match context.decode_audio_data(&array.buffer()) {
+            Ok(promise) => promise,
+            Err(error) => {
+                self.error = Some(format!("曲の復号を始められませんでした: {error:?}"));
+                return;
+            }
+        };
+        let outcome = Rc::new(RefCell::new(None));
+        let pending_outcome = Rc::clone(&outcome);
+        let repaint = self.repaint.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let decoded = match JsFuture::from(promise).await {
+                Ok(value) => value
+                    .dyn_into::<web_sys::AudioBuffer>()
+                    .map_err(|value| format!("曲の復号結果が不正です: {value:?}"))
+                    .map(make_decoded),
+                Err(error) => Err(format!("曲を復号できませんでした: {error:?}")),
+            };
+            *pending_outcome.borrow_mut() = Some(decoded);
+            repaint.request_repaint();
+        });
+        self.pending = Some(PendingDecode { outcome });
+    }
+
+    fn context(&mut self) -> Option<&web_sys::AudioContext> {
+        if self.context.is_some() {
+            return self.context.as_ref();
+        }
+        let context = match web_sys::AudioContext::new() {
+            Ok(context) => context,
+            Err(error) => {
+                self.error = Some(format!("音を出す環境を作れませんでした: {error:?}"));
+                return None;
+            }
+        };
+        let gain = match context.create_gain() {
+            Ok(gain) => gain,
+            Err(error) => {
+                self.error = Some(format!("音量の調整を作れませんでした: {error:?}"));
+                return None;
+            }
+        };
+        if let Err(error) = gain.connect_with_audio_node(&context.destination()) {
+            self.error = Some(format!("音の出力へつなげませんでした: {error:?}"));
+            return None;
+        }
+        let interrupted = Rc::clone(&self.context_interrupted);
+        let state_callback = Closure::wrap(Box::new(move |event: web_sys::Event| {
+            let suspended = event
+                .target()
+                .and_then(|target| target.dyn_into::<web_sys::AudioContext>().ok())
+                .is_some_and(|context| context.state() == web_sys::AudioContextState::Suspended);
+            if suspended {
+                *interrupted.borrow_mut() = true;
+            }
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        context.set_onstatechange(Some(state_callback.as_ref().unchecked_ref()));
+        gain.gain()
+            .set_value(if self.muted { 0.0 } else { self.volume / 100.0 });
+        self.gain = Some(gain);
+        self.state_callback = Some(state_callback);
+        self.context = Some(context);
+        self.context.as_ref()
+    }
+
+    fn clear_project(&mut self) {
+        self.stop();
+        self.key = None;
+        self.pending = None;
+        self.decoded = None;
+        self.error = None;
+        self.was_playing = false;
+        self.scrub_stopped = false;
+        self.start_blocked = false;
+    }
+
+    fn poll_decode(&mut self) {
+        let Some(pending) = &self.pending else {
+            return;
+        };
+        let result = pending.outcome.borrow_mut().take();
+        let Some(result) = result else {
+            return;
+        };
+        self.pending = None;
+        match result {
+            Ok(decoded) => self.decoded = Some(decoded),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    pub fn waveform(&mut self) -> Option<Arc<WaveformPeaks>> {
+        self.poll_decode();
+        let mut building = false;
+        let mut build_error = None;
+        if let Some(decoded) = self.decoded.as_mut() {
+            match decoded.poll_waveform() {
+                Ok(rest) => building = rest,
+                Err(error) => build_error = Some(error),
+            }
+        }
+        if let Some(error) = build_error {
+            self.error = Some(error);
+        }
+        if building {
+            self.repaint.request_repaint();
+        }
+        self.decoded
+            .as_ref()
+            .and_then(|decoded| decoded.waveform.clone())
+    }
+
+    pub fn set_output_volume(&mut self, volume: f32, muted: bool) {
+        self.volume = volume.clamp(0.0, 100.0);
+        self.muted = muted;
+        if let Some(gain) = &self.gain {
+            gain.gain()
+                .set_value(if muted { 0.0 } else { self.volume / 100.0 });
+        }
+    }
+
+    /// ブラウザーの自動再生制限を、操作に合わせて解除する。
+    pub fn resume(&mut self) {
+        if let Some(context) = &self.context
+            && let Ok(promise) = context.resume()
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = JsFuture::from(promise).await;
+            });
+        }
+    }
+
+    /// 音の出力から見た作品時間。音が止まっている間は壁時計で進める。
+    pub fn project_position(&mut self, wall_now: f64) -> Option<f64> {
+        self.wall_now = wall_now;
+        let playback = self.playback.as_mut()?;
+        let context = self.context.as_ref()?;
+        let state = context.state();
+        if state == web_sys::AudioContextState::Suspended {
+            self.restart_when_running = true;
+        }
+        if state == web_sys::AudioContextState::Closed {
+            return None;
+        }
+        let raw_position = if state == web_sys::AudioContextState::Running {
+            let rendered = (context.current_time() - playback.start_context_time).max(0.0);
+            let position = playback.start_project + rendered;
+            (position < playback.end_project).then_some(position)
+        } else {
+            None
+        };
+        let latency = output_latency(context);
+        let reading = playback.clock.update(wall_now, raw_position, latency);
+        self.restart_audio |= reading.restart_audio;
+        Some(reading.position)
+    }
+
+    /// 再生状態とシークに合わせて曲を動かす。
+    pub fn sync(&mut self, transport: &mut Transport, timeline: &Timeline, scrubbing: bool) {
+        self.poll_decode();
+        let seek = transport.take_seek_request();
+        let playing = transport.is_playing();
+
+        let context_running = self
+            .context
+            .as_ref()
+            .is_some_and(|context| context.state() == web_sys::AudioContextState::Running);
+        let restart_audio = self.playback.is_some()
+            && context_running
+            && (self.restart_audio
+                || self.restart_when_running
+                || *self.context_interrupted.borrow());
+        let explicit_start = !self.was_playing || seek.is_some() || self.scrub_stopped;
+        let decode_retry = self.playback.is_none() && !self.start_blocked;
+        if !scrubbing && playing && restart_audio {
+            self.start_blocked = false;
+            self.start(transport.seconds(), timeline);
+        } else if scrubbing && self.playback.is_some() {
+            self.stop();
+            self.scrub_stopped = true;
+        } else if !scrubbing && playing && (explicit_start || decode_retry) {
+            if explicit_start {
+                self.start_blocked = false;
+            }
+            self.start(transport.seconds(), timeline);
+            self.scrub_stopped = false;
+        } else if !scrubbing && !playing && self.playback.is_some() {
+            self.stop();
+        }
+        self.was_playing = playing;
+    }
+
+    fn start(&mut self, seconds: f64, timeline: &Timeline) {
+        let Some((buffer, duration)) = self
+            .decoded
+            .as_ref()
+            .map(|decoded| (decoded.buffer.clone(), decoded.duration))
+        else {
+            return;
+        };
+        let project_end = timeline.beat_to_seconds(timeline.end);
+        let Some(offset) = sound_position_at(seconds, duration) else {
+            self.start_blocked = true;
+            return;
+        };
+        let remaining_sound = duration - offset;
+        let remaining_project = project_end - seconds;
+        let play_duration = remaining_sound.min(remaining_project);
+        if play_duration <= 0.0 {
+            self.start_blocked = true;
+            return;
+        }
+        let Some(context) = self.context.clone() else {
+            return;
+        };
+        let Some(gain) = self.gain.clone() else {
+            return;
+        };
+        self.stop();
+        self.resume();
+
+        let start_context_time = context.current_time();
+        let end_project = seconds + play_duration;
+        let result = (|| -> Result<web_sys::AudioBufferSourceNode, JsValue> {
+            let source = context.create_buffer_source()?;
+            source.set_buffer(Some(&buffer));
+            source.connect_with_audio_node(&gain)?;
+            source.start_with_when_and_grain_offset_and_grain_duration(
+                start_context_time,
+                offset,
+                play_duration,
+            )?;
+            Ok(source)
+        })();
+        match result {
+            Ok(source) => {
+                self.playback = Some(WebPlayback {
+                    source,
+                    start_context_time,
+                    start_project: seconds,
+                    end_project,
+                    clock: AudioClock::new(seconds, self.wall_now),
+                });
+            }
+            Err(error) => {
+                self.start_blocked = true;
+                self.error = Some(format!("曲を再生できませんでした: {error:?}"));
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(playback) = self.playback.take() {
+            let _ = web_sys::AudioScheduledSourceNode::stop(&playback.source);
+            let _ = playback.source.disconnect();
+        }
+        self.restart_audio = false;
+        self.restart_when_running = false;
+        *self.context_interrupted.borrow_mut() = false;
+    }
+
+    pub fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
+}
+
+impl Drop for AppAudio {
+    fn drop(&mut self) {
+        if let Some(context) = &self.context {
+            context.set_onstatechange(None);
+        }
+        self.state_callback = None;
+        self.stop();
+    }
+}
+
+fn make_decoded(buffer: web_sys::AudioBuffer) -> DecodeSuccess {
+    let channel_count = buffer.number_of_channels().clamp(1, 2) as usize;
+    let frames = buffer.length() as usize;
+    let duration = frames as f64 / f64::from(buffer.sample_rate().max(1.0));
+    let waveform_builder = (frames > 0)
+        .then(|| WebWaveformBuilder::new(buffer.sample_rate() as u32, channel_count, frames));
+    DecodeSuccess {
+        buffer,
+        waveform: None,
+        waveform_builder,
+        duration,
+    }
+}
+
+fn performance_now() -> f64 {
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map_or_else(js_sys::Date::now, |performance| performance.now())
+}
+
+fn output_latency(context: &web_sys::AudioContext) -> f64 {
+    let object: &JsValue = context.as_ref();
+    for name in ["outputLatency", "baseLatency"] {
+        if let Ok(value) = js_sys::Reflect::get(object, &JsValue::from_str(name))
+            && let Some(seconds) = value.as_f64()
+            && seconds.is_finite()
+            && seconds > 0.0
+        {
+            return seconds;
+        }
+    }
+    0.0
+}
