@@ -167,6 +167,9 @@ impl Editor {
         }
         self.addon_settings = settings;
         self.options.clone_from(&self.base_options);
+        if self.options.category_click_collapses_flyout && self.palette_collapsed {
+            self.options.show_flyout = false;
+        }
         let settings = self.addon_settings.clone();
         let _rtl = rw_i18n::is_rtl();
         let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
@@ -1129,6 +1132,39 @@ impl Editor {
             rw_core::EditorTab::Variables => {}
         }
         items
+    }
+
+    /// ブロックの左端を優先して表示する。全体が入るときだけ右端も合わせる。
+    pub fn focus_block_start(&mut self, id: &str) -> bool {
+        let Some(block) = self.layout.block(id) else {
+            return false;
+        };
+        if self.workspace_rect.is_positive() {
+            let view = self.view(self.workspace_rect);
+            let top_left = view.point(block.at);
+            let size = block.measure.outline.size * view.zoom;
+            let min = self.workspace_rect.min + vec2(32.0, 32.0);
+            let max = self.workspace_rect.max - vec2(8.0, 8.0);
+            let right = top_left.x + size.x;
+            let bottom = top_left.y + size.y;
+            let available_x = (max.x - min.x).max(0.0);
+            let available_y = (max.y - min.y).max(0.0);
+            let mut delta = Vec2::ZERO;
+
+            if size.x > available_x || top_left.x < min.x {
+                delta.x = min.x - top_left.x;
+            } else if right > max.x {
+                delta.x = max.x - right;
+            }
+            if size.y > available_y || top_left.y < min.y {
+                delta.y = min.y - top_left.y;
+            } else if bottom > max.y {
+                delta.y = max.y - bottom;
+            }
+            self.pan += delta;
+        }
+        self.flash_pending = Some(id.to_owned());
+        true
     }
 
     pub fn focus_block(&mut self, id: &str) -> bool {

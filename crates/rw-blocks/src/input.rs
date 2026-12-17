@@ -349,11 +349,25 @@ impl Editor {
                     // which the hide-flyout addon patches (userscript.js:181-202).
                     let category_id = category.id.clone();
                     let category_y = category.y;
-                    let should_scroll = true;
-                    let consumed = self.flyout_category_click(&category_id, should_scroll);
-                    if !consumed {
-                        self.flyout_scroll_target = Some(category_y * START_SCALE);
-                        self.flyout_scroll_start = None;
+                    let collapse_click = self.options.category_click_collapses_flyout
+                        && self.options.show_flyout
+                        && self.selected_category_index() == Some(index);
+                    if collapse_click {
+                        self.palette_collapsed = true;
+                        self.options.show_flyout = false;
+                    } else {
+                        if self.options.category_click_collapses_flyout
+                            && self.palette_collapsed
+                        {
+                            self.palette_collapsed = false;
+                            self.options.show_flyout = self.base_options.show_flyout;
+                        }
+                        let should_scroll = true;
+                        let consumed = self.flyout_category_click(&category_id, should_scroll);
+                        if !consumed {
+                            self.flyout_scroll_target = Some(category_y * START_SCALE);
+                            self.flyout_scroll_start = None;
+                        }
                     }
                     let compact = self
                         .addon_settings
@@ -795,7 +809,7 @@ impl Editor {
             } else {
                 extension
             };
-            if button.contains(pointer)
+            if (self.options.show_extension_button && button.contains(pointer))
                 || (pointer.y < extension.top() && rects.iter().any(|r| r.contains(pointer)))
             {
                 return Some(egui::CursorIcon::PointingHand); // scratch-blocks/core/css.js:1332
@@ -1452,7 +1466,9 @@ impl Editor {
             .addon_settings
             .as_deref()
             .is_some_and(|s| s.enabled("columns"));
-        let ext_h = if columns {
+        let ext_h = if !self.options.show_extension_button {
+            0.0
+        } else if columns {
             columns_footer_height(&self.flyout.categories)
         } else if compact.active {
             compact.toolbox_ext_btn_height
@@ -1512,10 +1528,23 @@ impl Editor {
 
     pub(crate) fn category_index_at(&self, categories: Rect, pointer: Pos2) -> Option<usize> {
         let (rects, extension) = self.category_rects(categories);
-        if !categories.contains(pointer) || pointer.y >= extension.top() {
+        if !categories.contains(pointer)
+            || (extension.height() > 0.0 && pointer.y >= extension.top())
+        {
             return None;
         }
         rects.iter().position(|r| r.contains(pointer))
+    }
+
+    pub(crate) fn selected_category_index(&self) -> Option<usize> {
+        let effective_scroll = self.flyout_scroll_target.unwrap_or(self.flyout_scroll);
+        // scratch-blocks/core/flyout_base.js:641-654 compares the rounded workspace position.
+        let workspace_y = js_round(effective_scroll / START_SCALE);
+        self.flyout
+            .categories
+            .iter()
+            .rposition(|category| category.y <= workspace_y)
+            .or((!self.flyout.categories.is_empty()).then_some(0))
     }
 
     fn clamp_scroll(&mut self, workspace: Rect, flyout: Rect, categories: Rect) {
@@ -1528,7 +1557,18 @@ impl Editor {
             .addon_settings
             .as_deref()
             .is_some_and(|s| s.enabled("columns"));
-        let (total_cat_h, ext_h) = if columns {
+        let (total_cat_h, ext_h) = if !self.options.show_extension_button {
+            let total = if columns {
+                columns_menu_height(&self.flyout.categories, compact)
+            } else if compact.active {
+                self.flyout.categories.len() as f32 * 36.0
+            } else {
+                (0..self.flyout.categories.len())
+                    .map(|i| self.category_row_height_at(i))
+                    .sum::<f32>()
+            };
+            (total, 0.0)
+        } else if columns {
             (
                 columns_menu_height(&self.flyout.categories, compact),
                 columns_footer_height(&self.flyout.categories),
