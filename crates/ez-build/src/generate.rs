@@ -1053,12 +1053,12 @@ impl<'a> Gen<'a> {
     }
 
     fn stmts_read_var(stmts: &[Block], name: &str) -> bool {
-        fn place_index_reads(place: &Place, name: &str) -> bool {
+        let place_index_reads = |place: &Place, name: &str| {
             place
                 .index
                 .as_ref()
                 .is_some_and(|index| Self::expr_reads_var(index, name))
-        }
+        };
         stmts.iter().any(|block| match &block.stmt {
             Stmt::Assign { to, value, .. } => {
                 place_index_reads(to, name) || Self::expr_reads_var(value, name)

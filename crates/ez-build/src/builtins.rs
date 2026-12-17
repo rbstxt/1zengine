@@ -2631,8 +2631,6 @@ impl<'a> Gen<'a> {
 
         let t_temp = self.temp("sw_t", "~sw_t", true);
         let sqrt_temp = self.temp("sw_sqrt", "~sw_sqrt", true);
-        let one_t_temp = self.temp("sw_one_t", "~sw_one_t", true);
-        let pow5_temp = self.temp("sw_pow5", "~sw_pow5", true);
         let outer_temp = self.temp("sw_outer", "~sw_outer", true);
         let inner_temp = self.temp("sw_inner", "~sw_inner", true);
         let inner_rb_temp = self.temp("sw_inner_rb", "~sw_inner_rb", true);
@@ -2925,6 +2923,8 @@ impl<'a> Gen<'a> {
 
         let t_temp = self.temp("sw_t", "~sw_t", true);
         let sqrt_temp = self.temp("sw_sqrt", "~sw_sqrt", true);
+        let one_t_temp = self.temp("sw_one_t", "~sw_one_t", true);
+        let pow5_temp = self.temp("sw_pow5", "~sw_pow5", true);
         let outer_temp = self.temp("sw_outer", "~sw_outer", true);
         let inner_temp = self.temp("sw_inner", "~sw_inner", true);
         let inner_rb_temp = self.temp("sw_inner_rb", "~sw_inner_rb", true);
