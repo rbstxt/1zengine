@@ -283,8 +283,11 @@ pub fn move_items(order: &[usize], moving: &BTreeSet<usize>, insertion: usize) -
         .filter(|index| !moving.contains(index))
         .collect();
     let target = target.min(remaining.len());
-    remaining.splice(target..target, moving_items);
-    remaining
+    let mut next = Vec::with_capacity(order.len());
+    next.extend_from_slice(&remaining[..target]);
+    next.extend(moving_items);
+    next.extend_from_slice(&remaining[target..]);
+    next
 }
 
 fn digit_run(chars: &[char], start: usize) -> (usize, String) {

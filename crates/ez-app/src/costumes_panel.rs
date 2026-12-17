@@ -996,6 +996,8 @@ impl CostumesPanel {
         };
         document.edit(edit);
         self.selected = Some(index);
+        self.list.selection = BTreeSet::from([index]);
+        self.list.anchor = Some(index);
         self.list.reveal_selected = true;
         self.error = None;
     }
@@ -1016,6 +1018,8 @@ impl CostumesPanel {
         };
         document.edit(edit);
         self.selected = Some(index + 1);
+        self.list.selection = BTreeSet::from([index + 1]);
+        self.list.anchor = Some(index + 1);
         self.list.reveal_selected = true;
     }
 
@@ -1058,6 +1062,8 @@ impl CostumesPanel {
         };
         document.edit(edit);
         self.selected = Some(index);
+        self.list.selection = BTreeSet::from([index]);
+        self.list.anchor = Some(index);
         self.list.reveal_selected = true;
         self.error = None;
     }
@@ -1116,6 +1122,8 @@ impl CostumesPanel {
         } else {
             Some(index.min(remaining - 1))
         };
+        self.list.selection = self.selected.into_iter().collect();
+        self.list.anchor = self.selected;
         self.pending_delete = None;
     }
 
@@ -1344,11 +1352,10 @@ impl CostumesPanel {
                 .unwrap_or("bin");
             let mut file_name = export_file_name(&costume.name, extension);
             if !used_names.insert(file_name.clone()) {
-                let (stem, extension) = file_name
-                    .rsplit_once('.')
-                    .map_or((file_name.clone(), "bin"), |(stem, extension)| {
-                        (stem.to_owned(), extension)
-                    });
+                let (stem, extension) = file_name.rsplit_once('.').map_or(
+                    (file_name.clone(), "bin".to_owned()),
+                    |(stem, extension)| (stem.to_owned(), extension.to_owned()),
+                );
                 for number in 2.. {
                     file_name = format!("{stem}{number}.{extension}");
                     if used_names.insert(file_name.clone()) {
