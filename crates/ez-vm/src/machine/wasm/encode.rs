@@ -195,38 +195,79 @@ impl Bytes {
     }
 
     // 正の32ビット整数同士なら、剰余をホストへ呼ばずに計算する。
-    fn mod_fast(&mut self, a: u16, b: u16) {
-        self.reg(a);
-        self.local_set(TEMP);
-        self.reg(b);
-        self.local_set(TEMP2);
-        self.local_get(TEMP);
-        self.put(&[0xfc, 0x03]);
-        self.local_set(ITMP);
-        self.local_get(TEMP2);
-        self.put(&[0xfc, 0x03]);
-        self.local_set(ITMP2);
-        self.local_get(TEMP);
-        self.float(0.0);
-        self.put(&[0x64]);
-        self.local_get(TEMP2);
-        self.float(0.0);
-        self.put(&[0x64, 0x71]);
-        self.local_get(ITMP);
-        self.put(&[0xb8]);
-        self.local_get(TEMP);
-        self.put(&[0x61, 0x71]);
-        self.local_get(ITMP2);
-        self.put(&[0xb8]);
-        self.local_get(TEMP2);
-        self.put(&[0x61, 0x71, 0x04, F64]);
-        self.local_get(ITMP);
-        self.local_get(ITMP2);
+    fn mod_fast(&mut self, a: u16, b: u16, ac: Option<f64>, bc: Option<f64>) {
+        let positive = |value: f64| {
+            (value > 0.0 && value <= f64::from(u32::MAX) && value.fract() == 0.0)
+                .then_some(value as u32)
+        };
+        let ai = ac.and_then(positive);
+        let bi = bc.and_then(positive);
+        if ac.is_some() && ai.is_none() || bc.is_some() && bi.is_none() {
+            self.int(BIN_MOD.into());
+            self.number_operand(a, ac);
+            self.number_operand(b, bc);
+            self.put(&[0x10, 1]);
+            return;
+        }
+        if let (Some(x), Some(y)) = (ai, bi) {
+            self.float(f64::from(x % y));
+            return;
+        }
+        if ai.is_none() {
+            self.reg(a);
+            self.put(&[0xfc, 0x03]);
+            self.local_set(ITMP);
+        }
+        if bi.is_none() {
+            self.reg(b);
+            self.put(&[0xfc, 0x03]);
+            self.local_set(ITMP2);
+        }
+        let mut checks = 0;
+        for (r, local, missing) in [(a, ITMP, ai.is_none()), (b, ITMP2, bi.is_none())] {
+            if !missing {
+                continue;
+            }
+            self.reg(r);
+            self.float(0.0);
+            self.put(&[0x64]);
+            self.local_get(local);
+            self.put(&[0xb8]);
+            self.reg(r);
+            self.put(&[0x61, 0x71]);
+            checks += 1;
+        }
+        if checks == 2 {
+            self.put(&[0x71]);
+        }
+        self.put(&[0x04, F64]);
+        match ai {
+            Some(x) => self.u32_const(x),
+            None => self.local_get(ITMP),
+        }
+        match bi {
+            Some(y) => self.u32_const(y),
+            None => self.local_get(ITMP2),
+        }
         self.put(&[0x70, 0xb8, 0x05]);
         self.int(BIN_MOD.into());
-        self.local_get(TEMP);
-        self.local_get(TEMP2);
+        self.number_operand(a, ac);
+        self.number_operand(b, bc);
         self.put(&[0x10, 1, END]);
+    }
+
+    fn u32_const(&mut self, value: u32) {
+        self.put(&[0x41]);
+        let mut n = value as i32;
+        loop {
+            let byte = (n as u8) & 0x7f;
+            n >>= 7;
+            let done = (n == 0 && byte & 0x40 == 0) || (n == -1 && byte & 0x40 != 0);
+            self.put(&[if done { byte } else { byte | 0x80 }]);
+            if done {
+                break;
+            }
+        }
     }
 }
 
@@ -718,7 +759,7 @@ impl Body<'_> {
                         a,
                         b,
                         ..
-                    } => w.mod_fast(a, b),
+                    } => w.mod_fast(a, b, const_reg(code, a), const_reg(code, b)),
                     Op::NBin { kind, a, b, .. } => {
                         w.int(kind.into());
                         w.reg(a);
