@@ -1861,6 +1861,8 @@ impl<'a> Gen<'a> {
             let ctx = Ctx::top();
             let body = self.gen_stmts(&project.init.clone(), &ctx, &mut track);
             stmts.extend(body);
+            // 控え取りは画面を更新しない定義の中で行い、旗の本体でフレームを待たせない。
+            stmts.extend(self.restore_snapshot_stmts());
             stmts
         };
         self.function_block_counts.insert(
@@ -2763,7 +2765,6 @@ impl<'a> Gen<'a> {
                 args: Vec::new(),
             },
         ];
-        out.extend(self.restore_snapshot_stmts());
         out.push(SStmt::ResetTimer);
         if let Some(name) = self.music_sound.clone() {
             out.push(SStmt::PlaySound {
