@@ -192,6 +192,24 @@ fn jpeg_width(bytes: &[u8]) -> f64 {
     0.0
 }
 
+/// ブロックの ID の先頭に付ける 4 文字を、作品の中身から決める。
+///
+/// Scratch のエディターは、前に開いた作品のブロックを消す知らせを、次の作品を読み込んだあとに
+/// 受け取ることがある。ID が重なると、新しい作品のブロックが消える。
+fn block_id_prefix(project: &ez_core::Project, entries: &[AssetEntry]) -> String {
+    let mut context = md5::Context::new();
+    context.consume(project.to_json().unwrap_or_default());
+    for entry in entries {
+        context.consume(&entry.file_name);
+    }
+    let hash = context.compute();
+    let value = hash[..4]
+        .iter()
+        .fold(0usize, |value, byte| value << 8 | usize::from(*byte));
+    let first = 64usize.pow(3);
+    crate::ir::short_id(first + value % (63 * first))
+}
+
 struct AssetEntry {
     file_name: String,
     bytes: Vec<u8>,
@@ -562,7 +580,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     let removed_asset_count = removed_files.len();
 
     // project.json を作る。
-    let lowerer = Lowerer::new(program.defs.clone());
+    let lowerer = Lowerer::new(program.defs.clone(), block_id_prefix(project, &entries));
     let blocks = lowerer.lower_program(&program.flag_body);
     let block_count = blocks.len();
 
@@ -1697,5 +1715,28 @@ mod tests {
         let svg = String::from_utf8(unzip_file(&output.sb3, asset_name)).unwrap();
         assert!(svg.contains("width=\"120\""), "{svg}");
         assert!(svg.contains("viewBox=\"-10 -10 120 120\""), "{svg}");
+    }
+
+    #[test]
+    fn block_ids_differ_between_projects() {
+        let ids = |value: f64| {
+            let file = sample_file(vec![block(
+                1,
+                Stmt::Assign {
+                    to: Place {
+                        var: "a".to_owned(),
+                        index: None,
+                    },
+                    how: Assign::Set,
+                    value: Expr::Num { value },
+                },
+            )]);
+            let output = build(&file, &BuildOptions::default()).unwrap();
+            let json: Value = serde_json::from_str(&unzip_project(&output.sb3)).unwrap();
+            let blocks = json["targets"][1]["blocks"].as_object().unwrap();
+            blocks.keys().cloned().collect::<BTreeSet<_>>()
+        };
+        assert!(ids(1.0).is_disjoint(&ids(2.0)));
+        assert_eq!(ids(1.0), ids(1.0));
     }
 }

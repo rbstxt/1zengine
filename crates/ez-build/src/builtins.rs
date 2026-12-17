@@ -58,6 +58,14 @@ struct EaseTarget {
     index: Option<SExpr>,
 }
 
+fn is_bound(expr: &SExpr, bound: f64) -> bool {
+    match expr {
+        SExpr::Num(value) => *value == bound,
+        SExpr::Text(text) => *text == crate::ir::format_num(bound),
+        _ => false,
+    }
+}
+
 fn direction_s(x1: SExpr, y1: SExpr, x2: SExpr, y2: SExpr) -> SExpr {
     let atan_part = s_math(
         MathOp::Atan,
@@ -421,16 +429,21 @@ impl<'a> Gen<'a> {
                 let max = self.lower_ez(&args[2], ctx);
                 let t = self.temp("clamp_t", "~clamp", true);
                 let mut out = vec![self.set_temp_pub(&t, value)];
-                out.push(SStmt::If {
-                    cond: s_lt(t.clone(), min.clone()),
-                    then: vec![self.set_temp_pub(&t, min)],
-                    els: Vec::new(),
-                });
-                out.push(SStmt::If {
-                    cond: s_gt(t.clone(), max.clone()),
-                    then: vec![self.set_temp_pub(&t, max)],
-                    els: Vec::new(),
-                });
+                // 片側だけの制限には無限大が渡される。効かない側は比べない。
+                if !is_bound(&min, f64::NEG_INFINITY) {
+                    out.push(SStmt::If {
+                        cond: s_lt(t.clone(), min.clone()),
+                        then: vec![self.set_temp_pub(&t, min)],
+                        els: Vec::new(),
+                    });
+                }
+                if !is_bound(&max, f64::INFINITY) {
+                    out.push(SStmt::If {
+                        cond: s_gt(t.clone(), max.clone()),
+                        then: vec![self.set_temp_pub(&t, max)],
+                        els: Vec::new(),
+                    });
+                }
                 out.extend(self.write_output(ctx, outputs, 0, t));
                 out
             }

@@ -15,20 +15,23 @@ enum ExprVal {
 pub struct Lowerer {
     blocks: Map<String, Value>,
     counter: usize,
+    /// ブロックの ID の先頭に付ける、作品ごとに違う文字。
+    prefix: String,
     defs: Vec<DefInfo>,
 }
 
 impl Lowerer {
-    pub fn new(defs: Vec<DefInfo>) -> Self {
+    pub fn new(defs: Vec<DefInfo>, prefix: String) -> Self {
         Self {
             blocks: Map::new(),
             counter: 0,
+            prefix,
             defs,
         }
     }
 
     fn next_id(&mut self) -> String {
-        let id = short_id(self.counter);
+        let id = format!("{}{}", self.prefix, short_id(self.counter));
         self.counter += 1;
         id
     }
