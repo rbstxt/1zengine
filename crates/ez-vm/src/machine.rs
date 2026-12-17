@@ -524,6 +524,16 @@ impl Machine {
                     *pc = ip;
                 }
             }
+            Op::JumpVIf { r, ip } => {
+                if truth(self.vref(r)) {
+                    *pc = ip;
+                }
+            }
+            Op::JumpVIfNot { r, ip } => {
+                if !truth(self.vref(r)) {
+                    *pc = ip;
+                }
+            }
             Op::VImm { dst, s } => self.vw(dst, Cell::Text(self.str_at(s))),
             Op::VBool { dst, v } => self.vw(dst, Cell::Bool(v != 0)),
             Op::VFromNum { dst, src } => self.vw(dst, Cell::Num(self.nr(src))),

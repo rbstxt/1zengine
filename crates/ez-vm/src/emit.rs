@@ -378,6 +378,10 @@ impl<'a> Emit<'a> {
                     let at = self.code.ops.len();
                     self.op(Op::JumpCmpIfNot { kind, a, b, ip: 0 });
                     at
+                } else if let Some(cond) = self.val_branch(cond) {
+                    let at = self.code.ops.len();
+                    self.op(Op::JumpVIfNot { r: cond, ip: 0 });
+                    at
                 } else {
                     let cond = self.emit_cond(cond);
                     self.jump_if_not(cond)
@@ -395,6 +399,10 @@ impl<'a> Emit<'a> {
                 let end_at = if let Some((kind, a, b)) = self.cmp_branch(cond) {
                     let at = self.code.ops.len();
                     self.op(Op::JumpCmpIf { kind, a, b, ip: 0 });
+                    at
+                } else if let Some(cond) = self.val_branch(cond) {
+                    let at = self.code.ops.len();
+                    self.op(Op::JumpVIf { r: cond, ip: 0 });
                     at
                 } else {
                     let cond = self.emit_cond(cond);
@@ -477,7 +485,9 @@ impl<'a> Emit<'a> {
             | Op::JumpIf { ip: slot, .. }
             | Op::JumpIfNot { ip: slot, .. }
             | Op::JumpCmpIf { ip: slot, .. }
-            | Op::JumpCmpIfNot { ip: slot, .. } => {
+            | Op::JumpCmpIfNot { ip: slot, .. }
+            | Op::JumpVIf { ip: slot, .. }
+            | Op::JumpVIfNot { ip: slot, .. } => {
                 *slot = ip;
             }
             _ => {}
@@ -775,6 +785,14 @@ impl<'a> Emit<'a> {
         let a = self.emit_num(a);
         let b = self.emit_num(b);
         Some((kind, a, b))
+    }
+
+    fn val_branch(&mut self, expr: &Expr) -> Option<u16> {
+        if !matches!(expr, Expr::Read { .. } | Expr::Arg { .. }) || self.const_cond(expr).is_some()
+        {
+            return None;
+        }
+        Some(self.emit_val(expr))
     }
 
     fn emit_cond(&mut self, expr: &Expr) -> u16 {

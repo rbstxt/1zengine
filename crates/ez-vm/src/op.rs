@@ -149,6 +149,14 @@ pub(crate) enum Op {
         b: u16,
         ip: u32,
     },
+    JumpVIf {
+        r: u16,
+        ip: u32,
+    },
+    JumpVIfNot {
+        r: u16,
+        ip: u32,
+    },
     VImm {
         dst: u16,
         s: u32,
@@ -550,6 +558,8 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::JumpIfNot { .. } => "JumpIfNot",
         Op::JumpCmpIf { .. } => "JumpCmpIf",
         Op::JumpCmpIfNot { .. } => "JumpCmpIfNot",
+        Op::JumpVIf { .. } => "JumpVIf",
+        Op::JumpVIfNot { .. } => "JumpVIfNot",
         Op::VImm { .. } => "VImm",
         Op::VBool { .. } => "VBool",
         Op::VFromNum { .. } => "VFromNum",
