@@ -535,12 +535,7 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
         );
         state.advance_planner(device, queue, desired_texture);
         let desired = state.desired_plan_key(desired_texture);
-        let fallback_texture = state
-            .presented
-            .map(|bundle| bundle.texture)
-            .or_else(|| state.surface.as_ref().and_then(StageSurface::shown_size))
-            .unwrap_or(desired_texture);
-        let choice = choose_render(state.active_plan, desired, fallback_texture);
+        let choice = choose_render(state.active_plan, desired, desired_texture);
         let commands = Arc::clone(&state.commands);
         let commands_version = state.commands_version;
         let frame_seconds = state.frame_seconds;
@@ -609,7 +604,11 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(surface) = &state.surface {
+        if let Some(surface) = &state.surface
+            && state
+                .presented
+                .is_some_and(|bundle| surface.shown_size() == Some(bundle.texture))
+        {
             surface.paint(render_pass);
         }
     }
