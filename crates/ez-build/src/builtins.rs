@@ -192,6 +192,34 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// 実行時に決まるコスチュームは、あるときだけ切り替える。
+    /// ない名前では直前の絵や番号のコスチュームを使わない。
+    fn guard_dynamic_costume(
+        &mut self,
+        source: &Expr,
+        costume: SExpr,
+        stmts: Vec<SStmt>,
+    ) -> Vec<SStmt> {
+        if stmts.is_empty() || crate::generate::const_eval(source).is_some() {
+            return stmts;
+        }
+        let (id, name) = self.costume_names_list();
+        let exists = SExpr::ListContains {
+            id,
+            name,
+            item: Box::new(costume),
+        };
+        let mut then = vec![SStmt::SwitchCostume {
+            costume: SExpr::Text(crate::BLANK_COSTUME_NAME.to_owned()),
+        }];
+        then.extend(stmts);
+        vec![SStmt::If {
+            cond: exists,
+            then,
+            els: Vec::new(),
+        }]
+    }
+
     fn gen_queue(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
         self.record_costume(&args[4], ctx);
         if self.costume_const_skip(&args[4]).is_some() {
@@ -206,15 +234,22 @@ impl<'a> Gen<'a> {
         let costume = self.lower_ez(&args[4], ctx);
         let no_cam = self.flag_spec_pub(&args[5], ctx);
         let no_color = self.flag_spec_pub(&args[6], ctx);
-        self.stamp_queue_core(
+        let dynamic_costume = crate::generate::const_eval(&args[4]).is_none();
+        let entry = track.clone();
+        let stmts = self.stamp_queue_core(
             ctx,
             track,
             coords,
-            costume,
+            costume.clone(),
             &no_cam,
             &no_color,
             &EffectOverride::default(),
-        )
+        );
+        if dynamic_costume {
+            let after = track.clone();
+            *track = Track::merge(&entry, &after);
+        }
+        self.guard_dynamic_costume(&args[4], costume, stmts)
     }
 
     fn gen_hsva_queue(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
@@ -237,7 +272,23 @@ impl<'a> Gen<'a> {
             v: self.lower_ez(&args[9], ctx),
             a: self.lower_ez(&args[10], ctx),
         };
-        self.hsva_stamp(ctx, track, coords, costume, &hp, &no_cam, &no_hue, None)
+        let dynamic_costume = crate::generate::const_eval(&args[4]).is_none();
+        let entry = track.clone();
+        let stmts = self.hsva_stamp(
+            ctx,
+            track,
+            coords,
+            costume.clone(),
+            &hp,
+            &no_cam,
+            &no_hue,
+            None,
+        );
+        if dynamic_costume {
+            let after = track.clone();
+            *track = Track::merge(&entry, &after);
+        }
+        self.guard_dynamic_costume(&args[4], costume, stmts)
     }
 
     // Effect と Cbg は Track を直接更新するので、上の gen_effect は置き換える。
@@ -1329,8 +1380,8 @@ impl<'a> Gen<'a> {
                 return;
             }
             let n = crate::ir::scratch_log10(360.0 / diff) * LOG2_10;
-            if n.is_finite() && n >= 0.0 {
-                Some(n.ceil() as u32)
+            if n.is_finite() {
+                Some(n.ceil().clamp(0.0, 16.0) as u32)
             } else {
                 None
             }
@@ -1364,7 +1415,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn line_level(args: &[Expr]) -> Option<Option<u32>> {
+    fn line_level(args: &[Expr]) -> Option<Option<i32>> {
         let nums: Option<Vec<f64>> = args
             .iter()
             .take(5)
@@ -1374,18 +1425,15 @@ impl<'a> Gen<'a> {
         let dx = nums[2] - nums[0];
         let dy = nums[3] - nums[1];
         let width = nums[4];
-        let mut len = (dx * dx + dy * dy).sqrt();
-        if len < width {
-            len = width;
-        }
+        let len = (dx * dx + dy * dy).sqrt();
         if width <= 0.0 || len <= 0.0 {
             return Some(None);
         }
         let n = (crate::ir::scratch_log10(len / width) * LOG2_10).floor();
-        if !n.is_finite() || n < 0.0 || n >= 10.0 {
+        if !n.is_finite() || n >= 10.0 {
             Some(None)
         } else {
-            Some(Some(n as u32))
+            Some(Some(n.max(-9.0) as i32))
         }
     }
 
@@ -1533,6 +1581,16 @@ impl<'a> Gen<'a> {
                 ),
             ),
         ));
+        body.push(SStmt::If {
+            cond: s_lt(tn.clone(), SExpr::Num(0.0)),
+            then: vec![self.set_temp_pub(&tn, SExpr::Num(0.0))],
+            els: Vec::new(),
+        });
+        body.push(SStmt::If {
+            cond: s_gt(tn.clone(), SExpr::Num(16.0)),
+            then: vec![self.set_temp_pub(&tn, SExpr::Num(16.0))],
+            els: Vec::new(),
+        });
         body.push(self.set_temp_pub(
             &tend2,
             s_sub(
@@ -1782,9 +1840,6 @@ impl<'a> Gen<'a> {
         let size_key = format!("sw_size_{block_id}");
         let size_name = format!("~swsize{block_id}");
         let size_store = self.temp(&size_key, &size_name, true);
-        let size_set_key = format!("sw_size_set_{block_id}");
-        let size_set_name = format!("~swsizeset{block_id}");
-        let size_set = self.temp(&size_set_key, &size_set_name, true);
         let beat = self.clock_temp_pub(Clock::Beat);
 
         // コマの境界では timer の最後の1桁だけで前のコマになることがある。
@@ -1798,7 +1853,7 @@ impl<'a> Gen<'a> {
         );
         let outer_costume = s_join(SExpr::Text(need.outer_prefix()), frame_temp.clone());
         let body_costume = s_join(SExpr::Text(need.body_prefix()), frame_temp.clone());
-        // 340px の絵に最後の直径 300px を描いてあるため、大きさは size / 3 で固定する。
+        // 340px の絵に最後の直径 300px を描いてある。大きさはその比で毎回決める。
         let stamp_size = s_div(size_store.clone(), SExpr::Num(3.0));
         let draw = |g: &mut Gen<'a>,
                     track: &mut Track,
@@ -1880,16 +1935,8 @@ impl<'a> Gen<'a> {
             els: Vec::new(),
         });
 
-        let first_frame = s_eq(size_set.clone(), SExpr::Num(0.0));
         let mut inner_stmts = vec![
-            SStmt::If {
-                cond: first_frame,
-                then: vec![
-                    self.set_temp_pub(&size_store, size_s),
-                    self.set_temp_pub(&size_set, SExpr::Num(1.0)),
-                ],
-                els: Vec::new(),
-            },
+            self.set_temp_pub(&size_store, size_s),
             self.set_temp_pub(
                 &t_temp,
                 s_div(s_sub(beat.clone(), start_s.clone()), length_s.clone()),
@@ -1947,13 +1994,13 @@ impl<'a> Gen<'a> {
         vec![SStmt::If {
             cond,
             then: inner_stmts,
-            els: vec![self.set_temp_pub(&size_set, SExpr::Num(0.0))],
+            els: Vec::new(),
         }]
     }
 
     /// 連番に必要な定数を集める。縁を引くときは太さと最後の大きさの比も必要。
     fn shockwave_sequence_plan(
-        &self,
+        &mut self,
         args: &[Expr],
     ) -> Result<(String, f64, u32, f64, f64), String> {
         let shape_const = crate::generate::const_eval(&args[0]).map(|v| v.to_scratch_string());
@@ -1974,9 +2021,14 @@ impl<'a> Gen<'a> {
         }
         let mut fps = self.project().stage.fps;
         for section in &self.project().timeline.sections {
-            if section.start <= start && start < section.end && section.fps.is_some_and(|v| v > 0.0)
-            {
-                fps = section.fps.unwrap_or(fps);
+            if section.start <= start && start < section.end {
+                if let Some(value) = section.fps
+                    && value.is_finite()
+                    && value > 0.0
+                {
+                    fps = value;
+                }
+                break;
             }
         }
         let bpm = self.project().timeline.bpm;
@@ -1985,6 +2037,12 @@ impl<'a> Gen<'a> {
             return Err("長さ".to_owned());
         }
         let frames = frame_value.ceil().max(1.0) as u32;
+        if frames > 240 {
+            self.warn(format!(
+                "Shockwave の連番が {frames} 枚必要なため、240枚へ間引きました"
+            ));
+        }
+        let frames = frames.min(240);
         let size_const = crate::generate::const_eval(&args[6]).map(|v| v.to_number());
         let stroke_const = crate::generate::const_eval(&args[13]).map(|v| v.to_number());
         let stroke = stroke_const.unwrap_or(f64::NAN);
@@ -2491,12 +2549,6 @@ impl<'a> Gen<'a> {
         let dxf_t = self.temp("ln_dxf", "~ln_dxf", true);
         let dyf_t = self.temp("ln_dyf", "~ln_dyf", true);
         let w2_t = self.temp("ln_w2", "~ln_w2", true);
-        let mx_t = self.temp("ln_mx", "~ln_mx", true);
-        let my_t = self.temp("ln_my", "~ln_my", true);
-        let nx1_t = self.temp("ln_nx1", "~ln_nx1", true);
-        let ny1_t = self.temp("ln_ny1", "~ln_ny1", true);
-        let nx2_t = self.temp("ln_nx2", "~ln_nx2", true);
-        let ny2_t = self.temp("ln_ny2", "~ln_ny2", true);
 
         let x1_s = self.lower_ez(&args[0], ctx);
         let y1_s = self.lower_ez(&args[1], ctx);
@@ -2519,50 +2571,6 @@ impl<'a> Gen<'a> {
                 s_add(s_mul(dx_all.clone(), dx_all), s_mul(dy_all.clone(), dy_all)),
             ),
         ));
-        // 長さが太さより短いときは端を広げて四角にする。
-        out.push(SStmt::If {
-            cond: s_lt(len.clone(), w.clone()),
-            then: vec![
-                self.set_temp_pub(&f_t, s_div(w.clone(), s_mul(len.clone(), SExpr::Num(2.0)))),
-                self.set_temp_pub(&mx_t, s_div(s_add(x1.clone(), x2.clone()), SExpr::Num(2.0))),
-                self.set_temp_pub(&my_t, s_div(s_add(y1.clone(), y2.clone()), SExpr::Num(2.0))),
-                self.set_temp_pub(
-                    &nx1_t,
-                    s_add(
-                        mx_t.clone(),
-                        s_mul(f_t.clone(), s_sub(y2.clone(), y1.clone())),
-                    ),
-                ),
-                self.set_temp_pub(
-                    &ny1_t,
-                    s_sub(
-                        my_t.clone(),
-                        s_mul(f_t.clone(), s_sub(x2.clone(), x1.clone())),
-                    ),
-                ),
-                self.set_temp_pub(
-                    &nx2_t,
-                    s_sub(
-                        mx_t.clone(),
-                        s_mul(f_t.clone(), s_sub(y2.clone(), y1.clone())),
-                    ),
-                ),
-                self.set_temp_pub(
-                    &ny2_t,
-                    s_add(
-                        my_t.clone(),
-                        s_mul(f_t.clone(), s_sub(x2.clone(), x1.clone())),
-                    ),
-                ),
-                self.set_temp_pub(&x1, nx1_t.clone()),
-                self.set_temp_pub(&y1, ny1_t.clone()),
-                self.set_temp_pub(&x2, nx2_t.clone()),
-                self.set_temp_pub(&y2, ny2_t.clone()),
-                self.set_temp_pub(&len, w.clone()),
-            ],
-            els: Vec::new(),
-        });
-
         let static_line_level = Self::line_level(&args[..5]);
         let entry = track.clone();
         let build_weighted = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
@@ -2688,6 +2696,11 @@ impl<'a> Gen<'a> {
                     ),
                 ),
             )];
+            stmts.push(SStmt::If {
+                cond: s_lt(n_t.clone(), SExpr::Num(-9.0)),
+                then: vec![g.set_temp_pub(&n_t, SExpr::Num(-9.0))],
+                els: Vec::new(),
+            });
             let mut inner: Vec<SStmt> = vec![g.set_temp_pub(
                 &f_t,
                 s_div(

@@ -302,6 +302,13 @@ impl Lowerer {
                 self.set_field(&block, "LIST", json!([name, id]));
                 block
             }
+            SStmt::DeleteList { id, name, index } => {
+                let block = self.add_block("data_deleteoflist", None, false);
+                self.set_field(&block, "LIST", json!([name, id]));
+                let index_input = self.input_index(index, &block);
+                self.set_input(&block, "INDEX", index_input);
+                block
+            }
             SStmt::ReplaceList {
                 id,
                 name,
@@ -437,6 +444,15 @@ impl Lowerer {
                 self.set_input(&block, "OPERAND", input);
                 block
             }
+            SExpr::ListContains { .. } => match self.expr_val(expr, parent) {
+                ExprVal::Block(id) => id,
+                ExprVal::Lit(_, _) => {
+                    let block = self.add_block("operator_equals", Some(parent), false);
+                    self.set_input(&block, "OPERAND1", json!([1, [10, "1"]]));
+                    self.set_input(&block, "OPERAND2", json!([1, [10, "1"]]));
+                    block
+                }
+            },
             SExpr::Binary {
                 op: BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Eq,
                 ..
@@ -450,21 +466,18 @@ impl Lowerer {
                 }
             },
             _ => {
-                // 真偽値への変換。`x = "true"` か `x != 0`。
-                let eq_true = self.add_block("operator_equals", Some(parent), false);
-                let left = self.input_str(expr, &eq_true);
-                self.set_input(&eq_true, "OPERAND1", left);
-                self.set_input(&eq_true, "OPERAND2", json!([1, [10, "true"]]));
-                let eq_zero = self.add_block("operator_equals", Some(parent), false);
-                let right_expr = self.input_str(expr, &eq_zero);
-                self.set_input(&eq_zero, "OPERAND1", right_expr);
-                self.set_input(&eq_zero, "OPERAND2", json!([1, [10, "0"]]));
-                let not_zero = self.add_block("operator_not", Some(parent), false);
-                self.set_input(&not_zero, "OPERAND", json!([2, eq_zero]));
-                let or_block = self.add_block("operator_or", Some(parent), false);
-                self.set_input(&or_block, "OPERAND1", json!([2, eq_true]));
-                self.set_input(&or_block, "OPERAND2", json!([2, not_zero]));
-                or_block
+                // 条件ブロックが真偽値へ直す規則を使うため、値はそのまま渡す。
+                match self.expr_val(expr, parent) {
+                    ExprVal::Block(id) => id,
+                    ExprVal::Lit(_, _) => {
+                        let value = expr.const_val().is_some_and(|value| value.to_bool());
+                        let block = self.add_block("operator_equals", Some(parent), false);
+                        let second = if value { "1" } else { "2" };
+                        self.set_input(&block, "OPERAND1", json!([1, [10, "1"]]));
+                        self.set_input(&block, "OPERAND2", json!([1, [10, second]]));
+                        block
+                    }
+                }
             }
         }
     }
@@ -495,6 +508,13 @@ impl Lowerer {
             SExpr::ListLen { id, name } => {
                 let block = self.add_block("data_lengthoflist", Some(parent), false);
                 self.set_field(&block, "LIST", json!([name, id]));
+                ExprVal::Block(block)
+            }
+            SExpr::ListContains { id, name, item } => {
+                let block = self.add_block("data_listcontainsitem", Some(parent), false);
+                self.set_field(&block, "LIST", json!([name, id]));
+                let input = self.input_str(item, &block);
+                self.set_input(&block, "ITEM", input);
                 ExprVal::Block(block)
             }
             SExpr::Not(inner) => {

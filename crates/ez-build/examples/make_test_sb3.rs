@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ez_core::builtin::CAMERA_VARS;
+use ez_core::cast;
 use ez_core::{
     Assign, BinaryOp, Block, BlockId, Builtin, Clock, Costume, Expr, Function, Lyric, MathOp,
     Output, Place, Project, Section, Stage, Stmt, Timeline, Var, VarKind,
@@ -438,6 +439,10 @@ fn math_case() -> Project {
             },
             Var {
                 name: "lst".to_owned(),
+                kind: VarKind::List,
+            },
+            Var {
+                name: "cls".to_owned(),
                 kind: VarKind::List,
             },
         ],
@@ -889,6 +894,486 @@ fn shock_case() -> Project {
     project
 }
 
+fn assign(id: u32, name: &str, how: Assign, value: Expr) -> Block {
+    blk(
+        id,
+        Stmt::Assign {
+            to: Place {
+                var: name.to_owned(),
+                index: None,
+            },
+            how,
+            value,
+        },
+    )
+}
+
+fn assign_idx(id: u32, name: &str, index: Expr, how: Assign, value: Expr) -> Block {
+    blk(
+        id,
+        Stmt::Assign {
+            to: Place {
+                var: name.to_owned(),
+                index: Some(Box::new(index)),
+            },
+            how,
+            value,
+        },
+    )
+}
+
+fn if_block(id: u32, cond: Expr, then: Vec<Block>) -> Block {
+    blk(
+        id,
+        Stmt::If {
+            cond,
+            then,
+            otherwise: Vec::new(),
+        },
+    )
+}
+
+fn reset_case() -> Project {
+    let mut project = base_project(
+        "reset",
+        vec![
+            scalar("n"),
+            scalar("z"),
+            Var {
+                name: "lst".to_owned(),
+                kind: VarKind::List,
+            },
+        ],
+    );
+    project.functions = vec![Function {
+        name: "empty_output".to_owned(),
+        params: Vec::new(),
+        outputs: vec!["result".to_owned()],
+        locals: Vec::new(),
+        body: Vec::new(),
+        role: Default::default(),
+    }];
+    project.init = vec![
+        assign(1, "n", Assign::Set, num(5.0)),
+        blk(
+            2,
+            Stmt::Push {
+                list: "lst".to_owned(),
+                value: num(5.0),
+            },
+        ),
+        blk(
+            5,
+            Stmt::Push {
+                list: "cls".to_owned(),
+                value: num(4.0),
+            },
+        ),
+        assign(3, "camera.x", Assign::Set, num(10.0)),
+        assign(4, "hue", Assign::Set, num(10.0)),
+    ];
+    project.frame = vec![
+        assign(1, "n", Assign::Add, num(1.0)),
+        assign_idx(2, "lst", num(1.0), Assign::Add, num(1.0)),
+        assign(3, "camera.x", Assign::Add, num(1.0)),
+        assign(4, "hue", Assign::Add, num(1.0)),
+        assign(5, "z", Assign::Set, num(7.0)),
+        blk(
+            6,
+            Stmt::Call {
+                function: "empty_output".to_owned(),
+                args: Vec::new(),
+                outputs: vec![out("z", Assign::Set)],
+            },
+        ),
+        queue(
+            7,
+            bin(
+                BinaryOp::Add,
+                bin(
+                    BinaryOp::Add,
+                    bin(BinaryOp::Mul, read("n"), num(10.0)),
+                    bin(BinaryOp::Mul, read_idx("lst", num(1.0)), num(2.0)),
+                ),
+                read("camera.x"),
+            ),
+            bin(
+                BinaryOp::Mul,
+                Expr::ListLength {
+                    list: "lst".to_owned(),
+                },
+                num(10.0),
+            ),
+            num(90.0),
+            num(50.0),
+            txt("Red"),
+            true,
+            false,
+        ),
+        blk(
+            8,
+            Stmt::Push {
+                list: "lst".to_owned(),
+                value: num(99.0),
+            },
+        ),
+        queue(
+            9,
+            num(120.0),
+            bin(
+                BinaryOp::Mul,
+                Expr::ListLength {
+                    list: "lst".to_owned(),
+                },
+                num(10.0),
+            ),
+            num(90.0),
+            num(40.0),
+            txt("Blue"),
+            true,
+            false,
+        ),
+        queue(
+            10,
+            bin(
+                BinaryOp::Sub,
+                bin(BinaryOp::Mul, read("z"), num(10.0)),
+                num(120.0),
+            ),
+            num(-40.0),
+            num(90.0),
+            num(40.0),
+            txt("Red"),
+            true,
+            false,
+        ),
+        queue(
+            12,
+            num(-160.0),
+            bin(BinaryOp::Mul, read_idx("cls", num(1.0)), num(10.0)),
+            num(90.0),
+            num(30.0),
+            txt("Blue"),
+            true,
+            false,
+        ),
+        blk(
+            13,
+            Stmt::Clear {
+                list: "cls".to_owned(),
+            },
+        ),
+        blk(
+            14,
+            Stmt::Push {
+                list: "cls".to_owned(),
+                value: num(99.0),
+            },
+        ),
+        builtin(
+            11,
+            Builtin::HsvaQueue,
+            vec![
+                Some(num(150.0)),
+                Some(num(-40.0)),
+                Some(num(90.0)),
+                Some(num(40.0)),
+                Some(txt("Blue")),
+                Some(boolean(true)),
+                Some(boolean(false)),
+                Some(num(0.0)),
+                Some(num(100.0)),
+                Some(num(100.0)),
+                Some(num(0.0)),
+            ],
+            Vec::new(),
+        ),
+    ];
+    project
+}
+
+fn costume_case() -> Project {
+    let mut project = base_project("costume", vec![scalar("missing"), scalar("number")]);
+    project.costumes.push(Costume {
+        name: "1".to_owned(),
+        file: "blue.svg".to_owned(),
+        center: [50.0, 50.0],
+        size: [100.0, 100.0],
+    });
+    project.init = vec![
+        assign(1, "missing", Assign::Set, txt("Missing")),
+        assign(2, "number", Assign::Set, num(1.0)),
+    ];
+    project.frame = vec![
+        queue(
+            1,
+            num(0.0),
+            num(0.0),
+            num(90.0),
+            num(60.0),
+            read("number"),
+            true,
+            false,
+        ),
+        queue(
+            2,
+            num(80.0),
+            num(0.0),
+            num(90.0),
+            num(60.0),
+            read("missing"),
+            true,
+            false,
+        ),
+    ];
+    project
+}
+
+fn cast_clock_case() -> Project {
+    let mut project = base_project(
+        "castclock",
+        vec![scalar("t"), scalar("zero"), scalar("false_text")],
+    );
+    project.stage.fps = 10.0;
+    project.timeline.end = 2.0;
+    project.timeline.sections = vec![
+        Section {
+            name: "A".to_owned(),
+            start: 0.0,
+            end: 0.6,
+            fps: Some(4.0),
+        },
+        Section {
+            name: "B".to_owned(),
+            start: 0.0,
+            end: 2.0,
+            fps: Some(8.0),
+        },
+    ];
+    project.timeline.lyrics = vec![
+        Lyric {
+            beat: 1.5,
+            costume: "Red".to_owned(),
+        },
+        Lyric {
+            beat: 0.0,
+            costume: "Blue".to_owned(),
+        },
+    ];
+    project.init = vec![
+        assign(1, "t", Assign::Set, txt("00")),
+        assign(2, "zero", Assign::Set, txt("0")),
+        assign(3, "false_text", Assign::Set, txt("false")),
+    ];
+    project.frame = vec![
+        if_block(
+            1,
+            read("t"),
+            vec![queue(
+                2,
+                num(-120.0),
+                num(60.0),
+                num(90.0),
+                num(30.0),
+                txt("Red"),
+                true,
+                false,
+            )],
+        ),
+        if_block(
+            3,
+            read("zero"),
+            vec![queue(
+                4,
+                num(-80.0),
+                num(60.0),
+                num(90.0),
+                num(30.0),
+                txt("Red"),
+                true,
+                false,
+            )],
+        ),
+        if_block(
+            5,
+            read("false_text"),
+            vec![queue(
+                6,
+                num(-40.0),
+                num(60.0),
+                num(90.0),
+                num(30.0),
+                txt("Red"),
+                true,
+                false,
+            )],
+        ),
+        if_block(
+            7,
+            txt("abc"),
+            vec![queue(
+                8,
+                num(0.0),
+                num(60.0),
+                num(90.0),
+                num(30.0),
+                txt("Red"),
+                true,
+                false,
+            )],
+        ),
+        queue(
+            9,
+            bin(BinaryOp::Mul, Expr::Clock { clock: Clock::Beat }, num(80.0)),
+            bin(
+                BinaryOp::Add,
+                bin(
+                    BinaryOp::Mul,
+                    Expr::Clock {
+                        clock: Clock::Lyric,
+                    },
+                    num(20.0),
+                ),
+                bin(
+                    BinaryOp::Mul,
+                    Expr::Clock {
+                        clock: Clock::Section,
+                    },
+                    num(5.0),
+                ),
+            ),
+            num(90.0),
+            num(35.0),
+            txt("Blue"),
+            true,
+            false,
+        ),
+    ];
+    project
+}
+
+fn shapes_parity_case() -> Project {
+    let mut project = base_project("shapesparity", vec![]);
+    let clock_seconds = Expr::Clock {
+        clock: Clock::Seconds,
+    };
+    project.frame = vec![
+        builtin(
+            1,
+            Builtin::Line,
+            vec![
+                Some(num(-140.0)),
+                Some(num(0.0)),
+                Some(num(-130.0)),
+                Some(num(0.0)),
+                Some(num(20.0)),
+                Some(num(0.0)),
+                Some(num(100.0)),
+                Some(num(100.0)),
+                Some(num(0.0)),
+                Some(boolean(false)),
+                Some(boolean(false)),
+                Some(boolean(true)),
+            ],
+            Vec::new(),
+        ),
+        builtin(
+            5,
+            Builtin::Line,
+            vec![
+                Some(num(-100.0)),
+                Some(num(80.0)),
+                Some(bin(BinaryOp::Add, txt("0x10"), num(-100.0))),
+                Some(num(80.0)),
+                Some(num(16.0)),
+                Some(num(40.0)),
+                Some(num(100.0)),
+                Some(num(100.0)),
+                Some(num(0.0)),
+                Some(boolean(false)),
+                Some(boolean(false)),
+                Some(boolean(true)),
+            ],
+            Vec::new(),
+        ),
+        builtin(
+            2,
+            Builtin::Arc,
+            vec![
+                Some(num(-30.0)),
+                Some(num(0.0)),
+                Some(num(0.0)),
+                Some(num(0.001)),
+                Some(num(0.0)),
+                Some(num(80.0)),
+                Some(num(20.0)),
+                Some(num(100.0)),
+                Some(num(100.0)),
+                Some(num(0.0)),
+                Some(boolean(true)),
+            ],
+            Vec::new(),
+        ),
+        builtin(
+            3,
+            Builtin::Shockwave,
+            vec![
+                Some(txt("Circle")),
+                Some(num(0.0)),
+                Some(num(1.0)),
+                Some(num(80.0)),
+                Some(num(20.0)),
+                Some(num(90.0)),
+                Some(bin(
+                    BinaryOp::Add,
+                    num(80.0),
+                    bin(BinaryOp::Mul, clock_seconds.clone(), num(40.0)),
+                )),
+                Some(num(20.0)),
+                Some(num(10.0)),
+                Some(num(90.0)),
+                Some(num(80.0)),
+                Some(num(0.0)),
+                Some(boolean(true)),
+                Some(num(0.0)),
+                Some(num(0.0)),
+                Some(num(100.0)),
+                Some(num(100.0)),
+                Some(num(0.0)),
+                Some(boolean(true)),
+            ],
+            Vec::new(),
+        ),
+        builtin(
+            4,
+            Builtin::Shockwave,
+            vec![
+                Some(txt("Circle")),
+                Some(num(0.0)),
+                Some(num(100.0)),
+                Some(num(80.0)),
+                Some(num(-70.0)),
+                Some(num(90.0)),
+                Some(num(60.0)),
+                Some(num(0.0)),
+                Some(num(10.0)),
+                Some(num(90.0)),
+                Some(num(80.0)),
+                Some(num(0.0)),
+                Some(boolean(true)),
+                Some(num(0.0)),
+                Some(num(0.0)),
+                Some(num(100.0)),
+                Some(num(100.0)),
+                Some(num(0.0)),
+                Some(boolean(true)),
+            ],
+            Vec::new(),
+        ),
+    ];
+    project
+}
+
 fn assets() -> BTreeMap<String, Arc<[u8]>> {
     let mut map = BTreeMap::new();
     map.insert(
@@ -930,18 +1415,7 @@ impl Value {
                     0.0
                 }
             }
-            Value::Text(s) => {
-                let t = s.trim();
-                if t.is_empty() {
-                    0.0
-                } else if t == "Infinity" || t == "+Infinity" {
-                    f64::INFINITY
-                } else if t == "-Infinity" {
-                    f64::NEG_INFINITY
-                } else {
-                    t.parse::<f64>().unwrap_or(0.0)
-                }
-            }
+            Value::Text(s) => cast::number_or_zero(cast::parse_number(s)),
         }
     }
     fn to_scratch_string(&self) -> String {
@@ -955,16 +1429,7 @@ impl Value {
         match self {
             Value::Bool(b) => *b,
             Value::Num(n) => !n.is_nan() && *n != 0.0,
-            Value::Text(s) => {
-                if s == "true" {
-                    true
-                } else if s == "false" {
-                    false
-                } else {
-                    let n = self.to_number();
-                    !n.is_nan() && n != 0.0
-                }
-            }
+            Value::Text(s) => cast::truth_text(s),
         }
     }
 }
@@ -1121,7 +1586,6 @@ struct Interp {
     lyric: f64,
     hv167: f64,
     steps: usize,
-    shock_sizes: HashMap<u32, f64>,
 }
 
 fn normalize_dir(d: f64) -> f64 {
@@ -1146,7 +1610,6 @@ impl Interp {
             lyric: 0.0,
             hv167: 0.0,
             steps: 0,
-            shock_sizes: HashMap::new(),
         }
     }
 
@@ -1173,7 +1636,11 @@ impl Interp {
         for (i, section) in tl.sections.iter().enumerate() {
             if beat_raw >= section.start && beat_raw < section.end {
                 self.section = (i + 1) as f64;
-                secfps = section.fps.unwrap_or(0.0);
+                secfps = section
+                    .fps
+                    .filter(|fps| fps.is_finite() && *fps > 0.0)
+                    .unwrap_or(0.0);
+                break;
             }
         }
         self.seconds = if secfps != 0.0 {
@@ -1183,8 +1650,10 @@ impl Interp {
         };
         self.beat = (self.seconds - tl.offset) * tl.bpm / 60.0;
         self.lyric = 0.0;
-        for (i, lyric) in tl.lyrics.iter().enumerate() {
-            if beat_raw >= lyric.beat {
+        let mut lyrics: Vec<(usize, &Lyric)> = tl.lyrics.iter().enumerate().collect();
+        lyrics.sort_by(|a, b| a.1.beat.total_cmp(&b.1.beat));
+        for (i, lyric) in lyrics {
+            if self.beat >= lyric.beat {
                 self.lyric = (i + 1) as f64;
             }
         }
@@ -1310,10 +1779,7 @@ impl Interp {
         };
         let idx = index.unwrap_or(1.0) as usize;
         let vec = self.arrays.entry(place.var.clone()).or_default();
-        while vec.len() < idx {
-            vec.push(Value::Text(String::new()));
-        }
-        if idx >= 1 {
+        if idx >= 1 && idx <= vec.len() {
             vec[idx - 1] = combined;
         }
         let _ = env;
@@ -1430,6 +1896,13 @@ impl Interp {
             dir + get("camera.direction", 0.0) + get("shake.direction", 0.0),
             size * get("camera.zoom", 1.0) * get("shake.zoom", 1.0),
         )
+    }
+
+    fn project_costume_exists(&self, name: &str) -> bool {
+        self.project
+            .costumes
+            .iter()
+            .any(|costume| costume.name == name)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1645,7 +2118,7 @@ impl Interp {
             e2 = 360.0;
         }
         let n = scratch_log10(360.0 / (e2 - s2)) * LOG2_10;
-        let n_ceil = n.ceil();
+        let n_ceil = n.ceil().clamp(0.0, 16.0);
         let end2 = (e2 + 90.0) - 360.0 / (n_ceil * std::f64::consts::LN_2).exp();
         let (prefix, fish) = if inn2 > 0.0 {
             let f = ((-std::f64::consts::LN_2) / (inn2 / out2).ln()).abs();
@@ -1943,7 +2416,7 @@ impl Interp {
     #[allow(clippy::too_many_arguments)]
     fn exec_shockwave_sequence(
         &mut self,
-        block_id: u32,
+        _block_id: u32,
         kind: &str,
         start: f64,
         length: f64,
@@ -1979,15 +2452,8 @@ impl Interp {
         } else {
             format!("{base}_b{frame}")
         };
-        let frame_beat = if fps > 0.0 {
-            self.project.timeline.bpm / (60.0 * fps)
-        } else {
-            0.0
-        };
-        if self.beat <= start + frame_beat || !self.shock_sizes.contains_key(&block_id) {
-            self.shock_sizes.insert(block_id, size);
-        }
-        let stamp_size = self.shock_sizes.get(&block_id).copied().unwrap_or(size) / 3.0;
+        let _ = fps;
+        let stamp_size = size / 3.0;
         if !no_shadow {
             self.hsva_stamp(
                 x + 5.0,
@@ -2065,34 +2531,38 @@ impl Interp {
 
         match builtin {
             Builtin::Queue => {
-                self.queue_stamp(
-                    num(0),
-                    num(1),
-                    num(2),
-                    num(3),
-                    txt(4),
-                    boo(5),
-                    boo(6),
-                    None,
-                    None,
-                    None,
-                );
+                if self.project_costume_exists(&txt(4)) {
+                    self.queue_stamp(
+                        num(0),
+                        num(1),
+                        num(2),
+                        num(3),
+                        txt(4),
+                        boo(5),
+                        boo(6),
+                        None,
+                        None,
+                        None,
+                    );
+                }
             }
             Builtin::HsvaQueue => {
-                self.hsva_stamp(
-                    num(0),
-                    num(1),
-                    num(2),
-                    num(3),
-                    txt(4),
-                    num(7),
-                    num(8),
-                    num(9),
-                    num(10),
-                    boo(5),
-                    boo(6),
-                    None,
-                );
+                if self.project_costume_exists(&txt(4)) {
+                    self.hsva_stamp(
+                        num(0),
+                        num(1),
+                        num(2),
+                        num(3),
+                        txt(4),
+                        num(7),
+                        num(8),
+                        num(9),
+                        num(10),
+                        boo(5),
+                        boo(6),
+                        None,
+                    );
+                }
             }
             Builtin::Effect | Builtin::Cbg => {
                 let hue = self
@@ -2184,27 +2654,13 @@ impl Interp {
                 }
             }
             Builtin::Line => {
-                let (mut x1, mut y1, mut x2, mut y2) = (num(0), num(1), num(2), num(3));
+                let (x1, y1, x2, y2) = (num(0), num(1), num(2), num(3));
                 let w = num(4);
                 let hp = (num(5), num(6), num(7), num(8));
                 let weighted = boo(9);
                 let shadow = boo(10);
                 let no_cam = boo(11);
-                let mut len = ((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt();
-                if len < w {
-                    let f = w / (len * 2.0);
-                    let mx = (x1 + x2) / 2.0;
-                    let my = (y1 + y2) / 2.0;
-                    let nx1 = mx + f * (y2 - y1);
-                    let ny1 = my - f * (x2 - x1);
-                    let nx2 = mx - f * (y2 - y1);
-                    let ny2 = my + f * (x2 - x1);
-                    x1 = nx1;
-                    y1 = ny1;
-                    x2 = nx2;
-                    y2 = ny2;
-                    len = w;
-                }
+                let len = ((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt();
                 if weighted {
                     let ang = atan_deg(w / len);
                     let dir = direction_deg(x1, y1, x2, y2);
@@ -2241,7 +2697,7 @@ impl Interp {
                         t += 1.0 / count;
                     }
                 } else {
-                    let n = (scratch_log10(len / w) * LOG2_10).floor();
+                    let n = (scratch_log10(len / w) * LOG2_10).floor().max(-9.0);
                     if n < 10.0 {
                         let f = w * (std::f64::consts::LN_2 * (n - 1.0)).exp() / len;
                         let dxf = (x2 - x1) * f;
@@ -2338,18 +2794,21 @@ impl Interp {
                     }
                     let mut fps = self.project.stage.fps;
                     for section in &self.project.timeline.sections {
-                        if section.start <= start_c
-                            && start_c < section.end
-                            && section.fps.is_some_and(|v| v > 0.0)
-                        {
-                            fps = section.fps.unwrap_or(fps);
+                        if section.start <= start_c && start_c < section.end {
+                            if let Some(value) = section.fps
+                                && value.is_finite()
+                                && value > 0.0
+                            {
+                                fps = value;
+                            }
+                            break;
                         }
                     }
                     let frame_value = length_c * 60.0 / self.project.timeline.bpm * fps;
                     if !frame_value.is_finite() || frame_value <= 0.0 {
                         return None;
                     }
-                    let frames = frame_value.ceil().max(1.0) as u32;
+                    let frames = (frame_value.ceil().max(1.0) as u32).min(240);
                     let ratio = if stroke_c <= 0.0 {
                         0.0
                     } else {
@@ -2559,12 +3018,8 @@ impl Interp {
                 for local in &func.locals {
                     new_env.locals.insert(local.clone(), Value::Num(0.0));
                 }
-                for (i, output_name) in func.outputs.iter().enumerate() {
-                    let initial = match outputs.get(i) {
-                        Some(o) => self.get_place(env.as_deref(), &o.to),
-                        None => Value::Num(0.0),
-                    };
-                    new_env.outputs.insert(output_name.clone(), initial);
+                for output_name in &func.outputs {
+                    new_env.outputs.insert(output_name.clone(), Value::Num(0.0));
                 }
                 self.exec_stmts(&func.body.clone(), Some(&mut new_env));
                 for (i, output_name) in func.outputs.iter().enumerate() {
@@ -2613,12 +3068,16 @@ impl Interp {
         self.set_clocks(0.0);
         let init = self.project.init.clone();
         self.exec_stmts(&init, None);
+        let init_scalars = self.scalars.clone();
+        let init_arrays = self.arrays.clone();
         let tl = self.project.timeline.clone();
         let fps = self.project.stage.fps;
         let end_sec = tl.offset + tl.end * 60.0 / tl.bpm;
         let mut frame = 0i64;
         while fps > 0.0 && frame as f64 / fps < end_sec {
-            self.reset_frame_state();
+            self.scalars = init_scalars.clone();
+            self.arrays = init_arrays.clone();
+            self.effects = [0.0; 7];
             self.set_clocks(frame as f64 / fps);
             let frame_body = self.project.frame.clone();
             self.exec_stmts(&frame_body, None);
@@ -2685,6 +3144,10 @@ fn main() {
         math_case(),
         funcs_case(),
         shock_case(),
+        reset_case(),
+        costume_case(),
+        cast_clock_case(),
+        shapes_parity_case(),
     ];
     for project in &cases {
         let name = project.name.clone();

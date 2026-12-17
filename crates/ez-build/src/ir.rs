@@ -46,15 +46,7 @@ impl ConstVal {
         match self {
             Self::Bool(b) => *b,
             Self::Num(n) => !n.is_nan() && *n != 0.0,
-            Self::Text(s) => {
-                if s == "true" {
-                    true
-                } else if s == "false" {
-                    false
-                } else {
-                    string_number(s).is_some_and(|n| !n.is_nan() && n != 0.0)
-                }
-            }
+            Self::Text(s) => ez_core::cast::truth_text(s),
         }
     }
 }
@@ -87,24 +79,16 @@ pub fn scratch_log10(value: f64) -> f64 {
 
 /// 文字列を数値として読めたら返す。空文字は数値にしない。
 fn string_number(text: &str) -> Option<f64> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if text.trim().is_empty() {
         return None;
     }
-    match trimmed {
-        "Infinity" | "+Infinity" => Some(f64::INFINITY),
-        "-Infinity" => Some(f64::NEG_INFINITY),
-        "inf" | "+inf" | "-inf" => Some(f64::NAN),
-        _ => trimmed.parse::<f64>().ok(),
-    }
+    let value = ez_core::cast::parse_number(text);
+    if value.is_nan() { None } else { Some(value) }
 }
 
 /// Scratch の `toNumber`。空文字と読めない文字列は 0。
 pub fn text_to_number(text: &str) -> f64 {
-    if text.trim().is_empty() {
-        return 0.0;
-    }
-    string_number(text).unwrap_or(0.0)
+    ez_core::cast::number_or_zero(ez_core::cast::parse_number(text))
 }
 
 /// Scratch の `isNumber` の代わり。数値として比較できる値か。
@@ -221,6 +205,11 @@ pub enum SExpr {
     ListLen {
         id: String,
         name: String,
+    },
+    ListContains {
+        id: String,
+        name: String,
+        item: Box<SExpr>,
     },
     /// カスタムブロックの引数。
     Arg {
@@ -484,6 +473,11 @@ pub enum SStmt {
     ClearList {
         id: String,
         name: String,
+    },
+    DeleteList {
+        id: String,
+        name: String,
+        index: SExpr,
     },
     ReplaceList {
         id: String,

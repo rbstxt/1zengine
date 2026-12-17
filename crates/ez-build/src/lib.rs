@@ -24,6 +24,8 @@ use crate::lower::Lowerer;
 use crate::shapes::{blank_svg, generated_costumes};
 use crate::svgfix::expand_viewbox;
 
+pub(crate) const BLANK_COSTUME_NAME: &str = "~blank";
+
 /// ビルドの条件。
 #[derive(Clone, Debug, Default)]
 pub struct BuildOptions {
@@ -263,10 +265,17 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
 
     let blank = blank_svg();
     let blank_id = format!("{:x}", md5::compute(&blank));
-    if sprite_costumes.is_empty() && kept_costumes.is_empty() && generated.is_empty() {
-        sprite_costumes.push(costume_json("", &blank_id, "svg", [0.0, 0.0], 1.0));
+    sprite_costumes.push(costume_json(
+        BLANK_COSTUME_NAME,
+        &blank_id,
+        "svg",
+        [0.0, 0.0],
+        1.0,
+    ));
+    let blank_file_name = format!("{blank_id}.svg");
+    if seen_files.insert(blank_file_name.clone()) {
         entries.push(AssetEntry {
-            file_name: format!("{blank_id}.svg"),
+            file_name: blank_file_name,
             bytes: blank.clone(),
             stored: false,
         });
@@ -326,18 +335,6 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             });
         }
     }
-    if sprite_costumes.is_empty() {
-        sprite_costumes.push(costume_json("", &blank_id, "svg", [0.0, 0.0], 1.0));
-        let file_name = format!("{blank_id}.svg");
-        if seen_files.insert(file_name.clone()) {
-            entries.push(AssetEntry {
-                file_name,
-                bytes: blank.clone(),
-                stored: false,
-            });
-        }
-    }
-
     let mut sprite_sounds: Vec<Value> = Vec::new();
     for sound in &kept_sounds {
         let Some(bytes) = file.assets.get(&sound.file) else {
@@ -419,9 +416,22 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     for (id, name) in &program.scalars {
         variables.insert(id.clone(), json!([name, 0]));
     }
+    let author_costume_names: Vec<Value> = kept_costumes
+        .iter()
+        .map(|costume| json!(costume.name.as_str()))
+        .collect();
     let mut lists = Map::new();
     for (id, name) in &program.lists {
-        lists.insert(id.clone(), json!([name, []]));
+        let initial = if program
+            .costume_names_list
+            .as_ref()
+            .is_some_and(|(list_id, _)| list_id == id)
+        {
+            json!(author_costume_names.clone())
+        } else {
+            json!([])
+        };
+        lists.insert(id.clone(), json!([name, initial]));
     }
 
     let sprite_name = match &options.sprite_name {
