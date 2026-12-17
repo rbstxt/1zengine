@@ -49,6 +49,7 @@ jobs:
       - name: Nodeで解釈実行とwasmの描画命令を照合
         run: |
           cargo run --release -p ez-workloads --example write -- workloads 0.1
+          cargo run --release -p ez-workloads --example write -- workloads-full 1.0
           cp out/ez_bench.js out/ez_bench.mjs
           node tools/bench/compare-vm.mjs
       - name: faa0049c のベンチを作る
@@ -63,8 +64,8 @@ jobs:
           cp "$RUNNER_TEMP/out-basevm/ez_bench.js" "$RUNNER_TEMP/out-basevm/ez_bench.mjs"
       - name: NodeでVM時間を測る
         run: |
-          node tools/bench/vm-speed.mjs "$RUNNER_TEMP/out-basevm" faa0049c | tee "$RUNNER_TEMP/vm-speed-base.txt"
-          node tools/bench/vm-speed.mjs out current | tee "$RUNNER_TEMP/vm-speed-current.txt"
+          node tools/bench/vm-speed.mjs "$RUNNER_TEMP/out-basevm" faa0049c workloads-full | tee "$RUNNER_TEMP/vm-speed-base.txt"
+          node tools/bench/vm-speed.mjs out current workloads-full | tee "$RUNNER_TEMP/vm-speed-current.txt"
           node tools/bench/vm-speed-report.mjs "$RUNNER_TEMP/vm-speed-base.txt" "$RUNNER_TEMP/vm-speed-current.txt" out/vm-speed.md
       - uses: actions/upload-artifact@v4
         with:

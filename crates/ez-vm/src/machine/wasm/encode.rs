@@ -14,9 +14,10 @@ const CLOCK: u8 = 4;
 const STEPS: u8 = 5;
 const FIRST: u8 = 6;
 const ITMP: u8 = 7;
-const TEMP: u8 = 8;
-const TEMP2: u8 = 9;
-const REG_LOCAL_START: u32 = 10;
+const ITMP2: u8 = 8;
+const TEMP: u8 = 9;
+const TEMP2: u8 = 10;
+const REG_LOCAL_START: u32 = 11;
 const IMPORTS: u32 = 4;
 const STRAIGHT_LINE_MIN: usize = 64;
 
@@ -191,27 +192,28 @@ impl Bytes {
         self.reg(b);
         self.local_set(TEMP2);
         self.local_get(TEMP);
+        self.put(&[0xfc, 0x03]);
+        self.local_set(ITMP);
+        self.local_get(TEMP2);
+        self.put(&[0xfc, 0x03]);
+        self.local_set(ITMP2);
+        self.local_get(TEMP);
         self.float(0.0);
         self.put(&[0x64]);
         self.local_get(TEMP2);
         self.float(0.0);
         self.put(&[0x64, 0x71]);
+        self.local_get(ITMP);
+        self.put(&[0xb8]);
         self.local_get(TEMP);
-        self.float(f64::from(u32::MAX));
-        self.put(&[0x65, 0x71]);
+        self.put(&[0x61, 0x71]);
+        self.local_get(ITMP2);
+        self.put(&[0xb8]);
         self.local_get(TEMP2);
-        self.float(f64::from(u32::MAX));
-        self.put(&[0x65, 0x71]);
-        self.local_get(TEMP);
-        self.local_get(TEMP);
-        self.put(&[0x9c, 0x61, 0x71]);
-        self.local_get(TEMP2);
-        self.local_get(TEMP2);
-        self.put(&[0x9c, 0x61, 0x71, 0x04, F64]);
-        self.local_get(TEMP);
-        self.put(&[0xab]);
-        self.local_get(TEMP2);
-        self.put(&[0xab, 0x70, 0xb8, 0x05]);
+        self.put(&[0x61, 0x71, 0x04, F64]);
+        self.local_get(ITMP);
+        self.local_get(ITMP2);
+        self.put(&[0x70, 0xb8, 0x05]);
         self.int(BIN_MOD.into());
         self.local_get(TEMP);
         self.local_get(TEMP2);
@@ -336,7 +338,7 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
         let ops = code.ops.get(range.start as usize..range.end as usize)?;
         let locals = super::locals::registers(code, ops);
         let mut instructions = Bytes {
-            data: vec![2, 2, I32],
+            data: vec![2, 3, I32],
             locals,
         };
         instructions.uint(instructions.locals.len() as u32 + 2);
