@@ -939,7 +939,7 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
     let mut xml = String::from("<xml>");
     push_category(&mut xml, "looks", "イージング", &easing, &[]);
     push_category(&mut xml, "pen", "描画", &drawing, &[]);
-    push_category(&mut xml, "motion", "動き（座標の計算）", &motion, &[]);
+    push_category(&mut xml, "motion", "動き", &motion, &[]);
     push_category(&mut xml, "control", "制御", &control, &[]);
     push_category(&mut xml, "operators", "演算", &operators, &[]);
     push_category(
