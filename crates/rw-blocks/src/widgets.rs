@@ -4746,7 +4746,12 @@ impl Editor {
             self.flyout_dirty = true;
             return;
         }
-        let previous = self.workspace.clone();
+        let local = self.local_edit.is_some() && !variable
+            && self.workspace.blocks.get(&edit.block).is_some_and(|b| b.opcode != "control_stop");
+        if local && self.workspace.blocks[&edit.block].fields.get(&name) == Some(&field) {
+            return;
+        }
+        let previous = (!local).then(|| self.workspace.clone());
         let optional_shadow = self
             .workspace
             .blocks
@@ -4785,30 +4790,27 @@ impl Editor {
         {
             self.activate_edited_optional_shadow(&edit.block, shadow);
         }
-        let target_root = {
-            let parents = self.workspace.parents();
-            let mut cur = edit.block.as_str();
-            while let Some(parent) = parents.get(cur) {
-                cur = parent.parent().as_str();
-            }
-            cur.to_owned()
-        };
-        let layout = Layout::build(
-            ctx,
-            &self.workspace,
-            &self.definitions,
-            palette,
-            None,
-            |b, a| toolbox::menu_options(&self.workspace, state, b, a),
-        );
-        if !self
-            .addon_settings
-            .as_deref()
-            .is_some_and(|s| s.enabled("no-script-bumping"))
+        let mut layout = self.layout_after_edit(ctx, state, palette, [Some(&edit.block), None]);
+        if !self.addon_settings.as_deref().is_some_and(|s| s.enabled("no-script-bumping"))
+            && let Some(index) = layout.script_index_of(&edit.block)
         {
-            connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
+            let bumps = connect::bump_neighbours(
+                &mut self.workspace, &layout, &self.definitions, &layout.scripts[index].root,
+            );
+            if !bumps.is_empty() {
+                for (index, delta) in bumps {
+                    layout.translate_script(index, delta);
+                }
+                layout.rebuild_spatial_index();
+            }
         }
-        self.finish(previous, rt);
+        if let Some(previous) = previous {
+            self.finish(previous, rt);
+        } else {
+            self.local_edit = Some(true);
+            self.binary_hash = None;
+        }
+        self.adopt_layout(layout);
     }
 
     pub(super) fn show_dialog(

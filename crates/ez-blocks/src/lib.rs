@@ -168,6 +168,7 @@ pub struct BlocksEditor {
     loaded_sections: BTreeSet<BlockSection>,
     loaded: bool,
     body_only: bool,
+    next_block_id: u32,
     range_path: Option<RangePath>,
     reload_needed: bool,
     reset_viewport: bool,
@@ -200,6 +201,7 @@ impl BlocksEditor {
             loaded_sections: BTreeSet::new(),
             loaded: false,
             body_only: false,
+            next_block_id: 1,
             range_path: None,
             reload_needed: false,
             reset_viewport: false,
@@ -296,15 +298,7 @@ impl BlocksEditor {
         ) else {
             return false;
         };
-        let internal = block_ref(id);
-        let internal = if self.editor.workspace().blocks.contains_key(&internal) {
-            internal
-        } else {
-            self.workspace_to_block
-                .iter()
-                .find(|(_, value)| **value == id)
-                .map_or(internal, |(key, _)| key.clone())
-        };
+        let internal = self.internal_id(id);
         self.editor.preview_field(
             internal,
             time_field(&params[param]),
@@ -413,15 +407,9 @@ impl BlocksEditor {
         if edited {
             let signatures_before = user_function_signatures(&self.project);
             let vars = self.project.vars.clone();
-            let id_map = xml_read::apply_workspace(
-                self.editor.workspace(),
-                &mut self.project,
-                &self.workspace_to_block,
-                Some(self.section),
-            );
+            self.apply_workspace();
             let signatures_changed = signatures_before != user_function_signatures(&self.project);
             self.body_only = events.is_empty() && !signatures_changed && vars == self.project.vars;
-            self.workspace_to_block.extend(id_map);
             if signatures_changed || vars != self.project.vars {
                 self.state.targets = section_targets(&self.project);
                 self.editor
@@ -481,12 +469,7 @@ impl BlocksEditor {
             // 新しい対象の配置とスクロール範囲ができてから合わせる。
             self.section_switch_pending = false;
         } else if let Some(reveal) = self.reveal_pending {
-            let internal = self
-                .workspace_to_block
-                .iter()
-                .find(|(_, project_id)| **project_id == reveal)
-                .map(|(internal, _)| internal.clone())
-                .unwrap_or_else(|| block_ref(reveal));
+            let internal = self.internal_id(reveal);
             if self.editor.focus_block_start(&internal) {
                 self.reveal_pending = None;
             }
@@ -516,14 +499,36 @@ impl BlocksEditor {
         };
         if changed {
             self.editor.take_local_edit();
-            self.workspace_to_block.extend(xml_read::apply_workspace(
-                self.editor.workspace(),
-                &mut self.project,
-                &self.workspace_to_block,
-                Some(self.section),
-            ));
+            self.apply_workspace();
             self.pending_events.push(BlocksEvent::Edited);
         }
+    }
+
+    fn apply_workspace(&mut self) {
+        let id_map = xml_read::apply_workspace(
+            self.editor.workspace(),
+            &mut self.project,
+            &self.workspace_to_block,
+            Some(self.section),
+            &mut self.next_block_id,
+        );
+        self.workspace_to_block.extend(
+            id_map
+                .into_iter()
+                .filter(|(key, _)| parse_block_ref(key).is_none()),
+        );
+    }
+
+    fn internal_id(&self, id: BlockId) -> String {
+        let stable = block_ref(id);
+        let blocks = &self.editor.workspace().blocks;
+        if blocks.contains_key(&stable) {
+            return stable;
+        }
+        self.workspace_to_block
+            .iter()
+            .find(|(key, value)| **value == id && blocks.contains_key(*key))
+            .map_or(stable, |(key, _)| key.clone())
     }
 
     fn project_block_id(&self, internal: &str) -> Option<BlockId> {
@@ -547,6 +552,7 @@ impl BlocksEditor {
     }
 
     fn reload(&mut self) {
+        self.next_block_id = xml_read::next_block_id(&self.project);
         self.range_path = None;
         self.editor.clear_field_preview();
         let positions = self.positions_override.take().unwrap_or_else(|| {

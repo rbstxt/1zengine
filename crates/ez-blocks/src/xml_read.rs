@@ -48,7 +48,8 @@ fn workspace_to_project_inner(
     section: Option<BlockSection>,
 ) -> WorkspaceConversion {
     let mut project = base.clone();
-    let id_map = apply_workspace(workspace, &mut project, previous_ids, section);
+    let mut next = next_block_id(base);
+    let id_map = apply_workspace(workspace, &mut project, previous_ids, section, &mut next);
     WorkspaceConversion { project, id_map }
 }
 
@@ -57,9 +58,14 @@ pub(crate) fn apply_workspace(
     project: &mut Project,
     previous_ids: &BTreeMap<String, BlockId>,
     section: Option<BlockSection>,
+    next: &mut u32,
 ) -> BTreeMap<String, BlockId> {
     let base = &*project;
-    let mut ids = IdAllocator::new(base, previous_ids);
+    let mut ids = IdAllocator {
+        previous: previous_ids,
+        next: *next,
+        map: BTreeMap::new(),
+    };
     let system_functions: BTreeSet<String> = base
         .functions
         .iter()
@@ -148,6 +154,7 @@ pub(crate) fn apply_workspace(
         }
     }
 
+    *next = ids.next;
     ids.map
 }
 
@@ -891,57 +898,37 @@ fn count_numbered_fields(block: &WorkspaceBlock, prefix: &str) -> usize {
 
 struct IdAllocator<'a> {
     previous: &'a BTreeMap<String, BlockId>,
-    used: BTreeSet<u32>,
     next: u32,
     map: BTreeMap<String, BlockId>,
 }
 
-impl<'a> IdAllocator<'a> {
-    fn new(base: &Project, previous: &'a BTreeMap<String, BlockId>) -> Self {
-        let mut used = BTreeSet::new();
-        collect_project_ids(base, &mut used);
-        let next = used.iter().next_back().map_or(1, |id| id + 1);
-        Self {
-            previous,
-            used,
-            next,
-            map: BTreeMap::new(),
-        }
-    }
-
+impl IdAllocator<'_> {
     fn id_for(&mut self, internal: &str) -> BlockId {
-        if let Some(id) = self.previous.get(internal).copied() {
-            self.used.insert(id.0);
-            self.map.insert(internal.to_owned(), id);
-            return id;
-        }
-        if let Some(id) = parse_block_ref(internal) {
-            self.used.insert(id.0);
-            self.map.insert(internal.to_owned(), id);
-            return id;
-        }
-        while self.used.contains(&self.next) {
-            self.next += 1;
-        }
-        let id = BlockId(self.next);
-        self.used.insert(self.next);
-        self.next += 1;
+        let id = self
+            .previous
+            .get(internal)
+            .copied()
+            .or_else(|| parse_block_ref(internal))
+            .unwrap_or(BlockId(self.next));
+        self.next = self.next.max(id.0 + 1);
         self.map.insert(internal.to_owned(), id);
         id
     }
 }
 
-fn collect_project_ids(project: &Project, ids: &mut BTreeSet<u32>) {
-    collect_block_ids(&project.init, ids);
-    collect_block_ids(&project.frame, ids);
+pub(crate) fn next_block_id(project: &Project) -> u32 {
+    let mut next = 1;
+    collect_block_ids(&project.init, &mut next);
+    collect_block_ids(&project.frame, &mut next);
     for function in &project.functions {
-        collect_block_ids(&function.body, ids);
+        collect_block_ids(&function.body, &mut next);
     }
+    next
 }
 
-fn collect_block_ids(blocks: &[ProjectBlock], ids: &mut BTreeSet<u32>) {
+fn collect_block_ids(blocks: &[ProjectBlock], ids: &mut u32) {
     for block in blocks {
-        ids.insert(block.id.0);
+        *ids = (*ids).max(block.id.0 + 1);
         match &block.stmt {
             Stmt::If {
                 then, otherwise, ..

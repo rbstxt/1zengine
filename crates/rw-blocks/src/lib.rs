@@ -1152,6 +1152,18 @@ impl Editor {
         self.block_glows.clear();
     }
 
+    fn layout_after_edit(
+        &self, ctx: &Context, state: &AppState, palette: Palette, changed: [Option<&str>; 2],
+    ) -> Layout {
+        let previous = (self.local_edit.is_some() && !self.layout_dirty)
+            .then(|| (&self.layout, changed.map(|id| id.and_then(|id| self.layout.script_index_of(id)))));
+        Layout::build_reusing(
+            ctx, &self.workspace, &self.definitions, palette, None,
+            |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+            None, self.flatten, previous,
+        )
+    }
+
     /// Rebuild the workspace layout from the current model and invalidate dependents.
     ///
     /// Every place that assigns a fresh `Layout::build` must go through here: the Find Bar item
@@ -2059,7 +2071,6 @@ impl Editor {
         let origin_at = block.at;
         let offset = view.world(start) - origin_at;
         let at = self.view(workspace).world(start) - offset;
-        let source = source.clone();
         let mut floating = Workspace::default();
         let modifiers = ctx.input(|input| input.modifiers);
         let has_parent = source.parent_of(id.as_str()).is_some();
@@ -2079,6 +2090,7 @@ impl Editor {
         let duplicate_argument = src_shadow && src_opcode.starts_with("argument_reporter_");
         let is_duplicate =
             from_flyout || duplicate_argument || behavior.is_some_and(|behavior| behavior.duplicate);
+        let source = if from_flyout { source.duplicate_source(&id) } else { source.clone() };
         let (root, before, hidden_script) = if is_duplicate {
             let Some(root) = floating.import(&source, &id, Pos2::ZERO, !single, || self.new_id())
             else {
@@ -2121,7 +2133,12 @@ impl Editor {
             }
             self.workspace.remove_tree(&id);
             if root_script.is_none() {
-                self.layout_dirty = true;
+                if self.local_edit.is_some() {
+                    let layout = self.layout_after_edit(ctx, state, palette, [Some(&id), None]);
+                    self.adopt_layout(layout);
+                } else {
+                    self.layout_dirty = true;
+                }
             }
             (id, Some(source), root_script)
         };

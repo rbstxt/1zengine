@@ -1007,7 +1007,7 @@ impl Editor {
             return;
         };
         let dragged_from_workspace = drag.before.is_some();
-        let before = drag.before.unwrap_or_else(|| self.workspace.clone());
+        let before = drag.before.or_else(|| self.local_edit.is_none().then(|| self.workspace.clone()));
         let no_bumping = self
             .addon_settings
             .as_deref()
@@ -1027,6 +1027,10 @@ impl Editor {
                 comment.at += delta;
             }
             let fast_translate_script = drag.snap.is_none().then_some(drag.hidden_script).flatten();
+            let changed = drag.snap.as_ref().map(|snap| match &snap.dock {
+                connect::Dock::At(socket, _) => socket.parent().clone(),
+                connect::Dock::Before(id) | connect::Dock::Surround { target: id, .. } => id.clone(),
+            });
             connect::drop(
                 &mut self.workspace,
                 moving,
@@ -1056,7 +1060,7 @@ impl Editor {
                     }
                 }
                 self.selected_block = Some(drag.root);
-                self.finish(before, rt);
+                self.finish_drop(before, rt);
                 if did_snap && let Some(settings) = self.addon_settings.as_deref() {
                     settings.play_editor_sound("click");
                 }
@@ -1065,14 +1069,7 @@ impl Editor {
                 self.press = None;
                 return;
             }
-            let mut layout = Layout::build(
-                ctx,
-                &self.workspace,
-                &self.definitions,
-                palette,
-                None,
-                |b, a| toolbox::menu_options(&self.workspace, state, b, a),
-            );
+            let mut layout = self.layout_after_edit(ctx, state, palette, [changed.as_deref(), Some(&drag.root)]);
             if !no_bumping && let Some(index) = layout.script_index_of(&drag.root) {
                 let target_root = &layout.scripts[index].root;
                 let bumps = connect::bump_neighbours(
@@ -1089,7 +1086,7 @@ impl Editor {
                 }
             }
             self.selected_block = Some(drag.root);
-            self.finish(before, rt);
+            self.finish_drop(before, rt);
             if did_snap && let Some(settings) = self.addon_settings.as_deref() {
                 settings.play_editor_sound("click");
             }
@@ -1099,11 +1096,20 @@ impl Editor {
         } else {
             self.selected_block = None;
         }
-        self.finish(before, rt);
+        self.finish_drop(before, rt);
         if dragged_from_workspace && let Some(settings) = self.addon_settings.as_deref() {
             settings.play_editor_sound("delete");
         }
         self.press = None;
+    }
+
+    fn finish_drop(&mut self, before: Option<Workspace>, rt: &mut dyn Runtime) {
+        if let Some(before) = before {
+            self.finish(before, rt);
+        } else {
+            self.local_edit = Some(true);
+            self.binary_hash = None;
+        }
     }
 
     fn drag_target(&self, mut id: Id, from_flyout: bool) -> Option<Id> {

@@ -25,7 +25,7 @@ jobs:
           save-if: false
       - name: 操作と頂点の検証
         run: |
-          cargo test -p rw-blocks --lib -- steady_code_pane_frames raw_wheel_matches wheel_over_flyout zoom_range_speed
+          cargo test -p rw-blocks --lib -- reused_script_matches steady_code_pane_frames raw_wheel_matches wheel_over_flyout zoom_range_speed
           cargo test -p rw-paint --lib -- costume_canvas_hover_and_drag vector_patch_matches
       - name: 同一ランナーで変更前後を計測
         env:
