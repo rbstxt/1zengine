@@ -77,6 +77,7 @@ const SHADER: &str = include_str!("shader.wgsl");
 pub struct Renderer {
     pipelines: [wgpu::RenderPipeline; 5],
     direct: wgpu::RenderPipeline,
+    direct_bright: wgpu::RenderPipeline,
     batches: Vec<fill::Batch>,
     mode: FillMode,
     compiled: Vec<DrawCommand>,
@@ -279,6 +280,7 @@ impl Renderer {
         let bind = bind_group(device, &layout, &uniform, atlas.texture(), &sampler, &items);
         Self {
             direct: pipeline("vs_image", "fs_direct"),
+            direct_bright: pipeline("vs_image", "fs_direct_bright"),
             pipelines: [
                 pipeline("vs_main", "fs_main"),
                 pipeline("vs_image", "fs_image"),
@@ -550,10 +552,10 @@ impl Renderer {
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_bind_group(0, &self.bind, &[]);
         for batch in &self.batches[self.range.start as usize..self.range.end as usize] {
-            let pipeline = if self.atlas.bordered && batch.shader == fill::Shader::Image {
-                &self.direct
-            } else {
-                &self.pipelines[batch.shader as usize]
+            let pipeline = match (self.atlas.bordered, batch.shader) {
+                (true, fill::Shader::Image) => &self.direct,
+                (true, fill::Shader::Bright) => &self.direct_bright,
+                _ => &self.pipelines[batch.shader as usize],
             };
             pass.set_pipeline(pipeline);
             pass.draw_indexed(0..6, 0, batch.instances.clone());

@@ -665,13 +665,22 @@ fn fs_fish(v: FishOut) -> @location(0) vec4<f32> {
     return sample_atlas(v.crop.xy + uv * v.crop.zw, item) * v.effect.y;
 }
 
-@fragment
-fn fs_bright(v: ImageOut) -> @location(0) vec4<f32> {
-    let tex = textureSampleLevel(atlas_tex, atlas_samp, v.uv, i32(v.layer), 0.0);
+fn bright(v: ImageOut, uv: vec2<f32>) -> vec4<f32> {
+    let tex = textureSampleLevel(atlas_tex, atlas_samp, uv, i32(v.layer), 0.0);
     // 乗算済みなので明るさの増分と上限にもアルファを掛ける。
     let limit = tex.a + EPSILON;
     let rgb = clamp(tex.rgb + v.brightness * limit, vec3<f32>(0.0), vec3<f32>(limit));
     return vec4<f32>(rgb, tex.a) * v.alpha;
+}
+
+@fragment
+fn fs_bright(v: ImageOut) -> @location(0) vec4<f32> {
+    return bright(v, clamp(v.uv, v.limits.xy, v.limits.zw));
+}
+
+@fragment
+fn fs_direct_bright(v: ImageOut) -> @location(0) vec4<f32> {
+    return bright(v, v.uv);
 }
 
 @fragment

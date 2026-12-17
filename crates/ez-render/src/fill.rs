@@ -265,7 +265,7 @@ pub(super) fn compile(
                 fish_ring(c, hole, coverage.outer, output);
                 *extra -= 15;
             }
-        } else if mode == FillMode::Full && atlas.bordered && image(&c) {
+        } else if mode == FillMode::Full && image(&c) {
             shader = Shader::Bright;
             c.b = atlas.items()[c.costume as usize].crop;
         }
