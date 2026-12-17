@@ -84,10 +84,15 @@ pub(crate) fn blocks_svg(blocks: &[&PlacedBlock], bounds: Rect, bold: bool, shad
                 }
                 Visual::ColorSwatch { rect, color: fill, border }
                 | Visual::Checkbox { rect, fill, border } => {
+                    let radius = if matches!(decoration, Visual::ColorSwatch { .. }) {
+                        rect.height() * 0.5
+                    } else {
+                        2.0
+                    };
                     let r = rect.translate(block.at.to_vec2());
                     let _ = write!(
                         svg,
-                        r#"<rect x="{}" y="{}" width="{}" height="{}" rx="2" ry="2" fill="{}" stroke="{}" stroke-width="1"/>"#,
+                        r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{radius}" ry="{radius}" fill="{}" stroke="{}" stroke-width="1"/>"#,
                         r.min.x,
                         r.min.y,
                         r.width(),

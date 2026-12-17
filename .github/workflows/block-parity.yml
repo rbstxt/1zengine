@@ -1,0 +1,56 @@
+name: ブロックの見た目の一致
+on:
+  pull_request:
+    paths:
+      - "crates/rw-blocks/**"
+      - "crates/rw-theme/**"
+      - "crates/ez-blocks/**"
+      - "crates/ez-core/**"
+      - "crates/ez-app/assets/sample.1z"
+      - "tools/block-parity/**"
+      - ".github/workflows/block-parity.yml"
+  workflow_dispatch:
+concurrency:
+  group: block-parity-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libfontconfig-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: block-parity
+      - name: 1zengine の配置を書き出す
+        run: |
+          mkdir -p "$RUNNER_TEMP/bp"
+          cargo run -p ez-blocks --example layout_report -- crates/ez-app/assets/sample.1z "$RUNNER_TEMP/bp/report.json"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Scratch Blocks を取る
+        run: |
+          bash tools/block-parity/fetch.sh "$RUNNER_TEMP/scratch-blocks"
+          npm install --prefix "$RUNNER_TEMP/bptool" playwright@1
+          "$RUNNER_TEMP/bptool/node_modules/.bin/playwright" install --with-deps chromium
+      - name: 比べる
+        run: |
+          status=0
+          NODE_PATH="$RUNNER_TEMP/bptool/node_modules" node tools/block-parity/compare.mjs \
+            --report "$RUNNER_TEMP/bp/report.json" --blocks "$RUNNER_TEMP/scratch-blocks" \
+            --out "$RUNNER_TEMP/bp" || status=1
+          cat "$RUNNER_TEMP/bp/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: block-parity
+          path: ${{ runner.temp }}/bp
+          if-no-files-found: warn
