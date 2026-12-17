@@ -367,7 +367,10 @@ impl WaveformPeaks {
     }
 
     fn aligned_level(&self, pos: usize, remaining: usize) -> Option<(usize, usize)> {
-        if self.levels.is_empty() || !pos.is_multiple_of(BASE_FRAMES_PER_COLUMN) {
+        if self.levels.is_empty()
+            || !pos.is_multiple_of(BASE_FRAMES_PER_COLUMN)
+            || remaining < BASE_FRAMES_PER_COLUMN
+        {
             return None;
         }
         let block = pos / BASE_FRAMES_PER_COLUMN;
