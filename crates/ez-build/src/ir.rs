@@ -284,7 +284,7 @@ impl SExpr {
     }
 }
 
-fn binary(op: BinaryOp, a: SExpr, b: SExpr) -> SExpr {
+pub(crate) fn binary(op: BinaryOp, a: SExpr, b: SExpr) -> SExpr {
     if let (Some(x), Some(y)) = (a.const_val(), b.const_val()) {
         return match const_binary(op, &x, &y) {
             ConstVal::Num(n) => SExpr::Num(n),

@@ -1,13 +1,13 @@
 //! 標準ブロックの展開。
 
-use ez_core::{Assign, Builtin, Clock, Expr, MathOp, Output, Place};
+use ez_core::{Assign, BinaryOp, Builtin, Clock, Expr, MathOp, Output, Place};
 
 use crate::generate::{
     Ctx, EFF_BRIGHT, EFF_COLOR, EFF_GHOST, EFF_NAMES, EffectOverride, FlagSpec, Gen, Track,
 };
 use crate::ir::{
-    ConstVal, SExpr, SStmt, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length, s_lt,
-    s_math, s_mod, s_mul, s_not, s_or, s_pow, s_sub, scratch_mod,
+    ConstVal, SExpr, SStmt, binary, s_add, s_and, s_contains, s_div, s_eq, s_gt, s_join, s_length,
+    s_lt, s_math, s_mod, s_mul, s_not, s_or, s_pow, s_sub, scratch_mod,
 };
 use crate::shapes::ShockwaveNeed;
 
@@ -609,62 +609,216 @@ impl<'a> Gen<'a> {
 
     // ---------- Easing ----------
 
-    fn easing_t(&mut self, start: &SExpr, length: &SExpr, offset: &SExpr) -> (SExpr, Vec<SStmt>) {
+    /// 進み具合 `~ea_t` を0から1に収めて求める。
+    fn easing_t(&mut self, start: &SExpr, length: &SExpr) -> (SExpr, Vec<SStmt>) {
         let t = self.temp("ea_t", "~ea_t", true);
         let beat = self.clock_temp_pub(Clock::Beat);
-        let raw = s_div(
-            s_sub(s_sub(beat, offset.clone()), start.clone()),
-            length.clone(),
-        );
+        let raw = s_div(s_sub(beat, start.clone()), length.clone());
         let mut out = vec![self.set_temp_pub(&t, raw)];
-        out.push(SStmt::If {
-            cond: s_lt(t.clone(), SExpr::Num(0.0)),
-            then: vec![self.set_temp_pub(&t, SExpr::Num(0.0))],
-            els: Vec::new(),
-        });
-        out.push(SStmt::If {
-            cond: s_gt(t.clone(), SExpr::Num(1.0)),
-            then: vec![self.set_temp_pub(&t, SExpr::Num(1.0))],
-            els: Vec::new(),
-        });
+        for (beyond, limit) in [(BinaryOp::Lt, 0.0), (BinaryOp::Gt, 1.0)] {
+            out.push(SStmt::If {
+                cond: binary(beyond, t.clone(), SExpr::Num(limit)),
+                then: vec![self.set_temp_pub(&t, SExpr::Num(limit))],
+                els: Vec::new(),
+            });
+        }
         (t, out)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn easing_single(
-        &mut self,
-        kind: &str,
-        target: &EaseTarget,
-        how: Assign,
-        start: &SExpr,
-        length: &SExpr,
-        from: &SExpr,
-        to: &SExpr,
-        offset: &SExpr,
-        power: &SExpr,
-        ctx: &Ctx,
-    ) -> Vec<SStmt> {
-        let (t, mut out) = self.easing_t(start, length, offset);
-        let one = SExpr::Num(1.0);
-        let e = match kind {
-            "Out" => s_sub(one.clone(), s_pow(s_sub(one, t.clone()), power.clone())),
-            "CircIn" => s_sub(
-                one.clone(),
-                s_math(MathOp::Sqrt, s_sub(one, s_pow(t.clone(), power.clone()))),
-            ),
-            "CircOut" => s_math(
-                MathOp::Sqrt,
-                s_sub(one.clone(), s_pow(s_sub(one, t.clone()), power.clone())),
-            ),
-            _ => s_pow(t.clone(), power.clone()),
-        };
-        let value = s_add(s_mul(e, s_sub(to.clone(), from.clone())), from.clone());
-        let mut part = self.assign_place(ctx, &target.place, how, value, target.index.clone());
-        out.append(&mut part);
-        out
+    fn easing_result(&mut self) -> SExpr {
+        self.temp("ea_result", "~er", true)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Easing の共通定義を1度だけ作り、その呼び出しを返す。`options` は定数なら定義に埋め込む。
+    fn call_easing(
+        &mut self,
+        kind: &str,
+        args: [(&str, SExpr); 4],
+        options: &[(&str, &SExpr)],
+        body: impl FnOnce(&mut Self, &[SExpr; 4], &[SExpr]) -> Vec<SStmt>,
+    ) -> SStmt {
+        let mut key = format!("easing:{kind}");
+        let mut params: Vec<String> = args.iter().map(|(name, _)| (*name).to_owned()).collect();
+        let inner = [0, 1, 2, 3].map(|i| SExpr::Arg {
+            name: params[i].clone(),
+        });
+        let mut call_args: Vec<SExpr> = args.into_iter().map(|(_, value)| value).collect();
+        let mut inner_options = Vec::new();
+        for (name, value) in options {
+            if let Some(value) = value.const_val() {
+                let value = value.to_number();
+                key.push_str(&format!(":{value}"));
+                inner_options.push(SExpr::Num(value));
+            } else {
+                key.push_str(":?");
+                params.push((*name).to_owned());
+                call_args.push((*value).clone());
+                inner_options.push(SExpr::Arg {
+                    name: (*name).to_owned(),
+                });
+            }
+        }
+        let def = match self.builtin_proc_defs.get(&key) {
+            Some(def) => *def,
+            None => {
+                let body = body(self, &inner, &inner_options);
+                let arg_ids = params.iter().map(|_| self.next_id()).collect();
+                let def = self.extra_def_base + self.extra_defs.len();
+                self.extra_defs.push(crate::ir::DefInfo {
+                    proccode: format!(
+                        "~e{}{}",
+                        self.builtin_proc_defs.len(),
+                        " %s".repeat(params.len())
+                    ),
+                    direct_params: params,
+                    arg_ids,
+                    warp: true,
+                    body,
+                });
+                self.builtin_proc_defs.insert(key, def);
+                def
+            }
+        };
+        SStmt::Call {
+            def,
+            args: call_args,
+        }
+    }
+
+    /// `base + delta * t^power`。円弧なら `t^power` の代わりに `sqrt(1 - t^power)`。
+    fn easing_curve(
+        &mut self,
+        arc: bool,
+        start: SExpr,
+        length: SExpr,
+        base: SExpr,
+        delta: SExpr,
+        power: &SExpr,
+    ) -> SStmt {
+        self.call_easing(
+            if arc { "arc" } else { "power" },
+            [("s", start), ("l", length), ("b", base), ("d", delta)],
+            &[("p", power)],
+            |g, [start, length, base, delta], options| {
+                let (t, mut out) = g.easing_t(start, length);
+                let mut e = s_pow(t, options[0].clone());
+                if arc {
+                    e = s_math(MathOp::Sqrt, s_sub(SExpr::Num(1.0), e));
+                }
+                let result = g.easing_result();
+                out.push(g.set_temp_pub(&result, s_add(base.clone(), s_mul(delta.clone(), e))));
+                out
+            },
+        )
+    }
+
+    /// 種類の決まった Easing の値を `~er` に求める文。InOut は前半と後半の2つになる。
+    ///
+    /// 終わりから逆に進めると Out は In に、CircOut は CircIn になるので、定義は増やさない。
+    fn easing_parts(&mut self, name: &str, params: &EaseParams) -> Vec<SStmt> {
+        let EaseParams {
+            start,
+            length,
+            from,
+            to,
+            offset,
+            power,
+            speed,
+        } = params;
+        let start = if *offset == SExpr::Num(0.0) {
+            start.clone()
+        } else {
+            s_add(start.clone(), offset.clone())
+        };
+        let up = s_sub(to.clone(), from.clone());
+        let down = s_sub(from.clone(), to.clone());
+        // 長さが0なら進み具合は0か1だけで、逆にたどると符号のない0で割ってしまう。
+        let instant = length
+            .const_val()
+            .is_some_and(|length| length.to_number() == 0.0);
+        let back = |length: &SExpr| s_mul(length.clone(), SExpr::Num(-1.0));
+        let end = s_add(start.clone(), length.clone());
+        match name {
+            "In" => vec![self.easing_curve(false, start, length.clone(), from.clone(), up, power)],
+            "CircIn" => {
+                vec![self.easing_curve(true, start, length.clone(), to.clone(), down, power)]
+            }
+            "CircOut" if instant => {
+                vec![self.easing_curve(true, start, length.clone(), to.clone(), down, power)]
+            }
+            "CircOut" => {
+                vec![self.easing_curve(true, end, back(length), from.clone(), up, power)]
+            }
+            "InOut" if !instant => {
+                let half_length = s_div(length.clone(), SExpr::Num(2.0));
+                let half = s_div(up, SExpr::Num(2.0));
+                let first = self.easing_curve(
+                    false,
+                    start,
+                    half_length.clone(),
+                    from.clone(),
+                    half.clone(),
+                    power,
+                );
+                let falling = s_mul(half.clone(), SExpr::Num(-1.0));
+                let second =
+                    self.easing_curve(false, end, back(&half_length), half, falling, power);
+                vec![first, second]
+            }
+            "Elastic" => vec![self.call_easing(
+                "elastic",
+                [
+                    ("s", start),
+                    ("l", length.clone()),
+                    ("b", to.clone()),
+                    ("d", down),
+                ],
+                &[("p", power), ("v", speed)],
+                |g, [start, length, base, delta], options| {
+                    let (t, mut out) = g.easing_t(start, length);
+                    let k = s_pow(s_sub(SExpr::Num(1.0), t), options[0].clone());
+                    let p = g.temp("ea_p", "~ea_p", true);
+                    let beat = g.clock_temp_pub(Clock::Beat);
+                    let turn = s_mul(
+                        s_mul(s_sub(beat, start.clone()), SExpr::Num(360.0)),
+                        options[1].clone(),
+                    );
+                    out.push(g.set_temp_pub(&p, turn));
+                    out.push(SStmt::If {
+                        cond: s_lt(p.clone(), SExpr::Num(0.0)),
+                        then: vec![g.set_temp_pub(&p, SExpr::Num(0.0))],
+                        els: Vec::new(),
+                    });
+                    let result = g.easing_result();
+                    let value = s_add(
+                        s_mul(s_mul(s_math(MathOp::Cos, p), delta.clone()), k),
+                        base.clone(),
+                    );
+                    out.push(g.set_temp_pub(&result, value));
+                    out
+                },
+            )],
+            _ if instant => {
+                vec![self.easing_curve(false, start, length.clone(), from.clone(), up, power)]
+            }
+            _ => vec![self.easing_curve(false, end, back(length), to.clone(), down, power)],
+        }
+    }
+
+    /// 2つに分けた結果を足し、1つの値にする。
+    fn easing_total(&mut self, parts: Vec<SStmt>) -> (Vec<SStmt>, SExpr) {
+        let result = self.easing_result();
+        let mut parts = parts.into_iter();
+        let mut out: Vec<SStmt> = parts.next().into_iter().collect();
+        let Some(second) = parts.next() else {
+            return (out, result);
+        };
+        let half = self.temp("ea_half", "~ea_half", true);
+        out.push(self.set_temp_pub(&half, result.clone()));
+        out.push(second);
+        (out, s_add(half, result))
+    }
+
     fn easing_named(
         &mut self,
         name: &str,
@@ -673,100 +827,20 @@ impl<'a> Gen<'a> {
         params: &EaseParams,
         ctx: &Ctx,
     ) -> Vec<SStmt> {
-        match name {
-            "InOut" => {
-                let mid = s_div(
-                    s_add(params.from.clone(), params.to.clone()),
-                    SExpr::Num(2.0),
-                );
-                let half_len = s_div(params.length.clone(), SExpr::Num(2.0));
-                let mut out = self.easing_single(
-                    "In",
-                    target,
-                    how,
-                    &params.start,
-                    &half_len,
-                    &params.from,
-                    &mid,
-                    &params.offset,
-                    &params.power,
-                    ctx,
-                );
-                let front_start = s_add(params.start.clone(), half_len.clone());
-                let back_to = s_sub(mid.clone(), params.from.clone());
-                let mut back = self.easing_single(
-                    "Out",
-                    target,
-                    Assign::Add,
-                    &front_start,
-                    &half_len,
-                    &SExpr::Num(0.0),
-                    &back_to,
-                    &params.offset,
-                    &params.power,
-                    ctx,
-                );
-                out.append(&mut back);
-                out
+        let parts = self.easing_parts(name, params);
+        if matches!(how, Assign::Mul | Assign::Join) && parts.len() == 2 {
+            // 掛け算では前半だけを掛け、後半は足す。
+            let mut out = Vec::new();
+            for (part, how) in parts.into_iter().zip([how, Assign::Add]) {
+                out.push(part);
+                let value = self.easing_result();
+                out.extend(self.assign_place(ctx, &target.place, how, value, target.index.clone()));
             }
-            "Elastic" => {
-                let (t, mut out) = self.easing_t(&params.start, &params.length, &params.offset);
-                let k = s_pow(s_sub(SExpr::Num(1.0), t), params.power.clone());
-                let p = self.temp("ea_p", "~ea_p", true);
-                let beat = self.clock_temp_pub(Clock::Beat);
-                let raw_p = s_mul(
-                    s_mul(
-                        s_sub(s_sub(beat, params.offset.clone()), params.start.clone()),
-                        SExpr::Num(360.0),
-                    ),
-                    params.speed.clone(),
-                );
-                out.push(self.set_temp_pub(&p, raw_p));
-                out.push(SStmt::If {
-                    cond: s_lt(p.clone(), SExpr::Num(0.0)),
-                    then: vec![self.set_temp_pub(&p, SExpr::Num(0.0))],
-                    els: Vec::new(),
-                });
-                let value = s_add(
-                    s_mul(
-                        s_mul(
-                            s_math(MathOp::Cos, p),
-                            s_sub(params.from.clone(), params.to.clone()),
-                        ),
-                        k,
-                    ),
-                    params.to.clone(),
-                );
-                let mut part =
-                    self.assign_place(ctx, &target.place, how, value, target.index.clone());
-                out.append(&mut part);
-                out
-            }
-            "Out" | "In" | "CircIn" | "CircOut" => self.easing_single(
-                name,
-                target,
-                how,
-                &params.start,
-                &params.length,
-                &params.from,
-                &params.to,
-                &params.offset,
-                &params.power,
-                ctx,
-            ),
-            _ => self.easing_single(
-                "Out",
-                target,
-                how,
-                &params.start,
-                &params.length,
-                &params.from,
-                &params.to,
-                &params.offset,
-                &params.power,
-                ctx,
-            ),
+            return out;
         }
+        let (mut out, value) = self.easing_total(parts);
+        out.extend(self.assign_place(ctx, &target.place, how, value, target.index.clone()));
+        out
     }
 
     fn gen_easing(
@@ -831,40 +905,60 @@ impl<'a> Gen<'a> {
         kind_s: &SExpr,
         params: &EaseParams,
         ctx: &Ctx,
-        track: &mut Track,
+        _track: &mut Track,
     ) -> Vec<SStmt> {
-        const KINDS: [&str; 6] = ["In", "Out", "InOut", "CircIn", "CircOut", "Elastic"];
-        let entry = track.clone();
-        let mut branch_tracks: Vec<Track> = Vec::new();
-        let mut branch_stmts: Vec<Vec<SStmt>> = Vec::new();
-        for name in KINDS {
-            let mut t = entry.clone();
-            let stmts = self.easing_named(name, target, how, params, ctx);
-            let _ = &mut t;
-            branch_stmts.push(stmts);
-            branch_tracks.push(entry.clone());
+        if let Some(kind) = kind_s.const_val() {
+            return self.easing_named(&kind.to_scratch_string(), target, how, params, ctx);
         }
-        let _ = track;
-        // 最後のフォールバックは Out。
-        let mut fallback_track = entry.clone();
-        let fallback = self.easing_named("Out", target, how, params, ctx);
-        let _ = &mut fallback_track;
-        branch_tracks.push(entry);
-        let mut merged = branch_tracks[0].clone();
-        for t in branch_tracks.iter().skip(1) {
-            merged = Track::merge(&merged, t);
+        if matches!(how, Assign::Mul | Assign::Join) {
+            return Self::easing_by_kind(kind_s, |name| {
+                self.easing_named(name, target, how, params, ctx)
+            });
         }
-        *track = merged;
-        let mut current = fallback;
-        for (i, name) in KINDS.iter().enumerate().rev() {
-            if i == KINDS.len() - 1 && name == &"Elastic" {
-                // Elastic の次はフォールバック。
-            }
-            let cond = s_eq(kind_s.clone(), SExpr::Text(name.to_string()));
-            let branch = branch_stmts[i].clone();
+        let start = s_add(params.start.clone(), params.offset.clone());
+        let mut out = vec![self.call_easing(
+            "any",
+            [
+                ("s", start),
+                ("l", params.length.clone()),
+                ("b", params.from.clone()),
+                ("e", params.to.clone()),
+            ],
+            &[("p", &params.power), ("v", &params.speed), ("k", kind_s)],
+            |g, [start, length, from, to], options| {
+                let params = EaseParams {
+                    start: start.clone(),
+                    length: length.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                    offset: SExpr::Num(0.0),
+                    power: options[0].clone(),
+                    speed: options[1].clone(),
+                };
+                Self::easing_by_kind(&options[2], |name| {
+                    let parts = g.easing_parts(name, &params);
+                    let single = parts.len() == 1;
+                    let (mut out, value) = g.easing_total(parts);
+                    if !single {
+                        let result = g.easing_result();
+                        out.push(g.set_temp_pub(&result, value));
+                    }
+                    out
+                })
+            },
+        )];
+        let value = self.easing_result();
+        out.extend(self.assign_place(ctx, &target.place, how, value, target.index.clone()));
+        out
+    }
+
+    /// 実行時の種類で分ける。知らない種類は Out にする。
+    fn easing_by_kind(kind: &SExpr, mut make: impl FnMut(&str) -> Vec<SStmt>) -> Vec<SStmt> {
+        let mut current = make("Out");
+        for name in ["In", "InOut", "CircIn", "CircOut", "Elastic"] {
             current = vec![SStmt::If {
-                cond,
-                then: branch,
+                cond: s_eq(kind.clone(), SExpr::Text(name.to_owned())),
+                then: make(name),
                 els: current,
             }];
         }
@@ -1195,20 +1289,22 @@ impl<'a> Gen<'a> {
             self.set_temp_pub(&first_var, first_s),
             self.set_temp_pub(&count_var, count_s.clone()),
         ];
-        out.push(SStmt::RepeatUntil {
-            cond: s_not(s_lt(
-                SExpr::ListLen {
+        if !self.fixed_lists.contains(&place.var) {
+            out.push(SStmt::RepeatUntil {
+                cond: s_not(s_lt(
+                    SExpr::ListLen {
+                        id: list_id.to_owned(),
+                        name: list_name.to_owned(),
+                    },
+                    s_add(first_var.clone(), count_var.clone()),
+                )),
+                body: vec![SStmt::AddToList {
                     id: list_id.to_owned(),
                     name: list_name.to_owned(),
-                },
-                s_add(first_var.clone(), count_var.clone()),
-            )),
-            body: vec![SStmt::AddToList {
-                id: list_id.to_owned(),
-                name: list_name.to_owned(),
-                item: SExpr::Text(String::new()),
-            }],
-        });
+                    item: SExpr::Text(String::new()),
+                }],
+            });
+        }
         let offset_n = self.offset_for_order(
             order,
             i_var.clone(),

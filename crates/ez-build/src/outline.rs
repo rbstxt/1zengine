@@ -27,7 +27,7 @@ struct List<'a> {
     in_loop: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Hash, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Spot {
     list: usize,
     start: usize,

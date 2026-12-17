@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use ez_core::{BinaryOp, MathOp};
 
-use crate::ir::{DefInfo, SExpr, SStmt, format_num};
+use crate::ir::{DefInfo, SExpr, SStmt, format_num, short_id};
 
 enum ExprVal {
     Lit(String, bool),

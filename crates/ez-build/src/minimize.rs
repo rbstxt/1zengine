@@ -73,12 +73,14 @@ fn settle(defs: &mut Vec<DefInfo>, names: &mut Names<'_>) {
         }
         spread_init_constants(defs);
         drop_unread_writes(defs);
-        let locals = local_vars(defs);
+        let flow = Flow::new(defs);
         let writes = def_writes(defs);
-        for def in defs.iter_mut() {
-            let mut live = HashSet::new();
-            drop_dead_stores(&mut def.body, &mut live, &locals);
-            forward_once(&mut def.body, &HashSet::new(), &locals, &writes);
+        for (def, end) in defs.iter_mut().zip(&flow.after) {
+            drop_dead_stores(&mut def.body, &mut end.clone(), end, &flow);
+        }
+        let flow = Flow::new(defs);
+        for (def, end) in defs.iter_mut().zip(&flow.after) {
+            forward_once(&mut def.body, end, end, &flow, &writes);
         }
         inline_single_calls(defs, names);
         if total(defs) == before {
@@ -874,114 +876,180 @@ fn drop_unread_writes(defs: &mut [DefInfo]) {
     }
 }
 
-/// `live` を、この並びの前で生きている変数に変える。`exposed` は定義ごとの、自分で書く前に
-/// 読む変数。定義の中だけで使う変数を調べるときは空でよい。
-fn live_before(stmts: &[SStmt], live: &mut HashSet<String>, exposed: &[HashSet<String>]) {
-    for stmt in stmts.iter().rev() {
+/// 定義をまたいだ、変数の受け渡し。
+struct Flow {
+    /// 自分で書く前に読む変数。
+    exposed: Vec<HashSet<String>>,
+    /// 呼ぶと必ず書き直す変数。
+    sets: Vec<HashSet<String>>,
+    /// 終わったあとで、書き直す前に読まれる変数。
+    after: Vec<HashSet<String>>,
+}
+
+impl Flow {
+    fn new(defs: &[DefInfo]) -> Self {
+        let blank = vec![HashSet::new(); defs.len()];
+        let mut flow = Self {
+            exposed: blank.clone(),
+            sets: blank.clone(),
+            after: blank,
+        };
+        while flow.grow(|flow| {
+            for (i, def) in defs.iter().enumerate() {
+                // 途中で終わる定義は、書く前に終わるかもしれない。
+                if !contains_stop(&def.body) {
+                    flow.sets[i] = flow.always_sets(&def.body);
+                }
+            }
+        }) {}
+        while flow.grow(|flow| {
+            for (i, def) in defs.iter().enumerate() {
+                let mut live = HashSet::new();
+                flow.before(&def.body, &mut live, &HashSet::new());
+                flow.exposed[i] = live;
+            }
+        }) {}
+        while flow.grow(|flow| {
+            for (i, def) in defs.iter().enumerate() {
+                // 旗をもう一度押すと、前の値が残ったまま先頭から始まる。
+                let end = if def.proccode.is_empty() {
+                    flow.exposed[i].clone()
+                } else {
+                    flow.after[i].clone()
+                };
+                flow.after[i].extend(end.iter().cloned());
+                flow.note_calls(&def.body, &mut end.clone(), &end);
+            }
+        }) {}
+        flow
+    }
+
+    fn grow(&mut self, step: impl FnOnce(&mut Self)) -> bool {
+        let size = |flow: &Self| -> usize {
+            [&flow.exposed, &flow.sets, &flow.after]
+                .into_iter()
+                .flatten()
+                .map(HashSet::len)
+                .sum()
+        };
+        let before = size(self);
+        step(self);
+        size(self) != before
+    }
+
+    fn always_sets(&self, stmts: &[SStmt]) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for stmt in stmts {
+            match stmt {
+                SStmt::SetVar { id, .. } => {
+                    out.insert(id.clone());
+                }
+                SStmt::If { then, els, .. } => {
+                    let other = self.always_sets(els);
+                    out.extend(self.always_sets(then).intersection(&other).cloned());
+                }
+                SStmt::Call { def, .. } => out.extend(self.sets[*def].iter().cloned()),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// `live` を、文の前で生きている変数に変える。`end` は定義の終わりで生きている変数。
+    fn before_one(&self, stmt: &SStmt, live: &mut HashSet<String>, end: &HashSet<String>) {
         match stmt {
             SStmt::If { then, els, .. } => {
                 let mut other = live.clone();
-                live_before(then, live, exposed);
-                live_before(els, &mut other, exposed);
+                self.before(then, live, end);
+                self.before(els, &mut other, end);
                 live.extend(other);
             }
             SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
-                let mut inner = live.clone();
-                for (expr, _) in exprs(stmt) {
-                    inner.extend(reads_of(expr));
-                }
-                live_before(body, &mut inner, exposed);
-                live.extend(inner);
+                *live = self.around_loop(stmt, body, live, end);
             }
             SStmt::SetVar { id, .. } => {
                 live.remove(id);
             }
             SStmt::Call { def, .. } => {
-                live.extend(exposed.get(*def).into_iter().flatten().cloned());
+                live.retain(|id| !self.sets[*def].contains(id));
+                live.extend(self.exposed[*def].iter().cloned());
             }
-            SStmt::Stop => live.clear(),
+            SStmt::Stop => *live = end.clone(),
             _ => {}
         }
         for (expr, _) in exprs(stmt) {
             live.extend(reads_of(expr));
         }
     }
-}
 
-/// どの定義でも、読む前に必ず自分で書いている変数。定義をまたいで値を渡さない。
-fn local_vars(defs: &[DefInfo]) -> HashSet<String> {
-    let mut exposed = vec![HashSet::new(); defs.len()];
-    loop {
-        let mut changed = false;
-        for (i, def) in defs.iter().enumerate() {
-            let mut live = HashSet::new();
-            live_before(&def.body, &mut live, &exposed);
-            if live.len() != exposed[i].len() {
-                changed = true;
-                exposed[i] = live;
-            }
-        }
-        if !changed {
-            break;
+    fn before(&self, stmts: &[SStmt], live: &mut HashSet<String>, end: &HashSet<String>) {
+        for stmt in stmts.iter().rev() {
+            self.before_one(stmt, live, end);
         }
     }
-    let shared: HashSet<&String> = exposed.iter().flatten().collect();
-    let mut out = HashSet::new();
-    for def in defs {
-        fn collect(stmts: &[SStmt], shared: &HashSet<&String>, out: &mut HashSet<String>) {
-            for stmt in stmts {
-                if let SStmt::SetVar { id, .. } = stmt
-                    && !shared.contains(id)
-                {
-                    out.insert(id.clone());
-                }
-                for body in bodies(stmt) {
-                    collect(body, shared, out);
-                }
-            }
+
+    /// 繰り返しの本体の終わりで生きている変数。次の回が読むものも入る。
+    fn around_loop(
+        &self,
+        stmt: &SStmt,
+        body: &[SStmt],
+        live: &HashSet<String>,
+        end: &HashSet<String>,
+    ) -> HashSet<String> {
+        let mut around = live.clone();
+        for (expr, _) in exprs(stmt) {
+            around.extend(reads_of(expr));
         }
-        collect(&def.body, &shared, &mut out);
+        let mut entry = around.clone();
+        self.before(body, &mut entry, end);
+        around.extend(entry);
+        around
     }
-    out
+
+    /// 呼び出しのあとで生きている変数を、呼ばれる側に伝える。
+    fn note_calls(&mut self, stmts: &[SStmt], live: &mut HashSet<String>, end: &HashSet<String>) {
+        for stmt in stmts.iter().rev() {
+            match stmt {
+                SStmt::Call { def, .. } => self.after[*def].extend(live.iter().cloned()),
+                SStmt::If { then, els, .. } => {
+                    self.note_calls(then, &mut live.clone(), end);
+                    self.note_calls(els, &mut live.clone(), end);
+                }
+                SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
+                    let mut around = self.around_loop(stmt, body, live, end);
+                    self.note_calls(body, &mut around, end);
+                }
+                _ => {}
+            }
+            self.before_one(stmt, live, end);
+        }
+    }
 }
 
 /// 次に読む前に書き直される代入を消す。`live` は並びのあとで読まれる変数。
-fn drop_dead_stores(stmts: &mut Vec<SStmt>, live: &mut HashSet<String>, locals: &HashSet<String>) {
+fn drop_dead_stores(
+    stmts: &mut Vec<SStmt>,
+    live: &mut HashSet<String>,
+    end: &HashSet<String>,
+    flow: &Flow,
+) {
     let mut kept = Vec::with_capacity(stmts.len());
     for mut stmt in std::mem::take(stmts).into_iter().rev() {
         match &mut stmt {
-            SStmt::SetVar { id, .. } if locals.contains(id) => {
-                if !live.remove(id) {
-                    continue;
-                }
-            }
+            SStmt::SetVar { id, .. } if !live.contains(id) => continue,
             SStmt::If { then, els, .. } => {
-                let mut other = live.clone();
-                drop_dead_stores(then, live, locals);
-                drop_dead_stores(els, &mut other, locals);
-                live.extend(other);
+                drop_dead_stores(then, &mut live.clone(), end, flow);
+                drop_dead_stores(els, &mut live.clone(), end, flow);
             }
             SStmt::Repeat { .. } | SStmt::RepeatUntil { .. } => {
-                let mut around = live.clone();
-                for (expr, _) in exprs(&stmt) {
-                    around.extend(reads_of(expr));
-                }
-                let mut entry = around.clone();
-                for body in bodies(&stmt) {
-                    live_before(body, &mut entry, &[]);
-                }
-                around.extend(entry);
-                live.extend(around.iter().cloned());
+                let around = flow.around_loop(&stmt, bodies(&stmt)[0], live, end);
                 for body in bodies_mut(&mut stmt) {
-                    drop_dead_stores(body, &mut around.clone(), locals);
+                    drop_dead_stores(body, &mut around.clone(), end, flow);
                 }
             }
-            SStmt::Stop => live.clear(),
             _ => {}
         }
-        for (expr, _) in exprs(&stmt) {
-            live.extend(reads_of(expr));
-        }
+        flow.before_one(&stmt, live, end);
         kept.push(stmt);
     }
     kept.reverse();
@@ -992,6 +1060,9 @@ struct Trace<'a> {
     id: &'a str,
     inputs: HashSet<String>,
     defs: &'a [HashSet<String>],
+    flow: &'a Flow,
+    /// 定義の終わりで、この変数がまだ読まれる。
+    ends_with_it: bool,
     /// 式の元になる変数が書き換わった。
     killed: bool,
     reads: usize,
@@ -1042,9 +1113,11 @@ impl Trace<'_> {
                 self.killed |= self.inputs.contains(id);
             }
             if let SStmt::Call { def, .. } = stmt {
-                self.failed |= self.defs[*def].contains(self.id);
+                self.failed |=
+                    self.defs[*def].contains(self.id) || self.flow.exposed[*def].contains(self.id);
                 self.killed |= !self.defs[*def].is_disjoint(&self.inputs);
             }
+            self.failed |= self.ends_with_it && matches!(stmt, SStmt::Stop);
             self.killed |= matches!(stmt, SStmt::ResetTimer);
         }
     }
@@ -1065,7 +1138,8 @@ fn replace_in_stmts(stmts: &mut [SStmt], values: &HashMap<String, SExpr>) {
 fn forward_once(
     stmts: &mut Vec<SStmt>,
     live: &HashSet<String>,
-    locals: &HashSet<String>,
+    end_live: &HashSet<String>,
+    flow: &Flow,
     defs: &[HashSet<String>],
 ) {
     let mut i = 0;
@@ -1073,12 +1147,12 @@ fn forward_once(
         let mut after = live.clone();
         let nested = !bodies(&stmts[i]).is_empty();
         if nested {
-            live_before(&stmts[i + 1..], &mut after, &[]);
+            flow.before(&stmts[i + 1..], &mut after, end_live);
             if matches!(stmts[i], SStmt::Repeat { .. } | SStmt::RepeatUntil { .. }) {
-                live_before(&stmts[i..=i], &mut after, &[]);
+                after = flow.around_loop(&stmts[i], bodies(&stmts[i])[0], &after, end_live);
             }
             for body in bodies_mut(&mut stmts[i]) {
-                forward_once(body, &after, locals, defs);
+                forward_once(body, &after, end_live, flow, defs);
             }
             i += 1;
             continue;
@@ -1087,7 +1161,7 @@ fn forward_once(
             i += 1;
             continue;
         };
-        if !locals.contains(id) || reads_any(value, id) {
+        if reads_any(value, id) {
             i += 1;
             continue;
         }
@@ -1105,6 +1179,8 @@ fn forward_once(
             id,
             inputs: reads_of(value),
             defs,
+            flow,
+            ends_with_it: end_live.contains(id),
             killed: false,
             reads: 0,
             loop_reads: false,

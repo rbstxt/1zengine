@@ -308,7 +308,7 @@ pub struct Gen<'a> {
     restore_lists: Vec<RestoreList>,
     restore_copies: Vec<RestoreCopy>,
     /// 長さが `init_len` から変わらない配列。
-    fixed_lists: HashSet<String>,
+    pub(crate) fixed_lists: HashSet<String>,
     list_contents: HashMap<String, Vec<serde_json::Value>>,
     temps: HashMap<String, (String, String, bool)>,
     temp_lists: HashMap<String, (String, String)>,
