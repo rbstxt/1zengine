@@ -2631,6 +2631,8 @@ impl<'a> Gen<'a> {
 
         let t_temp = self.temp("sw_t", "~sw_t", true);
         let sqrt_temp = self.temp("sw_sqrt", "~sw_sqrt", true);
+        let one_t_temp = self.temp("sw_one_t", "~sw_one_t", true);
+        let pow5_temp = self.temp("sw_pow5", "~sw_pow5", true);
         let outer_temp = self.temp("sw_outer", "~sw_outer", true);
         let inner_temp = self.temp("sw_inner", "~sw_inner", true);
         let inner_rb_temp = self.temp("sw_inner_rb", "~sw_inner_rb", true);
@@ -3043,30 +3045,20 @@ impl<'a> Gen<'a> {
                 s_div(s_sub(beat.clone(), start_s.clone()), length_s.clone()),
             ),
             self.set_temp_pub(&sqrt_temp, s_math(MathOp::Sqrt, t_temp.clone())),
+            self.set_temp_pub(&one_t_temp, s_sub(SExpr::Num(1.0), t_temp.clone())),
+            self.set_temp_pub(&pow5_temp, s_pow(one_t_temp.clone(), SExpr::Num(5.0))),
             self.set_temp_pub(
                 &outer_temp,
-                s_mul(
-                    size_s.clone(),
-                    s_sub(
-                        SExpr::Num(1.0),
-                        s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(5.0)),
-                    ),
-                ),
+                s_mul(size_s.clone(), s_sub(SExpr::Num(1.0), pow5_temp.clone())),
             ),
             self.set_temp_pub(
                 &inner_temp,
                 s_mul(
                     s_mul(
                         size_s.clone(),
-                        s_sub(
-                            SExpr::Num(1.0),
-                            s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(3.6)),
-                        ),
+                        s_sub(SExpr::Num(1.0), s_pow(one_t_temp.clone(), SExpr::Num(3.6))),
                     ),
-                    s_sub(
-                        SExpr::Num(1.0),
-                        s_pow(s_sub(SExpr::Num(1.0), t_temp.clone()), SExpr::Num(5.0)),
-                    ),
+                    s_sub(SExpr::Num(1.0), pow5_temp.clone()),
                 ),
             ),
             self.set_temp_pub(
