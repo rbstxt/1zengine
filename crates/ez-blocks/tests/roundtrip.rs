@@ -737,33 +737,36 @@ fn optional_inputs_can_be_omitted_and_made_explicit() {
     args[x_index] = Some(num(5.0));
 
     let document = document_for_project(&project, &BTreeMap::new());
-    let type_position = document
-        .workspace_xml
-        .find("type=\"ez_builtin_queue_")
-        .expect("Queue のブロックがある");
-    let block_start = document.workspace_xml[..type_position]
-        .rfind("<block id=\"")
-        .expect("開始タグがある");
-    let id_start = block_start + "<block id=\"".len();
-    let id_end = document.workspace_xml[id_start..]
-        .find('"')
-        .map(|end| id_start + end)
-        .expect("ID が終わる");
-    let active = format!("{}_P_x_a", &document.workspace_xml[id_start..id_end]);
-    let active_start = document
-        .workspace_xml
-        .find(&format!("<block id=\"{active}\""))
-        .expect("明示した入力がある");
-    let active_end = document.workspace_xml[active_start..]
-        .find("</block>")
-        .map(|end| active_start + end + "</block>".len())
-        .expect("入力ブロックが終わる");
-    let xml = format!(
-        "{}{}",
-        &document.workspace_xml[..active_start],
-        &document.workspace_xml[active_end..]
-    );
-    let workspace = Workspace::parse(&xml).expect("XML が読める");
+    let mut workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
+    let queue = workspace
+        .blocks
+        .values()
+        .find(|block| {
+            block.opcode.starts_with("ez_builtin_queue_")
+                && block.inputs.get("P_x").is_some_and(|input| {
+                    input
+                        .shadow
+                        .as_ref()
+                        .is_some_and(|id| workspace.blocks[id].fields["NUM"].text == "5")
+                })
+        })
+        .expect("明示した値が入力欄に入っている");
+    // 値ブロックとして置くと、本家より高く描かれる。
+    assert!(queue.inputs["P_x"].active.is_none());
+    let shadow = queue.inputs["P_x"].shadow.clone().expect("入力欄がある");
+    let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let Stmt::Builtin { args, .. } = &roundtrip.frame[queue_index].stmt else {
+        unreachable!();
+    };
+    assert_eq!(args[x_index], Some(num(5.0)));
+
+    let Stmt::Builtin { args, .. } = &mut project.frame[queue_index].stmt else {
+        unreachable!();
+    };
+    args[x_index] = None;
+    let document = document_for_project(&project, &BTreeMap::new());
+    workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
+    assert!(workspace.blocks[&shadow].attrs.contains_key("ez_none"));
     let (roundtrip, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
     let Stmt::Builtin { args, .. } = &roundtrip.frame[queue_index].stmt else {
         unreachable!();

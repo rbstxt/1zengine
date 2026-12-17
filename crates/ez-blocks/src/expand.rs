@@ -321,30 +321,25 @@ fn optional_constant_input(
     default: &Expr,
 ) -> (String, Input, Vec<(String, WorkspaceBlock)>) {
     let shadow_id = unique_id(workspace, reserved, &format!("{parent}_{name}_s"));
-    let mut shadow = primitive_block(default, true);
-    shadow.attrs.insert("ez_none".to_owned(), "1".to_owned());
-    shadow
-        .attrs
-        .insert("ez_default".to_owned(), expr_key(default));
-    let mut blocks = vec![(shadow_id.clone(), shadow)];
-    let active = value.map(|expr| {
-        let id = unique_id(workspace, reserved, &format!("{parent}_{name}_a"));
-        let expr = if is_constant(expr) {
-            (*expr).clone()
-        } else {
-            (*default).clone()
-        };
-        blocks.push((id.clone(), primitive_block(&expr, false)));
-        id
-    });
+    let shadow = match value.filter(|expr| is_constant(expr)) {
+        Some(expr) => primitive_block(expr),
+        None => {
+            let mut shadow = primitive_block(default);
+            shadow.attrs.insert("ez_none".to_owned(), "1".to_owned());
+            shadow
+                .attrs
+                .insert("ez_default".to_owned(), expr_key(default));
+            shadow
+        }
+    };
     (
         name.to_owned(),
         Input {
             statement: false,
-            active,
-            shadow: Some(shadow_id),
+            active: None,
+            shadow: Some(shadow_id.clone()),
         },
-        blocks,
+        vec![(shadow_id, shadow)],
     )
 }
 
@@ -361,7 +356,7 @@ fn unique_id(workspace: &Workspace, reserved: &mut BTreeSet<String>, base: &str)
     unreachable!()
 }
 
-fn primitive_block(expr: &Expr, shadow: bool) -> WorkspaceBlock {
+fn primitive_block(expr: &Expr) -> WorkspaceBlock {
     let (opcode, name, text) = match expr {
         Expr::Num { value } => ("math_number", "NUM", number_text(*value)),
         Expr::Bool { value } => (
@@ -374,7 +369,7 @@ fn primitive_block(expr: &Expr, shadow: bool) -> WorkspaceBlock {
     };
     WorkspaceBlock {
         opcode: opcode.to_owned(),
-        shadow,
+        shadow: true,
         fields: [(
             name.to_owned(),
             Field {

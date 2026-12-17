@@ -1397,15 +1397,15 @@ impl Layout {
 }
 
 #[derive(Clone)]
-enum Token {
+pub(crate) enum Token {
     Label(String),
     Arg(Box<Arg>),
 }
 
 #[derive(Default)]
-struct Row {
-    inline: Vec<Token>,
-    statement: Option<String>,
+pub(crate) struct Row {
+    pub inline: Vec<Token>,
+    pub statement: Option<String>,
     align: RowAlign,
 }
 
@@ -1466,7 +1466,7 @@ fn output_target_is_indexed(block: &Block, workspace: &Workspace, index: usize) 
         .is_some_and(|candidate| candidate.kind == "list" || candidate.kind.starts_with("array:"))
 }
 
-fn ez_checkbox_input(block: &Block, arg: &Arg, workspace: &Workspace) -> bool {
+pub(crate) fn ez_checkbox_input(block: &Block, arg: &Arg, workspace: &Workspace) -> bool {
     if block.opcode.starts_with("ez_builtin_")
         && arg.kind == "input_value"
         && permits_boolean_only(&arg.check)
@@ -1569,7 +1569,12 @@ fn hide_ez_arg(block: &Block, workspace: &Workspace, arg: &Arg) -> bool {
     false
 }
 
-fn rows(block: &Block, def: &Definition, workspace: &Workspace, debugger_blocks: bool) -> Vec<Row> {
+pub(crate) fn rows(
+    block: &Block,
+    def: &Definition,
+    workspace: &Workspace,
+    debugger_blocks: bool,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut inline = Vec::new();
     let mut tokens: Vec<(Token, RowAlign)> = Vec::new();
@@ -1738,7 +1743,7 @@ fn high_contrast_quaternary(category: &str, primary: Color32) -> Color32 {
 
 /// Fast O(1) display label resolution for dropdown/variable fields without allocating and sorting
 /// hundreds of costumes/variables per block.
-fn resolve_menu_label(
+pub(crate) fn resolve_menu_label(
     workspace: &Workspace,
     block: &Block,
     arg: &Arg,
@@ -2472,7 +2477,10 @@ impl Measure {
                         } else {
                             0.0
                         };
-                        let boxed = menu && !block.shadow;
+                        // 影でないブロックへ直に置いた文字の欄も箱を持つ
+                        // (scratch-blocks/core/field_textinput.js:127-139)
+                        let text_box = arg.kind == "field_input" && !shadow_field && !input_text;
+                        let boxed = menu && !block.shadow || text_box;
                         // BOX_FIELD_PADDING (8wu) on both sides (scratch-blocks/core/field.js:494-497)
                         let box_padding = if boxed { 2.0 * m.box_field_padding } else { 0.0 };
                         let field_width = if color {
@@ -2483,16 +2491,22 @@ impl Measure {
                             (base + arrow).max(m.field_width)
                         } else if input_text {
                             base.max(m.field_width)
-                        } else if menu {
-                            base + arrow + box_padding
                         } else {
-                            base
+                            base + arrow + box_padding
                         };
                         if input_text && !menu && row.inline.len() == 1 {
                             x = x.max((SHADOW_WIDTH - field_width) / 2.0);
                         }
                         let field_left = x;
-                        if boxed {
+                        if text_box {
+                            decorations.push(Visual::Separator {
+                                rect: Rect::from_min_size(
+                                    pos2(field_left, cy - FIELD_HEIGHT * 0.5),
+                                    vec2(field_width, FIELD_HEIGHT),
+                                ),
+                                color: colors[2],
+                            });
+                        } else if boxed {
                             decorations.push(Visual::DropdownBox {
                                 rect: Rect::from_min_size(
                                     pos2(field_left, cy - FIELD_HEIGHT * 0.5),
@@ -2503,44 +2517,16 @@ impl Measure {
                             });
                         }
                         if color {
-                            let side = (FIELD_HEIGHT - 4.0).min(field_width);
+                            // 入力に入った colour_picker の影と同じ形と縁。
                             decorations.push(Visual::ColorSwatch {
-                                rect: Rect::from_center_size(
-                                    pos2(field_left + field_width * 0.5, cy),
-                                    Vec2::splat(side),
+                                rect: Rect::from_min_size(
+                                    pos2(field_left, cy - FIELD_HEIGHT * 0.5),
+                                    vec2(field_width, FIELD_HEIGHT),
                                 ),
                                 color: parse_color(&text).unwrap_or(Color32::RED),
-                                border: colors[2],
+                                border: palette.get("colourPickerStroke"),
                             });
                         }
-                        let dimmed_default = block.attrs.contains_key("ez_none")
-                            || arg
-                                .name
-                                .strip_prefix("M_")
-                                .or_else(|| arg.name.strip_prefix("F_"))
-                                .or_else(|| arg.name.strip_prefix("T_"))
-                                .or_else(|| arg.name.strip_prefix("C_"))
-                                .is_some_and(|name| {
-                                    block
-                                        .attrs
-                                        .contains_key(format!("ez_menu_none_{name}").as_str())
-                                        || block
-                                            .attrs
-                                            .contains_key(format!("ez_time_none_{name}").as_str())
-                                        || block
-                                            .attrs
-                                            .contains_key(format!("ez_color_none_{name}").as_str())
-                                });
-                        let field_text_color = if dimmed_default {
-                            Color32::from_rgba_unmultiplied(
-                                text_color.r(),
-                                text_color.g(),
-                                text_color.b(),
-                                text_color.a() / 2,
-                            )
-                        } else {
-                            text_color
-                        };
                         decorations.push(Visual::Text {
                             text: display.into_owned(),
                             // scratch-blocks/core/field.js:251, block_render_svg_vertical.js:378
@@ -2549,7 +2535,7 @@ impl Measure {
                                 cy + FIELD_TOP_PADDING,
                             ),
                             size: text_style.size,
-                            color: field_text_color,
+                            color: text_color,
                             direction: field_direction,
                         });
                         if menu {

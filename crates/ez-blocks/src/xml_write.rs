@@ -479,6 +479,10 @@ impl Writer<'_> {
             ("ez_default".to_owned(), expr_key(&default)),
         ];
         match expr {
+            // 定数は入力欄の値。値ブロックとして書くと、本家より高く描かれて外にも引き出せてしまう。
+            Some(expr) if is_constant(expr) => {
+                self.write_expr(expr, &input_child(parent, name, "s"), true, &[]);
+            }
             Some(expr) => {
                 self.write_expr(&default, &input_child(parent, name, "s"), true, &attrs);
                 self.write_expr(expr, &input_child(parent, name, "a"), false, &[]);
