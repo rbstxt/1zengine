@@ -55,4 +55,4 @@ cargo build --release -p ez-app --bin 1zengine
 
 ## ライセンス
 
-GPL-3.0-onlyです。[RustWarp](https://github.com/rbstxt/rustwarp) をもとにしていて、TurboWarpの scratch-gui、scratch-blocks、scratch-paint と Scratch Addons に由来するコードと素材を含みます。
+GPL-3.0-onlyです。[RustWarp](https://github.com/rbstxt/rustwarp) をもとにしていて、TurboWarpの scratch-gui、scratch-blocks、scratch-paint と Scratch Addons に由来するコードと素材を含みます。サンプルの題字は Geist Black（SIL Open Font License 1.1）の輪郭です。書体ファイルは同梱していません。
