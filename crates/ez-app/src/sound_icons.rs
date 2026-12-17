@@ -152,6 +152,7 @@ impl SoundIcons {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
         ui: &egui::Ui,

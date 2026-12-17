@@ -541,13 +541,6 @@ impl DisplaySound {
         frame_seconds(self.frame_count(), self.sample_rate())
     }
 
-    fn clip(&self) -> Option<&AudioClip> {
-        match self {
-            Self::Ready(ready) => Some(ready.clip.as_ref()),
-            Self::Peaks(_) => None,
-        }
-    }
-
     fn waveform_window(&self, start: usize, end: usize, columns: usize) -> Option<WaveformWindow> {
         match self {
             Self::Ready(ready) => {
@@ -4748,10 +4741,10 @@ impl SoundPanel {
             }
             self.drag = None;
         }
-        if let Some(pos) = ui.input(|input| input.pointer.hover_pos()) {
-            if self.handle_hit(inner, pos).is_some() || inner.contains(pos) {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
+        if let Some(pos) = ui.input(|input| input.pointer.hover_pos())
+            && (self.handle_hit(inner, pos).is_some() || inner.contains(pos))
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let playhead = self.preview.position();
         self.paint_waveform(ui, layout, ready, playhead, message, timeline, theme);
@@ -5063,7 +5056,7 @@ impl SoundPanel {
                 painter,
                 pos2(x + 2.0, rect.top() + 8.0),
                 Align2::LEFT_CENTER,
-                &format!("{beat:.0}"),
+                format!("{beat:.0}"),
                 FONT_TINY,
                 theme.text_primary,
             );
@@ -5445,13 +5438,13 @@ impl SoundPanel {
                 ] {
                     let row = Rect::from_min_size(pos2(left_x, y), vec2(left_w, 28.0));
                     let enabled = ready_info.is_some() && (!is_fit_selection || has_selection);
-                    if draw_action_row(ui, row, label, enabled, theme, Id::unique(id)) {
-                        if let Some((len, _)) = ready_info {
-                            if is_fit_selection {
-                                self.fit_selection(len, wave_width);
-                            } else {
-                                self.view.fit(len, wave_width);
-                            }
+                    if draw_action_row(ui, row, label, enabled, theme, Id::unique(id))
+                        && let Some((len, _)) = ready_info
+                    {
+                        if is_fit_selection {
+                            self.fit_selection(len, wave_width);
+                        } else {
+                            self.view.fit(len, wave_width);
                         }
                     }
                     y += 28.0;
@@ -5695,7 +5688,7 @@ impl SoundPanel {
             self.pending_delete = None;
             return;
         };
-        let theme = ctx.theme;
+        let theme = ctx.theme.clone();
         let panel_rect = ui.max_rect();
         let egui_ctx = ui.ctx().clone();
         let mut cancel = false;
@@ -5732,7 +5725,7 @@ impl SoundPanel {
                 };
                 let layout = text::layout(
                     &egui_ctx,
-                    &message,
+                    message.as_str(),
                     FONT_BODY,
                     Overflow::Wrap(modal.width() - 32.0),
                 );
@@ -5759,7 +5752,7 @@ impl SoundPanel {
                     "Cancel",
                     true,
                     false,
-                    theme,
+                    &theme,
                     Id::unique("sound-delete-cancel"),
                 ) {
                     cancel = true;
@@ -5770,7 +5763,7 @@ impl SoundPanel {
                     "Delete",
                     true,
                     true,
-                    theme,
+                    &theme,
                     Id::unique("sound-delete-confirm"),
                 ) {
                     confirm = true;
