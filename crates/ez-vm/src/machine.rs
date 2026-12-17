@@ -305,16 +305,14 @@ impl Machine {
     }
 
     fn restore(&mut self) {
-        let num_reg_slots = &self.program.code.num_reg_slots;
-        let num_base = &self.num_base;
-        let nreg = &mut self.nreg;
-        for &(slot, reg) in num_reg_slots {
-            nreg[reg as usize] = num_base[slot as usize];
-        }
         for dirty_index in 0..self.dirty_nums.len() {
             let slot = self.dirty_nums[dirty_index];
             let index = slot as usize;
-            self.nums[index] = self.num_base[index];
+            if let Some(reg) = self.num_reg(slot) {
+                self.nw(reg, self.num_base[index]);
+            } else {
+                self.nums[index] = self.num_base[index];
+            }
             self.num_stamp[index] = 0;
         }
         self.dirty_nums.clear();
@@ -2010,15 +2008,15 @@ impl Machine {
     }
 
     fn set_num(&mut self, slot: u32, value: f64) {
-        if let Some(reg) = self.num_reg(slot) {
-            self.nw(reg, value);
-            return;
-        }
         let index = slot as usize;
         debug_assert!(index < self.nums.len());
         if self.record && self.num_stamp[index] == 0 {
             self.num_stamp[index] = 1;
             self.dirty_nums.push(slot);
+        }
+        if let Some(reg) = self.num_reg(slot) {
+            self.nw(reg, value);
+            return;
         }
         // SAFETY: スロット番号は変換時に範囲内。書いた要素だけ次のフレームで戻す。
         unsafe { *self.nums.get_unchecked_mut(index) = value }
