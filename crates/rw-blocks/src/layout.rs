@@ -1106,6 +1106,9 @@ fn hide_ez_arg(block: &Block, workspace: &Workspace, arg: &Arg) -> bool {
                 .get("F_kind")
                 .is_some_and(|field| field.text != "Elastic");
     }
+    if arg.name == "P_length" && block.opcode.starts_with("ez_builtin_shockwave_") {
+        return true;
+    }
     if matches!(arg.name.as_str(), "P_grid" | "L_GRID_PERCENT")
         && block.opcode.starts_with("ez_builtin_shockwave_")
     {

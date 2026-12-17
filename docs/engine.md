@@ -92,7 +92,7 @@ fract((x + y) / sqrt(2) / 周期) < 0.5
 
 ## Shockwave
 
-`start < beat < start + length` のときだけ描きます。`size` は広がりきったときの直径です。`T` は 0 から 1 へ進む割合で、`Out(p)` は `Easing` の `Out` です。
+`start < beat < start + length` のときだけ描きます。`length` を省いたときは 1.2 秒、拍では `1.2 * bpm / 60` です。`size` は広がりきったときの直径です。`T` は 0 から 1 へ進む割合で、`Out(p)` は `Easing` の `Out` です。
 
 ```text
 T      = (beat - start) / length

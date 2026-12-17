@@ -1188,6 +1188,23 @@ fn shockwave_arc_shape_grid_and_shadow() {
     assert_eq!(half.b[1] - half.b[0], 180.0);
 }
 
+#[test]
+fn shockwave_omitted_length_is_1_2_seconds() {
+    let mut args = vec![None; Builtin::Shockwave.params().len()];
+    args[Builtin::Shockwave.param_index("shape").unwrap()] = some(text("Circle"));
+    args[Builtin::Shockwave.param_index("start").unwrap()] = some(num(0.0));
+    let frame = vec![builtin(1, Builtin::Shockwave, args, vec![])];
+    let mut timeline = Timeline::default_for_test();
+    timeline.bpm = 120.0;
+    let project = bare(vec![], vec![], vec![], frame, vec![], timeline);
+    let mut machine = Machine::new(Arc::new(Program::compile(&project).unwrap())).unwrap();
+    let mut out = Vec::new();
+    machine.frame(0.6, &mut out).unwrap();
+    assert!(!out.is_empty(), "1.2秒の間は描く");
+    machine.frame(1.3, &mut out).unwrap();
+    assert!(out.is_empty(), "1.2秒を過ぎたら描かない");
+}
+
 fn unit_out(t: f64, power: f64) -> f64 {
     Curve {
         kind: CurveKind::Out,

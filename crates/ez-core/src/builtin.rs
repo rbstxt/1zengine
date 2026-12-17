@@ -131,6 +131,14 @@ const OFFSET: Param = num("offset", "Offset", ParamKind::Number, 0.0);
 const POWER: Param = num("power", "Power", ParamKind::Number, 3.0);
 const SPEED: Param = num("speed", "Speed", ParamKind::Number, 1.0);
 
+/// 省略した Shockwave の長さ（秒）。
+pub const SHOCKWAVE_DEFAULT_SECONDS: f64 = 1.2;
+
+/// 省略した Shockwave の長さを拍へ直す。
+pub fn shockwave_default_length(bpm: f64) -> f64 {
+    SHOCKWAVE_DEFAULT_SECONDS * bpm / 60.0
+}
+
 /// `const fn` の呼び出しを含む配列を静的な参照にする。
 macro_rules! list {
     ($($param:expr),* $(,)?) => {
@@ -277,7 +285,7 @@ impl Builtin {
                     ParamKind::Choice(SHOCKWAVE_KINDS),
                     "Circle"
                 ),
-                START,
+                num("start", "start", ParamKind::Number, 0.0),
                 LENGTH,
                 X,
                 Y,
