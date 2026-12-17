@@ -163,12 +163,15 @@ async function main() {
   const sb3Path = process.argv[2];
   const expectedPath = process.argv[3];
   const expectedFile = JSON.parse(fs.readFileSync(expectedPath, 'utf8'));
-  const expected = Array.isArray(expectedFile) ? expectedFile : expectedFile.stamps;
+  const listed = Array.isArray(expectedFile) ? expectedFile : expectedFile.stamps;
   const fps = !Array.isArray(expectedFile) && expectedFile.fps > 0 ? expectedFile.fps : 30;
-  if (!Array.isArray(expected)) {
+  if (!Array.isArray(listed)) {
     console.error('期待するスタンプの一覧がありません');
     process.exit(2);
   }
+  // 完全に透明なスタンプは、出しても出さなくても絵が同じになる。
+  const visible = (stamp) => stamp.ghost < 100;
+  const expected = listed.filter(visible);
   const data = fs.readFileSync(sb3Path);
 
   const vm = new VM();
@@ -176,7 +179,7 @@ async function main() {
   try { vm.setCompilerOptions({ enabled: false }); } catch (e) {}
   try { vm.attachRenderer(universalMock()); } catch (e) {}
 
-  const records = [];
+  let records = [];
   await vm.loadProject(data);
   // 置き換えた描画装置はフェンス計算を返せないため、比較だけで切る。
   try { vm.setRuntimeOptions({ fencing: false }); } catch (e) {}
@@ -205,7 +208,7 @@ async function main() {
   vm.runtime.currentStepTime = stepMs;
   vm.greenFlag();
 
-  const maxSteps = Math.max(1000, expected.length + 100);
+  const maxSteps = Math.max(1000, listed.length + 100);
   let steps = 0;
   while (steps < maxSteps && vm.runtime.threads.length > 0) {
     vm.runtime._step();
@@ -223,6 +226,7 @@ async function main() {
     const withVars = records.map((rec) => Object.assign({}, rec, { vars: rec._vars }));
     fs.writeFileSync(process.env.VM_COMPARE_OUT, JSON.stringify(withVars));
   }
+  records = records.filter(visible);
   if (records.length !== expected.length) {
     console.error(`スタンプの数が合いません: VM=${records.length} 期待=${expected.length}`);
     console.error('VM の先頭:', JSON.stringify(records.slice(0, 5)));

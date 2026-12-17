@@ -153,7 +153,6 @@ impl<'a> Gen<'a> {
         }
         let ctx = Ctx {
             func: None,
-            in_loop: 0,
             proc_args: true,
         };
         let mut proc_track = Track::unknown();
@@ -312,7 +311,7 @@ impl<'a> Gen<'a> {
                     && crate::generate::const_eval(&args[pos]).is_none()
             })
             .collect::<Vec<_>>();
-        let mut prefix = self.effect_catchup_only(ctx, track, &[3, 4, 5, 6]);
+        let mut prefix = self.effect_catchup_only(track, &[3, 4, 5, 6]);
         // 線は魚眼を使わない。
         let overwritten = if builtin == Builtin::Line { 0..3 } else { 0..4 };
         if !flag_positions.is_empty() {
@@ -557,7 +556,6 @@ impl<'a> Gen<'a> {
         let dynamic_costume = crate::generate::const_eval(&args[4]).is_none();
         let entry = track.clone();
         let stmts = self.stamp_queue_core(
-            ctx,
             track,
             coords,
             costume.clone(),
@@ -594,16 +592,7 @@ impl<'a> Gen<'a> {
         };
         let dynamic_costume = crate::generate::const_eval(&args[4]).is_none();
         let entry = track.clone();
-        let stmts = self.hsva_stamp(
-            ctx,
-            track,
-            coords,
-            costume.clone(),
-            &hp,
-            &no_cam,
-            &no_hue,
-            None,
-        );
+        let stmts = self.hsva_stamp(track, coords, costume.clone(), &hp, &no_cam, &no_hue, None);
         if dynamic_costume {
             let after = track.clone();
             *track = Track::merge(&entry, &after);
@@ -1480,14 +1469,8 @@ impl<'a> Gen<'a> {
             },
         };
         let fisheye = if fisheye_input { Some(arg("fe")) } else { None };
-        let ctx = Ctx {
-            func: None,
-            in_loop: 0,
-            proc_args: false,
-        };
         let mut proc_track = Track::unknown();
         let body = self.hsva_stamp_inline(
-            &ctx,
             &mut proc_track,
             (arg("x"), arg("y"), arg("d"), arg("z")),
             arg("c"),
@@ -1504,7 +1487,6 @@ impl<'a> Gen<'a> {
     #[allow(clippy::too_many_arguments)]
     fn hsva_const_pair(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         coords: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
@@ -1518,7 +1500,6 @@ impl<'a> Gen<'a> {
             ..EffectOverride::default()
         };
         let mut out = self.stamp_once(
-            ctx,
             track,
             coords.0,
             coords.1,
@@ -1528,25 +1509,27 @@ impl<'a> Gen<'a> {
             Some(SExpr::Num(effects[0])),
             &overrides1,
         );
-        out.push(SStmt::SetEffect {
-            effect: EFF_NAMES[EFF_BRIGHT],
-            value: SExpr::Num(effects[2]),
-        });
-        out.push(SStmt::SetEffect {
-            effect: EFF_NAMES[EFF_GHOST],
-            value: SExpr::Num(effects[4]),
-        });
-        out.push(SStmt::Stamp);
+        // 明度が 0 か 100 なら、2枚目は完全に透明になる。
+        if effects[4] < 100.0 {
+            out.extend([
+                SStmt::SetEffect {
+                    effect: EFF_NAMES[EFF_BRIGHT],
+                    value: SExpr::Num(effects[2]),
+                },
+                SStmt::SetEffect {
+                    effect: EFF_NAMES[EFF_GHOST],
+                    value: SExpr::Num(effects[4]),
+                },
+                SStmt::Stamp,
+            ]);
+        }
         track.overwritten(EFF_BRIGHT..EFF_GHOST + 1);
-        track.emitted[EFF_BRIGHT] = Some(effects[2]);
-        track.emitted[EFF_GHOST] = Some(effects[4]);
         out
     }
 
     #[allow(clippy::too_many_arguments)]
     fn hsva_const_stamp(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         raw: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
@@ -1556,18 +1539,12 @@ impl<'a> Gen<'a> {
     ) -> Vec<SStmt> {
         let mut out = Vec::new();
         match no_cam.konst {
-            Some(true) => out.extend(self.hsva_const_pair(
-                ctx,
-                track,
-                raw,
-                costume,
-                effects,
-                fisheye_override,
-            )),
+            Some(true) => {
+                out.extend(self.hsva_const_pair(track, raw, costume, effects, fisheye_override))
+            }
             Some(false) => {
                 let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
                 out.extend(self.hsva_const_pair(
-                    ctx,
                     track,
                     transformed,
                     costume,
@@ -1598,7 +1575,6 @@ impl<'a> Gen<'a> {
                     ],
                 });
                 out.extend(self.hsva_const_pair(
-                    ctx,
                     track,
                     (x, y, d, z),
                     costume,
@@ -1610,11 +1586,31 @@ impl<'a> Gen<'a> {
         out
     }
 
-    /// HSVA の計算は大きいので共有の手続きへ出す。効果が読めないときは、残す効果を手続きの外でそろえる。
+    /// HSVA の絵を1つ描く。図形は `if` の中からも呼ぶので、ここでそろえた効果は、そろったままとは
+    /// みなさない。要らない設定し直しは、あとの `minimize` が消す。
     #[allow(clippy::too_many_arguments)]
     fn hsva_stamp(
         &mut self,
-        ctx: &Ctx,
+        track: &mut Track,
+        raw: (SExpr, SExpr, SExpr, SExpr),
+        costume: SExpr,
+        hp: &HsvaParams,
+        no_cam: &FlagSpec,
+        no_hue: &FlagSpec,
+        fisheye_override: Option<SExpr>,
+    ) -> Vec<SStmt> {
+        let before = track.synced;
+        let out = self.hsva_stamp_parts(track, raw, costume, hp, no_cam, no_hue, fisheye_override);
+        for (now, before) in track.synced.iter_mut().zip(before) {
+            *now &= before;
+        }
+        out
+    }
+
+    /// HSVA の計算は大きいので共有の手続きへ出す。効果が読めないときは、残す効果を手続きの外でそろえる。
+    #[allow(clippy::too_many_arguments)]
+    fn hsva_stamp_parts(
+        &mut self,
         track: &mut Track,
         raw: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
@@ -1631,15 +1627,7 @@ impl<'a> Gen<'a> {
             return Vec::new();
         }
         if let Some(effects) = self.const_hsva_effects(hp, no_hue) {
-            return self.hsva_const_stamp(
-                ctx,
-                track,
-                raw,
-                costume,
-                no_cam,
-                effects,
-                fisheye_override,
-            );
+            return self.hsva_const_stamp(track, raw, costume, no_cam, effects, fisheye_override);
         }
         let fisheye_zero = matches!(
             fisheye_override.as_ref().and_then(SExpr::const_val),
@@ -1673,7 +1661,7 @@ impl<'a> Gen<'a> {
         } else {
             &[3, 4, 5, 6]
         };
-        let mut out = self.effect_catchup_only(ctx, track, indices);
+        let mut out = self.effect_catchup_only(track, indices);
         out.push(SStmt::Call { def, args });
         track.overwritten(0..if fisheye_input { 4 } else { 3 });
         out
@@ -1682,7 +1670,6 @@ impl<'a> Gen<'a> {
     #[allow(clippy::too_many_arguments)]
     fn hsva_stamp_inline(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         raw: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
@@ -1692,18 +1679,10 @@ impl<'a> Gen<'a> {
         fisheye_override: Option<SExpr>,
     ) -> Vec<SStmt> {
         match no_cam.konst {
-            Some(true) => self.hsva_once(ctx, track, raw, costume, hp, no_hue, fisheye_override),
+            Some(true) => self.hsva_once(track, raw, costume, hp, no_hue, fisheye_override),
             Some(false) => {
                 let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
-                self.hsva_once(
-                    ctx,
-                    track,
-                    transformed,
-                    costume,
-                    hp,
-                    no_hue,
-                    fisheye_override,
-                )
+                self.hsva_once(track, transformed, costume, hp, no_hue, fisheye_override)
             }
             None => {
                 // 本体を二重に作らず、座標だけを分ける。変換は式の計算だけなので、
@@ -1730,7 +1709,6 @@ impl<'a> Gen<'a> {
                     ],
                 });
                 out.extend(self.hsva_once(
-                    ctx,
                     track,
                     (x, y, d, z),
                     costume,
@@ -1835,7 +1813,6 @@ impl<'a> Gen<'a> {
     #[allow(clippy::too_many_arguments)]
     fn hsva_once(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         coords: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
@@ -1853,7 +1830,6 @@ impl<'a> Gen<'a> {
             ..EffectOverride::default()
         };
         let mut stamps = self.stamp_once(
-            ctx,
             &mut stamp_track,
             coords.0.clone(),
             coords.1.clone(),
@@ -2055,13 +2031,12 @@ impl<'a> Gen<'a> {
         if Self::const_nonneg_equal(&args[4], &args[5]) {
             return Vec::new();
         }
-        self.gen_arc(ctx, track, x, y, start, end, inn, out_s, &hp, &no_cam)
+        self.gen_arc(track, x, y, start, end, inn, out_s, &hp, &no_cam)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn gen_arc(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         x: SExpr,
         y: SExpr,
@@ -2191,7 +2166,6 @@ impl<'a> Gen<'a> {
         let entry = track.clone();
         let mut then_track = entry.clone();
         let mut b_stmts = self.hsva_stamp(
-            ctx,
             &mut then_track,
             (
                 tx.clone(),
@@ -2206,7 +2180,6 @@ impl<'a> Gen<'a> {
             Some(tfish.clone()),
         );
         let second_b = self.hsva_stamp(
-            ctx,
             &mut then_track,
             (tx.clone(), ty.clone(), tend2.clone(), size_expr.clone()),
             s_join(SExpr::Text("Shapes//ArcB".to_owned()), tn.clone()),
@@ -2222,7 +2195,6 @@ impl<'a> Gen<'a> {
         });
         let mut else_track = entry.clone();
         let mut a_stmts = self.hsva_stamp(
-            ctx,
             &mut else_track,
             (
                 tx.clone(),
@@ -2238,7 +2210,6 @@ impl<'a> Gen<'a> {
         );
         // second_b の変数を使い回すため、ArcA の2つ目を作り直す。
         let second_a = self.hsva_stamp(
-            ctx,
             &mut else_track,
             (tx.clone(), ty.clone(), tend2.clone(), size_expr.clone()),
             s_join(SExpr::Text("Shapes//ArcA".to_owned()), tn.clone()),
@@ -2282,7 +2253,6 @@ impl<'a> Gen<'a> {
         hp: &HsvaParams,
         no_cam: &FlagSpec,
         inner_angle: &SExpr,
-        ctx: &Ctx,
         track: &mut Track,
     ) -> Vec<SStmt> {
         match kind {
@@ -2295,7 +2265,6 @@ impl<'a> Gen<'a> {
                 };
                 let start_angle = s_sub(dir, SExpr::Num(90.0));
                 self.gen_arc(
-                    ctx,
                     track,
                     x,
                     y,
@@ -2318,7 +2287,6 @@ impl<'a> Gen<'a> {
                 hp,
                 no_cam,
                 Some(inner_angle.clone()),
-                ctx,
                 track,
             ),
             "Rect" | "Hex" | "StarA" | "StarB" => self.gen_shape_core(
@@ -2332,7 +2300,6 @@ impl<'a> Gen<'a> {
                 hp,
                 no_cam,
                 None,
-                ctx,
                 track,
             ),
             _ => {
@@ -2415,7 +2382,6 @@ impl<'a> Gen<'a> {
                     hp: &HsvaParams|
          -> Vec<SStmt> {
             g.hsva_stamp(
-                ctx,
                 track,
                 (x, y, dir_s.clone(), stamp_size.clone()),
                 costume,
@@ -2709,7 +2675,6 @@ impl<'a> Gen<'a> {
                     &hp_shadow,
                     &no_cam,
                     &angle_temp,
-                    ctx,
                     track,
                 )
             };
@@ -2742,7 +2707,6 @@ impl<'a> Gen<'a> {
                         &hp_stroke,
                         &no_cam,
                         &angle_temp,
-                        ctx,
                         track,
                     ));
                 }
@@ -2759,7 +2723,6 @@ impl<'a> Gen<'a> {
                         &hp_stroke,
                         &no_cam,
                         &angle_temp,
-                        ctx,
                         &mut then_track,
                     );
                     *track = Track::merge(&entry, &then_track);
@@ -2782,7 +2745,6 @@ impl<'a> Gen<'a> {
                 &hp,
                 &no_cam,
                 &angle_temp,
-                ctx,
                 track,
             );
             stmts.push(SStmt::If {
@@ -2926,7 +2888,6 @@ impl<'a> Gen<'a> {
             &hp,
             &no_cam,
             None,
-            ctx,
             track,
         )
     }
@@ -2944,7 +2905,6 @@ impl<'a> Gen<'a> {
         hp: &HsvaParams,
         no_cam: &FlagSpec,
         inner_angle: Option<SExpr>,
-        ctx: &Ctx,
         track: &mut Track,
     ) -> Vec<SStmt> {
         if let Some(name) = shape_const.as_deref()
@@ -3034,7 +2994,6 @@ impl<'a> Gen<'a> {
         let entry = track.clone();
         let mut big_track = entry.clone();
         let big_stmts = self.hsva_stamp(
-            ctx,
             &mut big_track,
             (x.clone(), y.clone(), dir_s.clone(), outer_size.clone()),
             costume_for(&type_s, SExpr::Num(13.0)),
@@ -3045,7 +3004,6 @@ impl<'a> Gen<'a> {
         );
         let mut normal_track = entry.clone();
         let mut normal_stmts = self.hsva_stamp(
-            ctx,
             &mut normal_track,
             (x.clone(), y.clone(), dir_s.clone(), outer_size.clone()),
             costume_for(&type_s, tn.clone()),
@@ -3055,7 +3013,6 @@ impl<'a> Gen<'a> {
             None,
         );
         let mut second = self.hsva_stamp(
-            ctx,
             &mut normal_track,
             (x, y, inner_dir, inner_size),
             costume_for(&type_s, tn.clone()),
@@ -3173,7 +3130,6 @@ impl<'a> Gen<'a> {
                 ),
             ));
             let a1 = g.gen_arc(
-                ctx,
                 track,
                 x1.clone(),
                 y1.clone(),
@@ -3186,7 +3142,6 @@ impl<'a> Gen<'a> {
             );
             stmts.extend(a1);
             let a2 = g.gen_arc(
-                ctx,
                 track,
                 x2.clone(),
                 y2.clone(),
@@ -3232,7 +3187,6 @@ impl<'a> Gen<'a> {
                 ..EffectOverride::default()
             };
             let stamp = g.stamp_queue_core(
-                ctx,
                 track,
                 (
                     stamp_x,
@@ -3324,7 +3278,6 @@ impl<'a> Gen<'a> {
             });
             let costume_s = s_join(SExpr::Text("Shapes//Line".to_owned()), n_t.clone());
             let s1 = g.hsva_stamp(
-                ctx,
                 track,
                 (
                     s_add(x1.clone(), dxf_t.clone()),
@@ -3340,7 +3293,6 @@ impl<'a> Gen<'a> {
             );
             inner.extend(s1);
             let s2 = g.hsva_stamp(
-                ctx,
                 track,
                 (
                     s_sub(x2.clone(), dxf_t.clone()),

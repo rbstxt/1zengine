@@ -59,7 +59,6 @@ pub struct BuiltProgram {
 #[derive(Clone, Debug)]
 pub struct Ctx {
     pub func: Option<usize>,
-    pub in_loop: usize,
     /// 共有にした標準ブロックの手続き引数を読めるようにする。
     pub proc_args: bool,
 }
@@ -68,22 +67,13 @@ impl Ctx {
     fn top() -> Self {
         Self {
             func: None,
-            in_loop: 0,
             proc_args: false,
         }
     }
     fn in_function(index: usize) -> Self {
         Self {
             func: Some(index),
-            in_loop: 0,
             proc_args: false,
-        }
-    }
-    fn loop_ctx(&self) -> Self {
-        Self {
-            func: self.func,
-            in_loop: self.in_loop + 1,
-            proc_args: self.proc_args,
         }
     }
 }
@@ -104,13 +94,11 @@ impl CostumeUse {
     }
 }
 
-/// 効果の状態。`ez` は次に描くときに使う値、`emitted` は画面側に最後に出した定数値。
-/// `synced` は、スプライトの効果が今 `ez` と同じであること。
+/// 効果の状態。`ez` は次に描くときに使う値、`synced` は、スプライトの効果が今それと同じであること。
 /// `fx` は、Effect で変わる効果の今の値を読む式。値が読めなくなったらこれに切り替える。
 #[derive(Clone, Debug)]
 pub struct Track {
     pub ez: [Option<SExpr>; 7],
-    pub emitted: [Option<f64>; 7],
     pub synced: [bool; 7],
     fx: Rc<[Option<SExpr>; 7]>,
 }
@@ -120,7 +108,6 @@ impl Track {
     pub(crate) fn unknown() -> Self {
         Self {
             ez: std::array::from_fn(|_| None),
-            emitted: [None; 7],
             synced: [true; 7],
             fx: Rc::new(std::array::from_fn(|_| None)),
         }
@@ -134,12 +121,10 @@ impl Track {
         if self.fx[i].is_some() {
             self.ez[i] = self.fx[i].clone();
         }
-        self.emitted[i] = None;
     }
     /// 図形などが、効果 `i` を自分の値に書き換えたあと。
     pub(crate) fn overwritten(&mut self, range: std::ops::Range<usize>) {
         for i in range {
-            self.emitted[i] = None;
             self.synced[i] = false;
         }
     }
@@ -148,9 +133,6 @@ impl Track {
         for i in 0..7 {
             if a.ez[i] != b.ez[i] {
                 out.ez[i] = a.fx[i].clone();
-            }
-            if a.emitted[i] != b.emitted[i] {
-                out.emitted[i] = None;
             }
             out.synced[i] = a.synced[i] && b.synced[i];
         }
@@ -3559,8 +3541,7 @@ impl<'a> Gen<'a> {
             Stmt::Repeat { times, body } => {
                 let times_s = self.lower_ez(times, ctx);
                 let entry = track.clone();
-                let loop_ctx = ctx.loop_ctx();
-                let (body_stmts, body_track) = self.gen_loop_body(body, &loop_ctx, &entry);
+                let (body_stmts, body_track) = self.gen_loop_body(body, ctx, &entry);
                 *track = Track::merge(&entry, &body_track);
                 vec![SStmt::Repeat {
                     times: times_s,
@@ -3570,8 +3551,7 @@ impl<'a> Gen<'a> {
             Stmt::RepeatUntil { cond, body } => {
                 let cond_s = self.lower_ez(cond, ctx);
                 let entry = track.clone();
-                let loop_ctx = ctx.loop_ctx();
-                let (body_stmts, body_track) = self.gen_loop_body(body, &loop_ctx, &entry);
+                let (body_stmts, body_track) = self.gen_loop_body(body, ctx, &entry);
                 *track = Track::merge(&entry, &body_track);
                 vec![SStmt::RepeatUntil {
                     cond: cond_s,
@@ -3597,12 +3577,7 @@ impl<'a> Gen<'a> {
 
     /// 繰り返しの中身を作る。2回目からは前の回の終わりの効果で始まるので、
     /// 始まりで成り立っていたことが終わりでも成り立つようにそろえる。
-    fn gen_loop_body(
-        &mut self,
-        body: &[Block],
-        loop_ctx: &Ctx,
-        entry: &Track,
-    ) -> (Vec<SStmt>, Track) {
+    fn gen_loop_body(&mut self, body: &[Block], ctx: &Ctx, entry: &Track) -> (Vec<SStmt>, Track) {
         let mut writes = [false; 7];
         scan_effect_writes(body, &mut writes);
         let mut calls = Vec::new();
@@ -3618,14 +3593,12 @@ impl<'a> Gen<'a> {
         for (i, write) in writes.iter().enumerate() {
             if *write {
                 track.forget(i);
-            } else if !track.synced[i] {
-                track.emitted[i] = None;
             }
         }
         let start = track.synced;
-        let mut stmts = self.gen_stmts(body, loop_ctx, &mut track);
+        let mut stmts = self.gen_stmts(body, ctx, &mut track);
         let stale: Vec<usize> = (0..7).filter(|&i| start[i] && !track.synced[i]).collect();
-        stmts.extend(self.effect_catchup_only(loop_ctx, &mut track, &stale));
+        stmts.extend(self.effect_catchup_only(&mut track, &stale));
         (stmts, track)
     }
 
@@ -3687,15 +3660,11 @@ impl<'a> Gen<'a> {
                     SExpr::Num(0.0)
                 })
             }),
-            emitted: [Some(0.0); 7],
             synced: [true; 7],
             fx: Rc::clone(&self.fx),
         };
         if !self.effect_is_stable(EFF_COLOR) {
             track.synced[EFF_COLOR] = false;
-            if in_function {
-                track.emitted[EFF_COLOR] = None;
-            }
         }
         if in_function {
             for (i, fx) in self.fx.iter().enumerate() {
@@ -3710,7 +3679,6 @@ impl<'a> Gen<'a> {
     /// 効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
     pub(crate) fn effect_catchup_only(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         indices: &[usize],
     ) -> Vec<SStmt> {
@@ -3719,28 +3687,20 @@ impl<'a> Gen<'a> {
             let Some(target) = track.ez[i].clone() else {
                 continue;
             };
-            let const_value = match target.const_val() {
-                Some(ConstVal::Num(n)) => Some(n),
-                Some(other) => Some(other.to_number()),
-                None => None,
-            };
-            let skip = (track.synced[i] && self.effect_is_stable(i))
-                || (ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value);
-            if !skip {
+            if !(track.synced[i] && self.effect_is_stable(i)) {
                 out.push(SStmt::SetEffect {
                     effect: EFF_NAMES[i],
                     value: target,
                 });
             }
-            track.emitted[i] = const_value;
             track.synced[i] = true;
         }
         out
     }
 
     /// 関数に入る前に、効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
-    pub(crate) fn effect_catchup(&mut self, ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-        self.effect_catchup_only(ctx, track, &[0, 1, 2, 3, 4, 5, 6])
+    pub(crate) fn effect_catchup(&mut self, track: &mut Track) -> Vec<SStmt> {
+        self.effect_catchup_only(track, &[0, 1, 2, 3, 4, 5, 6])
     }
 
     fn gen_call(
@@ -3819,7 +3779,7 @@ impl<'a> Gen<'a> {
             });
         }
         if plan.draw_writes {
-            out.extend(self.effect_catchup(ctx, track));
+            out.extend(self.effect_catchup(track));
         }
         out.push(SStmt::Call {
             def: def_idx,
@@ -4354,11 +4314,10 @@ impl<'a> Gen<'a> {
         (x2, y2, dir2, size2)
     }
 
-    /// 1回のスタンプを出す。効果の設定は「前回と同じ定数なら出さない」。
+    /// 1回のスタンプを出す。同じ値の設定し直しは、あとの `minimize` が消す。
     #[allow(clippy::too_many_arguments)]
     pub fn stamp_once(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         x: SExpr,
         y: SExpr,
@@ -4431,21 +4390,13 @@ impl<'a> Gen<'a> {
             let Some(target) = targets[i].clone() else {
                 continue;
             };
-            let const_value = match target.const_val() {
-                Some(ConstVal::Num(n)) => Some(n),
-                Some(other) => Some(other.to_number()),
-                None => None,
-            };
             let same = track.ez[i].as_ref() == Some(&target);
-            let skip = (same && track.synced[i] && self.effect_is_stable(i))
-                || (ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value);
-            if !skip {
+            if !(same && track.synced[i] && self.effect_is_stable(i)) {
                 out.push(SStmt::SetEffect {
                     effect: EFF_NAMES[i],
                     value: target,
                 });
             }
-            track.emitted[i] = const_value;
             track.synced[i] = same;
         }
         out.push(SStmt::SwitchCostume { costume });
@@ -4457,7 +4408,6 @@ impl<'a> Gen<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn stamp_queue_core(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         raw: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
@@ -4479,25 +4429,17 @@ impl<'a> Gen<'a> {
         let mut inner_track = track.clone();
         let stmts = match no_cam.konst {
             Some(true) => {
-                self.stamp_with_color(ctx, &mut inner_track, raw, costume, no_color, overrides)
+                self.stamp_with_color(&mut inner_track, raw, costume, no_color, overrides)
             }
             Some(false) => {
                 let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
-                self.stamp_with_color(
-                    ctx,
-                    &mut inner_track,
-                    transformed,
-                    costume,
-                    no_color,
-                    overrides,
-                )
+                self.stamp_with_color(&mut inner_track, transformed, costume, no_color, overrides)
             }
             None => {
                 let (x, y, d, s) = raw.clone();
                 let transformed = self.camera_transform(x, y, d, s);
                 let mut then_track = entry.clone();
                 let then_stmts = self.stamp_with_color(
-                    ctx,
                     &mut then_track,
                     raw,
                     costume.clone(),
@@ -4506,7 +4448,6 @@ impl<'a> Gen<'a> {
                 );
                 let mut else_track = entry.clone();
                 let else_stmts = self.stamp_with_color(
-                    ctx,
                     &mut else_track,
                     transformed,
                     costume,
@@ -4535,7 +4476,6 @@ impl<'a> Gen<'a> {
 
     fn stamp_with_color(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         coords: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
@@ -4544,7 +4484,6 @@ impl<'a> Gen<'a> {
     ) -> Vec<SStmt> {
         match no_color.konst {
             Some(true) => self.stamp_once(
-                ctx,
                 track,
                 coords.0,
                 coords.1,
@@ -4555,7 +4494,6 @@ impl<'a> Gen<'a> {
                 overrides,
             ),
             Some(false) => self.stamp_once(
-                ctx,
                 track,
                 coords.0,
                 coords.1,
@@ -4569,7 +4507,6 @@ impl<'a> Gen<'a> {
                 let entry = track.clone();
                 let mut then_track = entry.clone();
                 let then_stmts = self.stamp_once(
-                    ctx,
                     &mut then_track,
                     coords.0.clone(),
                     coords.1.clone(),
@@ -4581,7 +4518,6 @@ impl<'a> Gen<'a> {
                 );
                 let mut else_track = entry;
                 let else_stmts = self.stamp_once(
-                    ctx,
                     &mut else_track,
                     coords.0,
                     coords.1,

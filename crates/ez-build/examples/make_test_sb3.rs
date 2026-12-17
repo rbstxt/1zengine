@@ -1440,6 +1440,59 @@ fn shapes_parity_case() -> Project {
     project
 }
 
+/// 時間の外にある衝撃波は何も描かない。そこで設定するはずだった効果に、次の描画が頼らないことを確かめる。
+fn shock_gap_case() -> Project {
+    let mut project = base_project("shockgap", vec![]);
+    let shock = |id: u32, x: f64, start: f64, length: f64| {
+        let values = [
+            start, length, x, 10.0, 90.0, 70.0, 0.0, 0.0, 0.0, 100.0, 0.0,
+        ];
+        let mut args = vec![Some(txt("Circle"))];
+        args.extend(values.map(|value| Some(num(value))));
+        args.push(Some(boolean(false)));
+        args.extend([0.0; 5].map(|value| Some(num(value))));
+        args.push(Some(boolean(true)));
+        builtin(id, Builtin::Shockwave, args, Vec::new())
+    };
+    // 細い輪は魚眼を自分の値に書き換える。
+    let ring = |id: u32| {
+        let values = [0.0, 60.0, 0.0, 90.0, 60.0, 80.0, 20.0, 80.0, 90.0, 0.0];
+        let mut args = values.map(|value| Some(num(value))).to_vec();
+        args.push(Some(boolean(true)));
+        builtin(id, Builtin::Arc, args, Vec::new())
+    };
+    let plain = |id: u32| {
+        queue(
+            id,
+            num(0.0),
+            num(0.0),
+            num(90.0),
+            num(50.0),
+            txt("Red"),
+            true,
+            false,
+        )
+    };
+    let effects = [0.0, 0.0, 0.0, 15.0, 0.0, 0.0, 0.0];
+    project.frame = vec![
+        builtin(
+            1,
+            Builtin::Effect,
+            effects.map(|value| Some(num(value))).to_vec(),
+            Vec::new(),
+        ),
+        ring(2),
+        shock(3, -60.0, 0.0, 0.5),
+        plain(4),
+        shock(5, 60.0, 0.3, 1.0),
+        shock(6, 0.0, 1.0, 0.9),
+        ring(7),
+        shock(8, 30.0, 0.8, 0.4),
+        plain(9),
+    ];
+    project
+}
+
 fn shared_effect_case() -> Project {
     let mut project = base_project("sharedeffect", vec![]);
     project.functions = vec![Function {
@@ -3785,6 +3838,7 @@ fn main() {
         shapes_parity_case(),
         flag_lines_case(),
         shared_effect_case(),
+        shock_gap_case(),
         draw_edges_case(),
         camera_cache_case(),
         hsva_state_case(),
