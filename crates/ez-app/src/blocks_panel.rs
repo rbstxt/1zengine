@@ -194,7 +194,7 @@ impl Panel for BlocksPanel {
             egui::Stroke::new(1.0, ctx.theme.ui_black_transparent),
         );
 
-        let sections = self.editor.section_labels();
+        let sections = self.editor.sections();
         let current = self.editor.section();
         let current_label = sections
             .iter()
@@ -287,7 +287,7 @@ impl BlocksPanel {
             chosen = Some(filtered[self.section_highlight].0);
             close = true;
         }
-        let area = egui::Area::new(egui::Id::new("block-section-menu"))
+        let area = egui::Area::new(egui::Id::unique("block-section-menu"))
             .fixed_pos(header.left_bottom() + vec2(4.0, 2.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
