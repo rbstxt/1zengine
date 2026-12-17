@@ -791,7 +791,17 @@ async fn compare_frames(
             return Err("wasm を実行できませんでした".into());
         }
         if bytemuck::cast_slice::<_, u8>(&a) != bytemuck::cast_slice::<_, u8>(&b) {
-            return Err(format!("{time} 秒の描画命令が違います").into());
+            let detail = if a.len() != b.len() {
+                format!("個数 {} / {}", a.len(), b.len())
+            } else {
+                let index = a
+                    .iter()
+                    .zip(&b)
+                    .position(|(x, y)| x != y)
+                    .unwrap_or_default();
+                format!("{index} 番目: {:?} / {:?}", a[index], b[index])
+            };
+            return Err(format!("{time} 秒の描画命令が違います: {detail}").into());
         }
         if reference.machine.diagnostics() != generated.machine.diagnostics() {
             return Err(format!("{time} 秒の診断が違います").into());
