@@ -1,6 +1,6 @@
 //! 基本命令から、関数ごとに wasm のブロックとループを組み立てる。
 use crate::op::{Compiled, Op};
-use crate::value::{BIN_ADD, BIN_DIV, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT};
+use crate::value::{BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -182,6 +182,40 @@ impl Bytes {
         self.local_get(TEMP);
         self.local_get(TEMP2);
         self.put(&[0x10, 3, END]);
+    }
+
+    // 正の32ビット整数同士なら、剰余をホストへ呼ばずに計算する。
+    fn mod_fast(&mut self, a: u16, b: u16) {
+        self.reg(a);
+        self.local_set(TEMP);
+        self.reg(b);
+        self.local_set(TEMP2);
+        self.local_get(TEMP);
+        self.float(0.0);
+        self.put(&[0x64]);
+        self.local_get(TEMP2);
+        self.float(0.0);
+        self.put(&[0x64, 0x71]);
+        self.local_get(TEMP);
+        self.float(f64::from(u32::MAX));
+        self.put(&[0x65, 0x71]);
+        self.local_get(TEMP2);
+        self.float(f64::from(u32::MAX));
+        self.put(&[0x65, 0x71]);
+        self.local_get(TEMP);
+        self.local_get(TEMP);
+        self.put(&[0x9c, 0x61, 0x71]);
+        self.local_get(TEMP2);
+        self.local_get(TEMP2);
+        self.put(&[0x9c, 0x61, 0x71, 0x04, F64]);
+        self.local_get(TEMP);
+        self.put(&[0xab]);
+        self.local_get(TEMP2);
+        self.put(&[0xab, 0x70, 0xb8, 0x05]);
+        self.int(BIN_MOD.into());
+        self.local_get(TEMP);
+        self.local_get(TEMP2);
+        self.put(&[0x10, 1, END]);
     }
 }
 
@@ -661,6 +695,12 @@ impl Body<'_> {
                         w.number();
                         w.put(&[0xa0 + kind]);
                     }
+                    Op::NBin {
+                        kind: BIN_MOD,
+                        a,
+                        b,
+                        ..
+                    } => w.mod_fast(a, b),
                     Op::NBin { kind, a, b, .. } => {
                         w.int(kind.into());
                         w.reg(a);
