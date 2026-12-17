@@ -3096,7 +3096,7 @@ impl<'a> Gen<'a> {
 
         let cond = s_and(
             s_gt(beat.clone(), start_s.clone()),
-            s_lt(beat, s_add(start_s.clone(), length_s.clone())),
+            s_lt(beat.clone(), s_add(start_s.clone(), length_s.clone())),
         );
         let inner_stmts = match shape_const.as_deref() {
             Some(kind) => {
