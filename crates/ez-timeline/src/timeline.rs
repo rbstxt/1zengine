@@ -244,8 +244,8 @@ fn layout_rows(tracks: &[Track], collapsed: &HashSet<String>) -> Vec<RowEntry> {
         }
         rows.push(RowEntry::Group { start });
         if !collapsed.contains(group) {
-            for track_index in start..end {
-                if tracks[track_index].faint {
+            for (track_index, track) in tracks.iter().enumerate().take(end).skip(start) {
+                if track.faint {
                     continue;
                 }
                 rows.push(RowEntry::Track {
@@ -382,7 +382,8 @@ impl<'a> Timeline<'a> {
         let available = ui.available_size();
         let width = available.x.max(240.0);
         let height = self.height.unwrap_or(220.0).min(available.y).max(120.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(width, height), egui::Sense::click_and_drag());
         if rect.width() < state.label_width + SCROLLBAR_WIDTH + 40.0 {
             return events;
         }
@@ -471,8 +472,12 @@ impl<'a> Timeline<'a> {
                     i.key_pressed(Key::Escape),
                 )
             });
-        let inside =
-            pointer.is_some_and(|pos| rect.contains(pos)) && ui.rect_contains_pointer(rect);
+        // 自分が押されたときだけ操作を始める。ほかの部品のドラッグや上に重なった窓・メニューでは始めない。
+        let own_press = pressed
+            && (ui.ctx().dragged_id() == Some(response.id)
+                || response.drag_started()
+                || response.is_pointer_button_down_on());
+        let inside = response.hovered();
         let over_label_splitter = pointer
             .is_some_and(|pos| inside && (pos.x - time_left).abs() <= LABEL_SPLITTER_WIDTH / 2.0);
         if over_label_splitter || state.label_width_drag {
@@ -515,7 +520,7 @@ impl<'a> Timeline<'a> {
             pixels_per_beat: state.pixels_per_beat,
         };
 
-        if pressed
+        if own_press
             && inside
             && let Some(pos) = pointer
         {
