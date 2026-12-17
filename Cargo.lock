@@ -1012,6 +1012,7 @@ dependencies = [
  "rw-blocks",
  "rw-bridge",
  "rw-core",
+ "rw-gui",
  "rw-theme",
  "serde",
  "serde_json",

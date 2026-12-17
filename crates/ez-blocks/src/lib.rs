@@ -35,7 +35,7 @@ use schema::{
     TIME_BIT, block_ref, builtin_features, is_time_pair, number_text, parse_block_ref,
     parse_builtin_opcode,
 };
-use xml_write::toolbox_xml;
+use xml_write::toolbox_xml_with_tmp;
 
 const TARGET_INIT: &str = "ez-init";
 const TARGET_FRAME: &str = "ez-frame";
@@ -89,6 +89,7 @@ pub struct BlocksEditor {
     section_switch_pending: bool,
     pending_events: Vec<BlocksEvent>,
     manage: Option<ManageDialog>,
+    show_tmp_variables: bool,
 }
 
 impl BlocksEditor {
@@ -117,6 +118,7 @@ impl BlocksEditor {
             section_switch_pending: false,
             pending_events: Vec::new(),
             manage: None,
+            show_tmp_variables: false,
         };
         this.reload();
         this
@@ -258,12 +260,18 @@ impl BlocksEditor {
         self.runtime.begin();
         self.editor
             .show(ui, &mut self.state, &mut self.runtime, theme);
+        rw_gui::modals::show(ui.ctx(), &mut self.state, &mut self.runtime, theme);
         let edited = self.runtime.edited;
         let extension_actions = self.runtime.finish();
+        let var_renames = self.runtime.take_var_renames();
 
         let mut events = std::mem::take(&mut self.pending_events);
         if edited {
             let signatures_before = user_function_signatures(&self.project);
+            let variables_before = variable_signatures(&self.project);
+            for (old, new) in var_renames {
+                let _ = rename_variable(&mut self.project, &old, new);
+            }
             let (project, id_map) = project_from_section_workspace(
                 self.editor.workspace(),
                 &self.project,
@@ -271,11 +279,16 @@ impl BlocksEditor {
                 self.section,
             );
             let signatures_changed = signatures_before != user_function_signatures(&project);
+            let variables_changed = variables_before != variable_signatures(&project);
             self.project = project;
             self.workspace_to_block = id_map;
+            if signatures_changed || variables_changed {
+                self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
+                    &self.project,
+                    self.show_tmp_variables,
+                )));
+            }
             if signatures_changed {
-                self.editor
-                    .set_toolbox_xml(Some(toolbox_xml(&self.project)));
                 self.editor.on_event(&Event::ToolboxUpdate {
                     target: Some(self.section.target_id()),
                     xml: String::new(),
@@ -289,6 +302,13 @@ impl BlocksEditor {
             match action.as_str() {
                 "EZ_MANAGE_VARIABLES" => self.open_manage(ManageKind::Variables),
                 "EZ_MANAGE_FUNCTIONS" => self.open_manage(ManageKind::Functions),
+                "EZ_TOGGLE_TMP_VARIABLES" => {
+                    self.show_tmp_variables = !self.show_tmp_variables;
+                    self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
+                        &self.project,
+                        self.show_tmp_variables,
+                    )));
+                }
                 _ => {}
             }
         }
@@ -437,8 +457,10 @@ impl BlocksEditor {
 
     fn send_section_workspace(&mut self, positions: &BTreeMap<String, (f32, f32)>) {
         let document = document_for_section(&self.project, self.section, positions);
-        self.editor
-            .set_toolbox_xml(Some(document.toolbox_xml.clone()));
+        self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
+            &self.project,
+            self.show_tmp_variables,
+        )));
         let target = self.section.target_id();
         self.editor.on_event(&Event::WorkspaceUpdate {
             target: target.clone(),
@@ -547,16 +569,22 @@ fn section_valid(project: &Project, section: BlockSection) -> bool {
 struct CaptureRuntime {
     edited: bool,
     extension_actions: Vec<String>,
+    var_renames: Vec<(String, String)>,
 }
 
 impl CaptureRuntime {
     fn begin(&mut self) {
         self.edited = false;
         self.extension_actions.clear();
+        self.var_renames.clear();
     }
 
     fn finish(&mut self) -> Vec<String> {
         std::mem::take(&mut self.extension_actions)
+    }
+
+    fn take_var_renames(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.var_renames)
     }
 }
 
@@ -564,17 +592,19 @@ impl Runtime for CaptureRuntime {
     fn send(&mut self, cmd: Command) {
         match cmd {
             Command::BlockEvent { json } => {
-                if serde_json::from_str::<serde_json::Value>(&json)
-                    .ok()
-                    .and_then(|event| {
-                        event
-                            .get("type")
-                            .and_then(|kind| kind.as_str())
-                            .map(str::to_owned)
-                    })
-                    .is_some_and(|kind| {
-                        matches!(
-                            kind.as_str(),
+                if let Ok(event) = serde_json::from_str::<serde_json::Value>(&json) {
+                    let kind = event.get("type").and_then(|kind| kind.as_str());
+                    if kind == Some("var_rename")
+                        && let (Some(old), Some(new)) = (
+                            event.get("oldName").and_then(|name| name.as_str()),
+                            event.get("newName").and_then(|name| name.as_str()),
+                        )
+                    {
+                        self.var_renames.push((old.to_owned(), new.to_owned()));
+                    }
+                    if matches!(
+                        kind,
+                        Some(
                             "create"
                                 | "delete"
                                 | "move"
@@ -583,9 +613,9 @@ impl Runtime for CaptureRuntime {
                                 | "var_rename"
                                 | "var_delete"
                         )
-                    })
-                {
-                    self.edited = true;
+                    ) {
+                        self.edited = true;
+                    }
                 }
             }
             Command::Raw { method, args_json } if method == "handleExtensionButtonPress" => {
@@ -839,6 +869,14 @@ impl ManageDialog {
 }
 
 type FunctionSignature = (String, Vec<String>, Vec<String>, Vec<String>);
+
+fn variable_signatures(project: &Project) -> Vec<(String, VarKind)> {
+    project
+        .vars
+        .iter()
+        .map(|var| (var.name.clone(), var.kind.clone()))
+        .collect()
+}
 
 fn user_function_signatures(project: &Project) -> Vec<FunctionSignature> {
     project

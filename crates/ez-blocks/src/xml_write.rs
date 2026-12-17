@@ -105,20 +105,26 @@ fn workspace_writer(project: &Project) -> Writer<'_> {
     };
     writer.out.push_str("<variables>");
     for (index, var) in project.vars.iter().enumerate() {
-        let kind = match var.kind {
-            VarKind::Scalar => "scalar".to_owned(),
-            VarKind::Array { len } => format!("array:{len}"),
-            VarKind::List => "list".to_owned(),
-        };
+        let kind = rw_variable_kind(var);
         writer.out.push_str("<variable");
         push_attr(&mut writer.out, "id", &format!("v{index}"));
-        push_attr(&mut writer.out, "type", &kind);
+        if !kind.is_empty() {
+            push_attr(&mut writer.out, "type", &kind);
+        }
         writer.out.push('>');
         escape_into(&mut writer.out, &var.name);
         writer.out.push_str("</variable>");
     }
     writer.out.push_str("</variables>");
     writer
+}
+
+fn rw_variable_kind(var: &ez_core::Var) -> String {
+    match var.kind {
+        VarKind::Scalar => String::new(),
+        VarKind::Array { len } => format!("array:{len}"),
+        VarKind::List => "list".to_owned(),
+    }
 }
 
 fn write_function_section(
@@ -257,17 +263,17 @@ impl Writer<'_> {
     fn write_stmt_contents(&mut self, id: &str, block: &ProjectBlock) {
         match &block.stmt {
             Stmt::Assign { how: _, to, value } => {
-                self.write_field("VAR", &to.var);
+                self.write_variable_field("VAR", &to.var);
                 if let Some(index) = &to.index {
                     self.write_required_input(id, "INDEX", index);
                 }
                 self.write_required_input(id, "VALUE", value);
             }
             Stmt::Push { list, value } => {
-                self.write_field("LIST", list);
+                self.write_variable_field("LIST", list);
                 self.write_required_input(id, "VALUE", value);
             }
-            Stmt::Clear { list } => self.write_field("LIST", list),
+            Stmt::Clear { list } => self.write_variable_field("LIST", list),
             Stmt::If {
                 cond,
                 then,
@@ -345,7 +351,7 @@ impl Writer<'_> {
 
     fn write_outputs(&mut self, id: &str, outputs: &[Output]) {
         for (index, output) in outputs.iter().enumerate() {
-            self.write_field(&format!("OUT{index}"), &output.to.var);
+            self.write_variable_field(&format!("OUT{index}"), &output.to.var);
             self.write_field(&format!("OUTHOW{index}"), assign_key(output.how));
             if let Some(place_index) = &output.to.index {
                 self.write_active_input(id, &format!("OUTINDEX{index}"), place_index);
@@ -413,7 +419,7 @@ impl Writer<'_> {
 
     fn write_expr(&mut self, expr: &Expr, id: &str, shadow: bool, attrs: &[(String, String)]) {
         let tag = if shadow { "shadow" } else { "block" };
-        let opcode = expr_opcode(expr);
+        let opcode = expr_opcode(self.project, expr);
         self.out.push('<');
         self.out.push_str(tag);
         push_attr(&mut self.out, "id", id);
@@ -429,7 +435,12 @@ impl Writer<'_> {
                 self.write_field("VALUE", if *value { "true" } else { "false" })
             }
             Expr::Read { place } => {
-                self.write_field("VAR", &place.var);
+                let field = match opcode.as_str() {
+                    "data_variable" => "VARIABLE",
+                    "data_listcontents" => "LIST",
+                    _ => "VAR",
+                };
+                self.write_variable_field(field, &place.var);
                 if let Some(index) = &place.index {
                     self.write_required_input(id, "INDEX", index);
                 }
@@ -446,11 +457,30 @@ impl Writer<'_> {
                 }
                 self.write_required_input(id, "A", a);
             }
-            Expr::ListLength { list } => self.write_field("LIST", list),
+            Expr::ListLength { list } => self.write_variable_field("LIST", list),
         }
         self.out.push_str("</");
         self.out.push_str(tag);
         self.out.push('>');
+    }
+
+    fn write_variable_field(&mut self, name: &str, value: &str) {
+        self.out.push_str("<field");
+        push_attr(&mut self.out, "name", name);
+        if let Some((index, var)) = self.project.and_then(|project| {
+            project
+                .vars
+                .iter()
+                .enumerate()
+                .find(|(_, var)| var.name == value)
+        }) {
+            push_attr(&mut self.out, "id", &format!("v{index}"));
+            let kind = rw_variable_kind(var);
+            push_attr(&mut self.out, "variabletype", &kind);
+        }
+        self.out.push('>');
+        escape_into(&mut self.out, value);
+        self.out.push_str("</field>");
     }
 
     fn write_field(&mut self, name: &str, value: &str) {
@@ -580,13 +610,22 @@ fn stmt_opcode_attrs(project: &Project, block: &ProjectBlock) -> (String, Vec<(S
     }
 }
 
-fn expr_opcode(expr: &Expr) -> String {
+fn expr_opcode(project: Option<&Project>, expr: &Expr) -> String {
     match expr {
         Expr::Num { .. } => "math_number".to_owned(),
         Expr::Text { .. } => "text".to_owned(),
         Expr::Bool { .. } => "ez_bool".to_owned(),
         Expr::Read { place } if place.index.is_some() => "ez_var_at".to_owned(),
-        Expr::Read { .. } => "ez_var".to_owned(),
+        Expr::Read { place } => {
+            let list = project
+                .and_then(|project| project.vars.iter().find(|var| var.name == place.var))
+                .is_some_and(|var| var.kind == VarKind::List);
+            if list {
+                "data_listcontents".to_owned()
+            } else {
+                "data_variable".to_owned()
+            }
+        }
         Expr::Arg { .. } => "ez_arg".to_owned(),
         Expr::Clock { .. } => "ez_clock".to_owned(),
         Expr::Binary { kind, .. } => binary_opcode(*kind),
@@ -624,9 +663,9 @@ pub(crate) fn palette_stmt_xml(project: &Project, block: &ProjectBlock) -> Strin
     writer.out
 }
 
-pub(crate) fn palette_expr_xml(expr: &Expr, id: BlockId) -> String {
+pub(crate) fn palette_expr_xml(project: &Project, expr: &Expr, id: BlockId) -> String {
     let mut writer = Writer {
-        project: None,
+        project: Some(project),
         out: String::new(),
     };
     writer.write_expr(expr, &block_ref(id), false, &[]);
@@ -652,7 +691,7 @@ impl Sampler<'_> {
 
     fn expr(&mut self, expr: Expr) -> String {
         self.next += 1;
-        palette_expr_xml(&expr, BlockId(self.next))
+        palette_expr_xml(self.project, &expr, BlockId(self.next))
     }
 
     fn builtin(&mut self, builtin: Builtin) -> String {
@@ -694,6 +733,10 @@ fn output_samples(project: &Project, names: &[&str]) -> Vec<Output> {
 }
 
 pub(crate) fn toolbox_xml(project: &Project) -> String {
+    toolbox_xml_with_tmp(project, false)
+}
+
+pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) -> String {
     let mut sampler = Sampler {
         project,
         next: 900_000,
@@ -878,7 +921,27 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
         var: array_var,
         index: Some(Box::new(Expr::Num { value: 1.0 })),
     };
-    let mut variables = Vec::new();
+    let mut variable_reporters = Vec::new();
+    let mut tmp_reporters = Vec::new();
+    for var in &project.vars {
+        let reporter = sampler.expr(Expr::Read {
+            place: Place {
+                var: var.name.clone(),
+                index: None,
+            },
+        });
+        if var.name.starts_with("tmp.") {
+            tmp_reporters.push(reporter);
+        } else {
+            variable_reporters.push(reporter);
+        }
+    }
+
+    let mut variables = vec![
+        button_xml("Make a Variable", "MAKE_A_VARIABLE"),
+        button_xml("Make a List", "MAKE_A_LIST"),
+    ];
+    variables.extend(variable_reporters);
     for how in [Assign::Set, Assign::Add, Assign::Mul, Assign::Join] {
         variables.push(sampler.stmt(Stmt::Assign {
             how,
@@ -900,14 +963,23 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
     }));
     for expr in [
         Expr::Read {
-            place: scalar_place.clone(),
-        },
-        Expr::Read {
             place: indexed_place,
         },
         Expr::ListLength { list: list_var },
     ] {
         variables.push(sampler.expr(expr));
+    }
+    let tmp_count = tmp_reporters.len();
+    if tmp_count != 0 {
+        let label = if show_tmp_variables {
+            format!("Hide internal variables ({tmp_count})")
+        } else {
+            format!("Show internal variables ({tmp_count})")
+        };
+        variables.push(button_xml(&label, "EZ_TOGGLE_TMP_VARIABLES"));
+        if show_tmp_variables {
+            variables.extend(tmp_reporters);
+        }
     }
 
     let mut functions = Vec::new();
@@ -942,21 +1014,23 @@ pub(crate) fn toolbox_xml(project: &Project) -> String {
     push_category(&mut xml, "motion", "動き（座標の計算）", &motion, &[]);
     push_category(&mut xml, "control", "制御", &control, &[]);
     push_category(&mut xml, "operators", "演算", &operators, &[]);
-    push_category(
-        &mut xml,
-        "data",
-        "変数",
-        &variables,
-        &[("変数の管理", "EZ_MANAGE_VARIABLES")],
-    );
+    push_category(&mut xml, "data", "Variables", &variables, &[]);
     push_category(
         &mut xml,
         "more",
-        "関数",
+        "My Blocks",
         &functions,
-        &[("関数の管理", "EZ_MANAGE_FUNCTIONS")],
+        &[("Manage functions", "EZ_MANAGE_FUNCTIONS")],
     );
     xml.push_str("</xml>");
+    xml
+}
+
+fn button_xml(text: &str, key: &str) -> String {
+    let mut xml = String::from("<button");
+    push_attr(&mut xml, "text", text);
+    push_attr(&mut xml, "callbackKey", key);
+    xml.push_str("/>");
     xml
 }
 

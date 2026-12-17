@@ -814,6 +814,20 @@ fn parse_expr(workspace: &Workspace, block: &WorkspaceBlock) -> Expr {
                 index: None,
             },
         },
+        "data_variable" => Expr::Read {
+            place: Place {
+                var: field(block, "VARIABLE")
+                    .or_else(|| field(block, "VAR"))
+                    .unwrap_or_default(),
+                index: None,
+            },
+        },
+        "data_listcontents" => Expr::Read {
+            place: Place {
+                var: field(block, "LIST").unwrap_or_default(),
+                index: None,
+            },
+        },
         "ez_var_at" => Expr::Read {
             place: Place {
                 var: field(block, "VAR").unwrap_or_default(),

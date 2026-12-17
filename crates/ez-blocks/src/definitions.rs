@@ -78,13 +78,12 @@ fn add_section_definitions(definitions: &mut Vec<Value>) {
     ));
 }
 
-fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
-    let vars = variable_options(project, false);
-    for (key, verb) in [
-        ("set", "を %2 にする"),
-        ("add", "を %2 だけ増やす"),
-        ("mul", "を %2 倍にする"),
-        ("join", "に %2 をつなぐ"),
+fn add_statement_definitions(definitions: &mut Vec<Value>, _project: &Project) {
+    for (key, scalar_message, indexed_message) in [
+        ("set", "set %1 to %2", "set item %2 of %1 to %3"),
+        ("add", "change %1 by %2", "change item %2 of %1 by %3"),
+        ("mul", "multiply %1 by %2", "multiply item %2 of %1 by %3"),
+        ("join", "join %2 onto %1", "join %3 onto item %2 of %1"),
     ] {
         let how = match key {
             "set" => ez_core::Assign::Set,
@@ -95,8 +94,8 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
         definitions.push(definition(
             assign_opcode(how, false),
             rows1(
-                format!("%1 {verb}"),
-                vec![dropdown("VAR", vars.clone()), input("VALUE")],
+                scalar_message,
+                vec![variable_dropdown("VAR", ""), input("VALUE")],
             ),
             "data",
             Shape::Stack,
@@ -104,9 +103,9 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
         definitions.push(definition(
             assign_opcode(how, true),
             rows1(
-                format!("%1 の %2 番目 {}", verb.replacen("%2", "%3", 1)),
+                indexed_message,
                 vec![
-                    dropdown("VAR", vars.clone()),
+                    variable_dropdown("VAR", "array"),
                     input("INDEX"),
                     input("VALUE"),
                 ],
@@ -118,15 +117,15 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
     definitions.push(definition(
         "ez_push",
         rows1(
-            "%1 に %2 を追加する",
-            vec![dropdown("LIST", vars.clone()), input("VALUE")],
+            "add %2 to %1",
+            vec![variable_dropdown("LIST", "list"), input("VALUE")],
         ),
         "data",
         Shape::Stack,
     ));
     definitions.push(definition(
         "ez_clear",
-        rows1("%1 を空にする", vec![dropdown("LIST", vars)]),
+        rows1("delete all of %1", vec![variable_dropdown("LIST", "list")]),
         "data",
         Shape::Stack,
     ));
@@ -175,7 +174,6 @@ fn add_statement_definitions(definitions: &mut Vec<Value>, project: &Project) {
 }
 
 fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
-    let vars = variable_options(project, false);
     let mut seen_params = std::collections::BTreeSet::new();
     let params: Vec<_> = project
         .functions
@@ -201,15 +199,15 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     ));
     definitions.push(definition(
         "ez_var",
-        rows1("%1", vec![dropdown("VAR", vars.clone())]),
+        rows1("%1", vec![variable_getter("VAR", "")]),
         "data",
         Shape::Round,
     ));
     definitions.push(definition(
         "ez_var_at",
         rows1(
-            "%1 の %2 番目",
-            vec![dropdown("VAR", vars.clone()), input("INDEX")],
+            "item %2 of %1",
+            vec![variable_dropdown("VAR", "array"), input("INDEX")],
         ),
         "data",
         Shape::Round,
@@ -315,7 +313,7 @@ fn add_expression_definitions(definitions: &mut Vec<Value>, project: &Project) {
     ));
     definitions.push(definition(
         "ez_list_length",
-        rows1("%1 の長さ", vec![dropdown("LIST", vars)]),
+        rows1("length of %1", vec![variable_dropdown("LIST", "list")]),
         "data",
         Shape::Round,
     ));
@@ -441,7 +439,7 @@ fn append_outputs(
     message: &mut String,
     args: &mut Vec<Value>,
     outputs: &[impl AsRef<str>],
-    variable_options: &[(String, String)],
+    _variable_options: &[(String, String)],
 ) {
     for (index, output) in outputs.iter().enumerate() {
         message.push(' ');
@@ -452,7 +450,7 @@ fn append_outputs(
             args.len() + 2,
             args.len() + 3
         ));
-        args.push(dropdown(format!("OUT{index}"), variable_options.to_vec()));
+        args.push(variable_dropdown(format!("OUT{index}"), ""));
         args.push(dropdown(
             format!("OUTHOW{index}"),
             vec![
@@ -551,6 +549,14 @@ fn boolean_input(name: impl Into<String>) -> Value {
 
 fn statement_input(name: impl Into<String>) -> Value {
     json!({"type":"input_statement","name":name.into()})
+}
+
+fn variable_dropdown(name: impl Into<String>, kind: &str) -> Value {
+    json!({"type":"field_variable","name":name.into(),"variableTypes":[kind]})
+}
+
+fn variable_getter(name: impl Into<String>, kind: &str) -> Value {
+    json!({"type":"field_variable_getter","name":name.into(),"variableType":kind})
 }
 
 fn dropdown(name: impl Into<String>, options: Vec<(String, String)>) -> Value {

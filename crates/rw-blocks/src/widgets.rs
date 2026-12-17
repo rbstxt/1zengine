@@ -2245,7 +2245,9 @@ impl Editor {
                         .workspace
                         .variables
                         .iter()
-                        .filter(|(vid, v)| v.kind == kind && *vid != &var_id)
+                        .filter(|(vid, v)| {
+                            toolbox::variable_kind_matches(&v.kind, kind) && *vid != &var_id
+                        })
                         .collect();
                     vars.sort_by(|(_, a), (_, b)| {
                         toolbox::compare_var_names(a.cloud, &a.name, b.cloud, &b.name)

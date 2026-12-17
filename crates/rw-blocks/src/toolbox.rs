@@ -1044,7 +1044,7 @@ fn add_variables(
         let mut vars: Vec<_> = project
             .variables
             .iter()
-            .filter(|(_, v)| v.kind == kind)
+            .filter(|(_, v)| variable_kind_matches(&v.kind, kind))
             .collect();
         vars.sort_by(|(id_a, a), (id_b, b)| {
             compare_var_names(a.cloud, &a.name, b.cloud, &b.name).then_with(|| id_a.cmp(id_b))
@@ -1471,6 +1471,17 @@ pub(crate) fn variable_kind(arg: &Arg) -> &str {
     }
 }
 
+/// 1z の固定長配列は、本家の変数と同じ橙色の仲間として扱う。
+pub(crate) fn variable_kind_matches(actual: &str, wanted: &str) -> bool {
+    if wanted == "array" {
+        actual.starts_with("array:")
+    } else if wanted.is_empty() {
+        actual.is_empty() || actual.starts_with("array:")
+    } else {
+        actual == wanted
+    }
+}
+
 pub(crate) fn first_menu_option(
     project: &Workspace,
     state: &AppState,
@@ -1532,7 +1543,7 @@ pub(crate) fn menu_options_with_runtime(
         let mut options: Vec<_> = project
             .variables
             .iter()
-            .filter(|(_, v)| v.kind == variable_kind(arg))
+            .filter(|(_, v)| variable_kind_matches(&v.kind, variable_kind(arg)))
             .map(|(id, var)| (var.cloud, var.name.clone(), id.clone()))
             .collect();
         options.sort_by(|(ca, na, ia), (cb, nb, ib)| {

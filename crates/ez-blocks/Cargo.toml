@@ -13,4 +13,5 @@ ez-core.workspace = true
 rw-blocks.workspace = true
 rw-bridge.workspace = true
 rw-core.workspace = true
+rw-gui.workspace = true
 rw-theme.workspace = true
