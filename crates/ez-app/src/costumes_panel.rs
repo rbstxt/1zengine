@@ -734,6 +734,7 @@ impl CostumesPanel {
         self.paint.hide();
         let edits = self.paint.take_edits();
         self.apply_paint_edits(document, edits);
+        document.end_group();
         if self.pending_rename.take().is_some() {
             self.paint.reload_active();
         }
