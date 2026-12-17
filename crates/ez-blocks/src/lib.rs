@@ -668,14 +668,14 @@ impl Hooks for EzHooks {
                     enabled: true,
                 });
             }
-            for index in 0..params.len() {
+            for (index, param) in params.iter().enumerate() {
                 if !is_color_start(params, index) {
                     continue;
                 }
                 let bit = color_bit(params, index);
-                let color = params[index].name;
+                let color = param.name;
                 if bits & bit != 0 {
-                    let field_name = color_field_name(&params[index]);
+                    let field_name = color_field_name(param);
                     if block.field.as_deref() == Some(field_name.as_str()) {
                         items.push(MenuItem {
                             id: format!("ez_expand_color:{color}"),

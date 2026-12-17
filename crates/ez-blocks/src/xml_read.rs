@@ -623,9 +623,7 @@ fn parse_builtin(workspace: &Workspace, block: &WorkspaceBlock) -> Option<Stmt> 
                 .is_some_and(|shape| shape.starts_with("grid:"));
             match (grid_type, value) {
                 (true, None) => Some(Expr::Num { value: 10.0 }),
-                (true, Some(Expr::Num { value })) if value == 0.0 => {
-                    Some(Expr::Num { value: 10.0 })
-                }
+                (true, Some(Expr::Num { value: 0.0 })) => Some(Expr::Num { value: 10.0 }),
                 (false, Some(Expr::Num { value })) if value != 0.0 => None,
                 (_, value) => value,
             }
