@@ -4254,9 +4254,7 @@ impl Editor {
                                 scroll_to_highlighted = true;
                             }
                             if arg.kind != "field_numberdropdown"
-                                && ui.input_mut(|input| {
-                                    input.consume_key(egui::Modifiers::NONE, Key::Enter)
-                                })
+                                && ui.input(|input| input.key_pressed(Key::Enter))
                             {
                                 let pick_idx = edit.highlighted.or_else(|| {
                                     (!edit.search.trim().is_empty()).then(|| {
