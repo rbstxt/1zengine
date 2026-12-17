@@ -98,6 +98,12 @@ enum Thumb {
     Failed,
 }
 
+struct ThumbSource<'a> {
+    file: &'a str,
+    bytes: Arc<[u8]>,
+    format: CostumeFormat,
+}
+
 pub struct CostumesPanel {
     paint: PaintEditor,
     selected: Option<usize>,
@@ -280,7 +286,7 @@ pub(crate) fn costume_name_used(project: &Project, name: &str) -> bool {
 }
 
 fn unpremultiply(pixels: &mut [u8]) {
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         let alpha = u32::from(px[3]);
         if alpha == 0 {
             px[0] = 0;
@@ -444,7 +450,7 @@ impl CostumesPanel {
                     costume.file = file;
                     if format == CostumeFormat::Svg {
                         costume.center = center;
-                        costume.size = natural.map(|v| f64::from(v));
+                        costume.size = natural.map(f64::from);
                     } else {
                         let resolution = bitmap_resolution.max(0.000001);
                         costume.center = [center[0] / resolution, center[1] / resolution];
@@ -584,12 +590,11 @@ impl CostumesPanel {
         &mut self,
         ui: &Ui,
         rect: Rect,
-        file: &str,
-        bytes: Arc<[u8]>,
-        format: CostumeFormat,
+        source: ThumbSource<'_>,
         options: &resvg::usvg::Options,
         deadline: f64,
     ) {
+        let file = source.file;
         if let Some(thumb) = self.thumbnails.get(file) {
             match thumb {
                 Thumb::Ready(texture) => {
@@ -607,7 +612,12 @@ impl CostumesPanel {
         if now_seconds() > deadline {
             return;
         }
-        let thumb = match ez_render::costume_preview(bytes, format, THUMBNAIL_SIDE, options) {
+        let thumb = match ez_render::costume_preview(
+            source.bytes,
+            source.format,
+            THUMBNAIL_SIDE,
+            options,
+        ) {
             Some(mut image) => {
                 unpremultiply(&mut image.pixels);
                 let color = egui::ColorImage::from_rgba_unmultiplied(
@@ -727,9 +737,11 @@ impl CostumesPanel {
                     self.measurement_thumb(
                         ui,
                         image_rect.shrink(1.0),
-                        &costume.file,
-                        bytes.clone(),
-                        format,
+                        ThumbSource {
+                            file: &costume.file,
+                            bytes: bytes.clone(),
+                            format,
+                        },
                         &options,
                         deadline,
                     );
