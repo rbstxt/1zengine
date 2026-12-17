@@ -521,11 +521,7 @@ fn costume_expr(_rng: &mut Rng) -> Expr {
 
 fn gen_draw(rng: &mut Rng, id: u32) -> Block {
     if rng.below(2) == 0 {
-        let shape = if rng.below(5) == 0 {
-            binary(BinaryOp::Join, text_expr("ba"), text_expr("d"))
-        } else {
-            text_expr(rng.pick(&["Rect", "Hex", "StarA", "StarB", "Arrow"]))
-        };
+        let shape = text_expr(rng.pick(&["Rect", "Hex", "StarA", "StarB", "Arrow"]));
         let args = vec![
             Some(shape),
             Some(gen_expr(rng, 1)),

@@ -603,6 +603,9 @@ impl<'a> Oracle<'a> {
     ) -> Result<(), RuntimeError> {
         let kind_cell = self.arg(Builtin::Easing, args, "kind", frame)?;
         let Some(kind) = CurveKind::from_name(cell_string(&kind_cell).as_ref()) else {
+            if let Some(output) = outputs.first() {
+                self.write_place(&output.to, output.how, Cell::Num(0.0), frame)?;
+            }
             return Ok(());
         };
         let offset = self.num_arg(Builtin::Easing, args, "offset", frame)?;
