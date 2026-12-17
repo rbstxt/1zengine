@@ -7,6 +7,7 @@
 <ul>
 <li><a href="1zengine.html">1zengine</a>: <code>1zengine.html?project=project.1z&amp;frames=frames.bin&amp;rounds=3</code></li>
 <li>VM: <code>1zengine.html?project=project.1z&amp;mode=vm&amp;start=4.0&amp;seconds=5.4&amp;fps=60&amp;rounds=4</code>（<code>&amp;width=960&amp;height=720</code>で画面、<code>&amp;shot=6.0</code>で静止画）</li>
+<li>VM の実行方式は <code>&amp;vmmode=interp</code> で解釈、<code>&amp;vmmode=wasm</code> で作品ごとの wasm（既定）、<code>&amp;vmmode=both</code> で両方。結果の <code>vmMode</code> は実際の実行方式、<code>wasmMs</code> は生成から準備完了までのミリ秒、<code>wasmBytes</code> は生成したバイト数。</li>
 <li>1フレームの確認: 上のURLに <code>&amp;shot=0</code></li>
 <li><a href="turbowarp.html">TurboWarp</a>: <code>turbowarp.html?file=project.sb3&amp;seconds=20&amp;fps=60&amp;scale=2</code></li>
 <li>TurboWarpの区間: <code>turbowarp.html?file=project.sb3&amp;start=0&amp;end=15.5&amp;beatList=!%20List&amp;beatIndex=30</code>（<code>&amp;shot=10</code>で10拍の静止画。拍が取れない作品では測らずに理由を表示）</li>
