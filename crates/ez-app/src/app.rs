@@ -1138,7 +1138,15 @@ impl EditorApp {
             (LeftTab::Sounds, chrome::TabIcon::Sounds, "音"),
         ];
         let overlap = 0.5 * rw_theme::REM;
-        let list_width = 250.0_f32.min(strip.width());
+        let padding_x = 1.25 * rw_theme::REM;
+        let font_size = 0.75 * rw_theme::REM;
+        let content_width = tabs
+            .iter()
+            .map(|(_, _, label)| 22.0 + 2.0 + text::width(ui.ctx(), label, font_size, false))
+            .fold(0.0_f32, f32::max);
+        let needed_width = (content_width + 2.0 * padding_x) * tabs.len() as f32
+            - overlap * (tabs.len() - 1) as f32;
+        let list_width = needed_width.max(250.0).min(strip.width());
         let tab_width = (list_width + overlap * (tabs.len() - 1) as f32) / tabs.len() as f32;
         let tab_step = tab_width - overlap;
         let mut tab_rects = Vec::with_capacity(tabs.len());
