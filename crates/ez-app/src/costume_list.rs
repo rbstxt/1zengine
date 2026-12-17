@@ -7,8 +7,8 @@ use std::{
 
 use egui::load::SizedTexture;
 use egui::{
-    CursorIcon, ImageSource, Rect, Response, Sense, Stroke, TextureHandle, TextureOptions, Ui,
-    Vec2, pos2, vec2,
+    CursorIcon, ImageSource, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use ez_core::Costume;
 use ez_render::CostumeFormat;
@@ -201,15 +201,6 @@ pub enum DisplayRow {
     },
 }
 
-impl DisplayRow {
-    pub fn item_index(&self) -> Option<usize> {
-        match self {
-            Self::Item { index, .. } => Some(*index),
-            Self::Group { .. } => None,
-        }
-    }
-}
-
 /// 検索と折りたたみを反映した表示順を作る。描画ではなく計算だけをここへ置く。
 pub fn display_rows(
     costumes: &[Costume],
@@ -258,7 +249,14 @@ pub fn display_rows(
 
 /// 表示順に並んだコスチュームの添字。グループの見出しは含まない。
 pub fn item_order(rows: &[DisplayRow]) -> Vec<usize> {
-    rows.iter().filter_map(DisplayRow::item_index).collect()
+    let mut order = Vec::new();
+    for row in rows {
+        match row {
+            DisplayRow::Item { index, .. } => order.push(*index),
+            DisplayRow::Group { members, .. } => order.extend(members.iter().copied()),
+        }
+    }
+    order
 }
 
 /// `order` の `insertion` へ、`moving` の項目を元の相対順のまま入れる。
@@ -442,8 +440,13 @@ pub struct CostumeListState {
     pub selection: BTreeSet<usize>,
     pub anchor: Option<usize>,
     pub closed_groups: HashSet<String>,
-    drag_from: Option<usize>,
-    drag_target: Option<usize>,
+    drag_moving: Option<BTreeSet<usize>>,
+    drag_insertion: Option<usize>,
+    rubber_start: Option<Pos2>,
+    rubber_current: Option<Pos2>,
+    rubber_base: BTreeSet<usize>,
+    scroll_offset: f32,
+    scroll_target: Option<f32>,
 }
 
 impl CostumeListState {
@@ -453,9 +456,33 @@ impl CostumeListState {
         self.selection.clear();
         self.anchor = None;
         self.closed_groups.clear();
-        self.drag_from = None;
-        self.drag_target = None;
+        self.drag_moving = None;
+        self.drag_insertion = None;
+        self.rubber_start = None;
+        self.rubber_current = None;
+        self.rubber_base.clear();
+        self.scroll_offset = 0.0;
+        self.scroll_target = None;
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReorderRequest {
+    pub moving: BTreeSet<usize>,
+    pub insertion: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveCommand {
+    Step(isize),
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveRequest {
+    pub moving: BTreeSet<usize>,
+    pub command: MoveCommand,
 }
 
 #[derive(Default)]
@@ -466,7 +493,14 @@ pub struct ListOutcome {
     pub duplicate: Option<usize>,
     pub export: Option<usize>,
     pub delete: Option<usize>,
-    pub reorder: Option<(usize, usize)>,
+    pub reorder: Option<ReorderRequest>,
+    pub move_request: Option<MoveRequest>,
+    pub group_selection: bool,
+    pub ungroup_selection: bool,
+    pub rename_selection: bool,
+    pub rename_group: Option<String>,
+    pub ungroup_group: Option<String>,
+    pub sort_by_name: bool,
 }
 
 fn costume_details(costume: &Costume) -> String {
@@ -626,6 +660,65 @@ fn paint_add_menu(
     }
 }
 
+fn range_selection(order: &[usize], anchor: usize, target: usize) -> BTreeSet<usize> {
+    let Some(a) = order.iter().position(|&index| index == anchor) else {
+        return BTreeSet::from([target]);
+    };
+    let Some(b) = order.iter().position(|&index| index == target) else {
+        return BTreeSet::from([target]);
+    };
+    order[a.min(b)..=a.max(b)].iter().copied().collect()
+}
+
+fn affected_indices(selection: &BTreeSet<usize>, index: usize) -> BTreeSet<usize> {
+    if selection.contains(&index) {
+        selection.clone()
+    } else {
+        BTreeSet::from([index])
+    }
+}
+
+fn insertion_for_row(
+    rows: &[DisplayRow],
+    order: &[usize],
+    row_index: usize,
+    after: bool,
+) -> Option<usize> {
+    match rows.get(row_index)? {
+        DisplayRow::Item { index, .. } => order
+            .iter()
+            .position(|item| item == index)
+            .map(|position| position + usize::from(after)),
+        DisplayRow::Group { members, .. } => {
+            let anchor = if after {
+                members.last()
+            } else {
+                members.first()
+            }?;
+            order
+                .iter()
+                .position(|item| item == anchor)
+                .map(|position| position + usize::from(after))
+        }
+    }
+}
+
+fn tile_rect_for_row(
+    scroll_rect: Rect,
+    row_index: usize,
+    scroll_offset: f32,
+    tile_width: f32,
+) -> Rect {
+    let row_top = scroll_rect.top() + row_index as f32 * TILE_STRIDE - scroll_offset;
+    Rect::from_center_size(
+        pos2(
+            scroll_rect.center().x,
+            row_top + TILE_MARGIN_Y + TILE_SIZE * 0.5,
+        ),
+        vec2(tile_width, TILE_SIZE),
+    )
+}
+
 /// セレクタ列を描く。タイル自体は rw-gui の sprite-selector-item 移植を使う。
 pub fn show(
     ui: &mut Ui,
@@ -671,12 +764,53 @@ pub fn show(
         Stroke::new(1.0, theme.ui_black_transparent),
     );
 
-    let query = state.search.to_lowercase();
-    let filtered: Vec<usize> = visible
+    let rows = display_rows(costumes, visible, &state.closed_groups, &state.search);
+    let order = item_order(&rows);
+    let positions: HashMap<usize, usize> = order
         .iter()
-        .copied()
-        .filter(|&index| query.is_empty() || costumes[index].name.to_lowercase().contains(&query))
+        .enumerate()
+        .map(|(position, &index)| (index, position))
         .collect();
+    let modifiers = ui.ctx().input(|input| input.modifiers);
+    let text_editing = ui.ctx().text_edit_focused();
+    if !text_editing {
+        if ui.ctx().input(|input| input.key_pressed(egui::Key::Escape)) && state.selection.len() > 1
+        {
+            let keep = selected
+                .filter(|index| state.selection.contains(index))
+                .or_else(|| state.selection.iter().next().copied());
+            state.selection = keep.into_iter().collect();
+            outcome.selected = keep;
+        }
+        if modifiers.command && ui.ctx().input(|input| input.key_pressed(egui::Key::A)) {
+            state.selection = order.iter().copied().collect();
+        }
+        if modifiers.command && ui.ctx().input(|input| input.key_pressed(egui::Key::G)) {
+            outcome.group_selection = !state.selection.is_empty();
+        }
+        let step = if ui
+            .ctx()
+            .input(|input| input.key_pressed(egui::Key::ArrowUp))
+        {
+            Some(-1)
+        } else if ui
+            .ctx()
+            .input(|input| input.key_pressed(egui::Key::ArrowDown))
+        {
+            Some(1)
+        } else {
+            None
+        };
+        if modifiers.alt
+            && let Some(step) = step
+            && !state.selection.is_empty()
+        {
+            outcome.move_request = Some(MoveRequest {
+                moving: state.selection.clone(),
+                command: MoveCommand::Step(step),
+            });
+        }
+    }
 
     let scroll_rect = Rect::from_min_max(
         pos2(rect.left(), rect.top() + 35.0),
@@ -686,37 +820,100 @@ pub fn show(
     let tile_width = if narrow { NARROW_TILE_WIDTH } else { TILE_SIZE };
     let options = rw_paint::paint_svg_options();
     let deadline = now_seconds() + THUMBNAIL_BUDGET_SECONDS;
-    let item_count = filtered.len();
+    let row_count = rows.len();
     // 最後のタイルが追加ボタンの下に隠れないよう、upstream の `list-area:after` に相当する空行を足す。
-    let virtual_rows = item_count + 1;
+    let virtual_rows = row_count + 1;
+
+    let background = ui.interact(
+        scroll_rect,
+        egui::Id::unique("costume-list-rubber-band"),
+        Sense::drag(),
+    );
+    if background.drag_started()
+        && let Some(pointer) = ui.ctx().pointer_interact_pos()
+    {
+        state.rubber_start = Some(pointer);
+        state.rubber_current = Some(pointer);
+        state.rubber_base = state.selection.clone();
+    }
+    if background.dragged()
+        && let (Some(start), Some(pointer)) = (state.rubber_start, ui.ctx().pointer_interact_pos())
+    {
+        state.rubber_current = Some(pointer);
+        let band = Rect::from_two_pos(start, pointer);
+        let mut hits = if modifiers.command {
+            state.rubber_base.clone()
+        } else {
+            BTreeSet::new()
+        };
+        for (row_index, row) in rows.iter().enumerate() {
+            let tile_rect =
+                tile_rect_for_row(scroll_rect, row_index, state.scroll_offset, tile_width);
+            if !band.intersects(tile_rect) {
+                continue;
+            }
+            match row {
+                DisplayRow::Item { index, .. } => {
+                    hits.insert(*index);
+                }
+                DisplayRow::Group { members, .. } => {
+                    hits.extend(members.iter().copied());
+                }
+            }
+        }
+        state.selection = hits;
+    }
+    if background.drag_stopped() {
+        outcome.selected = selected
+            .filter(|index| state.selection.contains(index))
+            .or_else(|| state.selection.iter().next().copied());
+        state.rubber_start = None;
+        state.rubber_current = None;
+        state.rubber_base.clear();
+    }
 
     let mut scroll = egui::ScrollArea::vertical()
         .id_salt("costume-list")
         .auto_shrink([false, false]);
     if state.reveal_selected {
-        if let Some(row) =
-            selected.and_then(|index| filtered.iter().position(|&item| item == index))
-        {
+        if let Some(row) = selected.and_then(|index| {
+            rows.iter().position(
+                |row| matches!(row, DisplayRow::Item { index: item, .. } if *item == index),
+            )
+        }) {
             let visible_height = (scroll_rect.height() - TILE_STRIDE).max(0.0);
             let offset = (row as f32 * TILE_STRIDE - visible_height * 0.5).max(0.0);
             scroll = scroll.vertical_scroll_offset(offset);
         }
         state.reveal_selected = false;
+    } else if let Some(target) = state.scroll_target.take() {
+        scroll = scroll.vertical_scroll_offset(target.max(0.0));
     }
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        scroll.show_rows(ui, TILE_STRIDE, virtual_rows, |ui, range| {
+        let scroll_output = scroll.show_rows(ui, TILE_STRIDE, virtual_rows, |ui, range| {
             let painter = ui.painter().with_clip_rect(scroll_rect);
-            for row in range {
-                if row >= item_count {
-                    ui.allocate_exact_size(vec2(ui.available_width(), TILE_STRIDE), Sense::hover());
-                    continue;
-                }
-                let index = filtered[row];
-                let costume = &costumes[index];
+            for row_index in range {
                 let (row_rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), TILE_STRIDE), Sense::hover());
+                let pointer = ui.ctx().pointer_hover_pos();
+                if row_index >= row_count {
+                    if state.drag_moving.is_some()
+                        && pointer.is_some_and(|pos| row_rect.contains(pos))
+                    {
+                        state.drag_insertion = Some(order.len());
+                        painter.line_segment(
+                            [
+                                pos2(row_rect.left() + 8.0, row_rect.top()),
+                                pos2(row_rect.right() - 8.0, row_rect.top()),
+                            ],
+                            Stroke::new(2.0, theme.looks_secondary),
+                        );
+                    }
+                    continue;
+                }
+                let row = &rows[row_index];
                 let tile_rect = Rect::from_center_size(
                     pos2(
                         row_rect.center().x,
@@ -724,76 +921,328 @@ pub fn show(
                     ),
                     vec2(tile_width, TILE_SIZE),
                 );
-                let bytes = assets
-                    .get(&costume.file)
-                    .cloned()
-                    .unwrap_or_else(|| Arc::from(Vec::<u8>::new().into_boxed_slice()));
-                let format = costume_format(&costume.file, &bytes);
-                let thumbnail = thumbnails
-                    .texture(ui.ctx(), &costume.file, bytes, format, &options, deadline)
-                    .as_ref()
-                    .map(thumbnail_source);
-                let details = costume_details(costume);
-                let item_options = ItemOptions {
-                    name: &costume.name,
-                    details: Some(&details),
-                    number: Some(index + 1),
-                    selected: selected == Some(index),
-                    show_delete: visible.len() > 1,
-                    thumbnail,
-                    placeholder: None,
-                    has_preview: true,
-                    background_tint: None,
-                    collage: None,
-                    thumbnail_backdrop: None,
-                    thumbnail_checkerboard: true,
-                    hover_fill: None,
-                    pane_background: Some(theme.ui_tertiary),
-                };
-                let item_id = egui::Id::unique(("costume-tile", index, &costume.file));
-                let item =
-                    selector_item::draw(ui, &painter, tile_rect, item_id, &item_options, theme);
-
-                if item.response.drag_started() {
-                    state.drag_from = Some(index);
-                    state.drag_target = Some(index);
-                }
-                if state.drag_from.is_some() && item.response.hovered() {
-                    state.drag_target = Some(index);
-                }
-                if item.response.dragged() {
-                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-                }
-                if item.response.drag_stopped()
-                    && let (Some(from), Some(to)) = (state.drag_from, state.drag_target)
+                if state.drag_moving.is_some()
+                    && pointer.is_some_and(|pos| row_rect.contains(pos))
+                    && let Some(insertion) = insertion_for_row(
+                        &rows,
+                        &order,
+                        row_index,
+                        pointer.is_some_and(|pos| pos.y > row_rect.center().y),
+                    )
                 {
-                    outcome.reorder = Some((from, to));
-                    state.drag_from = None;
-                    state.drag_target = None;
+                    state.drag_insertion = Some(insertion);
+                    let line_y = if pointer.is_some_and(|pos| pos.y > row_rect.center().y) {
+                        row_rect.bottom()
+                    } else {
+                        row_rect.top()
+                    };
+                    painter.line_segment(
+                        [
+                            pos2(row_rect.left() + 8.0, line_y),
+                            pos2(row_rect.right() - 8.0, line_y),
+                        ],
+                        Stroke::new(2.0, theme.looks_secondary),
+                    );
                 }
-                if item.response.clicked() {
-                    outcome.selected = Some(index);
+
+                match row {
+                    DisplayRow::Group {
+                        name,
+                        members,
+                        open,
+                    } => {
+                        let mut collage = [None, None, None, None];
+                        let thumbnail = if *open {
+                            Some(rw_addons::folders::folder_icon())
+                        } else {
+                            for (slot, &member) in collage.iter_mut().zip(members.iter().take(4)) {
+                                let costume = &costumes[member];
+                                let bytes =
+                                    assets.get(&costume.file).cloned().unwrap_or_else(|| {
+                                        Arc::from(Vec::<u8>::new().into_boxed_slice())
+                                    });
+                                let format = costume_format(&costume.file, &bytes);
+                                *slot = thumbnails
+                                    .texture(
+                                        ui.ctx(),
+                                        &costume.file,
+                                        bytes,
+                                        format,
+                                        &options,
+                                        deadline,
+                                    )
+                                    .as_ref()
+                                    .map(thumbnail_source);
+                            }
+                            None
+                        };
+                        let details = if *open { "Opened" } else { "Folder" };
+                        let item_options = ItemOptions {
+                            name,
+                            details: Some(details),
+                            number: None,
+                            selected: false,
+                            show_delete: false,
+                            thumbnail,
+                            placeholder: None,
+                            has_preview: true,
+                            background_tint: Some(rw_addons::folders::folder_color(name)),
+                            collage: (!*open).then_some(collage),
+                            thumbnail_backdrop: None,
+                            thumbnail_checkerboard: false,
+                            hover_fill: None,
+                            pane_background: Some(theme.ui_tertiary),
+                        };
+                        let item_id = egui::Id::unique(("costume-group", name));
+                        let item = selector_item::draw(
+                            ui,
+                            &painter,
+                            tile_rect,
+                            item_id,
+                            &item_options,
+                            theme,
+                        );
+                        if item.response.drag_started() {
+                            state.drag_moving = Some(members.iter().copied().collect());
+                            state.drag_insertion = members
+                                .first()
+                                .and_then(|first| positions.get(first).copied());
+                        }
+                        if item.response.dragged() {
+                            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                        }
+                        if item.response.drag_stopped()
+                            && let (Some(moving), Some(insertion)) =
+                                (state.drag_moving.take(), state.drag_insertion.take())
+                        {
+                            outcome.reorder = Some(ReorderRequest { moving, insertion });
+                        }
+                        if item.response.clicked() {
+                            if modifiers.command {
+                                let all_selected = members
+                                    .iter()
+                                    .all(|member| state.selection.contains(member));
+                                if all_selected {
+                                    for member in members {
+                                        state.selection.remove(member);
+                                    }
+                                } else {
+                                    state.selection.extend(members.iter().copied());
+                                }
+                                outcome.selected = members.first().copied();
+                            } else if state.closed_groups.contains(name) {
+                                state.closed_groups.remove(name);
+                            } else {
+                                state.closed_groups.insert(name.clone());
+                            }
+                        }
+                        let members_set: BTreeSet<usize> = members.iter().copied().collect();
+                        let group_name = name.clone();
+                        item.response.context_menu(|ui| {
+                            if ui.button("rename group").clicked() {
+                                outcome.rename_group = Some(group_name.clone());
+                                ui.close();
+                            }
+                            if ui.button("ungroup").clicked() {
+                                outcome.ungroup_group = Some(group_name.clone());
+                                ui.close();
+                            }
+                            if ui.button("move to top").clicked() {
+                                outcome.move_request = Some(MoveRequest {
+                                    moving: members_set.clone(),
+                                    command: MoveCommand::Top,
+                                });
+                                ui.close();
+                            }
+                            if ui.button("move to bottom").clicked() {
+                                outcome.move_request = Some(MoveRequest {
+                                    moving: members_set.clone(),
+                                    command: MoveCommand::Bottom,
+                                });
+                                ui.close();
+                            }
+                        });
+                    }
+                    DisplayRow::Item { index, group } => {
+                        let index = *index;
+                        let costume = &costumes[index];
+                        let bytes = assets
+                            .get(&costume.file)
+                            .cloned()
+                            .unwrap_or_else(|| Arc::from(Vec::<u8>::new().into_boxed_slice()));
+                        let format = costume_format(&costume.file, &bytes);
+                        let thumbnail = thumbnails
+                            .texture(ui.ctx(), &costume.file, bytes, format, &options, deadline)
+                            .as_ref()
+                            .map(thumbnail_source);
+                        let details = costume_details(costume);
+                        let is_selected = state.selection.contains(&index)
+                            || (state.selection.is_empty() && selected == Some(index));
+                        let number = positions.get(&index).copied().unwrap_or(index) + 1;
+                        let item_options = ItemOptions {
+                            name: &costume.name,
+                            details: Some(&details),
+                            number: Some(number),
+                            selected: is_selected,
+                            show_delete: visible.len() > 1,
+                            thumbnail,
+                            placeholder: None,
+                            has_preview: true,
+                            background_tint: group.as_deref().map(rw_addons::folders::folder_color),
+                            collage: None,
+                            thumbnail_backdrop: None,
+                            thumbnail_checkerboard: true,
+                            hover_fill: None,
+                            pane_background: Some(theme.ui_tertiary),
+                        };
+                        let item_id = egui::Id::unique(("costume-tile", index, &costume.file));
+                        let item = selector_item::draw(
+                            ui,
+                            &painter,
+                            tile_rect,
+                            item_id,
+                            &item_options,
+                            theme,
+                        );
+
+                        if item.response.drag_started() {
+                            let moving = affected_indices(&state.selection, index);
+                            state.drag_insertion = positions.get(&index).copied();
+                            if !state.selection.contains(&index) {
+                                state.selection = BTreeSet::from([index]);
+                                state.anchor = Some(index);
+                                outcome.selected = Some(index);
+                            }
+                            state.drag_moving = Some(moving);
+                        }
+                        if item.response.dragged() {
+                            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                        }
+                        if item.response.drag_stopped()
+                            && let (Some(moving), Some(insertion)) =
+                                (state.drag_moving.take(), state.drag_insertion.take())
+                        {
+                            outcome.reorder = Some(ReorderRequest { moving, insertion });
+                        }
+                        if item.response.clicked() {
+                            if modifiers.shift
+                                && let Some(anchor) = state.anchor
+                            {
+                                state.selection = range_selection(&order, anchor, index);
+                            } else if modifiers.command {
+                                if state.selection.contains(&index) {
+                                    state.selection.remove(&index);
+                                } else {
+                                    state.selection.insert(index);
+                                    state.anchor = Some(index);
+                                }
+                            } else {
+                                state.selection = BTreeSet::from([index]);
+                                state.anchor = Some(index);
+                            }
+                            let next = if state.selection.contains(&index) {
+                                Some(index)
+                            } else {
+                                state.selection.iter().next().copied()
+                            };
+                            outcome.selected = next;
+                        }
+                        if item.delete_clicked {
+                            outcome.delete = Some(index);
+                        }
+                        if item.response.secondary_clicked() && !state.selection.contains(&index) {
+                            state.selection = BTreeSet::from([index]);
+                            state.anchor = Some(index);
+                            outcome.selected = Some(index);
+                        }
+
+                        let affected = affected_indices(&state.selection, index);
+                        let in_group = group.is_some();
+                        item.response.context_menu(|ui| {
+                            if ui.button("duplicate").clicked() {
+                                outcome.duplicate = Some(index);
+                                ui.close();
+                            }
+                            if ui.button("export").clicked() {
+                                outcome.export = Some(index);
+                                ui.close();
+                            }
+                            if ui.button("rename...").clicked() {
+                                outcome.rename_selection = true;
+                                ui.close();
+                            }
+                            if ui.button("group").clicked() {
+                                outcome.group_selection = true;
+                                ui.close();
+                            }
+                            if in_group && ui.button("ungroup").clicked() {
+                                outcome.ungroup_selection = true;
+                                ui.close();
+                            }
+                            if ui.button("move to top").clicked() {
+                                outcome.move_request = Some(MoveRequest {
+                                    moving: affected.clone(),
+                                    command: MoveCommand::Top,
+                                });
+                                ui.close();
+                            }
+                            if ui.button("move to bottom").clicked() {
+                                outcome.move_request = Some(MoveRequest {
+                                    moving: affected.clone(),
+                                    command: MoveCommand::Bottom,
+                                });
+                                ui.close();
+                            }
+                            if ui.button("sort by name").clicked() {
+                                outcome.sort_by_name = true;
+                                ui.close();
+                            }
+                            if visible.len() > 1 && ui.button("delete").clicked() {
+                                outcome.delete = Some(index);
+                                ui.close();
+                            }
+                        });
+                    }
                 }
-                if item.delete_clicked {
-                    outcome.delete = Some(index);
-                }
-                item.response.context_menu(|ui| {
-                    if ui.button("duplicate").clicked() {
-                        outcome.duplicate = Some(index);
-                        ui.close();
-                    }
-                    if ui.button("export").clicked() {
-                        outcome.export = Some(index);
-                        ui.close();
-                    }
-                    if visible.len() > 1 && ui.button("delete").clicked() {
-                        outcome.delete = Some(index);
-                        ui.close();
-                    }
-                });
             }
         });
+        state.scroll_offset = scroll_output.state.clamped_offset().y;
     });
+
+    // ドラッグ中に端へ寄ったら少しずつスクロールする。次のフレームの初期位置として渡す。
+    let dragging = state.drag_moving.is_some() || state.rubber_start.is_some();
+    if dragging && let Some(pointer) = ui.ctx().pointer_hover_pos() {
+        let delta = if pointer.y < scroll_rect.top() + 24.0 {
+            Some(-10.0)
+        } else if pointer.y > scroll_rect.bottom() - 72.0 {
+            Some(10.0)
+        } else {
+            None
+        };
+        if let Some(delta) = delta {
+            state.scroll_target = Some((state.scroll_offset + delta).max(0.0));
+            ui.ctx().request_repaint();
+        }
+    }
+    if state.drag_moving.is_some()
+        && ui.input(|input| input.pointer.primary_released())
+        && let (Some(moving), Some(insertion)) =
+            (state.drag_moving.take(), state.drag_insertion.take())
+    {
+        outcome.reorder = Some(ReorderRequest { moving, insertion });
+    }
+
+    if let (Some(start), Some(current)) = (state.rubber_start, state.rubber_current) {
+        let band = Rect::from_two_pos(start, current);
+        ui.painter()
+            .rect_filled(band, 0.0, theme.looks_secondary.gamma_multiply(0.18));
+        ui.painter().rect_stroke(
+            band,
+            0.0,
+            Stroke::new(1.0, theme.looks_secondary),
+            StrokeKind::Inside,
+        );
+    }
 
     paint_add_menu(ui, rect, selected, theme, &mut outcome);
     outcome
@@ -859,7 +1308,7 @@ mod tests {
 
         let closed = HashSet::from(["g".to_owned()]);
         let rows = display_rows(&costumes, &[0, 1, 2], &closed, "");
-        assert_eq!(item_order(&rows), vec![1]);
+        assert_eq!(item_order(&rows), vec![0, 2, 1]);
     }
 
     #[test]

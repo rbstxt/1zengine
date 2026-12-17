@@ -967,6 +967,7 @@ dependencies = [
  "log",
  "resvg",
  "rfd",
+ "rw-addons",
  "rw-gui",
  "rw-i18n",
  "rw-native-audio",
