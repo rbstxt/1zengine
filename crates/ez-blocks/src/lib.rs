@@ -105,7 +105,7 @@ impl BlocksEditor {
             editor,
             state: target_state(&project, section),
             runtime: CaptureRuntime::default(),
-            workspace_to_block: initial_id_map(&project),
+            workspace_to_block: BTreeMap::new(),
             project,
             section,
             loaded_sections: BTreeSet::new(),
@@ -192,20 +192,23 @@ impl BlocksEditor {
     }
 
     /// タブに出す編集場所。System と Library の関数は出さない。
+    pub fn section_labels(&self) -> impl Iterator<Item = (BlockSection, &str)> {
+        [(BlockSection::Init, "init"), (BlockSection::Frame, "frame")]
+            .into_iter()
+            .chain(
+                self.project
+                    .functions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, function)| function.role == FunctionRole::User)
+                    .map(|(i, function)| (BlockSection::Function(i), function.name.as_str())),
+            )
+    }
+
     pub fn sections(&self) -> Vec<(BlockSection, String)> {
-        let mut sections = vec![
-            (BlockSection::Init, "init".to_owned()),
-            (BlockSection::Frame, "frame".to_owned()),
-        ];
-        sections.extend(
-            self.project
-                .functions
-                .iter()
-                .enumerate()
-                .filter(|(_, function)| function.role == FunctionRole::User)
-                .map(|(index, function)| (BlockSection::Function(index), function.name.clone())),
-        );
-        sections
+        self.section_labels()
+            .map(|(section, label)| (section, label.to_owned()))
+            .collect()
     }
 
     /// 編集場所を切り替える。ワークスペースは rw-blocks の対象キャッシュに任せる。
@@ -261,7 +264,6 @@ impl BlocksEditor {
 
     /// 指定したテーマで描き、そのフレームの通知を返す。
     pub fn show_with_theme(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Vec<BlocksEvent> {
-        self.sync_targets();
         self.ensure_loaded();
         self.runtime.begin();
         self.editor
@@ -283,14 +285,11 @@ impl BlocksEditor {
             let signatures_changed = signatures_before != user_function_signatures(&self.project);
             self.body_only = events.is_empty() && !signatures_changed && vars == self.project.vars;
             self.workspace_to_block.extend(id_map);
-            if signatures_changed {
+            if signatures_changed || vars != self.project.vars {
+                self.state.targets = section_targets(&self.project);
                 self.editor
                     .set_toolbox_xml(Some(toolbox_xml(&self.project)));
-                self.editor.on_event(&Event::ToolboxUpdate {
-                    target: Some(self.section.target_id()),
-                    xml: String::new(),
-                    blocks_json: definitions::definitions_json(&self.project),
-                });
+                self.send_definitions();
             }
             events.push(BlocksEvent::Edited);
         }
@@ -358,7 +357,7 @@ impl BlocksEditor {
 
         if self.show_manage_window(ui) {
             self.body_only = false;
-            self.workspace_to_block = initial_id_map(&self.project);
+            self.workspace_to_block.clear();
             self.reload_needed = true;
             events.push(BlocksEvent::Edited);
         }
@@ -424,10 +423,16 @@ impl BlocksEditor {
         if let Some((pan, zoom)) = viewport {
             self.editor.set_pan_zoom(pan, zoom);
         }
+        if !section_valid(&self.project, self.section) {
+            self.section = BlockSection::Init;
+        }
         self.state = target_state(&self.project, self.section);
         self.loaded_sections.clear();
+        self.editor
+            .set_toolbox_xml(Some(toolbox_xml(&self.project)));
+        self.send_definitions();
         self.send_section_workspace(&positions);
-        self.workspace_to_block = initial_id_map(&self.project);
+        self.workspace_to_block.clear();
         self.loaded = true;
         self.last_field = None;
     }
@@ -440,48 +445,28 @@ impl BlocksEditor {
         let available = self.editor.current_target() == Some(target.as_str())
             || self.editor.target_cached(&target);
         if !self.loaded_sections.contains(&self.section) || !available {
-            let positions = self.root_positions();
-            self.send_section_workspace(&positions);
+            if self.loaded_sections.contains(&self.section) {
+                // 退避先から外れた本文は、編集後の値に合わせて入力欄の形が変わり得る。
+                self.send_definitions();
+            }
+            self.send_section_workspace(&BTreeMap::new());
         }
+    }
+
+    fn send_definitions(&mut self) {
+        self.editor.on_event(&Event::ToolboxUpdate {
+            target: None,
+            xml: String::new(),
+            blocks_json: definitions::definitions_json(&self.project),
+        });
     }
 
     fn send_section_workspace(&mut self, positions: &BTreeMap<String, (f32, f32)>) {
-        let document = document_for_section(&self.project, self.section, positions);
-        self.editor
-            .set_toolbox_xml(Some(document.toolbox_xml.clone()));
-        let target = self.section.target_id();
         self.editor.on_event(&Event::WorkspaceUpdate {
-            target: target.clone(),
-            xml: document.workspace_xml,
-        });
-        self.editor.on_event(&Event::ToolboxUpdate {
-            target: Some(target),
-            xml: String::new(),
-            blocks_json: document.definitions_json,
+            target: self.section.target_id(),
+            xml: xml_write::section_workspace_xml(&self.project, self.section, positions),
         });
         self.loaded_sections.insert(self.section);
-    }
-
-    fn sync_targets(&mut self) {
-        if !section_valid(&self.project, self.section) {
-            self.section = BlockSection::Init;
-        }
-        let targets = section_targets(&self.project);
-        let same = self.state.targets.len() == targets.len()
-            && self
-                .state
-                .targets
-                .iter()
-                .zip(&targets)
-                .all(|(old, new)| old.id == new.id && old.name == new.name);
-        if !same {
-            self.state.targets = targets;
-        }
-        let target = self.section.target_id();
-        if self.state.editing_target.as_ref() != Some(&target) {
-            self.state.editing_target = Some(target);
-        }
-        self.send_section_if_needed();
     }
 
     fn show_manage_window(&mut self, ui: &mut egui::Ui) -> bool {
@@ -1002,34 +987,6 @@ fn chain_contains(blocks: &[ProjectBlock], id: BlockId) -> bool {
                 _ => false,
             }
     })
-}
-
-fn initial_id_map(project: &Project) -> BTreeMap<String, BlockId> {
-    let mut map = BTreeMap::new();
-    collect_id_map(&project.init, &mut map);
-    collect_id_map(&project.frame, &mut map);
-    for function in &project.functions {
-        collect_id_map(&function.body, &mut map);
-    }
-    map
-}
-
-fn collect_id_map(blocks: &[ProjectBlock], map: &mut BTreeMap<String, BlockId>) {
-    for block in blocks {
-        map.insert(block_ref(block.id), block.id);
-        match &block.stmt {
-            Stmt::If {
-                then, otherwise, ..
-            } => {
-                collect_id_map(then, map);
-                collect_id_map(otherwise, map);
-            }
-            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
-                collect_id_map(body, map);
-            }
-            _ => {}
-        }
-    }
 }
 
 fn set_time_range_in_blocks(

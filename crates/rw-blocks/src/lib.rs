@@ -971,6 +971,7 @@ impl Editor {
         for msg in self.pending_alerts.drain(..) {
             state.modals.alert(rw_core::Alert::warn(msg));
         }
+        let shared_palette = self.local_edit.is_some() && self.custom_toolbox_xml.is_some();
         if self.target != state.editing_target {
             self.cancel_drag();
             self.cancel_field(rt);
@@ -994,9 +995,7 @@ impl Editor {
                         workspace,
                         layout,
                     });
-                    if self.target_cache.len() > 6 {
-                        self.target_cache.remove(0);
-                    }
+
                 }
             }
             self.target.clone_from(&state.editing_target);
@@ -1023,6 +1022,9 @@ impl Editor {
                     })
                 })
                 .map(|idx| self.target_cache.remove(idx));
+            if self.target_cache.len() > 6 {
+                self.target_cache.remove(0);
+            }
             if let Some(cached) = restored {
                 self.workspace = cached.workspace;
                 self.layout = cached.layout;
@@ -1035,8 +1037,8 @@ impl Editor {
                 self.binary_hash = None;
                 self.layout_dirty = true;
             }
-            self.flyout_dirty = true;
-            if self.toolbox_target != self.target {
+            self.flyout_dirty |= !shared_palette;
+            if !shared_palette && self.toolbox_target != self.target {
                 rt.send(Command::GetToolbox {
                     target: self.target.clone(),
                 });
@@ -1078,14 +1080,14 @@ impl Editor {
             self.cancel_drag();
             self.workspace = next;
             self.layout_dirty = true;
-            self.flyout_dirty = true;
+            self.flyout_dirty |= !shared_palette;
             self.context_block = None;
             self.editing_comment = None;
             self.editing_comment_before = None;
             self.cancel_field(rt);
             self.drop_stale_dialog();
         }
-        if !state.procedure_returns_enabled
+        if !shared_palette && !state.procedure_returns_enabled
             && self.workspace.blocks.values().any(|b| {
                 b.opcode == "procedures_return"
                     || (b.opcode == "procedures_call"
@@ -1207,12 +1209,15 @@ impl Editor {
             self.flyout_dirty = true;
         }
         layout::set_context_flatten(ctx, self.zoom, ctx.pixels_per_point());
-        let mut defaults = toolbox::Defaults::new(state);
-        defaults.set_xml_override(self.custom_toolbox_xml.clone());
-        if self.defaults.as_ref() != Some(&defaults) {
-            self.defaults = Some(defaults);
-            self.flyout_fields.clear();
-            self.flyout_dirty = true;
+        // 共通パレットの XML は set_toolbox_xml で変更時にだけ破棄する。
+        if self.defaults.is_none() || self.local_edit.is_none() || self.custom_toolbox_xml.is_none() {
+            let mut defaults = toolbox::Defaults::new(state);
+            defaults.set_xml_override(self.custom_toolbox_xml.clone());
+            if self.defaults.as_ref() != Some(&defaults) {
+                self.defaults = Some(defaults);
+                self.flyout_fields.clear();
+                self.flyout_dirty = true;
+            }
         }
         // `api.js:509-534` patches the addon-block colours/names only after the first `addBlock`
         // call, which the debugger addon makes; with the addon disabled TurboWarp draws those
