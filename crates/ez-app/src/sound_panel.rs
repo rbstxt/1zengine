@@ -827,9 +827,9 @@ impl SoundPanel {
             WebSource::Extracting {
                 buffer,
                 mut extract,
-            } => {
-                let complete = extract.poll(&buffer).unwrap_or(false);
-                if complete {
+            } => match extract.poll(&buffer) {
+                Ok(true) => {
+                    working = true;
                     match extract.finish() {
                         Ok(clip) => {
                             let build = PeakBuild::new(&clip);
@@ -837,11 +837,13 @@ impl SoundPanel {
                         }
                         Err(error) => WebSource::Failed(error),
                     }
-                } else {
+                }
+                Ok(false) => {
                     working = true;
                     WebSource::Extracting { buffer, extract }
                 }
-            }
+                Err(error) => WebSource::Failed(format!("音を読めませんでした: {error:?}")),
+            },
             WebSource::Peaks { clip, mut build } => {
                 if build.poll(&clip) {
                     let peaks = build.finish();

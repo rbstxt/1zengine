@@ -288,14 +288,11 @@ impl EditorApp {
         } else if self.left_tab == LeftTab::Sounds {
             let mut rejected = false;
             for file in dropped {
-                let name = if file.name.is_empty() {
-                    file.path()
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                } else {
-                    file.name.clone()
-                };
+                let name = file
+                    .path()
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let lower = name.to_ascii_lowercase();
                 if lower.ends_with(".wav") || lower.ends_with(".mp3") {
                     self.sound_drops.push(file);
