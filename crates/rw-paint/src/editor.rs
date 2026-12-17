@@ -496,7 +496,8 @@ pub struct Editor {
     /// Addon presence for `disable-paste-offset`, used to run its CLEAR/INCREMENT transitions
     /// (`addons/disable-paste-offset/userscript.js:15-22`). `None` = addon not installed.
     paste_offset_addon: Option<bool>,
-    views: HashMap<String, View>,
+    // 名前を鍵にし、素材が同じときだけ再利用する。
+    views: HashMap<(String, String), (String, View)>,
     awaiting_asset: Option<(CostumeKey, String)>,
     pub(crate) floating: Option<FloatingBitmap>,
     dirty: bool,
@@ -1003,8 +1004,8 @@ impl Editor {
             resize_doc(Arc::make_mut(document));
         }
         self.view.center += offset;
-        for view in self.views.values_mut() {
-            view.center += offset;
+        for stored in self.views.values_mut() {
+            stored.1.center += offset;
         }
         self.board = board;
         self.invalidate();
@@ -1058,9 +1059,15 @@ impl Editor {
             if let Some(active) = &self.active
                 && !self.fit_next
             {
-                self.views.insert(active.key.target.clone(), self.view);
+                self.views.insert(
+                    (active.key.target.clone(), active.full_name.clone()),
+                    (active.key.asset_id.clone(), self.view),
+                );
             }
-            let remembered = self.views.get(target).copied();
+            let remembered = self
+                .views
+                .get(&(target.to_owned(), costume.name.clone()))
+                .and_then(|stored| (stored.0 == costume.asset_id).then_some(stored.1));
             self.reset_active_document(remembered);
             self.fit_next = remembered.is_none();
             self.name = display_name.to_owned();
@@ -2012,18 +2019,10 @@ impl Editor {
                 matches!(self.selection.items(), [only] if *only == index)
                     && self.is_editable_text(index)
             });
-            let single_text = (mode == Mode::Text)
-                .then(|| match self.selection.items() {
-                    &[idx] => Some(idx).filter(|&idx| self.is_editable_text(idx)),
-                    _ => None,
-                })
-                .flatten();
             let keep_selection = mode == Mode::Eraser && !self.document.is_bitmap();
             let prev_sel = self.selection.items().to_vec();
             self.mode = mode;
-            if let Some(index) = single_text {
-                self.open_text_item(index);
-            } else if !keep_selection && !text_mode_kept {
+            if !keep_selection && !text_mode_kept {
                 self.clear_selection();
             }
             self.anchors.clear();
@@ -4568,6 +4567,32 @@ mod tests {
         Bitmap::from_image(image)
     }
 
+    fn load_svg_costume(
+        editor: &mut Editor,
+        runtime: &mut TestRuntime,
+        index: usize,
+        asset_id: &str,
+        svg: &str,
+        center: [f64; 2],
+    ) {
+        let costume = Costume {
+            asset_id: asset_id.into(),
+            name: asset_id.into(),
+            data_format: "svg".into(),
+            rotation_center_x: center[0],
+            rotation_center_y: center[1],
+            ..Default::default()
+        };
+        editor.sync(Some(("sprite", index, &costume)), runtime);
+        editor.on_event(&Event::CostumeAsset {
+            target: "sprite".into(),
+            index,
+            asset_id: asset_id.into(),
+            data_url: format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg)),
+        });
+        editor.sync(Some(("sprite", index, &costume)), runtime);
+    }
+
     #[test]
     fn stationary_rectangle_drag_reuses_scene_until_modifiers_change() {
         let mut editor = Editor {
@@ -4887,7 +4912,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_to_text_mode_with_selected_text_starts_editing() {
+    fn switching_to_text_mode_with_selected_text_clears_selection() {
         let original = Element::text(Point::new(100.0, 100.0), "Editable", "Serif");
         let mut vector = Vector::default();
         vector.items.push(Item::new(original));
@@ -4899,9 +4924,8 @@ mod tests {
         };
         editor.invalidate();
         editor.set_mode(Mode::Text);
-        assert!(editor.text.is_some());
-        assert_eq!(editor.text.as_ref().unwrap().text, "Editable");
-        assert_eq!(editor.font, "Serif");
+        assert!(editor.text.is_none());
+        assert!(editor.selection.is_empty());
     }
 
     #[test]
@@ -5078,6 +5102,36 @@ mod tests {
             editor.view.zoom * bounds.height()
                 <= f64::from(canvas.height()) / ZOOM_FIT_PADDING + 0.001
         );
+        assert!(editor.view.center.distance(bounds.center()) < 0.001);
+    }
+
+    #[test]
+    fn switching_to_a_small_svg_fits_it_instead_of_keeping_the_old_view() {
+        let large = concat!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='960' height='720' viewBox='0 0 960 720'>",
+            "<rect width='960' height='720' fill='#4c97ff'/>",
+            "</svg>",
+        );
+        let small = concat!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='56' height='31' viewBox='0 0 56 31'>",
+            "<rect x='10' y='5' width='36' height='21' fill='#4c97ff' stroke='#000000' ",
+            "stroke-width='4' stroke-linejoin='round'/>",
+            "</svg>",
+        );
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 395.0));
+        let mut editor = Editor::default();
+        let mut runtime = TestRuntime::default();
+        load_svg_costume(&mut editor, &mut runtime, 0, "large", large, [480.0, 360.0]);
+        editor.fit(canvas);
+        assert!(editor.view.zoom < DEFAULT_ZOOM);
+
+        load_svg_costume(&mut editor, &mut runtime, 1, "small", small, [28.0, 15.5]);
+        editor.fit(canvas);
+
+        let bounds = editor.vector_artwork_bounds().unwrap();
+        assert!((bounds.width() - 80.0).abs() < 0.001, "bounds={bounds:?}");
+        let expected_width = f64::from(canvas.width()) / ZOOM_FIT_PADDING;
+        assert!((editor.view.zoom * bounds.width() - expected_width).abs() < 0.001);
         assert!(editor.view.center.distance(bounds.center()) < 0.001);
     }
 
@@ -5554,6 +5608,36 @@ mod tests {
     </svg>"##;
 
     #[test]
+    fn text_tool_clears_selection_so_the_first_click_starts_text() {
+        let make_editor = || {
+            let original = Element::text(Point::new(100.0, 100.0), "Editable", "Serif");
+            let mut vector = Vector::default();
+            vector.items.push(Item::new(original));
+            let mut editor = Editor {
+                document: Document::Vector(vector),
+                selection: Selection::Vector(vec![0]),
+                mode: Mode::Select,
+                ..Default::default()
+            };
+            editor.invalidate();
+            editor
+        };
+
+        let mut empty_click = make_editor();
+        empty_click.set_mode(Mode::Text);
+        assert!(empty_click.text.is_none());
+        assert!(empty_click.selection.is_empty());
+        empty_click.begin_text(Point::new(500.0, 500.0));
+        assert!(empty_click.text.is_some());
+        assert_eq!(empty_click.text.as_ref().and_then(|entry| entry.item), None);
+
+        let mut text_click = make_editor();
+        text_click.set_mode(Mode::Text);
+        text_click.begin_text(Point::new(100.0, 100.0));
+        assert_eq!(text_click.text.as_ref().and_then(|entry| entry.item), Some(0));
+    }
+
+    #[test]
     fn switching_from_text_to_select_keeps_the_edited_text_selected() {
         // Bug #46: TurboWarp commits the text on tool switch but leaves it selected, so the blue
         // box appears in Select mode.
@@ -5568,6 +5652,7 @@ mod tests {
         };
         editor.invalidate();
         editor.set_mode(Mode::Text);
+        assert!(editor.open_text_item(0));
         assert_eq!(editor.text.as_ref().and_then(|entry| entry.item), Some(0));
 
         editor.text.as_mut().unwrap().text = "Committed".into();
@@ -5593,6 +5678,7 @@ mod tests {
         };
         editor.invalidate();
         editor.set_mode(Mode::Text);
+        assert!(editor.open_text_item(0));
         editor.text.as_mut().unwrap().text = String::new();
         editor.set_mode(Mode::Select);
         let Document::Vector(vector) = &editor.document else {
