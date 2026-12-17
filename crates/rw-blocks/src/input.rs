@@ -347,6 +347,8 @@ impl Editor {
                     // `.scratchCategoryMenuItem` binds `mouseup` to
                     // `toolbox.setSelectedItemFactory(this)` (scratch-blocks/core/toolbox.js:732-733),
                     // which the hide-flyout addon patches (userscript.js:181-202).
+                    let category_id = category.id.clone();
+                    let category_y = category.y;
                     let collapse_click = self.options.category_click_collapses_flyout
                         && self.options.show_flyout
                         && self.selected_category_index() == Some(index);
@@ -360,8 +362,6 @@ impl Editor {
                             self.palette_collapsed = false;
                             self.options.show_flyout = self.base_options.show_flyout;
                         }
-                        let category_id = category.id.clone();
-                        let category_y = category.y;
                         let should_scroll = true;
                         let consumed = self.flyout_category_click(&category_id, should_scroll);
                         if !consumed {
