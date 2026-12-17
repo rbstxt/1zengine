@@ -81,6 +81,11 @@ impl Machine {
 
     /// `out` を空にして、`init` 直後の変数から `frame` を 1 回実行する。
     pub fn frame(&mut self, seconds: f64, out: &mut Vec<DrawCommand>) -> Result<(), RuntimeError> {
+        self.begin_frame(seconds, out);
+        self.run(self.program.code.frame_ip, out)
+    }
+
+    fn begin_frame(&mut self, seconds: f64, out: &mut Vec<DrawCommand>) {
         out.clear();
         self.restore();
         self.effects = Effects::default();
@@ -88,7 +93,6 @@ impl Machine {
         self.steps = FRAME_STEP_LIMIT;
         self.step_kind = "フレーム";
         self.block = None;
-        self.run(self.program.code.frame_ip, out)
     }
 
     /// 直前のフレーム（まだフレームが無ければ `init` の直後）の値。添字は 1 から。
@@ -1697,3 +1701,6 @@ fn ordered(a: f64, b: f64) -> (f64, f64) {
 fn nonneg_pair(a: f64, b: f64) -> (f64, f64) {
     ordered(a.max(0.0), b.max(0.0))
 }
+
+#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+pub(crate) mod wasm;

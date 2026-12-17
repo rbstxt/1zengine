@@ -11,3 +11,11 @@ ez-curve = { path = "../ez-curve" }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[features]
+wasm = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+js-sys = { workspace = true, optional = true }

@@ -16,7 +16,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 #[cfg(feature = "vm")]
-use ez_vm::{Machine, Program};
+use ez_vm::{Machine, Program, WasmFrame};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -572,21 +572,96 @@ fn summary(values: &mut [f64]) -> serde_json::Value {
     serde_json::json!({ "mean": mean, "p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "max": max })
 }
 
-/// `project` を VM 用に変換し、変換と初期化の時間を返す。
 #[cfg(feature = "vm")]
-fn compile_machine(project: &ez_core::Project) -> Result<(Machine, f64, f64), Error> {
-    let compile_started = now();
-    let program = Program::compile(project).map_err(|errors| {
-        errors
-            .iter()
-            .map(|error| error.message.clone())
-            .collect::<Vec<_>>()
-            .join("\n")
-    })?;
-    let compiled = now();
-    let machine = Machine::new(Arc::new(program)).map_err(|error| error.to_string())?;
-    let initialized = now();
-    Ok((machine, compiled - compile_started, initialized - compiled))
+struct Runner {
+    machine: Machine,
+    wasm: Option<WasmFrame>,
+    compile_ms: f64,
+    init_ms: f64,
+    wasm_ms: f64,
+}
+
+#[cfg(feature = "vm")]
+impl Runner {
+    async fn new(project: &ez_core::Project, generate: bool) -> Result<Self, Error> {
+        let started = now();
+        let program = Arc::new(Program::compile(project).map_err(|errors| {
+            errors
+                .iter()
+                .map(|error| error.message.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?);
+        let compiled = now();
+        let machine = Machine::new(program.clone())?;
+        let initialized = now();
+        let wasm = if generate {
+            WasmFrame::compile(program).await
+        } else {
+            None
+        };
+        Ok(Self {
+            machine,
+            wasm,
+            compile_ms: compiled - started,
+            init_ms: initialized - compiled,
+            wasm_ms: if generate { now() - initialized } else { 0. },
+        })
+    }
+
+    fn frame(
+        &mut self,
+        seconds: f64,
+        out: &mut Vec<DrawCommand>,
+    ) -> Result<(), ez_vm::RuntimeError> {
+        match &mut self.wasm {
+            Some(wasm) => wasm.frame(&mut self.machine, seconds, out),
+            None => self.machine.frame(seconds, out),
+        }
+    }
+
+    fn mode(&self) -> &'static str {
+        if self.wasm.as_ref().is_some_and(WasmFrame::active) {
+            "wasm"
+        } else {
+            "interp"
+        }
+    }
+}
+
+#[cfg(feature = "vm")]
+#[wasm_bindgen(js_name = compareVm)]
+pub async fn compare_vm(bytes: Vec<u8>, json: bool) -> Result<usize, JsValue> {
+    compare_frames(&bytes, json)
+        .await
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[cfg(feature = "vm")]
+async fn compare_frames(bytes: &[u8], json: bool) -> Result<usize, Error> {
+    let project = if json {
+        serde_json::from_slice(bytes)?
+    } else {
+        EzFile::read(bytes)?.project
+    };
+    let mut reference = Runner::new(&project, false).await?;
+    let mut generated = Runner::new(&project, true).await?;
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    let mut count = 0;
+    for time in [0., 1. / 60., 1., 3.125, 5.75, 9., 4., 0., 3.125] {
+        reference.frame(time, &mut a)?;
+        generated.frame(time, &mut b)?;
+        if generated.mode() != "wasm" {
+            return Err("wasm を実行できませんでした".into());
+        }
+        if bytemuck::cast_slice::<_, u8>(&a) != bytemuck::cast_slice::<_, u8>(&b)
+            || reference.machine.diagnostics() != generated.machine.diagnostics()
+        {
+            return Err(format!("{time} 秒の描画命令または診断が違います").into());
+        }
+        count += a.len();
+    }
+    Ok(count)
 }
 
 #[cfg(feature = "vm")]
@@ -607,7 +682,7 @@ fn vm_frame_count(seconds: f64, fps: f64) -> Result<usize, Error> {
 /// 計画へ流すフレームをその場で計算する。命令列は 1 フレーム分だけ持つ。
 #[cfg(feature = "vm")]
 struct PlanFrames<'a> {
-    machine: &'a mut Machine,
+    machine: &'a mut Runner,
     start: f64,
     fps: f64,
     frames: usize,
@@ -638,7 +713,7 @@ impl Iterator for PlanFrames<'_> {
 
 #[cfg(feature = "vm")]
 fn measure_vm_stream(
-    machine: &mut Machine,
+    machine: &mut Runner,
     start: f64,
     fps: f64,
     frames: usize,
@@ -655,7 +730,7 @@ fn measure_vm_stream(
 async fn measure_vm_batched(
     gpu: &Gpu,
     renderer: &mut Renderer,
-    machine: &mut Machine,
+    machine: &mut Runner,
     start: f64,
     fps: f64,
     frames: usize,
@@ -680,8 +755,9 @@ pub async fn run(
     seconds: f64,
     fps: f64,
     rounds: u32,
+    generate: bool,
 ) -> Result<String, JsValue> {
-    measure_vm(&bytes, canvas, start, seconds, fps, rounds)
+    measure_vm(&bytes, canvas, start, seconds, fps, rounds, generate)
         .await
         .map_err(|error| JsValue::from_str(&error.to_string()))
 }
@@ -694,6 +770,7 @@ async fn measure_vm(
     seconds: f64,
     fps: f64,
     rounds: u32,
+    generate: bool,
 ) -> Result<String, Error> {
     if rounds < 2 {
         return Err("rounds は 2 以上にしてください".into());
@@ -706,7 +783,7 @@ async fn measure_vm(
     let started = now();
     let file = EzFile::read(bytes)?;
     let load_ms = now() - started;
-    let (mut machine, compile_ms, init_ms) = compile_machine(&file.project)?;
+    let mut machine = Runner::new(&file.project, generate).await?;
 
     let gpu = setup_gpu(canvas).await?;
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
@@ -802,8 +879,11 @@ async fn measure_vm(
         "fps": fps,
         "resolution": gpu.size,
         "loadMs": load_ms,
-        "compileMs": compile_ms,
-        "initMs": init_ms,
+        "compileMs": machine.compile_ms,
+        "initMs": machine.init_ms,
+        "vmMode": machine.mode(),
+        "wasmMs": machine.wasm_ms,
+        "wasmBytes": machine.wasm.as_ref().map_or(0,WasmFrame::byte_len),
         "planMs": plan_ms,
         "prepareMs": prepare_ms,
         "preparedImages": created,
@@ -836,8 +916,9 @@ pub async fn vm_shot(
     bytes: Vec<u8>,
     canvas: web_sys::HtmlCanvasElement,
     seconds: f64,
+    generate: bool,
 ) -> Result<String, JsValue> {
-    measure_vm_shot(&bytes, canvas, seconds)
+    measure_vm_shot(&bytes, canvas, seconds, generate)
         .await
         .map_err(|error| JsValue::from_str(&error.to_string()))
 }
@@ -847,6 +928,7 @@ async fn measure_vm_shot(
     bytes: &[u8],
     canvas: web_sys::HtmlCanvasElement,
     seconds: f64,
+    generate: bool,
 ) -> Result<String, Error> {
     if !seconds.is_finite() || seconds < 0.0 {
         return Err("shot は 0 以上の有限の値にしてください".into());
@@ -855,7 +937,7 @@ async fn measure_vm_shot(
     let started = now();
     let file = EzFile::read(bytes)?;
     let load_ms = now() - started;
-    let (mut machine, compile_ms, init_ms) = compile_machine(&file.project)?;
+    let mut machine = Runner::new(&file.project, generate).await?;
 
     let gpu = setup_gpu(canvas).await?;
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.format);
@@ -876,8 +958,11 @@ async fn measure_vm_shot(
         "commands": commands.len(),
         "resolution": gpu.size,
         "loadMs": load_ms,
-        "compileMs": compile_ms,
-        "initMs": init_ms,
+        "compileMs": machine.compile_ms,
+        "initMs": machine.init_ms,
+        "vmMode": machine.mode(),
+        "wasmMs": machine.wasm_ms,
+        "wasmBytes": machine.wasm.as_ref().map_or(0,WasmFrame::byte_len),
         "planMs": plan_ms,
         "prepareMs": prepare_ms,
         "preparedImages": created,

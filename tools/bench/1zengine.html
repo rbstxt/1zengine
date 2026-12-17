@@ -32,9 +32,10 @@ try {
   if (q.get('mode') === 'vm') {
     const start = +(q.get('start') || 0), seconds = +(q.get('seconds') || 20);
     const fps = +(q.get('fps') || 60), rounds = +(q.get('rounds') || 4);
+    const generate = q.get("vmmode") !== "interp";
     text = q.has('shot')
-      ? await vmShot(project, canvas, +q.get('shot'))
-      : await run(project, canvas, start, seconds, fps, rounds);
+      ? await vmShot(project, canvas, +q.get('shot'), generate)
+      : await run(project, canvas, start, seconds, fps, rounds, generate);
   } else {
     const framesName = q.get('frames');
     if (!framesName) throw new Error('frames をクエリで指定してください');
