@@ -183,6 +183,7 @@ impl<'a> Emit<'a> {
                 blocks: Vec::new(),
                 consts: const_values.clone(),
                 const_count,
+                const_holds: Vec::new(),
                 num_to_reg,
                 num_reg_slots,
                 text_count,
@@ -745,6 +746,7 @@ impl<'a> Emit<'a> {
                 let c = self.code.consts.len() as u32;
                 self.code.consts.push(value);
                 self.op(Op::NImm { dst: hold, c });
+                self.code.const_holds.push((hold, value));
             } else {
                 let value = self.emit_num(&expr);
                 self.op(Op::NCopy {
