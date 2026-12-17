@@ -99,6 +99,17 @@ pub(crate) enum Op {
         b: u16,
         c: u16,
     },
+    /// 両側が入れ子の数値二項計算。3段の丸めを残したまま計算する。
+    NBin4 {
+        outer: u8,
+        left: u8,
+        right: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+        d: u16,
+    },
     /// `NBin` の入力のうち、slots の bit に応じた側を変数から直接読む。
     NBinVar {
         kind: u8,
@@ -563,6 +574,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::NMulAt { .. } => "NMulAt",
         Op::NBin { .. } => "NBin",
         Op::NBin3 { .. } => "NBin3",
+        Op::NBin4 { .. } => "NBin4",
         Op::NBinVar { .. } => "NBinVar",
         Op::NUn { .. } => "NUn",
         Op::NCmp { .. } => "NCmp",

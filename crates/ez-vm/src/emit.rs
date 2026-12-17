@@ -561,6 +561,28 @@ impl<'a> Emit<'a> {
 
     fn emit_bin3(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> Option<u16> {
         let outer = arithmetic_kind(kind)?;
+        if let Some((left, left_a, left_b)) = arithmetic_inner(a)
+            && let Some((right, right_a, right_b)) = arithmetic_inner(b)
+            && self.const_num(a).is_none()
+            && self.const_num(b).is_none()
+        {
+            let a = self.emit_num(left_a);
+            let b = self.emit_num(left_b);
+            let c = self.emit_num(right_a);
+            let d = self.emit_num(right_b);
+            let dst = self.alloc_n();
+            self.op(Op::NBin4 {
+                outer,
+                left,
+                right,
+                dst,
+                a,
+                b,
+                c,
+                d,
+            });
+            return Some(dst);
+        }
         if let Some((inner, inner_a, inner_b)) = arithmetic_inner(a)
             && self.const_num(a).is_none()
         {

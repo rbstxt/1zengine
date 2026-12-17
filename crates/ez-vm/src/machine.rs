@@ -468,6 +468,20 @@ impl Machine {
                 };
                 self.nw(dst, value);
             }
+            Op::NBin4 {
+                outer,
+                left,
+                right,
+                dst,
+                a,
+                b,
+                c,
+                d,
+            } => {
+                let left = bin_num(left, self.nr(a), self.nr(b));
+                let right = bin_num(right, self.nr(c), self.nr(d));
+                self.nw(dst, bin_num(outer, left, right));
+            }
             Op::NBinVar {
                 kind,
                 dst,
