@@ -605,7 +605,8 @@ impl<'a> Oracle<'a> {
         let Some(kind) = CurveKind::from_name(cell_string(&kind_cell).as_ref()) else {
             return Ok(());
         };
-        let mut curve = self.curve(Builtin::Easing, args, 0.0, frame)?;
+        let offset = self.num_arg(Builtin::Easing, args, "offset", frame)?;
+        let mut curve = self.curve(Builtin::Easing, args, offset, frame)?;
         curve.kind = kind;
         let (value, inn, outn) = if kind == CurveKind::InOut {
             let (inn, outn) = curve.in_out_parts(self.clock.beat);

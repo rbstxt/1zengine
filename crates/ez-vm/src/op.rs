@@ -57,6 +57,15 @@ pub(crate) enum Op {
         a: u16,
         b: u16,
     },
+    /// 数値の二項計算を、固定レジスタへ置いた変数へ加算または乗算する。
+    NBinHowFixed {
+        kind: u8,
+        how: u8,
+        slot: u32,
+        reg: u16,
+        a: u16,
+        b: u16,
+    },
     NAddTo {
         slot: u32,
         src: u16,
@@ -688,6 +697,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::NMove { .. } => "NMove",
         Op::NBinStore { .. } => "NBinStore",
         Op::NBinStoreFixed { .. } => "NBinStoreFixed",
+        Op::NBinHowFixed { .. } => "NBinHowFixed",
         Op::NAddTo { .. } => "NAddTo",
         Op::NAddToFixed { .. } => "NAddToFixed",
         Op::NAddToFixed2 { .. } => "NAddToFixed2",

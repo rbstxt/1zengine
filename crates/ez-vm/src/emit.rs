@@ -1855,6 +1855,24 @@ impl<'a> Emit<'a> {
         };
         match how {
             Assign::Add | Assign::Mul => {
+                if place.index.is_none()
+                    && let (Slot::Num(num_slot), Expr::Binary { kind, a, b }) = (slot, expr)
+                    && let Some(kind) = arithmetic_kind(*kind)
+                    && let Some(reg) = self.scalar_reg(num_slot)
+                {
+                    let a = self.emit_num(a);
+                    let b = self.emit_num(b);
+                    let how = if how == Assign::Add { HOW_ADD } else { HOW_MUL };
+                    self.op(Op::NBinHowFixed {
+                        kind,
+                        how,
+                        slot: num_slot,
+                        reg,
+                        a,
+                        b,
+                    });
+                    return;
+                }
                 let src = self.emit_num(expr);
                 let index = place.index.as_ref().map(|_| ());
                 let idx = if index.is_some() {
