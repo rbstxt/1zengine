@@ -16,7 +16,7 @@ const LABEL_SPLITTER_WIDTH: f32 = 6.0;
 const SCROLLBAR_WIDTH: f32 = 8.0;
 const RULER_HEIGHT: f32 = 24.0;
 const SECTION_HEIGHT: f32 = 18.0;
-const WAVE_HEIGHT: f32 = 46.0;
+const WAVE_HEIGHT: f32 = 56.0;
 const ROW_HEIGHT: f32 = 24.0;
 const KEYFRAME_HIT_HALF_WIDTH: f32 = 5.0;
 const SHORT_RANGE_HIT_WIDTH: f32 = 30.0;
@@ -972,10 +972,20 @@ fn paint_timeline(
     paint_sections(&painter, section_rect, transform, input.sections, theme);
     paint_waveform(&painter, wave_rect, transform, input, state, theme);
     paint_ruler(&painter, ruler_rect, transform, input.end, theme);
+    let bpm_label = format!("{} BPM", input.bpm);
+    let bpm_width =
+        rw_text::measure_width(painter.ctx(), &bpm_label, rw_text::TextStyle::gui(10.0)) + 12.0;
+    let bpm_left = (ruler_rect.right() - bpm_width).max(ruler_rect.left());
+    let bpm_rect = Rect::from_min_max(pos2(bpm_left, ruler_rect.top()), ruler_rect.max);
+    painter.rect_filled(bpm_rect, 0.0, theme.ui_secondary);
+    painter.line_segment(
+        [bpm_rect.left_top(), bpm_rect.left_bottom()],
+        Stroke::new(1.0, theme.ui_black_transparent),
+    );
     painter.text(
         pos2(ruler_rect.right() - 5.0, ruler_rect.center().y),
         Align2::RIGHT_CENTER,
-        format!("{} BPM", input.bpm),
+        bpm_label,
         FontId::proportional(10.0),
         theme.text_primary_transparent,
     );
@@ -1242,8 +1252,13 @@ fn waveform_chunk_mesh(
     for (index, &(min, max)) in channel.iter().enumerate().take(stop).skip(start) {
         let beat = spec.start_beat + index as f64 * spec.step_beats;
         let x = (beat * spec.pixels_per_beat) as f32;
-        let top = center - max.clamp(-1.0, 1.0) * half;
-        let bottom = center - min.clamp(-1.0, 1.0) * half;
+        let mut top = center - max.clamp(-1.0, 1.0) * half;
+        let mut bottom = center - min.clamp(-1.0, 1.0) * half;
+        if bottom - top < 1.0 {
+            let middle = (top + bottom) / 2.0;
+            top = middle - 0.5;
+            bottom = middle + 0.5;
+        }
         let base = mesh.vertices.len() as u32;
         mesh.colored_vertex(pos2(x, top), spec.color);
         mesh.colored_vertex(pos2(x + column_width, top), spec.color);

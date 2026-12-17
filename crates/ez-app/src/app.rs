@@ -1,8 +1,8 @@
 //! エディターの外枠。配置、ファイル操作、ショートカット、再生時計をつなぐ。
 
 use egui::{
-    Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Modifiers, Rect, Sense, Stroke, Ui,
-    UiBuilder, pos2, vec2,
+    Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Modifiers, Rect, Sense, Shape, Stroke,
+    Ui, UiBuilder, pos2, vec2,
 };
 use rw_theme::{Mode, Theme};
 
@@ -317,6 +317,124 @@ impl EditorApp {
         );
     }
 
+    fn mute_button(ui: &mut Ui, muted: bool, theme: &Theme) -> egui::Response {
+        let label = if muted { "消音解除" } else { "消音" };
+        let width = text::width(ui.ctx(), label, text::NORMAL, true) + 38.0;
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, 3.0, theme.ui_black_transparent);
+        }
+        let color = theme.menu_bar_foreground;
+        let stroke = Stroke::new(1.3, color);
+        let x = rect.left() + 13.0;
+        let y = rect.center().y;
+        ui.painter().add(Shape::line(
+            vec![
+                pos2(x - 5.0, y - 2.5),
+                pos2(x - 2.0, y - 2.5),
+                pos2(x + 2.0, y - 6.0),
+                pos2(x + 2.0, y + 6.0),
+                pos2(x - 2.0, y + 2.5),
+                pos2(x - 5.0, y + 2.5),
+                pos2(x - 5.0, y - 2.5),
+            ],
+            stroke,
+        ));
+        if muted {
+            ui.painter().line_segment(
+                [pos2(x + 4.0, y - 5.0), pos2(x + 10.0, y + 5.0)],
+                Stroke::new(1.5, color),
+            );
+        } else {
+            ui.painter().add(Shape::line(
+                vec![
+                    pos2(x + 4.0, y - 3.5),
+                    pos2(x + 6.0, y),
+                    pos2(x + 4.0, y + 3.5),
+                ],
+                stroke,
+            ));
+            ui.painter().add(Shape::line(
+                vec![
+                    pos2(x + 7.0, y - 5.0),
+                    pos2(x + 10.0, y),
+                    pos2(x + 7.0, y + 5.0),
+                ],
+                stroke,
+            ));
+        }
+        text::paint(
+            ui.painter(),
+            pos2(rect.left() + 27.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            text::NORMAL,
+            true,
+            color,
+        );
+        response
+    }
+
+    fn volume_slider(ui: &mut Ui, volume: &mut f32, theme: &Theme) -> bool {
+        let (rect, response) = ui.allocate_exact_size(vec2(108.0, 20.0), Sense::click_and_drag());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let track_left = rect.left() + 5.0;
+        let track_right = rect.right() - 33.0;
+        let track_width = (track_right - track_left).max(1.0);
+        let mut changed = false;
+        if response.is_pointer_button_down_on()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let next = (((pos.x - track_left) / track_width) * 100.0)
+                .round()
+                .clamp(0.0, 100.0);
+            if next != *volume {
+                *volume = next;
+                changed = true;
+            }
+        }
+
+        let center_y = rect.center().y;
+        let ratio = (*volume / 100.0).clamp(0.0, 1.0);
+        let track = Rect::from_min_max(
+            pos2(track_left, center_y - 2.0),
+            pos2(track_right, center_y + 2.0),
+        );
+        ui.painter()
+            .rect_filled(track, 2.0, theme.menu_bar_foreground.gamma_multiply(0.35));
+        let handle_x = track_left + track_width * ratio;
+        if ratio > 0.0 {
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    track.min,
+                    pos2(handle_x.max(track_left + 1.0), track.bottom()),
+                ),
+                2.0,
+                theme.menu_bar_foreground.gamma_multiply(0.78),
+            );
+        }
+        ui.painter()
+            .circle_filled(pos2(handle_x, center_y), 4.5, theme.menu_bar_foreground);
+        ui.painter().circle_stroke(
+            pos2(handle_x, center_y),
+            4.5,
+            Stroke::new(1.0, theme.ui_black_transparent),
+        );
+        text::paint(
+            ui.painter(),
+            pos2(rect.right() - 3.0, center_y),
+            Align2::RIGHT_CENTER,
+            &format!("{:.0}%", *volume),
+            text::SMALL,
+            false,
+            theme.menu_bar_foreground,
+        );
+        changed
+    }
+
     fn menu_ui(&mut self, ui: &mut Ui, rect: Rect) {
         let theme = &self.theme;
         ui.painter()
@@ -383,14 +501,10 @@ impl EditorApp {
                     if Self::menu_button(ui, label, true, theme).clicked() {
                         toggle_theme = true;
                     }
-                    let mute_label = if self.muted { "消音解除" } else { "消音" };
-                    if Self::menu_button(ui, mute_label, true, theme).clicked() {
+                    if Self::mute_button(ui, self.muted, theme).clicked() {
                         toggle_mute = true;
                     }
-                    let slider = egui::Slider::new(&mut volume, 0.0..=100.0)
-                        .suffix("%")
-                        .show_value(true);
-                    if ui.add_sized([92.0, 20.0], slider).changed() {
+                    if Self::volume_slider(ui, &mut volume, theme) {
                         volume_changed = true;
                     }
                     Self::menu_label(ui, "音量", theme);
