@@ -243,6 +243,8 @@ pub struct Gen<'a> {
     function_block_counts: BTreeMap<String, usize>,
     pub(crate) builtin_block_counts: BTreeMap<String, usize>,
     music_sound: Option<String>,
+    camera_unwritten: HashSet<String>,
+    use_camera_cache: bool,
 }
 
 pub fn const_eval(expr: &Expr) -> Option<ConstVal> {
@@ -690,6 +692,8 @@ impl<'a> Gen<'a> {
             function_block_counts: BTreeMap::new(),
             builtin_block_counts: BTreeMap::new(),
             music_sound: None,
+            camera_unwritten: HashSet::new(),
+            use_camera_cache: false,
         }
     }
 
@@ -810,14 +814,17 @@ impl<'a> Gen<'a> {
     }
 
     pub fn camera_var_pub(&self, name: &str) -> SExpr {
-        if let Some(GlobalPlan::Scalar { id, name: real }) = self.plans.get(name) {
-            return SExpr::var(id, real, true);
-        }
         let default = CAMERA_VARS
             .iter()
             .find(|(n, _)| *n == name)
             .map(|(_, d)| *d)
             .unwrap_or(0.0);
+        if self.camera_unwritten.contains(name) {
+            return SExpr::Num(default);
+        }
+        if let Some(GlobalPlan::Scalar { id, name: real }) = self.plans.get(name) {
+            return SExpr::var(id, real, true);
+        }
         SExpr::Num(default)
     }
 
@@ -1513,6 +1520,15 @@ impl<'a> Gen<'a> {
         let param_consts = self.evaluate_param_consts(&project, &used_funcs);
         self.rewrite_param_consts(&mut project, &param_consts);
         self.summarize_functions();
+        {
+            let mut camera_writes = self.writes_of_top(&project.init.clone(), None);
+            camera_writes.extend(self.writes_of_top(&project.frame.clone(), None));
+            for (name, _) in CAMERA_VARS {
+                if !camera_writes.contains(*name) {
+                    self.camera_unwritten.insert((*name).to_owned());
+                }
+            }
+        }
 
         // 全体変数の走査。
         let mut scans: VarScans = HashMap::new();
@@ -1610,6 +1626,11 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+        self.use_camera_cache = needs_camera
+            && ["camera.direction", "shake.direction"].iter().any(|name| {
+                !self.camera_unwritten.contains(*name)
+                    && matches!(self.plans.get(*name), Some(GlobalPlan::Scalar { .. }))
+            });
 
         // フレームで読む変数が代入されているか。
         {
@@ -2496,6 +2517,7 @@ impl<'a> Gen<'a> {
     fn init_prologue(&mut self) -> Vec<SStmt> {
         let mut out = vec![SStmt::ClearGfx];
         out.extend(self.camera_resets());
+        out.extend(self.camera_trig_refresh_stmts());
         out.extend(self.list_prefills());
         out.extend(self.clock_compute(Some(SExpr::Num(0.0))));
         out
@@ -2504,6 +2526,7 @@ impl<'a> Gen<'a> {
     fn frame_prologue(&mut self) -> Vec<SStmt> {
         let mut out = vec![SStmt::ClearGfx];
         out.extend(self.restore_frame_stmts());
+        out.extend(self.camera_trig_refresh_stmts());
         out.extend(self.clock_compute(None));
         out
     }
@@ -2713,11 +2736,13 @@ impl<'a> Gen<'a> {
                     Assign::Mul => s_mul(current, value),
                     Assign::Join => s_join(current, value),
                 };
-                vec![SStmt::SetVar {
-                    id,
+                let mut out = vec![SStmt::SetVar {
+                    id: id.clone(),
                     name,
                     value: combined,
-                }]
+                }];
+                out.extend(self.camera_cache_update_stmts(&place.var, &id));
+                out
             }
             Resolved::List { id, name } => {
                 let index = match index_override {
@@ -3472,6 +3497,67 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn camera_trig_pair(&mut self, angle: &SExpr, key: &str, desired: &str) -> (SExpr, SExpr) {
+        if self.use_camera_cache && matches!(angle, SExpr::Var { .. }) {
+            let cos = self.temp(&format!("{key}_cos"), &format!("{desired}cos"), true);
+            let sin = self.temp(&format!("{key}_sin"), &format!("{desired}sin"), true);
+            (cos, sin)
+        } else {
+            (
+                s_math(MathOp::Cos, angle.clone()),
+                s_math(MathOp::Sin, angle.clone()),
+            )
+        }
+    }
+
+    /// 方向の三角関数を使い回す。方向を書き換えた直後にも同じものを足す。
+    fn camera_trig_refresh_stmts(&mut self) -> Vec<SStmt> {
+        if !self.use_camera_cache {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (var_name, key, desired) in [
+            ("camera.direction", "camdir", "~camd"),
+            ("shake.direction", "shakedir", "~shd"),
+        ] {
+            let angle = self.camera_var_pub(var_name);
+            if !matches!(angle, SExpr::Var { .. }) {
+                continue;
+            }
+            let (cos, sin) = self.camera_trig_pair(&angle, key, desired);
+            out.push(self.set_temp(&cos, s_math(MathOp::Cos, angle.clone())));
+            out.push(self.set_temp(&sin, s_math(MathOp::Sin, angle)));
+        }
+        out
+    }
+
+    fn camera_cache_update_stmts(&mut self, var_name: &str, resolved_id: &str) -> Vec<SStmt> {
+        if !self.use_camera_cache {
+            return Vec::new();
+        }
+        let (key, desired) = match var_name {
+            "camera.direction" => ("camdir", "~camd"),
+            "shake.direction" => ("shakedir", "~shd"),
+            _ => return Vec::new(),
+        };
+        let is_same_global = matches!(
+            self.plans.get(var_name),
+            Some(GlobalPlan::Scalar { id, .. }) if id == resolved_id
+        );
+        if !is_same_global {
+            return Vec::new();
+        }
+        let angle = self.camera_var_pub(var_name);
+        if !matches!(angle, SExpr::Var { .. }) {
+            return Vec::new();
+        }
+        let (cos, sin) = self.camera_trig_pair(&angle, key, desired);
+        vec![
+            self.set_temp(&cos, s_math(MathOp::Cos, angle.clone())),
+            self.set_temp(&sin, s_math(MathOp::Sin, angle)),
+        ]
+    }
+
     pub fn camera_transform(
         &mut self,
         x: SExpr,
@@ -3491,13 +3577,12 @@ impl<'a> Gen<'a> {
         fn rotate(
             x: SExpr,
             y: SExpr,
-            angle: SExpr,
+            cos_a: SExpr,
+            sin_a: SExpr,
             scale: SExpr,
             add_x: SExpr,
             add_y: SExpr,
         ) -> (SExpr, SExpr) {
-            let cos_a = s_math(MathOp::Cos, angle.clone());
-            let sin_a = s_math(MathOp::Sin, angle);
             let nx = s_add(
                 s_mul(
                     scale.clone(),
@@ -3512,8 +3597,10 @@ impl<'a> Gen<'a> {
             (nx, ny)
         }
 
-        let (x1, y1) = rotate(x, y, cam_dir.clone(), cam_zoom.clone(), cam_x, cam_y);
-        let (x2, y2) = rotate(x1, y1, sh_dir.clone(), sh_zoom.clone(), sh_x, sh_y);
+        let (cam_cos, cam_sin) = self.camera_trig_pair(&cam_dir, "camdir", "~camd");
+        let (sh_cos, sh_sin) = self.camera_trig_pair(&sh_dir, "shakedir", "~shd");
+        let (x1, y1) = rotate(x, y, cam_cos, cam_sin, cam_zoom.clone(), cam_x, cam_y);
+        let (x2, y2) = rotate(x1, y1, sh_cos, sh_sin, sh_zoom.clone(), sh_x, sh_y);
         let size2 = s_mul(s_mul(size, cam_zoom), sh_zoom);
         let dir2 = s_add(s_add(dir, cam_dir), sh_dir);
         (x2, y2, dir2, size2)

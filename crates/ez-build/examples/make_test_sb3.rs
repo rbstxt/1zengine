@@ -1467,6 +1467,70 @@ fn shared_effect_case() -> Project {
     project
 }
 
+fn camera_cache_case() -> Project {
+    let mut project = base_project("cameracache", vec![]);
+    project.init = vec![
+        assign(1, "camera.direction", Assign::Set, num(10.0)),
+        assign(2, "shake.direction", Assign::Set, num(5.0)),
+    ];
+    project.frame = vec![
+        queue(
+            1,
+            num(-120.0),
+            num(0.0),
+            num(0.0),
+            num(35.0),
+            txt("Red"),
+            false,
+            false,
+        ),
+        assign(2, "camera.direction", Assign::Set, num(30.0)),
+        queue(
+            3,
+            num(-60.0),
+            num(0.0),
+            num(0.0),
+            num(35.0),
+            txt("Red"),
+            false,
+            false,
+        ),
+        if_block(
+            4,
+            boolean(true),
+            vec![assign(5, "shake.direction", Assign::Set, num(20.0))],
+        ),
+        queue(
+            6,
+            num(0.0),
+            num(0.0),
+            num(0.0),
+            num(35.0),
+            txt("Red"),
+            false,
+            false,
+        ),
+        blk(
+            7,
+            Stmt::Repeat {
+                times: num(2.0),
+                body: vec![assign(8, "camera.direction", Assign::Add, num(5.0))],
+            },
+        ),
+        queue(
+            9,
+            num(60.0),
+            num(0.0),
+            num(0.0),
+            num(35.0),
+            txt("Red"),
+            false,
+            false,
+        ),
+    ];
+    project
+}
+
 fn draw_edges_case() -> Project {
     let mut project = base_project("drawedges", vec![]);
     project.init = vec![
@@ -3461,6 +3525,7 @@ fn main() {
         flag_lines_case(),
         shared_effect_case(),
         draw_edges_case(),
+        camera_cache_case(),
     ];
     for project in &cases {
         let name = project.name.clone();
