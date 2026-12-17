@@ -2327,6 +2327,7 @@ impl<'a> Gen<'a> {
         let tinn = self.temp("arc_inn", "~arc_inn", true);
         let tout = self.temp("arc_out", "~arc_out", true);
         let tn = self.temp("arc_n", "~arc_n", true);
+        let trawn = self.temp("arc_rawn", "~arc_rawn", true);
         let tend2 = self.temp("arc_end2", "~arc_end2", true);
         let tfish = self.temp("arc_fish", "~arc_fish", true);
         let ttmp = self.temp("arc_tmp", "~arc_tmp", true);
@@ -2374,10 +2375,9 @@ impl<'a> Gen<'a> {
             els: Vec::new(),
         });
         let mut out_body = std::mem::take(&mut body);
-        let mut body: Vec<SStmt> = vec![self.set_temp_pub(
-            &tn,
-            s_math(
-                MathOp::Ceiling,
+        let mut body: Vec<SStmt> = vec![
+            self.set_temp_pub(
+                &trawn,
                 s_mul(
                     s_math(
                         MathOp::Log,
@@ -2386,7 +2386,8 @@ impl<'a> Gen<'a> {
                     SExpr::Num(LOG2_10),
                 ),
             ),
-        )];
+            self.set_temp_pub(&tn, s_math(MathOp::Ceiling, trawn.clone())),
+        ];
         body.push(SStmt::If {
             cond: s_lt(tn.clone(), SExpr::Num(0.0)),
             then: vec![self.set_temp_pub(&tn, SExpr::Num(0.0))],
@@ -2430,16 +2431,7 @@ impl<'a> Gen<'a> {
         });
 
         let size_expr = s_mul(tout.clone(), SExpr::Num(0.3333));
-        let contains_cond = s_contains(
-            s_mul(
-                s_math(
-                    MathOp::Log,
-                    s_div(SExpr::Num(360.0), s_sub(tend.clone(), tstart.clone())),
-                ),
-                SExpr::Num(LOG2_10),
-            ),
-            SExpr::Text(".".to_owned()),
-        );
+        let contains_cond = s_contains(trawn.clone(), SExpr::Text(".".to_owned()));
         let no_hue = FlagSpec::konst(false);
 
         let entry = track.clone();
@@ -3345,6 +3337,8 @@ impl<'a> Gen<'a> {
         let y1 = self.temp("ln_y1", "~ln_y1", true);
         let x2 = self.temp("ln_x2", "~ln_x2", true);
         let y2 = self.temp("ln_y2", "~ln_y2", true);
+        let dx_t = self.temp("ln_dx", "~ln_dx", true);
+        let dy_t = self.temp("ln_dy", "~ln_dy", true);
         let w = self.temp("ln_w", "~ln_w", true);
         let len = self.temp("ln_len", "~ln_len", true);
         let dir_t = self.temp("ln_dir", "~ln_dir", true);
@@ -3369,15 +3363,18 @@ impl<'a> Gen<'a> {
             self.set_temp_pub(&y1, y1_s),
             self.set_temp_pub(&x2, x2_s),
             self.set_temp_pub(&y2, y2_s),
+            self.set_temp_pub(&dx_t, s_sub(x2.clone(), x1.clone())),
+            self.set_temp_pub(&dy_t, s_sub(y2.clone(), y1.clone())),
             self.set_temp_pub(&w, w_s),
         ];
-        let dx_all = s_sub(x2.clone(), x1.clone());
-        let dy_all = s_sub(y2.clone(), y1.clone());
         out.push(self.set_temp_pub(
             &len,
             s_math(
                 MathOp::Sqrt,
-                s_add(s_mul(dx_all.clone(), dx_all), s_mul(dy_all.clone(), dy_all)),
+                s_add(
+                    s_mul(dx_t.clone(), dx_t.clone()),
+                    s_mul(dy_t.clone(), dy_t.clone()),
+                ),
             ),
         ));
         let static_line_level = Self::line_level(&args[..5]);
@@ -3464,14 +3461,8 @@ impl<'a> Gen<'a> {
                 ),
             ));
             stmts.push(g.set_temp_pub(&t_t, SExpr::Num(0.0)));
-            let stamp_x = s_add(
-                x1.clone(),
-                s_mul(s_sub(x2.clone(), x1.clone()), t_t.clone()),
-            );
-            let stamp_y = s_add(
-                y1.clone(),
-                s_mul(s_sub(y2.clone(), y1.clone()), t_t.clone()),
-            );
+            let stamp_x = s_add(x1.clone(), s_mul(dx_t.clone(), t_t.clone()));
+            let stamp_y = s_add(y1.clone(), s_mul(dy_t.clone(), t_t.clone()));
             let overrides = EffectOverride {
                 brightness: Some(SExpr::Num(0.0)),
                 ghost: Some(ghost_t.clone()),
@@ -3544,14 +3535,11 @@ impl<'a> Gen<'a> {
                     len.clone(),
                 ),
             )];
-            inner.push(g.set_temp_pub(&dxf_t, s_mul(s_sub(x2.clone(), x1.clone()), f_t.clone())));
-            inner.push(g.set_temp_pub(&dyf_t, s_mul(s_sub(y2.clone(), y1.clone()), f_t.clone())));
+            inner.push(g.set_temp_pub(&dxf_t, s_mul(dx_t.clone(), f_t.clone())));
+            inner.push(g.set_temp_pub(&dyf_t, s_mul(dy_t.clone(), f_t.clone())));
             inner.push(g.set_temp_pub(
                 &ang_t,
-                s_math(
-                    MathOp::Atan,
-                    s_div(s_sub(x2.clone(), x1.clone()), s_sub(y2.clone(), y1.clone())),
-                ),
+                s_math(MathOp::Atan, s_div(dx_t.clone(), dy_t.clone())),
             ));
             inner.push(g.set_temp_pub(&w2_t, w.clone()));
             inner.push(SStmt::If {
