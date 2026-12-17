@@ -344,7 +344,7 @@ impl Writer<'_> {
                 for (index, arg) in args.iter().enumerate() {
                     self.write_required_input(id, &format!("ARG{index}"), arg);
                 }
-                self.write_outputs(id, outputs);
+                self.write_outputs(id, outputs, true);
             }
             Stmt::Builtin {
                 builtin,
@@ -352,7 +352,7 @@ impl Writer<'_> {
                 outputs,
             } => {
                 self.write_builtin_args(id, *builtin, args);
-                self.write_outputs(id, outputs);
+                self.write_outputs(id, outputs, false);
             }
         }
     }
@@ -417,9 +417,13 @@ impl Writer<'_> {
         }
     }
 
-    fn write_outputs(&mut self, id: &str, outputs: &[Output]) {
+    fn write_outputs(&mut self, id: &str, outputs: &[Output], variable_field: bool) {
         for (index, output) in outputs.iter().enumerate() {
-            self.write_variable_field(&format!("OUT{index}"), &output.to.var);
+            if variable_field {
+                self.write_variable_field(&format!("OUT{index}"), &output.to.var);
+            } else {
+                self.write_field(&format!("OUT{index}"), &output.to.var);
+            }
             self.write_field(&format!("OUTHOW{index}"), assign_key(output.how));
             if let Some(place_index) = &output.to.index {
                 self.write_active_input(id, &format!("OUTINDEX{index}"), place_index);
