@@ -775,28 +775,33 @@ fn planned_image_edges_match_clamped_sampling() {
         DrawCommand::costume(0, -30., 0., 5000., 90.),
         DrawCommand::costume(1, 30., 0., 5000., 109.),
     ];
-    let mut draw = |mode| {
+    let mut draw = |mode, commands: &[DrawCommand]| {
         renderer.set_fill_mode(mode);
-        renderer
-            .plan(&device, [480, 360], [commands.as_slice()])
-            .unwrap();
+        renderer.plan(&device, [480, 360], [commands]).unwrap();
         renderer.prepare_pending(&device, &queue, || true).unwrap();
-        renderer.prepare_frame(&device, &queue, &commands).unwrap();
+        renderer.prepare_frame(&device, &queue, commands).unwrap();
         let encoder = device.create_command_encoder(&Default::default());
         renderer
             .read_frame(&device, &queue, encoder, 480, 360)
             .unwrap()
     };
-    let before = draw(crate::FillMode::Original);
-    let after = draw(crate::FillMode::Full);
+    let tinted = commands.map(|mut cmd| {
+        cmd.kind = DrawKind::Tint as u32;
+        cmd.c = [0.2, 0.8, 0.5, 0.7];
+        cmd
+    });
+    for pair in [commands, tinted] {
+        let before = draw(crate::FillMode::Original, &pair);
+        let after = draw(crate::FillMode::Full, &pair);
+        assert!(
+            before
+                .pixels
+                .iter()
+                .zip(after.pixels)
+                .all(|(a, b)| a.abs_diff(b) <= 2)
+        );
+    }
     assert!(renderer.atlas.bordered);
-    assert!(
-        before
-            .pixels
-            .iter()
-            .zip(after.pixels)
-            .all(|(a, b)| a.abs_diff(b) <= 2)
-    );
 }
 
 #[test]

@@ -169,25 +169,6 @@ fn line_corner(corner: vec2<f32>, a: vec4<f32>, reach: f32, pad: f32) -> vec2<f3
     return p1 + dir * along + nrm * across;
 }
 
-// 円弧の太さと開始角は全画素で共通。1画素より細い分は濃さに反映する。
-fn arc_params(v: VsIn, pixel: f32, original: VsOut) -> VsOut {
-    var o = original;
-    let inner = max(min(v.a.z, v.a.w), 0.0);
-    let outer = max(max(v.a.z, v.a.w), 0.0);
-    let thick = outer - inner;
-    let mid = (outer + inner) * 0.5;
-    let half_width = max(thick, pixel) * 0.5;
-    o.a.z = max(mid - half_width, 0.0);
-    o.a.w = mid + half_width;
-    o.c.a *= min(thick / max(pixel, 1e-4), 1.0);
-    o.b.x = wrap360(v.b.x);
-    o.b.y = span_of(v.b.x, v.b.y);
-    // 角度が大きいと三角関数の誤差が増えるので、両端の近道を使わない。
-    let margin = select(-1.0, pixel + outer * 0.0001, max(abs(v.b.x), abs(v.b.y)) < 3600.0);
-    o.info.y = bitcast<u32>(margin);
-    return o;
-}
-
 @vertex
 fn vs_main(input_data: VsIn) -> VsOut {
     var result_data: VsOut;
@@ -235,7 +216,6 @@ fn vs_main(input_data: VsIn) -> VsOut {
         let angles = radians(vec2<f32>(wrap360(input_data.b.x), wrap360(input_data.b.y)));
         result_data.info = vec4<u32>(input_data.info.xy,bitcast<vec2<u32>>(vec2<f32>(cos(angles.x), -sin(angles.x))));
         result_data.uv = vec2<f32>(cos(angles.y), -sin(angles.y));
-        result_data = arc_params(input_data, margin, result_data);
         let mn = input_data.a.xy - vec2<f32>(outer);
         let mx = input_data.a.xy + vec2<f32>(outer);
         stage = mix(mn, mx, input_data.corner);
@@ -328,29 +308,32 @@ fn vs_band(v: VsIn) -> VsOut {
         stage = shape_world(center * scale + (p - center) * extent, v.a.xy, v.b.x, 1.0);
     }
     let clip = vec4<f32>(stage.x / STAGE_HALF_W, stage.y / STAGE_HALF_H, 0.0, 1.0);
-    let result = VsOut(clip, stage, v.corner, v.a, v.b, v.c, v.info);
-    if (v.info.x == KIND_ARC) { return arc_params(v, pixel, result); }
-    return result;
+    return VsOut(clip, stage, v.corner, v.a, v.b, v.c, v.info);
 }
 
-fn arc_distance(v: VsOut, pixel: f32) -> f32 {
-    let p = v.stage - v.a.xy;
+fn sd_arc(p: vec2<f32>, inner: f32, outer: f32, start: f32, end: f32, inside: bool) -> f32 {
+    var inn = max(inner, 0.0);
+    var outr = max(outer, 0.0);
+    if (inn > outr) {
+        let tmp = inn;
+        inn = outr;
+        outr = tmp;
+    }
     let r = length(p);
-    let radial = select(r - v.a.w, max(v.a.z - r, r - v.a.w), v.a.z > 1e-4);
-    let span = v.b.y;
-    if (radial >= max(pixel, 1e-4) * 0.5 || span >= 359.999) { return radial; }
-    let margin = bitcast<f32>(v.info.y);
-    if (margin >= 0.0) {
-        let sides = vec2<f32>(dot(p, bitcast<vec2<f32>>(v.info.zw)), -dot(p, v.uv));
-        let side = select(max(sides.x, sides.y), min(sides.x, sides.y), span <= 180.0);
-        if (side < -margin) { return max(pixel, 1e-4); }
-        if (side > margin) { return radial; }
+    var radial = r - outr;
+    if (inn > 1e-4) {
+        radial = max(inn - r, r - outr);
+    }
+    let span = span_of(start, end);
+    if (inside || span >= 359.999) {
+        return radial;
     }
     var ang = degrees(atan2(p.x, p.y));
     if (ang < 0.0) {
         ang = ang + 360.0;
     }
-    let delta = wrap360(ang - v.b.x);
+    let start_n = wrap360(start);
+    let delta = wrap360(ang - start_n);
     let half_span = span * 0.5;
     let wedge = radians(abs(delta - half_span) - half_span) * r;
     return max(radial, wedge);
@@ -554,13 +537,6 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
         return select(tex, vec4<f32>(tex.a), input_data.info.z == 1u) * input_data.c;
     }
     let pixel = px();
-    if (kind == KIND_ARC) {
-        let sd = arc_distance(input_data, pixel);
-        if (sd >= max(pixel, 1e-4) * 0.5) { return vec4<f32>(0.0); }
-        let cover = aa(sd, pixel)
-            * stripes(local_of(input_data.stage, input_data.a.xy, input_data.b.w), input_data.b.z, pixel);
-        return premul(input_data.c.rgb, input_data.c.a * cover);
-    }
     if (kind == KIND_COSTUME || kind == KIND_TINT) {
         let item = items[input_data.info.y];
         var uv = input_data.uv;
@@ -592,6 +568,27 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
         }
         return color;
     }
+    if (kind == KIND_SHAPE) {
+        let cover = aa(sd_shape(input_data.stage, input_data.a, input_data.b), pixel)
+            * stripes(local_of(input_data.stage, input_data.a.xy, input_data.b.x), input_data.b.z, pixel);
+        return premul(input_data.c.rgb, input_data.c.a * cover);
+    }
+    return line_or_arc(input_data);
+}
+
+@fragment
+fn fs_tint(v: VsOut) -> @location(0) vec4<f32> {
+    return textureSampleLevel(atlas_tex, atlas_samp, v.uv, i32(v.info.y), 0.0).a * v.c;
+}
+
+@fragment
+fn fs_line_arc(input_data: VsOut) -> @location(0) vec4<f32> {
+    return line_or_arc(input_data);
+}
+
+fn line_or_arc(input_data: VsOut) -> vec4<f32> {
+    let kind = input_data.info.x;
+    let pixel = px();
     if (kind == KIND_LINE) {
         let width = abs(input_data.b.x);
         let half_span = max(width, pixel) * 0.5;
@@ -604,9 +601,33 @@ fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
         let cover = 0.06 * soft_profile(dist_segment(input_data.stage, input_data.a), draw_r) * min(radius / pixel, 1.0);
         return premul(input_data.c.rgb, input_data.c.a * cover);
     }
-    if (kind == KIND_SHAPE) {
-        let cover = aa(sd_shape(input_data.stage, input_data.a, input_data.b), pixel)
-            * stripes(local_of(input_data.stage, input_data.a.xy, input_data.b.x), input_data.b.z, pixel);
+    if (kind == KIND_ARC) {
+        var inn = max(input_data.a.z, 0.0);
+        var outr = max(input_data.a.w, 0.0);
+        if (inn > outr) {
+            let tmp = inn;
+            inn = outr;
+            outr = tmp;
+        }
+        let p = input_data.stage - input_data.a.xy;
+        let span = span_of(input_data.b.x, input_data.b.y);
+        var inside = false;
+        if (span < 359.999 && max(abs(input_data.b.x), abs(input_data.b.y)) < 3600.0) {
+            let sides = vec2<f32>(dot(p, bitcast<vec2<f32>>(input_data.info.zw)), -dot(p, input_data.uv));
+            let side = select(max(sides.x, sides.y), min(sides.x, sides.y), span <= 180.0);
+            // 半直線までの距離が十分に大きいところでは角度による濃さが変わらない。
+            let margin = pixel + outr * 0.0001;
+            if (side < -margin) { return vec4<f32>(0.0); }
+            inside = side > margin;
+        }
+        let thick = outr - inn;
+        let mid = (outr + inn) * 0.5;
+        let thick_draw = max(thick, pixel);
+        let inn_d = max(mid - thick_draw * 0.5, 0.0);
+        let out_d = mid + thick_draw * 0.5;
+        let sd = sd_arc(p, inn_d, out_d, input_data.b.x, input_data.b.y, inside);
+        let cover = aa(sd, pixel) * min(thick / max(pixel, 1e-4), 1.0)
+            * stripes(local_of(input_data.stage, input_data.a.xy, input_data.b.w), input_data.b.z, pixel);
         return premul(input_data.c.rgb, input_data.c.a * cover);
     }
     return vec4<f32>(0.0);
