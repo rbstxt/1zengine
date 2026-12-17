@@ -350,11 +350,19 @@ pub(super) fn compile(
                     shader = Shader::Fish;
                     let coverage = atlas.coverage(c.costume);
                     let mut hole = 0.;
+                    c.reserved = 4.0_f32.to_bits();
                     if (0.0..=10000.).contains(&c.b[1])
                         && let Some((radius, color)) = coverage.core
                     {
                         c.b[0] = core_radius(radius, c.b[1]).powi(2);
                         c.block = u32::from_le_bytes(color);
+                        // 魚眼の外周は半径1より外では動かない。補間誤差の分だけ広げる。
+                        let outer = if coverage.outer < 1. {
+                            coverage.outer.powf(100. / (c.b[1] + 100.))
+                        } else {
+                            coverage.outer
+                        };
+                        c.reserved = (outer + 0.001).powi(2).to_bits();
                         hole = hidden_radius(atlas, &c, &tail[i + 1..]);
                     }
                     c.c[3] = 0.;
