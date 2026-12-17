@@ -228,9 +228,8 @@ impl Bytes {
             if !missing {
                 continue;
             }
-            self.reg(r);
-            self.float(0.0);
-            self.put(&[0x64]);
+            // 丸めて戻った値が等しく、整数が0でなければ正の整数。
+            self.local_get(local);
             self.local_get(local);
             self.put(&[0xb8]);
             self.reg(r);
