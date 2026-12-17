@@ -11,7 +11,7 @@ const RESIZE_QUIET_SECONDS: f64 = 0.1;
 const DOWNGRADE_MARGIN: f32 = 1.1;
 const TIER_COUNT: usize = 4;
 
-/// 保存する画質。`Auto` 以外は 480 × 360 を 1、2、3、4 倍した段。
+/// 保存する画質。`Auto` 以外は 480 × 360 から 1、2、3、4 倍した枠。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Quality {
     #[default]
@@ -64,13 +64,18 @@ fn set_selected_quality(ctx: &egui::Context, quality: Quality) {
     });
 }
 
-/// 作品のステージ比を保ったまま、段の倍率を掛けた画素数。
+/// 作品のステージ比を保ったまま、480 × 360 の倍数の枠に収めた画素数。
 pub fn tier_size(stage: [u32; 2], tier: usize) -> [u32; 2] {
-    let scale = tier.min(TIER_COUNT - 1) as u32 + 1;
-    [
-        stage[0].max(1).saturating_mul(scale),
-        stage[1].max(1).saturating_mul(scale),
-    ]
+    let scale = u64::from(tier.min(TIER_COUNT - 1) as u32 + 1);
+    let frame = [480 * scale, 360 * scale];
+    let stage = [u64::from(stage[0].max(1)), u64::from(stage[1].max(1))];
+    if stage[0] * frame[1] >= frame[0] * stage[1] {
+        let height = (frame[0] * stage[1] + stage[0] / 2) / stage[0];
+        [frame[0] as u32, height.max(1) as u32]
+    } else {
+        let width = (frame[1] * stage[0] + stage[1] / 2) / stage[1];
+        [width.max(1) as u32, frame[1] as u32]
+    }
 }
 
 fn tier_covers(stage: [u32; 2], viewport: [u32; 2], margin: f32, tier: usize) -> bool {
@@ -415,8 +420,9 @@ mod tests {
     fn tier_sizes_follow_the_project_aspect() {
         assert_eq!(tier_size([480, 360], 0), [480, 360]);
         assert_eq!(tier_size([480, 360], 3), [1920, 1440]);
-        assert_eq!(tier_size([640, 360], 1), [1280, 720]);
-        assert_eq!(tier_size([320, 480], 2), [960, 1440]);
+        assert_eq!(tier_size([640, 360], 1), [960, 540]);
+        assert_eq!(tier_size([320, 480], 2), [720, 1080]);
+        assert_eq!(tier_size([1440, 1080], 2), [1440, 1080]);
     }
 
     #[test]
