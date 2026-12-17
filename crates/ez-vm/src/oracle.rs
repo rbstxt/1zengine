@@ -1,6 +1,6 @@
 //! 最適化なしで木をたどる実行器。命令列の結果を照合するための正にする。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ez_core::builtin::{Builtin, CAMERA_VARS, DefaultValue};
 use ez_core::{
@@ -61,6 +61,7 @@ struct Cam {
 
 struct Frame {
     values: HashMap<String, Cell>,
+    params: HashSet<String>,
     returned: bool,
 }
 
@@ -68,6 +69,7 @@ impl Frame {
     fn new() -> Self {
         Self {
             values: HashMap::new(),
+            params: HashSet::new(),
             returned: false,
         }
     }
@@ -121,12 +123,10 @@ impl<'a> Oracle<'a> {
             .enumerate()
             .map(|(index, func)| (func.name.clone(), index))
             .collect();
-        let costumes = project
-            .costumes
-            .iter()
-            .enumerate()
-            .map(|(index, costume)| (costume.name.clone(), index as u32))
-            .collect();
+        let mut costumes = HashMap::new();
+        for (index, costume) in project.costumes.iter().enumerate() {
+            costumes.entry(costume.name.clone()).or_insert(index as u32);
+        }
         let mut oracle = Self {
             project,
             global_names,
@@ -284,6 +284,7 @@ impl<'a> Oracle<'a> {
         }
         let mut callee = Frame::new();
         for (param, value) in func.params.iter().zip(values) {
+            callee.params.insert(param.clone());
             callee.values.insert(param.clone(), value);
         }
         for name in func.outputs.iter().chain(&func.locals) {
@@ -409,6 +410,7 @@ impl<'a> Oracle<'a> {
 
     fn read_place(&mut self, place: &Place, frame: &mut Frame) -> Result<Cell, RuntimeError> {
         if place.index.is_none()
+            && !frame.params.contains(&place.var)
             && let Some(value) = frame.values.get(&place.var)
         {
             return Ok(value.clone());
@@ -443,7 +445,10 @@ impl<'a> Oracle<'a> {
         value: Cell,
         frame: &mut Frame,
     ) -> Result<(), RuntimeError> {
-        if place.index.is_none() && frame.values.contains_key(&place.var) {
+        if place.index.is_none()
+            && !frame.params.contains(&place.var)
+            && frame.values.contains_key(&place.var)
+        {
             let old = frame
                 .values
                 .get(&place.var)
@@ -1118,13 +1123,13 @@ impl<'a> Oracle<'a> {
             start += cam.direction + cam.sdir;
             end += cam.direction + cam.sdir;
         }
-        let color = self.rgba(
-            self.num_arg(builtin, args, "h", frame)?,
-            self.num_arg(builtin, args, "s", frame)?,
-            self.num_arg(builtin, args, "v", frame)?,
-            self.num_arg(builtin, args, "a", frame)?,
-        );
-        let Some(color) = color else { return Ok(()) };
+        let h = self.num_arg(builtin, args, "h", frame)?;
+        let sat = self.num_arg(builtin, args, "s", frame)?;
+        let val = self.num_arg(builtin, args, "v", frame)?;
+        let alpha = self.num_arg(builtin, args, "a", frame)?;
+        let Some(color) = self.rgba(h, sat, val, alpha) else {
+            return Ok(());
+        };
         let mut out = Vec::new();
         self.push_arc(
             &mut out,
@@ -1165,13 +1170,13 @@ impl<'a> Oracle<'a> {
             let cam = self.cam();
             direction += cam.direction + cam.sdir;
         }
-        let color = self.rgba(
-            self.num_arg(builtin, args, "h", frame)?,
-            self.num_arg(builtin, args, "s", frame)?,
-            self.num_arg(builtin, args, "v", frame)?,
-            self.num_arg(builtin, args, "a", frame)?,
-        );
-        let Some(color) = color else { return Ok(()) };
+        let h = self.num_arg(builtin, args, "h", frame)?;
+        let sat = self.num_arg(builtin, args, "s", frame)?;
+        let val = self.num_arg(builtin, args, "v", frame)?;
+        let alpha = self.num_arg(builtin, args, "a", frame)?;
+        let Some(color) = self.rgba(h, sat, val, alpha) else {
+            return Ok(());
+        };
         let mut out = Vec::new();
         self.push_draw(
             &mut out,
@@ -1235,13 +1240,13 @@ impl<'a> Oracle<'a> {
             size * grid / 100.0 * scale
         };
         let stroke = self.num_arg(builtin, args, "stroke_width", frame)?;
-        let body = self.rgba(
-            self.num_arg(builtin, args, "h", frame)?,
-            self.num_arg(builtin, args, "s", frame)?,
-            self.num_arg(builtin, args, "v", frame)?,
-            self.num_arg(builtin, args, "a", frame)?,
-        );
-        let Some(body) = body else { return Ok(()) };
+        let h = self.num_arg(builtin, args, "h", frame)?;
+        let sat = self.num_arg(builtin, args, "s", frame)?;
+        let val = self.num_arg(builtin, args, "v", frame)?;
+        let alpha = self.num_arg(builtin, args, "a", frame)?;
+        let Some(body) = self.rgba(h, sat, val, alpha) else {
+            return Ok(());
+        };
         let base = ShockRing {
             block: block.0,
             shape,
@@ -1269,12 +1274,11 @@ impl<'a> Oracle<'a> {
             );
         }
         if stroke > 0.0 {
-            let edge = self.rgba(
-                self.num_arg(builtin, args, "stroke_h", frame)?,
-                self.num_arg(builtin, args, "stroke_s", frame)?,
-                self.num_arg(builtin, args, "stroke_v", frame)?,
-                self.num_arg(builtin, args, "stroke_a", frame)?,
-            );
+            let edge_h = self.num_arg(builtin, args, "stroke_h", frame)?;
+            let edge_s = self.num_arg(builtin, args, "stroke_s", frame)?;
+            let edge_v = self.num_arg(builtin, args, "stroke_v", frame)?;
+            let edge_a = self.num_arg(builtin, args, "stroke_a", frame)?;
+            let edge = self.rgba(edge_h, edge_s, edge_v, edge_a);
             if let Some(edge) = edge {
                 self.paint_shock(
                     &mut out,
