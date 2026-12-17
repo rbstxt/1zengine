@@ -512,6 +512,7 @@ mod tests {
             file: file.to_owned(),
             center: [4.0, 5.0],
             size: [10.0, 20.0],
+            group: None,
         }
     }
 

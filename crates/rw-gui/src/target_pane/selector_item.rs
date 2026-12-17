@@ -44,6 +44,8 @@ pub struct ItemOptions<'a> {
     /// `var(--ui-white)` when `upscale` is on and `transparent` otherwise
     /// (`expanded-backpack/_manifest_entry.js` `customCssVariables`).
     pub thumbnail_backdrop: Option<Color32>,
+    /// 透過ピクセルの下に小さい市松模様を表示する。
+    pub thumbnail_checkerboard: bool,
     /// Optional hover fill override (e.g., Backpack keeps `$ui-primary` on hover).
     pub hover_fill: Option<Color32>,
     /// Opaque colour behind an idle (unselected, un-hovered) tile, i.e. the pane the card is
@@ -140,6 +142,41 @@ fn card_colors(
         detail_color: label_color,
         number_color: theme.text_primary,
         thumbnail_shadow: (selected || hovered).then(|| thumbnail_shadow_tint(theme)),
+    }
+}
+
+/// 透過部分の確認用の市松模様。dark mode でも黒い線画が読めるように、
+/// 暗い升目を黒に近づけすぎない。
+fn paint_checkerboard(painter: &egui::Painter, rect: Rect, theme: &Theme) {
+    if !rect.is_positive() {
+        return;
+    }
+    let (light, dark) = match theme.mode {
+        rw_theme::Mode::Light => (Color32::WHITE, Color32::from_rgb(222, 230, 242)),
+        rw_theme::Mode::Dark => (
+            Color32::from_rgb(176, 180, 188),
+            Color32::from_rgb(144, 148, 156),
+        ),
+    };
+    const CELL: f32 = 4.0;
+    painter.rect_filled(rect, 0.0, light);
+    let cols = (rect.width() / CELL).ceil() as usize;
+    let rows = (rect.height() / CELL).ceil() as usize;
+    for row in 0..rows {
+        let top = rect.top() + row as f32 * CELL;
+        let bottom = (top + CELL).min(rect.bottom());
+        for col in 0..cols {
+            if (row + col) % 2 == 0 {
+                continue;
+            }
+            let left = rect.left() + col as f32 * CELL;
+            let right = (left + CELL).min(rect.right());
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom)),
+                0.0,
+                dark,
+            );
+        }
     }
 }
 
@@ -291,6 +328,9 @@ pub(crate) fn draw_with_thumbnail_limit(
     if let Some(backdrop) = options.thumbnail_backdrop {
         // `.sprite-image-inner` background (`expanded-backpack/backpack.css:26-38`).
         painter.rect_filled(image_area, 0.0, backdrop);
+    }
+    if options.thumbnail_checkerboard {
+        paint_checkerboard(painter, image_rect, theme);
     }
     if let Some(collage) = &options.collage {
         if image_rect.width() > 1.0 && image_rect.height() > 1.0 {
@@ -577,6 +617,7 @@ mod tests {
                 background_tint: None,
                 collage: None,
                 thumbnail_backdrop: None,
+                thumbnail_checkerboard: false,
                 hover_fill: None,
                 pane_background: None,
             };
