@@ -1779,6 +1779,8 @@ impl CallbackTrait for PaintWorkspace {
                 self.now,
             );
 
+            // 初回は見えている範囲だけ詰める。余白分はスクロールで必要になったときに足す。
+            let first_pack = !gpu.text_batches.contains_key(&batch_key);
             if let TextBatchBuild::Rebuild {
                 scale: build_scale,
                 preserve_debounce,
@@ -1792,7 +1794,11 @@ impl CallbackTrait for PaintWorkspace {
                     mip_bgl,
                     &self.text,
                     self.world,
-                    expand_pack_world(self.world),
+                    if first_pack {
+                        self.world
+                    } else {
+                        expand_pack_world(self.world)
+                    },
                     &self.visibility.pack_script_ids,
                     build_scale,
                     raster_origin_x,
