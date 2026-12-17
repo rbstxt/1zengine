@@ -36,7 +36,7 @@ fn decode_project_sound(
     extension: Option<&str>,
     edits: &EditList,
 ) -> Result<DecodedSound, String> {
-    let clip = ez_audio::decode_audio(bytes, extension)
+    let clip = crate::audio_fallback::decode_clip(bytes, extension)
         .map_err(|error| format!("曲を復号できませんでした: {error}"))?;
     let clip = if edits.is_empty() {
         clip

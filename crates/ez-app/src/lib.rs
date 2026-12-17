@@ -3,6 +3,7 @@
 pub mod app;
 pub mod archive;
 pub mod audio;
+mod audio_fallback;
 #[cfg(not(target_arch = "wasm32"))]
 mod audio_native;
 #[cfg(target_arch = "wasm32")]

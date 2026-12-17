@@ -524,12 +524,21 @@ fn start_export_decode(
         .map_err(|error| format!("音の復号を始められませんでした: {error:?}"))?;
     let outcome = std::rc::Rc::new(std::cell::RefCell::new(None));
     let pending = std::rc::Rc::clone(&outcome);
+    let fallback_context = context.clone();
+    let fallback_bytes = bytes.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let result = match JsFuture::from(promise).await {
             Ok(value) => value
                 .dyn_into::<web_sys::AudioBuffer>()
                 .map_err(|value| format!("音の復号結果が不正です: {value:?}")),
-            Err(error) => Err(format!("音を復号できませんでした: {error:?}")),
+            Err(error) => match crate::audio_fallback::decode_legacy_buffer(
+                &fallback_context,
+                &fallback_bytes,
+                None,
+            ) {
+                Ok(buffer) => Ok(buffer),
+                Err(fallback) => Err(format!("音を復号できませんでした: {error:?}。{fallback}")),
+            },
         };
         *pending.borrow_mut() = Some(result);
     });

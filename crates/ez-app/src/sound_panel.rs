@@ -676,6 +676,7 @@ struct Clipboard {
     start: usize,
     end: usize,
     op_index: usize,
+    edits: EditList,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -763,6 +764,9 @@ pub struct SoundPanel {
     right_gain_db: f64,
     speed_factor: f64,
     status: Option<String>,
+    preview_sound: Option<usize>,
+    preview_file: Option<String>,
+    preview_edits: EditList,
     inbox: SoundInbox,
     icons: SoundIcons,
     #[cfg(not(target_arch = "wasm32"))]
@@ -797,6 +801,9 @@ impl Default for SoundPanel {
             right_gain_db: 0.0,
             speed_factor: 1.25,
             status: None,
+            preview_sound: None,
+            preview_file: None,
+            preview_edits: EditList::new(),
             inbox: SoundInbox::default(),
             icons: SoundIcons::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -810,7 +817,7 @@ impl Default for SoundPanel {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn decode_ready(bytes: &[u8], extension: Option<&str>) -> Result<ReadySound, String> {
-    let clip = ez_audio::decode_audio(bytes, extension).map_err(|error| error.to_string())?;
+    let clip = crate::audio_fallback::decode_clip(bytes, extension)?;
     let peaks = WaveformPeaks::from_clip(&clip);
     Ok(ReadySound {
         clip: Arc::new(clip),
@@ -850,6 +857,7 @@ fn decode_context() -> Result<web_sys::AudioContext, wasm_bindgen::JsValue> {
 #[cfg(target_arch = "wasm32")]
 fn start_web_decode(
     bytes: Arc<[u8]>,
+    extension: Option<&str>,
     repaint: egui::Context,
 ) -> Result<std::rc::Rc<std::cell::RefCell<Option<Result<web_sys::AudioBuffer, String>>>>, String> {
     use wasm_bindgen::JsCast;
@@ -863,12 +871,22 @@ fn start_web_decode(
         .map_err(|error| format!("音の復号を始められませんでした: {error:?}"))?;
     let outcome = std::rc::Rc::new(std::cell::RefCell::new(None));
     let pending = std::rc::Rc::clone(&outcome);
+    let fallback_context = context.clone();
+    let fallback_bytes = bytes.clone();
+    let extension = extension.map(str::to_owned);
     wasm_bindgen_futures::spawn_local(async move {
         let decoded = match JsFuture::from(promise).await {
             Ok(value) => value
                 .dyn_into::<web_sys::AudioBuffer>()
                 .map_err(|value| format!("音の復号結果が不正です: {value:?}")),
-            Err(error) => Err(format!("音を復号できませんでした: {error:?}")),
+            Err(error) => match crate::audio_fallback::decode_legacy_buffer(
+                &fallback_context,
+                &fallback_bytes,
+                extension.as_deref(),
+            ) {
+                Ok(buffer) => Ok(buffer),
+                Err(fallback) => Err(format!("音を復号できませんでした: {error:?}。{fallback}")),
+            },
         };
         *pending.borrow_mut() = Some(decoded);
         repaint.request_repaint();
@@ -1167,7 +1185,11 @@ impl SoundPanel {
             }
             if matches!(entry.source, WebSource::Idle) {
                 match assets.get(&sound.file).cloned() {
-                    Some(bytes) => match start_web_decode(bytes, repaint.clone()) {
+                    Some(bytes) => match start_web_decode(
+                        bytes,
+                        sound.file.rsplit('.').next(),
+                        repaint.clone(),
+                    ) {
                         Ok(outcome) => entry.source = WebSource::Decoding(outcome),
                         Err(error) => entry.source = WebSource::Failed(error),
                     },
@@ -1848,6 +1870,22 @@ impl SoundPanel {
         }
     }
 
+    fn validate_preview_sound(&mut self, project: &Project) {
+        let Some(index) = self.preview_sound else {
+            return;
+        };
+        let valid = project.sounds.get(index).is_some_and(|sound| {
+            Some(&sound.file) == self.preview_file.as_ref()
+                && edit_prefix_len(&self.preview_edits, &sound.edits).is_some()
+        });
+        if !valid {
+            self.preview.stop();
+            self.preview_sound = None;
+            self.preview_file = None;
+            self.preview_edits = EditList::new();
+        }
+    }
+
     fn receive_drops(
         &mut self,
         drops: &mut Vec<egui::DroppedFileHandle>,
@@ -1880,6 +1918,12 @@ impl SoundPanel {
                 .any(|sound| sound.name == candidate)
         });
         let insert_at = index + 1;
+        if self
+            .preview_sound
+            .is_some_and(|preview| preview >= insert_at)
+        {
+            self.preview_sound = self.preview_sound.map(|preview| preview + 1);
+        }
         document.edit(SoundInsertEdit {
             index: insert_at,
             sound,
@@ -1892,6 +1936,30 @@ impl SoundPanel {
         let Some(edit) = SoundDeleteEdit::new(document.project(), document.assets(), index) else {
             return;
         };
+        if self.preview_sound == Some(index) {
+            self.preview.stop();
+            self.preview_sound = None;
+        }
+        if self.rename_index == Some(index) {
+            self.rename_index = None;
+        } else if self.rename_index.is_some_and(|rename| rename > index) {
+            self.rename_index = self.rename_index.map(|rename| rename - 1);
+        }
+        if self
+            .clipboard
+            .as_ref()
+            .is_some_and(|clipboard| clipboard.sound == index)
+        {
+            self.clipboard = None;
+        } else if self
+            .clipboard
+            .as_ref()
+            .is_some_and(|clipboard| clipboard.sound > index)
+        {
+            if let Some(clipboard) = &mut self.clipboard {
+                clipboard.sound -= 1;
+            }
+        }
         document.edit(edit);
         if self.selected == Some(index) {
             self.selected = None;
@@ -2002,7 +2070,12 @@ impl SoundPanel {
             ctx.output_volume,
             ctx.output_muted,
         ) {
-            Ok(()) => self.status = None,
+            Ok(()) => {
+                self.preview_sound = Some(index);
+                self.preview_file = Some(sound.file.clone());
+                self.preview_edits = sound.edits.clone();
+                self.status = None;
+            }
             Err(error) => self.status = Some(error),
         }
     }
@@ -2054,6 +2127,7 @@ impl SoundPanel {
                     start,
                     end,
                     op_index: sound.edits.ops.len(),
+                    edits: sound.edits.clone(),
                 });
                 self.push_op(ctx.document, index, EditOp::Delete { start, end });
             }
@@ -2075,6 +2149,7 @@ impl SoundPanel {
                     start,
                     end,
                     op_index: sound.edits.ops.len(),
+                    edits: sound.edits.clone(),
                 });
             }
             SoundAction::CopyToNew => {
@@ -2098,6 +2173,12 @@ impl SoundPanel {
                         .any(|sound| sound.name == candidate)
                 });
                 let insert_at = index + 1;
+                if self
+                    .preview_sound
+                    .is_some_and(|preview| preview >= insert_at)
+                {
+                    self.preview_sound = self.preview_sound.map(|preview| preview + 1);
+                }
                 ctx.document.edit(SoundInsertEdit {
                     index: insert_at,
                     sound: copied,
@@ -2121,6 +2202,16 @@ impl SoundPanel {
                 };
                 if sound.file != clipboard.file {
                     self.status = Some("同じ音の範囲だけを貼れます".to_owned());
+                    return;
+                }
+                let copy_state_still_exists = clipboard.op_index <= sound.edits.ops.len()
+                    && clipboard.edits.ops.len() == clipboard.op_index
+                    && sound.edits.ops[..clipboard.op_index] == clipboard.edits.ops[..];
+                if !copy_state_still_exists {
+                    self.status = Some(
+                        "コピーした後に編集履歴が変わったので、もう一度コピーしてください"
+                            .to_owned(),
+                    );
                     return;
                 }
                 let Some(ready) = self.current_ready_for(index, sound) else {
@@ -3582,6 +3673,7 @@ impl Panel for SoundPanel {
         if ctx.transport.is_playing() && self.preview.playing() {
             self.preview.stop();
         }
+        self.validate_preview_sound(ctx.document.project());
 
         let sound_count = ctx.document.project().sounds.len();
         if sound_count == 0 {

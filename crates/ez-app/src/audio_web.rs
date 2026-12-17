@@ -404,6 +404,12 @@ impl AppAudio {
             self.error = Some("タイムラインの曲の番号が範囲外です".into());
             return;
         };
+        let extension = sound
+            .file
+            .rsplit('.')
+            .next()
+            .filter(|extension| *extension != sound.file)
+            .map(str::to_owned);
         let Some(bytes) = assets.get(&sound.file).cloned() else {
             self.error = Some(format!("曲の素材がありません: {}", sound.file));
             return;
@@ -423,13 +429,24 @@ impl AppAudio {
         let outcome = Rc::new(RefCell::new(None));
         let pending_outcome = Rc::clone(&outcome);
         let repaint = self.repaint.clone();
+        let fallback_context = context.clone();
+        let fallback_bytes = bytes.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let decoded = match JsFuture::from(promise).await {
                 Ok(value) => match value.dyn_into::<web_sys::AudioBuffer>() {
                     Ok(buffer) => make_decoded(buffer, &edits, &context),
                     Err(value) => Err(format!("曲の復号結果が不正です: {value:?}")),
                 },
-                Err(error) => Err(format!("曲を復号できませんでした: {error:?}")),
+                Err(error) => match crate::audio_fallback::decode_legacy_buffer(
+                    &fallback_context,
+                    &fallback_bytes,
+                    extension.as_deref(),
+                ) {
+                    Ok(buffer) => make_decoded(buffer, &edits, &context),
+                    Err(fallback) => {
+                        Err(format!("曲を復号できませんでした: {error:?}。{fallback}"))
+                    }
+                },
             };
             *pending_outcome.borrow_mut() = Some(decoded);
             repaint.request_repaint();
