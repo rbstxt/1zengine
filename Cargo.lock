@@ -979,6 +979,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ez-audio"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "symphonia",
+]
+
+[[package]]
 name = "ez-bench"
 version = "0.1.0"
 dependencies = [
