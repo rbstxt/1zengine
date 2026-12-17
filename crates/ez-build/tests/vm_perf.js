@@ -91,6 +91,7 @@ async function measureTime(file) {
   }
   return {
     median: median(samples),
+    min: samples.reduce((a, b) => Math.min(a, b), Infinity),
     mean: samples.reduce((a, b) => a + b, 0) / Math.max(1, samples.length),
     samples: samples.length,
   };
@@ -125,7 +126,7 @@ async function measureBlocks(file) {
 async function measure(file) {
   const time = await measureTime(file);
   const blocks = await measureBlocks(file);
-  return { ms: time.median, meanMs: time.mean, samples: time.samples, blocks };
+  return { ms: time.min, medianMs: time.median, meanMs: time.mean, samples: time.samples, blocks };
 }
 
 async function main() {

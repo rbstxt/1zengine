@@ -110,6 +110,8 @@ jobs:
           name: sb3-perf
           path: /tmp/sb3-perf.jsonl
           retention-days: 1
+      - name: 大きさを基準と比べる
+        run: python3 crates/ez-build/tests/sb3_size_compare.py /tmp/ez-base-sb3 /tmp/ez-sb3
       - name: 本家の parser を入れる
         run: npm install --prefix /tmp/vmtest scratch-parser@6.0.1
       - name: 本家の parser で検査する
