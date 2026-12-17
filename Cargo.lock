@@ -1062,8 +1062,11 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "ez-core",
+ "ez-vm",
+ "ez-workloads",
  "image",
  "resvg",
+ "serde_json",
  "wgpu",
 ]
 
