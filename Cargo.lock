@@ -955,11 +955,13 @@ dependencies = [
  "eframe",
  "egui",
  "egui-wgpu",
+ "ez-blocks",
  "ez-build",
  "ez-core",
  "ez-file",
  "ez-render",
  "ez-timeline",
+ "ez-vm",
  "js-sys",
  "rfd",
  "rw-theme",
@@ -984,6 +986,21 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "wgpu",
+]
+
+[[package]]
+name = "ez-blocks"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "ez-core",
+ "rw-blocks",
+ "rw-bridge",
+ "rw-core",
+ "rw-theme",
+ "serde",
+ "serde_json",
  "wgpu",
 ]
 

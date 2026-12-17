@@ -687,3 +687,8 @@ fn fs_bright(v: BrightOut) -> @location(0) vec4<f32> {
     item.origin = v.origin;
     return apply_color(sample_atlas(v.uv, item), 0.0, v.effect.x) * v.effect.y;
 }
+
+@fragment
+fn fs_direct(v: ImageOut) -> @location(0) vec4<f32> {
+    return textureSampleLevel(atlas_tex, atlas_samp, v.uv, i32(v.layer), 0.0) * v.alpha;
+}
