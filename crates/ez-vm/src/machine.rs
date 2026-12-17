@@ -482,6 +482,23 @@ impl Machine {
                 let value = bin_num(kind, self.nr(a), self.nr(b));
                 self.set_fixed_num(slot, reg, value);
             }
+            Op::NBinHowFixed {
+                kind,
+                how,
+                slot,
+                reg,
+                a,
+                b,
+            } => {
+                let value = num(bin_num(kind, self.nr(a), self.nr(b)));
+                let current = num(self.nr(reg));
+                let next = if how == HOW_ADD {
+                    current + value
+                } else {
+                    current * value
+                };
+                self.set_fixed_num(slot, reg, next);
+            }
             Op::NAddTo { slot, src } => {
                 let next = num(self.get_num(slot)) + num(self.nr(src));
                 self.set_num(slot, next);
