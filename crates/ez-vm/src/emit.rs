@@ -376,7 +376,7 @@ impl<'a> Emit<'a> {
             let v = self.v_top;
             let block = &blocks[index];
             self.mark_block(block.id.0);
-            if index + 1 < blocks.len() && self.emit_const_add_pair(block, &blocks[index + 1]) {
+            if index + 1 < blocks.len() && self.emit_add_pair(block, &blocks[index + 1]) {
                 self.invalidate_after_stmt(&block.stmt);
                 self.invalidate_after_stmt(&blocks[index + 1].stmt);
                 index += 2;
@@ -503,15 +503,19 @@ impl<'a> Emit<'a> {
         self.n_floor = self.n_floor.max(rel.saturating_add(1));
     }
 
-    fn emit_const_add_pair(&mut self, first: &Block, second: &Block) -> bool {
-        let Some((slot_a, reg_a, value_a)) = self.const_fixed_add(first) else {
+    fn emit_add_pair(&mut self, first: &Block, second: &Block) -> bool {
+        let Some((slot_a, reg_a, value_a)) = self.fixed_add(first) else {
             return false;
         };
-        let Some((slot_b, reg_b, value_b)) = self.const_fixed_add(second) else {
+        let Some((slot_b, reg_b, value_b)) = self.fixed_add(second) else {
             return false;
         };
-        let src_a = self.imm_n(value_a);
-        let src_b = self.imm_n(value_b);
+        let first_dep = CacheDep::Num(slot_a);
+        if self.expr_deps(value_b).contains(&first_dep) {
+            return false;
+        }
+        let src_a = self.emit_num(value_a);
+        let src_b = self.emit_num(value_b);
         self.op(Op::NAddToFixed2 {
             slot_a,
             reg_a,
@@ -523,7 +527,7 @@ impl<'a> Emit<'a> {
         true
     }
 
-    fn const_fixed_add(&self, block: &Block) -> Option<(u32, u16, f64)> {
+    fn fixed_add<'e>(&self, block: &'e Block) -> Option<(u32, u16, &'e Expr)> {
         let Stmt::Assign { to, how, value } = &block.stmt else {
             return None;
         };
@@ -534,7 +538,6 @@ impl<'a> Emit<'a> {
             return None;
         };
         let reg = self.scalar_reg(slot)?;
-        let value = self.const_num(value)?;
         Some((slot, reg, value))
     }
 
