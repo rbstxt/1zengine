@@ -131,6 +131,8 @@ async function main() {
     msRatio: before.ms > 0 ? after.ms / before.ms : 1,
     blockRatio: before.blocks > 0 ? after.blocks / before.blocks : 1,
   }));
+  // VM の内部時計が残っていても、計測が終わった時点で終わる。
+  process.exit(0);
 }
 
 main().catch((e) => {
