@@ -192,6 +192,46 @@ impl WaveformPeaks {
         self.frames
     }
 
+    pub fn channel_count(&self) -> usize {
+        self.channels
+    }
+
+    /// 元のPCMが手元にないときの近似。列の端は粗い段へ丸めるので、処理中の表示用に使う。
+    pub fn min_max_approx(
+        &self,
+        start_frame: usize,
+        end_frame: usize,
+        columns: usize,
+    ) -> Option<WaveformWindow> {
+        let end = end_frame.min(self.frames);
+        let start = start_frame.min(end);
+        let columns = columns.min(MAX_WAVEFORM_COLUMNS);
+        let mut channels = vec![Vec::new(); self.channels];
+        if columns == 0 || end <= start {
+            return Some(WaveformWindow {
+                start_frame: start,
+                end_frame: end,
+                channels,
+            });
+        }
+        let span = end - start;
+        for column in 0..columns {
+            let column_start = start + proportional(span, column, columns);
+            let mut column_end = start + proportional(span, column + 1, columns);
+            if column_end <= column_start {
+                column_end = (column_start + 1).min(end);
+            }
+            for (channel, out) in channels.iter_mut().enumerate() {
+                out.push(self.range_peak_approx(channel, column_start, column_end));
+            }
+        }
+        Some(WaveformWindow {
+            start_frame: start,
+            end_frame: end,
+            channels,
+        })
+    }
+
     /// `start_frame..end_frame` を `columns` 列でまとめる。端の不足分だけ元のPCMを見るので、
     /// 結果は総当たりと一致し、粗い中段には段階表を使う。
     pub fn min_max(
@@ -287,6 +327,41 @@ impl WaveformPeaks {
                 add_sample(&mut peak, sample);
             }
             pos = scan_end;
+        }
+        peak.unwrap_or_default()
+    }
+
+    fn range_peak_approx(&self, channel_index: usize, start: usize, end: usize) -> MinMax {
+        let mut pos = start.min(end).min(self.frames);
+        let end = end.min(self.frames);
+        let mut peak: Option<MinMax> = None;
+        while pos < end {
+            let remaining = end - pos;
+            if let Some((level, width)) = self.aligned_level(pos, remaining)
+                && pos.is_multiple_of(BASE_FRAMES_PER_COLUMN)
+            {
+                let index = pos / width;
+                if let Some(level_peak) = self
+                    .levels
+                    .get(level)
+                    .and_then(|level| level.channels.get(channel_index))
+                    .and_then(|channel| channel.get(index))
+                {
+                    add_peak(&mut peak, *level_peak);
+                    pos += width;
+                    continue;
+                }
+            }
+            let next = ((pos / BASE_FRAMES_PER_COLUMN) + 1) * BASE_FRAMES_PER_COLUMN;
+            if let Some(base_peak) = self
+                .levels
+                .first()
+                .and_then(|level| level.channels.get(channel_index))
+                .and_then(|channel| channel.get(pos / BASE_FRAMES_PER_COLUMN))
+            {
+                add_peak(&mut peak, *base_peak);
+            }
+            pos = next.min(end);
         }
         peak.unwrap_or_default()
     }

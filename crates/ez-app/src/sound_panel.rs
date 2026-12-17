@@ -7,7 +7,7 @@ use egui::{
     Align2, Color32, CursorIcon, Key, PointerButton, Rect, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, pos2, vec2,
 };
-use ez_audio::{AudioClip, EditList, EditOp, WaveformPeaks};
+use ez_audio::{AudioClip, EditList, EditOp, WaveformPeaks, WaveformWindow};
 #[cfg(target_arch = "wasm32")]
 use ez_audio::{RenderJob, WaveformPeaksBuilder};
 use ez_core::{Project, Sound, Timeline};
@@ -266,6 +266,54 @@ struct ReadySound {
     peaks: Arc<WaveformPeaks>,
 }
 
+/// 画面に出す音。確定済みならPCMを持ち、処理中の表示だけなら段階表を持つ。
+#[derive(Clone)]
+enum DisplaySound {
+    Ready(ReadySound),
+    Peaks(Arc<WaveformPeaks>),
+}
+
+impl DisplaySound {
+    fn frame_count(&self) -> usize {
+        match self {
+            Self::Ready(ready) => ready.clip.frame_count(),
+            Self::Peaks(peaks) => peaks.frames(),
+        }
+    }
+
+    fn sample_rate(&self) -> u32 {
+        match self {
+            Self::Ready(ready) => ready.clip.sample_rate(),
+            Self::Peaks(peaks) => peaks.sample_rate(),
+        }
+    }
+
+    fn channel_count(&self) -> usize {
+        match self {
+            Self::Ready(ready) => ready.clip.channel_count(),
+            Self::Peaks(peaks) => peaks.channel_count(),
+        }
+    }
+
+    fn duration_seconds(&self) -> f64 {
+        frame_seconds(self.frame_count(), self.sample_rate())
+    }
+
+    fn clip(&self) -> Option<&AudioClip> {
+        match self {
+            Self::Ready(ready) => Some(&ready.clip),
+            Self::Peaks(_) => None,
+        }
+    }
+
+    fn waveform_window(&self, start: usize, end: usize, columns: usize) -> Option<WaveformWindow> {
+        match self {
+            Self::Ready(ready) => ready.peaks.min_max(&ready.clip, start, end, columns),
+            Self::Peaks(peaks) => peaks.min_max_approx(start, end, columns),
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 enum SourceState {
@@ -430,7 +478,7 @@ struct SoundEntry {
     generation: u64,
     file: String,
     render_key: Option<EditList>,
-    last_ready: Option<ReadySound>,
+    last_waveform: Option<Arc<WaveformPeaks>>,
     #[cfg(not(target_arch = "wasm32"))]
     source: SourceState,
     #[cfg(not(target_arch = "wasm32"))]
@@ -447,7 +495,7 @@ impl SoundEntry {
             generation,
             file,
             render_key: None,
-            last_ready: None,
+            last_waveform: None,
             source: Default::default(),
             render: Default::default(),
         }
@@ -723,7 +771,7 @@ impl SoundPanel {
                     }
                     match result {
                         Ok(ready) => {
-                            entry.last_ready = Some(ready.clone());
+                            entry.last_waveform = Some(ready.peaks.clone());
                             entry.render = RenderState::Ready(ready);
                         }
                         Err(error) => entry.render = RenderState::Failed(error),
@@ -783,7 +831,7 @@ impl SoundPanel {
             if sound.edits.is_empty() {
                 entry.render_key = None;
                 entry.render = RenderState::Idle;
-                entry.last_ready = None;
+                entry.last_waveform = None;
                 continue;
             }
             if entry.render_key.as_ref() != Some(&sound.edits) {
@@ -902,7 +950,7 @@ impl SoundPanel {
                         clip: Arc::new(clip),
                         peaks: Arc::new(peaks),
                     };
-                    entry.last_ready = Some(ready.clone());
+                    entry.last_waveform = Some(ready.peaks.clone());
                     WebRender::Ready(ready)
                 } else {
                     working = true;
@@ -949,7 +997,7 @@ impl SoundPanel {
             if sound.edits.is_empty() {
                 entry.render_key = None;
                 entry.render = WebRender::Idle;
-                entry.last_ready = None;
+                entry.last_waveform = None;
             } else {
                 if entry.render_key.as_ref() != Some(&sound.edits) {
                     entry.render_key = Some(sound.edits.clone());
@@ -992,16 +1040,17 @@ impl SoundPanel {
         }
     }
 
-    fn ready_for(&self, index: usize, sound: &Sound) -> Option<ReadySound> {
+    fn display_for(&self, index: usize, sound: &Sound) -> Option<DisplaySound> {
         let entry = self.entries.get(&index)?;
+        let source = match &entry.source {
+            #[cfg(not(target_arch = "wasm32"))]
+            SourceState::Ready(ready) => Some(ready.clone()),
+            #[cfg(target_arch = "wasm32")]
+            WebSource::Ready(ready) => Some(ready.clone()),
+            _ => None,
+        };
         if sound.edits.is_empty() {
-            return match &entry.source {
-                #[cfg(not(target_arch = "wasm32"))]
-                SourceState::Ready(ready) => Some(ready.clone()),
-                #[cfg(target_arch = "wasm32")]
-                WebSource::Ready(ready) => Some(ready.clone()),
-                _ => None,
-            };
+            return source.map(DisplaySound::Ready);
         }
         let rendered = match &entry.render {
             #[cfg(not(target_arch = "wasm32"))]
@@ -1010,15 +1059,13 @@ impl SoundPanel {
             WebRender::Ready(ready) => Some(ready.clone()),
             _ => None,
         };
-        rendered
-            .or_else(|| entry.last_ready.clone())
-            .or_else(|| match &entry.source {
-                #[cfg(not(target_arch = "wasm32"))]
-                SourceState::Ready(ready) => Some(ready.clone()),
-                #[cfg(target_arch = "wasm32")]
-                WebSource::Ready(ready) => Some(ready.clone()),
-                _ => None,
-            })
+        if let Some(ready) = rendered {
+            return Some(DisplaySound::Ready(ready));
+        }
+        if let Some(peaks) = &entry.last_waveform {
+            return Some(DisplaySound::Peaks(peaks.clone()));
+        }
+        source.map(DisplaySound::Ready)
     }
 
     /// 現在の編集を全部適用した音。処理中や古い表示用の音は返さない。
@@ -2021,7 +2068,7 @@ fn nice_time_step(seconds_per_pixel: f64) -> f64 {
 fn paint_small_waveform(
     painter: &egui::Painter,
     rect: Rect,
-    ready: Option<&ReadySound>,
+    ready: Option<&DisplaySound>,
     color: Color32,
     center_color: Color32,
 ) {
@@ -2034,11 +2081,7 @@ fn paint_small_waveform(
         return;
     };
     let columns = rect.width().floor().max(1.0) as usize;
-    let Some(window) =
-        ready
-            .peaks
-            .min_max(&ready.clip, 0, ready.clip.frame_count(), columns.max(1))
-    else {
+    let Some(window) = ready.waveform_window(0, ready.frame_count(), columns.max(1)) else {
         return;
     };
     for channel in window.channels.iter().take(1) {
@@ -2331,10 +2374,10 @@ impl SoundPanel {
                         pos2(info_rect.right() + 6.0, row_rect.top() + 28.0),
                         pos2(row_rect.right() - 8.0, row_rect.bottom() - 5.0),
                     );
-                    let ready = self.ready_for(index, sound);
+                    let ready = self.display_for(index, sound);
                     let duration = ready.as_ref().map_or_else(
                         || "--".to_owned(),
-                        |ready| format_duration(ready.clip.duration_seconds()),
+                        |ready| format_duration(ready.duration_seconds()),
                     );
                     text::paint(
                         ui.painter(),
@@ -2533,7 +2576,7 @@ impl SoundPanel {
         &self,
         painter: &egui::Painter,
         rect: Rect,
-        ready: &ReadySound,
+        ready: &DisplaySound,
         playhead: Option<f64>,
         theme: &Theme,
     ) {
@@ -2545,8 +2588,7 @@ impl SoundPanel {
             Stroke::new(1.0, theme.ui_black_transparent),
             StrokeKind::Inside,
         );
-        let clip = &ready.clip;
-        let len = clip.frame_count();
+        let len = ready.frame_count();
         if len == 0 {
             return;
         }
@@ -2573,10 +2615,12 @@ impl SoundPanel {
             }
         }
 
-        let channels = clip.channel_count();
+        let channels = ready.channel_count();
         let lane_h = rect.height() / channels as f32;
         let width = rect.width().floor().max(1.0) as usize;
-        if self.view.frames_per_pixel <= 1.0 {
+        if self.view.frames_per_pixel <= 1.0
+            && let Some(clip) = ready.clip()
+        {
             let start = self.view.start.floor().max(0.0) as usize;
             let end = (self.view.start + f64::from(rect.width()) * self.view.frames_per_pixel)
                 .ceil() as usize;
@@ -2609,7 +2653,7 @@ impl SoundPanel {
             let start = self.view.start.floor().max(0.0) as usize;
             let end = (self.view.start + f64::from(rect.width()) * self.view.frames_per_pixel)
                 .ceil() as usize;
-            if let Some(window) = ready.peaks.min_max(clip, start, end, width) {
+            if let Some(window) = ready.waveform_window(start, end, width) {
                 for (channel, peaks) in window.channels.iter().enumerate().take(channels) {
                     let center = rect.top() + lane_h * (channel as f32 + 0.5);
                     let half = lane_h * 0.42;
@@ -2648,7 +2692,7 @@ impl SoundPanel {
             );
         }
         if let Some(seconds) = playhead {
-            let frame = seconds * f64::from(clip.sample_rate().max(1));
+            let frame = seconds * f64::from(ready.sample_rate().max(1));
             let x = rect.left() + ((frame - self.view.start) / self.view.frames_per_pixel) as f32;
             if x >= rect.left() && x <= rect.right() {
                 painter.line_segment(
@@ -2663,12 +2707,12 @@ impl SoundPanel {
         &mut self,
         ui: &mut Ui,
         rect: Rect,
-        ready: &ReadySound,
+        ready: &DisplaySound,
         timeline: &Timeline,
         theme: &Theme,
     ) {
-        let len = ready.clip.frame_count();
-        let rate = ready.clip.sample_rate();
+        let len = ready.frame_count();
+        let rate = ready.sample_rate();
         if len > 0 && self.view.sound.is_none() {
             self.view.fit(len, rect.width());
         }
@@ -2848,19 +2892,18 @@ impl SoundPanel {
         let Some(sound) = ctx.document.project().sounds.get(index) else {
             return;
         };
-        let ready = self.ready_for(index, sound);
+        let ready = self.display_for(index, sound);
         let current_ready = self.current_ready_for(index, sound);
         let message = self.cache_message(index, sound);
-        let has_selection = current_ready.as_ref().is_some_and(|ready| {
-            self.normalized_selection(ready.clip.frame_count())
-                .is_some()
-        });
+        let has_selection = current_ready
+            .as_ref()
+            .is_some_and(|ready| self.normalized_selection(ready.frame_count()).is_some());
         if let Some(ready) = &ready
             && self.view.frames_per_pixel == 128.0
             && self.view.start == 0.0
         {
             let wave_width = (rect.width() - 12.0).max(1.0);
-            self.view.fit(ready.clip.frame_count(), wave_width);
+            self.view.fit(ready.frame_count(), wave_width);
         }
 
         let toolbar =
@@ -3014,9 +3057,9 @@ impl SoundPanel {
                 if let Some(ready) = &ready {
                     let info = format!(
                         "{}  {}Hz  {}",
-                        format_duration(ready.clip.duration_seconds()),
-                        ready.clip.sample_rate(),
-                        if ready.clip.channel_count() == 2 {
+                        format_duration(ready.duration_seconds()),
+                        ready.sample_rate(),
+                        if ready.channel_count() == 2 {
                             "ステレオ"
                         } else {
                             "モノラル"
@@ -3035,8 +3078,8 @@ impl SoundPanel {
             self.paint_time_ruler(
                 &ui.painter().with_clip_rect(time_ruler),
                 time_ruler,
-                ready.clip.frame_count(),
-                ready.clip.sample_rate(),
+                ready.frame_count(),
+                ready.sample_rate(),
                 ctx.theme,
             );
         } else {
@@ -3051,7 +3094,7 @@ impl SoundPanel {
                 self.paint_beat_ruler(
                     &ui.painter().with_clip_rect(beat_ruler),
                     beat_ruler,
-                    ready.clip.sample_rate(),
+                    ready.sample_rate(),
                     &ctx.document.project().timeline,
                     ctx.theme,
                 );
@@ -3132,9 +3175,9 @@ impl SoundPanel {
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(8.0);
                 if let Some(ready) = &ready {
-                    let len = ready.clip.frame_count();
-                    let rate = ready.clip.sample_rate();
-                    let duration = ready.clip.duration_seconds();
+                    let len = ready.frame_count();
+                    let rate = ready.sample_rate();
+                    let duration = ready.duration_seconds();
                     if let Some((start, end)) = self.normalized_selection(len) {
                         let mut start_seconds = frame_seconds(start, rate);
                         let mut end_seconds = frame_seconds(end, rate);
