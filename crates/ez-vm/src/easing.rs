@@ -81,18 +81,30 @@ pub(crate) fn eval(kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
     let power = num(input.power);
     let speed = num(input.speed);
 
+    let fast_end = power.is_finite() && power > 0.0;
     if kind == CurveKind::InOut {
         let half_length = length * 0.5;
         let first_t = clamp_scratch((beat - offset - start) / half_length);
         let second_t = clamp_scratch((beat - offset - (start + half_length)) / half_length);
         let middle = (from + to) * 0.5;
         let width = middle - from;
+        let end_is_exact = fast_end && middle.is_finite() && width.is_finite();
+        if end_is_exact && first_t == 0.0 && second_t == 0.0 {
+            return (from, from, 0.0);
+        }
+        if end_is_exact && first_t == 1.0 && second_t == 1.0 {
+            return (middle + width, middle, width);
+        }
         let first = scratch_pow(first_t, power) * width + from;
         let second = (1.0 - scratch_pow(1.0 - second_t, power)) * width;
         return (first + second, first, second);
     }
 
     let t = clamp_scratch((beat - offset - start) / length);
+    if fast_end && kind != CurveKind::Elastic && (t == 0.0 || t == 1.0) {
+        let value = t * (to - from) + from;
+        return (value, value, 0.0);
+    }
     if kind == CurveKind::Elastic {
         let k = scratch_pow(1.0 - t, power);
         let phase = ((beat - offset - start) * 360.0 * speed).max(0.0);
