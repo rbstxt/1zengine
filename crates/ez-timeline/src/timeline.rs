@@ -1164,14 +1164,16 @@ fn paint_marks(
     }
 }
 
-fn waveform_key(
-    waveform: &[&[(f32, f32)]],
-    waveform_start: f64,
-    waveform_step: f64,
+#[derive(Clone, Copy)]
+struct WaveformMeshSpec {
+    start_beat: f64,
+    step_beats: f64,
     pixels_per_beat: f64,
     channel_height: f32,
     color: Color32,
-) -> u64 {
+}
+
+fn waveform_key(waveform: &[&[(f32, f32)]], spec: WaveformMeshSpec) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     waveform.len().hash(&mut hasher);
     for channel in waveform.iter().take(2) {
@@ -1181,39 +1183,26 @@ fn waveform_key(
             max.to_bits().hash(&mut hasher);
         }
     }
-    waveform_start.to_bits().hash(&mut hasher);
-    waveform_step.to_bits().hash(&mut hasher);
-    pixels_per_beat.to_bits().hash(&mut hasher);
-    channel_height.to_bits().hash(&mut hasher);
-    color.to_srgba_unmultiplied().hash(&mut hasher);
+    spec.start_beat.to_bits().hash(&mut hasher);
+    spec.step_beats.to_bits().hash(&mut hasher);
+    spec.pixels_per_beat.to_bits().hash(&mut hasher);
+    spec.channel_height.to_bits().hash(&mut hasher);
+    spec.color.to_srgba_unmultiplied().hash(&mut hasher);
     hasher.finish()
 }
 
 fn build_waveform_cache(
     waveform: &[&[(f32, f32)]],
-    waveform_start: f64,
-    waveform_step: f64,
-    pixels_per_beat: f64,
-    channel_height: f32,
-    color: Color32,
+    spec: WaveformMeshSpec,
     key: u64,
 ) -> WaveformCache {
     let mut channels = Vec::new();
     for channel in waveform.iter().take(2) {
         let mut chunks = Vec::new();
-        if !channel.is_empty() && waveform_step.is_finite() && waveform_step > 0.0 {
+        if !channel.is_empty() && spec.step_beats.is_finite() && spec.step_beats > 0.0 {
             for start in (0..channel.len()).step_by(WAVE_CHUNK_COLUMNS) {
                 let stop = (start + WAVE_CHUNK_COLUMNS).min(channel.len());
-                let (mesh, min_x, max_x) = waveform_chunk_mesh(
-                    channel,
-                    start,
-                    stop,
-                    waveform_start,
-                    waveform_step,
-                    pixels_per_beat,
-                    channel_height,
-                    color,
-                );
+                let (mesh, min_x, max_x) = waveform_chunk_mesh(channel, start, stop, spec);
                 if !mesh.vertices.is_empty() {
                     chunks.push(WaveformChunk { min_x, max_x, mesh });
                 }
@@ -1228,30 +1217,26 @@ fn waveform_chunk_mesh(
     channel: &[(f32, f32)],
     start: usize,
     stop: usize,
-    waveform_start: f64,
-    waveform_step: f64,
-    pixels_per_beat: f64,
-    height: f32,
-    color: Color32,
+    spec: WaveformMeshSpec,
 ) -> (Mesh, f32, f32) {
     let mut mesh = Mesh::default();
-    let column_width = (waveform_step * pixels_per_beat).max(0.75) as f32;
-    let center = height / 2.0;
-    let half = height * 0.46;
+    let column_width = (spec.step_beats * spec.pixels_per_beat).max(0.75) as f32;
+    let center = spec.channel_height / 2.0;
+    let half = spec.channel_height * 0.46;
     mesh.vertices.reserve((stop - start) * 4);
     mesh.indices.reserve((stop - start) * 6);
     let mut min_x = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     for (index, &(min, max)) in channel.iter().enumerate().take(stop).skip(start) {
-        let beat = waveform_start + index as f64 * waveform_step;
-        let x = (beat * pixels_per_beat) as f32;
+        let beat = spec.start_beat + index as f64 * spec.step_beats;
+        let x = (beat * spec.pixels_per_beat) as f32;
         let top = center - max.clamp(-1.0, 1.0) * half;
         let bottom = center - min.clamp(-1.0, 1.0) * half;
         let base = mesh.vertices.len() as u32;
-        mesh.colored_vertex(pos2(x, top), color);
-        mesh.colored_vertex(pos2(x + column_width, top), color);
-        mesh.colored_vertex(pos2(x + column_width, bottom), color);
-        mesh.colored_vertex(pos2(x, bottom), color);
+        mesh.colored_vertex(pos2(x, top), spec.color);
+        mesh.colored_vertex(pos2(x + column_width, top), spec.color);
+        mesh.colored_vertex(pos2(x + column_width, bottom), spec.color);
+        mesh.colored_vertex(pos2(x, bottom), spec.color);
         mesh.add_triangle(base, base + 1, base + 2);
         mesh.add_triangle(base, base + 2, base + 3);
         min_x = min_x.min(x);
@@ -1275,28 +1260,20 @@ fn paint_waveform(
     }
     let channel_height = rect.height() / channels as f32;
     let color = theme.sound_primary.gamma_multiply(0.62);
-    let key = waveform_key(
-        input.waveform,
-        input.waveform_start,
-        input.waveform_step,
-        transform.pixels_per_beat,
+    let spec = WaveformMeshSpec {
+        start_beat: input.waveform_start,
+        step_beats: input.waveform_step,
+        pixels_per_beat: transform.pixels_per_beat,
         channel_height,
         color,
-    );
+    };
+    let key = waveform_key(input.waveform, spec);
     if state
         .waveform_cache
         .as_ref()
         .is_none_or(|cache| cache.key != key)
     {
-        state.waveform_cache = Some(build_waveform_cache(
-            input.waveform,
-            input.waveform_start,
-            input.waveform_step,
-            transform.pixels_per_beat,
-            channel_height,
-            color,
-            key,
-        ));
+        state.waveform_cache = Some(build_waveform_cache(input.waveform, spec, key));
     }
     let Some(cache) = state.waveform_cache.as_ref() else {
         return;

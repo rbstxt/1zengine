@@ -221,6 +221,7 @@ impl AppAudio {
             web_sys::AudioContextState::Suspended => return Some(playback.start_project),
             web_sys::AudioContextState::Closed => return None,
             web_sys::AudioContextState::Running => {}
+            _ => return None,
         }
         let rendered = (context.current_time() - playback.start_context_time).max(0.0);
         let audible = (rendered - output_latency(context)).max(0.0);

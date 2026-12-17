@@ -341,7 +341,7 @@ impl Panel for TimelinePanel {
                 {
                     input.waveform_start = project.timeline.seconds_to_beat(slice.start_seconds);
                     input.waveform_step = slice.seconds_per_column * project.timeline.bpm / 60.0;
-                    waveform_channels = slice.channels;
+                    waveform_channels.extend(slice.channels);
                     input.waveform = &waveform_channels;
                 }
             }
