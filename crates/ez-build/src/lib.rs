@@ -5,6 +5,7 @@
 //! 描画は Render Queue を作らず、その場でペンにスタンプする。
 
 mod builtins;
+mod dedupe;
 mod generate;
 mod ir;
 mod lower;

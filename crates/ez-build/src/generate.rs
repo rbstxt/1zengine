@@ -1727,6 +1727,7 @@ impl<'a> Gen<'a> {
             return Err(std::mem::take(&mut self.errors));
         }
         defs.extend(std::mem::take(&mut self.extra_defs));
+        crate::dedupe::share_repeated_sequences(&mut defs, &mut || self.next_id());
         Ok(BuiltProgram {
             defs,
             flag_body,
