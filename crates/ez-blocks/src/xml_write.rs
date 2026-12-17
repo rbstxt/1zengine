@@ -1054,6 +1054,7 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
         index: Some(Box::new(Expr::Num { value: 1.0 })),
     };
     let mut variable_reporters = Vec::new();
+    let mut list_reporters = Vec::new();
     let mut tmp_reporters = Vec::new();
     for var in &project.vars {
         let reporter = sampler.expr(Expr::Read {
@@ -1064,15 +1065,14 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
         });
         if var.name.starts_with("tmp.") {
             tmp_reporters.push(reporter);
+        } else if var.kind == VarKind::List {
+            list_reporters.push(reporter);
         } else {
             variable_reporters.push(reporter);
         }
     }
 
-    let mut variables = vec![
-        button_xml("Make a Variable", "MAKE_A_VARIABLE"),
-        button_xml("Make a List", "MAKE_A_LIST"),
-    ];
+    let mut variables = vec![button_xml("Make a Variable", "MAKE_A_VARIABLE")];
     variables.extend(variable_reporters);
     for how in [Assign::Set, Assign::Add, Assign::Mul, Assign::Join] {
         variables.push(sampler.stmt(Stmt::Assign {
@@ -1086,6 +1086,8 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
             value: Expr::Num { value: 0.0 },
         }));
     }
+    variables.push(button_xml("Make a List", "MAKE_A_LIST"));
+    variables.extend(list_reporters);
     variables.push(sampler.stmt(Stmt::Push {
         list: list_var.clone(),
         value: Expr::Num { value: 0.0 },
