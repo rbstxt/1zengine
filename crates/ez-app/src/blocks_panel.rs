@@ -102,12 +102,13 @@ impl BlocksPanel {
                 if !shared.program_current {
                     return None;
                 }
-                let machine = shared.machine.as_mut()?;
-                let seconds = if shared.fps.is_finite() && shared.fps > 0.0 {
-                    (seconds * shared.fps).floor() / shared.fps
+                let fps = shared.fps;
+                let seconds = if fps.is_finite() && fps > 0.0 {
+                    (seconds * fps).floor() / fps
                 } else {
                     seconds
                 };
+                let machine = shared.machine.as_mut()?;
                 let mut out = Vec::new();
                 machine.frame(seconds, &mut out).ok()?;
                 let value = machine.eval_expr(expr);
