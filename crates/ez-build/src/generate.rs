@@ -1487,12 +1487,20 @@ impl<'a> Gen<'a> {
         for (i, param) in builtin.params().iter().enumerate() {
             match args.get(i).cloned().flatten() {
                 Some(expr) => out.push(expr),
-                None => out.push(match param.default {
-                    ez_core::builtin::DefaultValue::Num(n) => Expr::Num { value: n },
-                    ez_core::builtin::DefaultValue::Text(s) => Expr::Text {
-                        value: s.to_owned(),
-                    },
-                    ez_core::builtin::DefaultValue::Flag(b) => Expr::Bool { value: b },
+                None => out.push(if builtin == Builtin::Shockwave && param.name == "length" {
+                    Expr::Num {
+                        value: ez_core::builtin::shockwave_default_length(
+                            self.project().timeline.bpm,
+                        ),
+                    }
+                } else {
+                    match param.default {
+                        ez_core::builtin::DefaultValue::Num(n) => Expr::Num { value: n },
+                        ez_core::builtin::DefaultValue::Text(s) => Expr::Text {
+                            value: s.to_owned(),
+                        },
+                        ez_core::builtin::DefaultValue::Flag(b) => Expr::Bool { value: b },
+                    }
                 }),
             }
         }

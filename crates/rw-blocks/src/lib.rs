@@ -94,12 +94,13 @@ impl Default for RenderOptions {
 }
 
 /// Information about the block under a workspace context menu.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct BlockView<'a> {
     pub id: &'a str,
     pub opcode: &'a str,
     pub position: Pos2,
     pub screen_rect: Rect,
+    pub field: Option<String>,
 }
 
 /// Screen coordinates and camera for an addon drawing over the workspace.

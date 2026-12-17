@@ -1035,6 +1035,25 @@ mod tests {
     }
 
     #[test]
+    fn shockwave_omitted_length_is_1_2_seconds_in_sb3() {
+        let mut shock = shockwave_block(1, "Circle", 0.0, 100.0, 0.0, 0.0);
+        let Stmt::Builtin { args, .. } = &mut shock.stmt else {
+            unreachable!();
+        };
+        args[Builtin::Shockwave.param_index("length").unwrap()] = None;
+        let output = build(&sample_file(vec![shock]), &BuildOptions::default()).unwrap();
+        let json = unzip_project(&output.sb3);
+        assert!(json.contains("2.4"), "120bpmなら長さは2.4拍: {json}");
+        let names = costume_names(&json);
+        assert!(
+            names
+                .iter()
+                .any(|name| name.starts_with("Shock//Circle_g0_f36_")),
+            "1.2秒分の連番がない: {names:?}"
+        );
+    }
+
+    #[test]
     fn shockwave_stroke_makes_body_sequence() {
         let frame = vec![shockwave_block(1, "Rect", 0.0, 100.0, 5.0, 5.0)];
         let output = build(&sample_file(frame), &BuildOptions::default()).unwrap();

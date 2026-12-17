@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ez_core::builtin::{Builtin, CAMERA_VARS, DefaultValue};
+use ez_core::builtin::{Builtin, CAMERA_VARS, DefaultValue, shockwave_default_length};
 use ez_core::{
     Assign, BinaryOp, Block, BlockId, Clock, DrawCommand, DrawKind, Expr, MathOp, Output, Place,
     Project, Stmt, VarKind,
@@ -544,6 +544,11 @@ impl<'a> Oracle<'a> {
         };
         if let Some(Some(expr)) = args.get(index) {
             return self.eval_expr(expr, frame);
+        }
+        if builtin == Builtin::Shockwave && name == "length" {
+            return Ok(Cell::Num(shockwave_default_length(
+                self.project.timeline.bpm,
+            )));
         }
         Ok(match builtin.params()[index].default {
             DefaultValue::Num(value) => Cell::Num(value),
