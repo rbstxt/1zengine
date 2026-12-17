@@ -26,15 +26,16 @@ use crate::{
 const LIST_WIDTH: f32 = 224.0;
 const LIST_ROW_H: f32 = 54.0;
 const TOOLBAR_H: f32 = 58.0;
+const INFO_H: f32 = 20.0;
 const CONTROL_H: f32 = 78.0;
 const NUMERIC_H: f32 = 30.0;
 const RULER_H: f32 = 22.0;
 const BEAT_RULER_H: f32 = 16.0;
 const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
 #[cfg(target_arch = "wasm32")]
-const PEAK_CHUNK_FRAMES: usize = 65_536;
+const PEAK_CHUNK_FRAMES: usize = 1_048_576;
 #[cfg(target_arch = "wasm32")]
-const RENDER_CHUNK_FRAMES: usize = 32_768;
+const RENDER_CHUNK_FRAMES: usize = 1_048_576;
 
 fn blend_over(background: Color32, foreground: Color32, opacity: f32) -> Color32 {
     let blend = |a, b| (f32::from(a) * (1.0 - opacity) + f32::from(b) * opacity).round() as u8;
@@ -107,6 +108,10 @@ impl Edit for SoundEditsEdit {
         self.apply(project);
     }
 
+    fn affects_stage(&self) -> bool {
+        false
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -128,6 +133,10 @@ impl Edit for SoundRenameEdit {
         self.apply(project);
     }
 
+    fn affects_stage(&self) -> bool {
+        false
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -144,6 +153,10 @@ impl Edit for SoundMusicEdit {
 
     fn revert(&mut self, project: &mut Project) {
         self.apply(project);
+    }
+
+    fn affects_stage(&self) -> bool {
+        false
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -192,6 +205,10 @@ impl Edit for SoundInsertEdit {
         {
             assets.remove(name);
         }
+    }
+
+    fn affects_stage(&self) -> bool {
+        false
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -255,6 +272,10 @@ impl Edit for SoundDeleteEdit {
         }
     }
 
+    fn affects_stage(&self) -> bool {
+        false
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -264,6 +285,143 @@ impl Edit for SoundDeleteEdit {
 struct ReadySound {
     clip: Arc<AudioClip>,
     peaks: Arc<WaveformPeaks>,
+}
+
+/// 完了した編集結果。 undo/redo で使う直前分だけを残し、PCMはArcで共有する。
+#[derive(Clone)]
+struct RenderSnapshot {
+    edits: EditList,
+    ready: ReadySound,
+}
+
+const MAX_RENDER_SNAPSHOTS: usize = 2;
+
+struct RenderPlan {
+    base_clip: Arc<AudioClip>,
+    base_peaks: Arc<WaveformPeaks>,
+    base_edits: EditList,
+    ops: EditList,
+}
+
+fn edit_prefix_len(prefix: &EditList, target: &EditList) -> Option<usize> {
+    (prefix.ops.len() <= target.ops.len()
+        && prefix.ops.iter().zip(&target.ops).all(|(a, b)| a == b))
+    .then_some(prefix.ops.len())
+}
+
+fn touch_snapshot(entry: &mut SoundEntry, edits: &EditList) -> Option<ReadySound> {
+    let index = entry
+        .snapshots
+        .iter()
+        .position(|snapshot| snapshot.edits == *edits)?;
+    let snapshot = entry.snapshots.remove(index);
+    let ready = snapshot.ready.clone();
+    entry.snapshots.push(snapshot);
+    Some(ready)
+}
+
+fn remember_snapshot(entry: &mut SoundEntry, edits: &EditList, ready: ReadySound) {
+    if edits.is_empty() {
+        return;
+    }
+    if let Some(snapshot) = entry
+        .snapshots
+        .iter_mut()
+        .find(|snapshot| snapshot.edits == *edits)
+    {
+        snapshot.ready = ready;
+    } else {
+        entry.snapshots.push(RenderSnapshot {
+            edits: edits.clone(),
+            ready,
+        });
+    }
+    while entry.snapshots.len() > MAX_RENDER_SNAPSHOTS {
+        entry.snapshots.remove(0);
+    }
+}
+
+fn render_plan(source: &ReadySound, snapshots: &[RenderSnapshot], target: &EditList) -> RenderPlan {
+    let mut base_clip = source.clip.clone();
+    let mut base_peaks = source.peaks.clone();
+    let mut base_edit_count = 0;
+    let mut base_edits = EditList::new();
+    for snapshot in snapshots {
+        let Some(len) = edit_prefix_len(&snapshot.edits, target) else {
+            continue;
+        };
+        if len >= base_edit_count {
+            base_clip = snapshot.ready.clip.clone();
+            base_peaks = snapshot.ready.peaks.clone();
+            base_edit_count = len;
+            base_edits = snapshot.edits.clone();
+        }
+    }
+    RenderPlan {
+        base_clip,
+        base_peaks,
+        base_edits,
+        ops: EditList {
+            ops: target.ops[base_edit_count..].to_vec(),
+        },
+    }
+}
+
+fn retain_base_snapshot(entry: &mut SoundEntry, base_edits: &EditList) {
+    if base_edits.is_empty() {
+        entry.snapshots.clear();
+    } else {
+        entry
+            .snapshots
+            .retain(|snapshot| snapshot.edits == *base_edits);
+    }
+}
+
+fn same_length_edit_range(ops: &EditList, len: usize) -> Option<(usize, usize)> {
+    let mut range: Option<(usize, usize)> = None;
+    let mut add_range = |start: usize, end: usize| {
+        let start = start.min(len);
+        let end = end.min(len);
+        if start < end {
+            range = Some(match range {
+                Some((old_start, old_end)) => (old_start.min(start), old_end.max(end)),
+                None => (start, end),
+            });
+        }
+    };
+    for op in &ops.ops {
+        match *op {
+            EditOp::Trim { .. }
+            | EditOp::Delete { .. }
+            | EditOp::InsertSilence { .. }
+            | EditOp::InsertCopy { .. }
+            | EditOp::Paste { .. }
+            | EditOp::Speed { .. } => return None,
+            EditOp::Copy { .. } => {}
+            EditOp::SwapChannels => add_range(0, len),
+            EditOp::Silence { start, end }
+            | EditOp::Gain { start, end, .. }
+            | EditOp::FadeIn { start, end }
+            | EditOp::FadeOut { start, end }
+            | EditOp::Normalize { start, end }
+            | EditOp::Reverse { start, end }
+            | EditOp::ChannelGain { start, end, .. } => add_range(start, end),
+        }
+    }
+    range
+}
+
+fn peaks_after_render(
+    base_peaks: &WaveformPeaks,
+    ops: &EditList,
+    clip: &AudioClip,
+) -> WaveformPeaks {
+    if let Some((start, end)) = same_length_edit_range(ops, clip.frame_count())
+        && let Some(peaks) = base_peaks.updated_range(clip, start, end)
+    {
+        return peaks;
+    }
+    WaveformPeaks::from_clip(clip)
 }
 
 /// 画面に出す音。確定済みならPCMを持ち、処理中の表示だけなら段階表を持つ。
@@ -461,7 +619,7 @@ impl Default for WebSource {
 #[cfg(target_arch = "wasm32")]
 enum WebRender {
     Idle,
-    Rendering(RenderJob),
+    Rendering { job: RenderJob, plan: RenderPlan },
     Peaks { clip: AudioClip, build: PeakBuild },
     Ready(ReadySound),
     Failed(String),
@@ -479,6 +637,7 @@ struct SoundEntry {
     file: String,
     render_key: Option<EditList>,
     last_waveform: Option<Arc<WaveformPeaks>>,
+    snapshots: Vec<RenderSnapshot>,
     #[cfg(not(target_arch = "wasm32"))]
     source: SourceState,
     #[cfg(not(target_arch = "wasm32"))]
@@ -496,6 +655,7 @@ impl SoundEntry {
             file,
             render_key: None,
             last_waveform: None,
+            snapshots: Vec::new(),
             source: Default::default(),
             render: Default::default(),
         }
@@ -659,9 +819,9 @@ fn decode_ready(bytes: &[u8], extension: Option<&str>) -> Result<ReadySound, Str
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn render_ready(source: &AudioClip, edits: &EditList) -> Result<ReadySound, String> {
-    let clip = ez_audio::render(source, edits).map_err(|error| error.to_string())?;
-    let peaks = WaveformPeaks::from_clip(&clip);
+fn render_ready(plan: RenderPlan) -> Result<ReadySound, String> {
+    let clip = ez_audio::render(&plan.base_clip, &plan.ops).map_err(|error| error.to_string())?;
+    let peaks = peaks_after_render(&plan.base_peaks, &plan.ops, &clip);
     Ok(ReadySound {
         clip: Arc::new(clip),
         peaks: Arc::new(peaks),
@@ -772,6 +932,7 @@ impl SoundPanel {
                     match result {
                         Ok(ready) => {
                             entry.last_waveform = Some(ready.peaks.clone());
+                            remember_snapshot(entry, &edits, ready.clone());
                             entry.render = RenderState::Ready(ready);
                         }
                         Err(error) => entry.render = RenderState::Failed(error),
@@ -836,13 +997,17 @@ impl SoundPanel {
             }
             if entry.render_key.as_ref() != Some(&sound.edits) {
                 entry.render_key = Some(sound.edits.clone());
-                entry.render = RenderState::Idle;
+                entry.render = touch_snapshot(entry, &sound.edits)
+                    .map_or(RenderState::Idle, RenderState::Ready);
+                if let RenderState::Ready(ready) = &entry.render {
+                    entry.last_waveform = Some(ready.peaks.clone());
+                }
             }
             if !matches!(entry.render, RenderState::Idle) {
                 continue;
             }
             let Some(source) = (match &entry.source {
-                SourceState::Ready(ready) => Some(ready.clip.clone()),
+                SourceState::Ready(ready) => Some(ready.clone()),
                 _ => None,
             }) else {
                 continue;
@@ -851,11 +1016,14 @@ impl SoundPanel {
                 continue;
             };
             let edits = sound.edits.clone();
+            let plan = render_plan(&source, &entry.snapshots, &edits);
+            let base_edits = plan.base_edits.clone();
+            retain_base_snapshot(entry, &base_edits);
             let file = sound.file.clone();
             let repaint = repaint.clone();
             entry.render = RenderState::Loading;
             std::thread::spawn(move || {
-                let result = render_ready(&source, &edits);
+                let result = render_ready(plan);
                 let _ = tx.send(SoundEvent::Render {
                     index,
                     generation,
@@ -928,16 +1096,29 @@ impl SoundPanel {
         }
         let render = std::mem::replace(&mut entry.render, WebRender::Idle);
         entry.render = match render {
-            WebRender::Rendering(mut job) => match job.step(RENDER_CHUNK_FRAMES) {
+            WebRender::Rendering { mut job, plan } => match job.step(RENDER_CHUNK_FRAMES) {
                 Ok(false) => {
                     working = true;
-                    WebRender::Rendering(job)
+                    WebRender::Rendering { job, plan }
                 }
                 Ok(true) => match job.finish() {
                     Ok(clip) => {
-                        let build = PeakBuild::new(&clip);
-                        working = true;
-                        WebRender::Peaks { clip, build }
+                        if same_length_edit_range(&plan.ops, clip.frame_count()).is_some() {
+                            let peaks = peaks_after_render(&plan.base_peaks, &plan.ops, &clip);
+                            let ready = ReadySound {
+                                clip: Arc::new(clip),
+                                peaks: Arc::new(peaks),
+                            };
+                            entry.last_waveform = Some(ready.peaks.clone());
+                            if let Some(edits) = entry.render_key.clone() {
+                                remember_snapshot(entry, &edits, ready.clone());
+                            }
+                            WebRender::Ready(ready)
+                        } else {
+                            let build = PeakBuild::new(&clip);
+                            working = true;
+                            WebRender::Peaks { clip, build }
+                        }
                     }
                     Err(error) => WebRender::Failed(error.to_string()),
                 },
@@ -951,6 +1132,9 @@ impl SoundPanel {
                         peaks: Arc::new(peaks),
                     };
                     entry.last_waveform = Some(ready.peaks.clone());
+                    if let Some(edits) = entry.render_key.clone() {
+                        remember_snapshot(entry, &edits, ready.clone());
+                    }
                     WebRender::Ready(ready)
                 } else {
                     working = true;
@@ -1001,14 +1185,22 @@ impl SoundPanel {
             } else {
                 if entry.render_key.as_ref() != Some(&sound.edits) {
                     entry.render_key = Some(sound.edits.clone());
-                    entry.render = WebRender::Idle;
+                    entry.render = touch_snapshot(entry, &sound.edits)
+                        .map_or(WebRender::Idle, WebRender::Ready);
+                    if let WebRender::Ready(ready) = &entry.render {
+                        entry.last_waveform = Some(ready.peaks.clone());
+                    }
                 }
                 if matches!(entry.render, WebRender::Idle)
                     && let WebSource::Ready(source) = &entry.source
                     && let Some(edits) = entry.render_key.clone()
                 {
-                    entry.render =
-                        WebRender::Rendering(RenderJob::new_owned((*source.clip).clone(), edits));
+                    let source = source.clone();
+                    let plan = render_plan(&source, &entry.snapshots, &edits);
+                    let base_edits = plan.base_edits.clone();
+                    let job = RenderJob::new_owned((*plan.base_clip).clone(), plan.ops.clone());
+                    retain_base_snapshot(entry, &base_edits);
+                    entry.render = WebRender::Rendering { job, plan };
                 }
             }
             working |= Self::poll_web_entry(entry);
@@ -1096,7 +1288,7 @@ impl SoundPanel {
                 #[cfg(not(target_arch = "wasm32"))]
                 RenderState::Loading => return Some("編集を適用しています".to_owned()),
                 #[cfg(target_arch = "wasm32")]
-                WebRender::Rendering(_) | WebRender::Peaks { .. } => {
+                WebRender::Rendering { .. } | WebRender::Peaks { .. } => {
                     return Some("編集を適用しています".to_owned());
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -2249,6 +2441,7 @@ impl SoundPanel {
         ui.scope_builder(UiBuilder::new().max_rect(header), |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
+                ui.add_space(10.0);
                 let selected = self.selected;
                 ui.add_enabled_ui(selected.is_some(), |ui| {
                     if ui.button("複製").clicked()
@@ -2572,6 +2765,44 @@ impl SoundPanel {
             .clamp(0.0, len as f64) as usize
     }
 
+    fn apply_drag_position(
+        &mut self,
+        rect: Rect,
+        len: usize,
+        sample_rate: u32,
+        timeline: &Timeline,
+        pos: egui::Pos2,
+    ) {
+        let Some(mode) = self.drag else {
+            return;
+        };
+        let frame = self.snap_frame(
+            self.frame_at_x(rect, pos.x, len),
+            sample_rate,
+            timeline,
+            len,
+        );
+        match mode {
+            DragMode::Select => {
+                let anchor = self.drag_anchor;
+                self.selection = Some((anchor.min(frame), anchor.max(frame)));
+                self.cursor = frame;
+            }
+            DragMode::StartEdge => {
+                if let Some((_, end)) = self.normalized_selection(len) {
+                    self.selection = Some((frame.min(end), end));
+                    self.cursor = frame.min(end);
+                }
+            }
+            DragMode::EndEdge => {
+                if let Some((start, _)) = self.normalized_selection(len) {
+                    self.selection = Some((start, frame.max(start)));
+                    self.cursor = frame.max(start);
+                }
+            }
+        }
+    }
+
     fn paint_waveform(
         &self,
         painter: &egui::Painter,
@@ -2769,7 +3000,7 @@ impl SoundPanel {
             self.selection = None;
         }
         if response.drag_started()
-            && let Some(pos) = response.interact_pointer_pos()
+            && let Some(pos) = response.press_origin()
         {
             let frame = pointer_frame(pos, self);
             let mut mode = DragMode::Select;
@@ -2793,30 +3024,13 @@ impl SoundPanel {
         }
         if response.dragged()
             && let Some(pos) = response.interact_pointer_pos()
-            && let Some(mode) = self.drag
         {
-            let frame = pointer_frame(pos, self);
-            match mode {
-                DragMode::Select => {
-                    let anchor = self.drag_anchor;
-                    self.selection = Some((anchor.min(frame), anchor.max(frame)));
-                    self.cursor = frame;
-                }
-                DragMode::StartEdge => {
-                    if let Some((_, end)) = self.normalized_selection(len) {
-                        self.selection = Some((frame.min(end), end));
-                        self.cursor = frame.min(end);
-                    }
-                }
-                DragMode::EndEdge => {
-                    if let Some((start, _)) = self.normalized_selection(len) {
-                        self.selection = Some((start, frame.max(start)));
-                        self.cursor = frame.max(start);
-                    }
-                }
-            }
+            self.apply_drag_position(rect, len, rate, timeline, pos);
         }
         if response.drag_stopped() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                self.apply_drag_position(rect, len, rate, timeline, pos);
+            }
             if let Some((start, end)) = self.selection
                 && start == end
             {
@@ -3054,26 +3268,44 @@ impl SoundPanel {
                         }
                     });
                 });
-                ui.add_space(8.0);
-                if let Some(ready) = &ready {
-                    let info = format!(
-                        "{}  {}Hz  {}",
-                        format_duration(ready.duration_seconds()),
-                        ready.sample_rate(),
-                        if ready.channel_count() == 2 {
-                            "ステレオ"
-                        } else {
-                            "モノラル"
-                        }
-                    );
-                    ui.label(info);
-                } else if let Some(message) = &message {
-                    ui.label(message);
-                }
             });
         });
 
-        let mut top = toolbar.bottom();
+        let info_rect = Rect::from_min_size(
+            pos2(rect.left(), toolbar.bottom()),
+            vec2(rect.width(), INFO_H),
+        );
+        ui.painter()
+            .rect_filled(info_rect, 0.0, ctx.theme.assets_background);
+        let info = ready.as_ref().map_or_else(
+            || message.clone().unwrap_or_default(),
+            |ready| {
+                format!(
+                    "{}  {}Hz  {}",
+                    format_duration(ready.duration_seconds()),
+                    ready.sample_rate(),
+                    if ready.channel_count() == 2 {
+                        "ステレオ"
+                    } else {
+                        "モノラル"
+                    }
+                )
+            },
+        );
+        if !info.is_empty() {
+            text::paint(
+                &ui.painter()
+                    .with_clip_rect(info_rect.shrink2(vec2(10.0, 0.0))),
+                pos2(info_rect.left() + 10.0, info_rect.center().y),
+                Align2::LEFT_CENTER,
+                &info,
+                text::SMALL,
+                false,
+                ctx.theme.text_primary_transparent,
+            );
+        }
+
+        let mut top = info_rect.bottom();
         let time_ruler = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), RULER_H));
         if let Some(ready) = &ready {
             self.paint_time_ruler(

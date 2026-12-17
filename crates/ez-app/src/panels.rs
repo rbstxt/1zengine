@@ -102,7 +102,7 @@ impl Panel for StagePanel {
         if self.frame_source.update_document(
             ctx.document.project(),
             ctx.document_generation,
-            ctx.document.revision(),
+            ctx.document.stage_revision(),
             now,
         ) {
             ui.ctx()

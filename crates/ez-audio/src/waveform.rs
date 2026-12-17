@@ -205,6 +205,84 @@ impl WaveformPeaks {
         self.channels
     }
 
+    /// 長さが変わらない編集のあと、変わった範囲に重なる列だけを作り直す。
+    /// 音声の長さかチャンネルが違うときは `None`。
+    pub fn updated_range(
+        &self,
+        clip: &AudioClip,
+        start_frame: usize,
+        end_frame: usize,
+    ) -> Option<Self> {
+        if clip.sample_rate() != self.sample_rate
+            || clip.channel_count() != self.channels
+            || clip.frame_count() != self.frames
+            || self.levels.is_empty()
+        {
+            return None;
+        }
+        let mut out = self.clone();
+        let end = end_frame.min(self.frames);
+        let start = start_frame.min(end);
+        if start >= end {
+            return Some(out);
+        }
+        let first_column = start / BASE_FRAMES_PER_COLUMN;
+        let last_column = (end - 1) / BASE_FRAMES_PER_COLUMN;
+        for channel in 0..self.channels {
+            let samples = clip.channel(channel)?;
+            for column in first_column..=last_column {
+                let column_start = column * BASE_FRAMES_PER_COLUMN;
+                let column_end = (column_start + BASE_FRAMES_PER_COLUMN).min(self.frames);
+                let mut peak: Option<MinMax> = None;
+                for &sample in &samples[column_start..column_end] {
+                    add_sample(&mut peak, sample);
+                }
+                if let Some(base) = out
+                    .levels
+                    .first_mut()
+                    .and_then(|level| level.channels.get_mut(channel))
+                    .and_then(|peaks| peaks.get_mut(column))
+                {
+                    *base = peak.unwrap_or_default();
+                }
+            }
+        }
+
+        for level_index in 1..out.levels.len() {
+            let (lower, upper) = out.levels.split_at_mut(level_index);
+            let previous = &lower[level_index - 1];
+            let current = &mut upper[0];
+            let first = first_column >> level_index;
+            let last = last_column >> level_index;
+            for channel in 0..self.channels {
+                let Some(previous_peaks) = previous.channels.get(channel) else {
+                    continue;
+                };
+                let Some(current_peaks) = current.channels.get_mut(channel) else {
+                    continue;
+                };
+                for index in first..=last {
+                    let child = index * 2;
+                    let Some(first_peak) = previous_peaks.get(child).copied() else {
+                        continue;
+                    };
+                    let peak = if let Some(second_peak) = previous_peaks.get(child + 1).copied() {
+                        MinMax {
+                            min: first_peak.min.min(second_peak.min),
+                            max: first_peak.max.max(second_peak.max),
+                        }
+                    } else {
+                        first_peak
+                    };
+                    if let Some(target) = current_peaks.get_mut(index) {
+                        *target = peak;
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// 元のPCMが手元にないときの近似。列の端は粗い段へ丸めるので、処理中の表示用に使う。
     pub fn min_max_approx(
         &self,
@@ -473,6 +551,23 @@ mod tests {
         assert!(builder.is_complete());
         let incremental = builder.finish();
         assert_eq!(whole.levels[0].channels, incremental.levels[0].channels);
+    }
+
+    #[test]
+    fn updated_range_matches_a_full_rebuild() {
+        let original = clip(1_037);
+        let mut edited = original.clone();
+        for channel in edited.channels_mut() {
+            for frame in 100..500 {
+                channel[frame] *= -0.5;
+            }
+        }
+        let old_peaks = WaveformPeaks::from_clip(&original);
+        let updated = old_peaks.updated_range(&edited, 100, 500).unwrap();
+        let rebuilt = WaveformPeaks::from_clip(&edited);
+        for (updated_level, rebuilt_level) in updated.levels.iter().zip(&rebuilt.levels) {
+            assert_eq!(updated_level.channels, rebuilt_level.channels);
+        }
     }
 
     #[test]
