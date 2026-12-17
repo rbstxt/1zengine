@@ -32,6 +32,59 @@ use crate::{
 };
 
 const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
+const SPACE: f32 = 8.0;
+const EDITOR_PADDING: f32 = 2.0 * SPACE;
+const ROW_GAP: f32 = 2.0 * SPACE;
+const LABEL_MARGIN: f32 = 8.0;
+const INPUT_HEIGHT: f32 = 32.0;
+const BUTTON_GROUP_MARGIN: f32 = 16.0;
+const BUTTON_RADIUS: u8 = 4;
+const WAVEFORM_MARGIN_Y: f32 = 20.0;
+const WAVEFORM_RADIUS: u8 = 5;
+const WAVEFORM_BG_TINT: Color32 = Color32::from_rgb(207, 99, 207);
+const WAVEFORM_BG_OPACITY: f32 = 0.15;
+const WAVEFORM_FILL: Color32 = Color32::from_rgb(0xDE, 0x91, 0xDE);
+const WAVEFORM_STROKE: Color32 = Color32::from_rgb(0xBD, 0x42, 0xBD);
+const PLAY_BUTTON_SIZE: f32 = 48.0;
+const PLAY_BUTTON_PADDING: f32 = 12.0;
+const PLAY_ICON_HEIGHT: f32 = PLAY_BUTTON_SIZE - 2.0 * PLAY_BUTTON_PADDING;
+const PLAY_ICON_WIDTH: f32 = PLAY_ICON_HEIGHT * 49.0 / 52.0;
+const TOOL_ICON_SIZE: f32 = 24.0;
+const EFFECT_ICON_SIZE: f32 = 20.0;
+const ICON_BUTTON_PAD_Y: f32 = 4.0;
+const ICON_BUTTON_LABEL_GAP: f32 = 2.0;
+const ICON_BUTTON_RADIUS: f32 = 8.0;
+const ICON_BUTTON_DISABLED_OPACITY: f32 = 0.5;
+const UNDO_DISABLED_OPACITY: f32 = 0.25;
+const ROW_HEIGHT_MIN: f32 = 2.0 * ICON_BUTTON_PAD_Y + TOOL_ICON_SIZE + ICON_BUTTON_LABEL_GAP;
+const EFFECT_HEIGHT_MIN: f32 = 2.0 * ICON_BUTTON_PAD_Y + EFFECT_ICON_SIZE + ICON_BUTTON_LABEL_GAP;
+const NAME_INPUT_WIDTH: f32 = 139.0;
+const UNDO_FIRST_WIDTH: f32 = 32.1875;
+const UNDO_SECOND_WIDTH: f32 = 33.1875;
+const TOOL_BUTTON_WIDTH: f32 = 64.0;
+const EFFECT_WIDTH: f32 = 60.0;
+const PLAY_OUTER_WIDTH: f32 = PLAY_BUTTON_SIZE + 2.0 * SPACE + 1.0;
+const INFO_ROW_HEIGHT: f32 = 15.0;
+const FONT_TINY: TextStyle = TextStyle::gui(10.0);
+const FONT_BODY: TextStyle = TextStyle::gui(13.6);
+const SELECTION_ALPHA: u8 = 128;
+const HANDLE_SIZE: f32 = 30.0;
+const LEFT_HANDLE_OFFSET_X: f32 = -25.5;
+const RIGHT_HANDLE_OFFSET_X: f32 = -4.5;
+const TOP_HANDLE_OFFSET_Y: f32 = -26.0;
+const BOTTOM_HANDLE_OFFSET_Y: f32 = -4.0;
+const TILE_SIZE: f32 = 80.0;
+const NARROW_TILE_WIDTH: f32 = 64.0;
+const TILE_MARGIN_Y: f32 = 8.0;
+const TILE_STRIDE: f32 = TILE_SIZE + TILE_MARGIN_Y * 2.0;
+const MAIN_BUTTON: f32 = 44.0;
+const NEW_BUTTONS_PADDING: f32 = 12.0;
+const MENU_FONT: TextStyle = TextStyle::gui(13.6);
+const MENU_MIN_WIDTH: f32 = 130.0;
+const MENU_ITEM_PAD_X: f32 = 12.0;
+const MENU_ITEM_PAD_Y: f32 = 8.0;
+const MENU_PADDING: f32 = 5.0;
+const ADVANCED_MENU_WIDTH: f32 = 484.0;
 #[cfg(target_arch = "wasm32")]
 const PEAK_CHUNK_FRAMES: usize = 32_768;
 #[cfg(target_arch = "wasm32")]
@@ -3054,7 +3107,6 @@ fn icon_flips_in_rtl(icon: SoundIcon) -> bool {
 
 #[derive(Clone, Debug)]
 struct Layout {
-    editor: Rect,
     rtl: bool,
     content: Rect,
     row1: Rect,
@@ -3220,7 +3272,6 @@ impl Layout {
             Vec2::new(more_width, INFO_ROW_HEIGHT),
         ));
         Self {
-            editor,
             rtl,
             content,
             row1,
@@ -5624,6 +5675,10 @@ impl SoundPanel {
             }
         }
         close
+    }
+
+    pub fn stop_preview(&mut self) {
+        self.preview.stop();
     }
 
     fn delete_confirm_ui(&mut self, ui: &mut Ui, ctx: &mut PanelContext) {
