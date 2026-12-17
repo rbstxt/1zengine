@@ -449,15 +449,15 @@ fn builtin_rows(
     let mut row = MessageRow::default();
     match builtin {
         Builtin::Queue => {
-            row.label("Queue ( x ");
+            row.label("Queue ( ");
             param(&mut row, builtin, "x", bits, costume_options);
-            row.label(" , y ");
+            row.label(" , ");
             param(&mut row, builtin, "y", bits, costume_options);
-            row.label(" ) | dir ");
+            row.label(" ) | ");
             param(&mut row, builtin, "direction", bits, costume_options);
-            row.label(" ° | size ");
+            row.label(" ° | ");
             param(&mut row, builtin, "size", bits, costume_options);
-            row.label(" % | costume ");
+            row.label(" % | ");
             param(&mut row, builtin, "costume", bits, costume_options);
             row.label(" | NoCam ");
             param(&mut row, builtin, "no_camera", bits, costume_options);
@@ -465,15 +465,15 @@ fn builtin_rows(
             param(&mut row, builtin, "no_color", bits, costume_options);
         }
         Builtin::HsvaQueue => {
-            row.label("HSVA Queue ( x ");
+            row.label("HSVA Queue ( ");
             param(&mut row, builtin, "x", bits, costume_options);
-            row.label(" , y ");
+            row.label(" , ");
             param(&mut row, builtin, "y", bits, costume_options);
-            row.label(" ) | dir ");
+            row.label(" ) | ");
             param(&mut row, builtin, "direction", bits, costume_options);
-            row.label(" ° | size ");
+            row.label(" ° | ");
             param(&mut row, builtin, "size", bits, costume_options);
-            row.label(" % | costume ");
+            row.label(" % | ");
             param(&mut row, builtin, "costume", bits, costume_options);
             row.label(" | NoCam ");
             param(&mut row, builtin, "no_camera", bits, costume_options);
@@ -514,11 +514,11 @@ fn builtin_rows(
             output_how(&mut row, 0);
             row.label(" | ");
             param(&mut row, builtin, "kind", bits, costume_options);
-            row.label(" | st + lt ");
+            row.label(" | ");
             param(&mut row, builtin, "start", bits, costume_options);
-            row.label(" | sv ");
+            row.label(" | ");
             param(&mut row, builtin, "from", bits, costume_options);
-            row.label(" ~ ev ");
+            row.label(" ~ ");
             param(&mut row, builtin, "to", bits, costume_options);
             row.label(" | Offset: ");
             param(&mut row, builtin, "offset", bits, costume_options);
@@ -537,11 +537,11 @@ fn builtin_rows(
             output_how(&mut row, 0);
             row.label(" | ");
             param(&mut row, builtin, "kind", bits, costume_options);
-            row.label(" | st + lt ");
+            row.label(" | ");
             param(&mut row, builtin, "start", bits, costume_options);
-            row.label(" | sv ");
+            row.label(" | ");
             param(&mut row, builtin, "from", bits, costume_options);
-            row.label(" ~ ev ");
+            row.label(" ~ ");
             param(&mut row, builtin, "to", bits, costume_options);
             row.label(" | Offset: ");
             param(&mut row, builtin, "offset", bits, costume_options);
@@ -559,13 +559,13 @@ fn builtin_rows(
             param(&mut row, builtin, "offset_power", bits, costume_options);
         }
         Builtin::Line => {
-            row.label("Line ( x1 ");
+            row.label("Line ( ");
             param(&mut row, builtin, "x1", bits, costume_options);
-            row.label(" , y1 ");
+            row.label(" , ");
             param(&mut row, builtin, "y1", bits, costume_options);
-            row.label(" ) ~ ( x2 ");
+            row.label(" ) ~ ( ");
             param(&mut row, builtin, "x2", bits, costume_options);
-            row.label(" , y2 ");
+            row.label(" , ");
             param(&mut row, builtin, "y2", bits, costume_options);
             row.label(" ) | Width: ");
             param(&mut row, builtin, "width", bits, costume_options);
@@ -581,15 +581,15 @@ fn builtin_rows(
         Builtin::Shape => {
             row.label("Shape ");
             param(&mut row, builtin, "shape", bits, costume_options);
-            row.label(" | ( x ");
+            row.label(" | ( ");
             param(&mut row, builtin, "x", bits, costume_options);
-            row.label(" , y ");
+            row.label(" , ");
             param(&mut row, builtin, "y", bits, costume_options);
-            row.label(" ) | inner ");
+            row.label(" ) | ");
             param(&mut row, builtin, "inner", bits, costume_options);
-            row.label(" % ~ outer ");
+            row.label(" % ~ ");
             param(&mut row, builtin, "outer", bits, costume_options);
-            row.label(" % | dir ");
+            row.label(" % | ");
             param(&mut row, builtin, "direction", bits, costume_options);
             row.label(" ° | ");
             param(&mut row, builtin, "h", bits, costume_options);
@@ -597,17 +597,17 @@ fn builtin_rows(
             param(&mut row, builtin, "no_camera", bits, costume_options);
         }
         Builtin::Arc => {
-            row.label("Arc ( x ");
+            row.label("Arc ( ");
             param(&mut row, builtin, "x", bits, costume_options);
-            row.label(" , y ");
+            row.label(" , ");
             param(&mut row, builtin, "y", bits, costume_options);
-            row.label(" ) | start ");
+            row.label(" ) | ");
             param(&mut row, builtin, "start_angle", bits, costume_options);
-            row.label(" ° ~ end ");
+            row.label(" ° ~ ");
             param(&mut row, builtin, "end_angle", bits, costume_options);
-            row.label(" ° | inner ");
+            row.label(" ° | ");
             param(&mut row, builtin, "inner", bits, costume_options);
-            row.label(" % ~ outer ");
+            row.label(" % ~ ");
             param(&mut row, builtin, "outer", bits, costume_options);
             row.label(" % | ");
             param(&mut row, builtin, "h", bits, costume_options);
@@ -617,13 +617,13 @@ fn builtin_rows(
         Builtin::Shockwave => {
             row.label("SW ");
             param(&mut row, builtin, "start", bits, costume_options);
-            row.label(" | ( x ");
+            row.label(" | ( ");
             param(&mut row, builtin, "x", bits, costume_options);
-            row.label(" , y ");
+            row.label(" , ");
             param(&mut row, builtin, "y", bits, costume_options);
-            row.label(" ) | dir ");
+            row.label(" ) | ");
             param(&mut row, builtin, "direction", bits, costume_options);
-            row.label(" ° | size ");
+            row.label(" ° | ");
             param(&mut row, builtin, "size", bits, costume_options);
             row.label(" % | ");
             param(&mut row, builtin, "shape", bits, costume_options);
@@ -649,28 +649,27 @@ fn builtin_rows(
             output_target(&mut row, 1, variable_options);
             output_how(&mut row, 1);
             row.label(" ) = ");
-            row.label(" ( x ");
+            row.label(" ( ");
             param(&mut row, builtin, "x", bits, costume_options);
-            row.label(" , y ");
+            row.label(" , ");
             param(&mut row, builtin, "y", bits, costume_options);
-            row.label(" ) | angle ");
+            row.label(" ) | ");
             param(&mut row, builtin, "angle", bits, costume_options);
-            row.label(" ° , ");
+            row.label(" ° , x ");
             param(&mut row, builtin, "scale", bits, costume_options);
-            row.label(" x scale");
         }
         Builtin::Distance => {
             row.label("Distance2D ");
             output_target(&mut row, 0, variable_options);
             row.label(" ");
             output_how(&mut row, 0);
-            row.label(" ( x1 ");
+            row.label(" ( ");
             param(&mut row, builtin, "x1", bits, costume_options);
-            row.label(" , y1 ");
+            row.label(" , ");
             param(&mut row, builtin, "y1", bits, costume_options);
-            row.label(" ) , ( x2 ");
+            row.label(" ) , ( ");
             param(&mut row, builtin, "x2", bits, costume_options);
-            row.label(" , y2 ");
+            row.label(" , ");
             param(&mut row, builtin, "y2", bits, costume_options);
             row.label(" )");
         }
@@ -679,13 +678,13 @@ fn builtin_rows(
             output_target(&mut row, 0, variable_options);
             row.label(" ");
             output_how(&mut row, 0);
-            row.label(" ( x1 ");
+            row.label(" ( ");
             param(&mut row, builtin, "x1", bits, costume_options);
-            row.label(" , y1 ");
+            row.label(" , ");
             param(&mut row, builtin, "y1", bits, costume_options);
-            row.label(" ) , ( x2 ");
+            row.label(" ) , ( ");
             param(&mut row, builtin, "x2", bits, costume_options);
-            row.label(" , y2 ");
+            row.label(" , ");
             param(&mut row, builtin, "y2", bits, costume_options);
             row.label(" )");
         }
@@ -694,11 +693,11 @@ fn builtin_rows(
             output_target(&mut row, 0, variable_options);
             row.label(" ");
             output_how(&mut row, 0);
-            row.label(" value ");
+            row.label(" ");
             param(&mut row, builtin, "value", bits, costume_options);
-            row.label(" ( min ");
+            row.label(" ( ");
             param(&mut row, builtin, "min", bits, costume_options);
-            row.label(" ~ max ");
+            row.label(" ~ ");
             param(&mut row, builtin, "max", bits, costume_options);
             row.label(" )");
         }
@@ -710,9 +709,9 @@ fn builtin_rows(
             output_target(&mut row, 1, variable_options);
             output_how(&mut row, 1);
             row.label(" ) = ");
-            row.label(" points ");
+            row.label(" ");
             param(&mut row, builtin, "points", bits, costume_options);
-            row.label(" | t ");
+            row.label(" | ");
             param(&mut row, builtin, "t", bits, costume_options);
         }
     }
