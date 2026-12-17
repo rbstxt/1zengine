@@ -1103,7 +1103,8 @@ impl<'a> Emit<'a> {
 
     fn emit_cond_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
         let left_src = self.emit_cond(a);
-        let left = if self.is_fixed_reg(left_src) {
+        let cached = self.read_num_cache.values().any(|&reg| reg == left_src);
+        let left = if self.is_fixed_reg(left_src) || cached {
             let copy = self.alloc_n();
             self.op(Op::NCopy {
                 dst: copy,
