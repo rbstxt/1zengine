@@ -91,6 +91,8 @@ pub(crate) struct PlacedBlock {
     /// Fallback SVG icons for this block inside [`Layout::fallback_images`].
     pub image_range: Range<usize>,
     pub measure: Arc<Measure>,
+    /// 測りと頂点を作り置くための指紋。ブロックと子の入力が前回と同じときだけ再利用する。
+    pub fingerprint: u64,
     /// `Blockly.Block.prototype.getColourTertiary()` for this block (scratch-blocks
     /// core/block.js:799-806): its category's tertiary colour, or the parent's tertiary when the
     /// block renders shadowed (`core/block_svg.js:338-346`). An attached comment strokes its bubble
@@ -438,6 +440,56 @@ pub(crate) fn context_flatten(ctx: &Context) -> Flatten {
         .unwrap_or(Flatten::CANONICAL)
 }
 
+/// 測り（輪郭、欄の幅、子の位置）に効く入力だけの指紋。子の指紋を再帰的に含めるので、
+/// 子孫のどれかが変われば祖先の指紋も変わる。
+fn measure_fingerprint(salt: u64, block: &Block, fingerprints: &FxHashMap<&str, u64>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn child(fingerprints: &FxHashMap<&str, u64>, id: &str) -> u64 {
+        fingerprints.get(id).copied().unwrap_or_else(|| {
+            let mut hasher = rustc_hash::FxHasher::default();
+            id.hash(&mut hasher);
+            hasher.finish()
+        })
+    }
+    let mut hasher = rustc_hash::FxHasher::default();
+    salt.hash(&mut hasher);
+    block.opcode.hash(&mut hasher);
+    block.shadow.hash(&mut hasher);
+    for (name, field) in &block.fields {
+        name.hash(&mut hasher);
+        field.text.hash(&mut hasher);
+        field.id.hash(&mut hasher);
+        field.variable_type.hash(&mut hasher);
+    }
+    if let Some(mutation) = &block.mutation {
+        mutation.to_xml().hash(&mut hasher);
+    }
+    for (name, value) in &block.attrs {
+        name.hash(&mut hasher);
+        value.hash(&mut hasher);
+    }
+    for (name, input) in &block.inputs {
+        name.hash(&mut hasher);
+        input.statement.hash(&mut hasher);
+        input
+            .active
+            .as_deref()
+            .map(|id| child(fingerprints, id))
+            .hash(&mut hasher);
+        input
+            .shadow
+            .as_deref()
+            .map(|id| child(fingerprints, id))
+            .hash(&mut hasher);
+    }
+    block
+        .next
+        .as_deref()
+        .map(|id| child(fingerprints, id))
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
 impl Layout {
     pub fn build(
         ctx: &Context,
@@ -610,6 +662,20 @@ impl Layout {
         let mut scratch = TriangulateScratch::default();
         let default_def = Definition::default();
         let rtl = rw_i18n::is_rtl();
+        // 作り置きの測りは、パレット・文字・輪郭の分割段階が前回と同じときだけ使う。
+        let salt = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = rustc_hash::FxHasher::default();
+            palette.palette_key().hash(&mut hasher);
+            flatten.px_per_wu.to_bits().hash(&mut hasher);
+            rtl.hash(&mut hasher);
+            shadow_text.hash(&mut hasher);
+            debugger_blocks.hash(&mut hasher);
+            text_style.size.to_bits().hash(&mut hasher);
+            format!("{:?}", text_style.weight).hash(&mut hasher);
+            hasher.finish()
+        };
+        let mut fingerprints: FxHashMap<&str, u64> = FxHashMap::default();
 
         for root in &workspace.roots {
             if let Some((old, changed)) = previous
@@ -632,33 +698,43 @@ impl Layout {
                 };
                 if ready {
                     visiting.remove(id);
-                    let home = definition(definitions, &block.opcode).unwrap_or(&default_def);
-                    let mut measure = Measure::new(
-                        ctx,
-                        id,
-                        block,
-                        home,
-                        workspace,
-                        definitions,
-                        palette,
-                        settings.as_deref(),
-                        text_style,
-                        &measures,
-                        &mut width_cache,
-                        &choices,
-                        rtl,
-                        debugger_blocks,
-                        flatten,
-                    );
+                    let fingerprint = measure_fingerprint(salt, block, &fingerprints);
+                    fingerprints.insert(id, fingerprint);
+                    let reused = previous
+                        .and_then(|(old, _)| old.block(id))
+                        .filter(|placed| placed.fingerprint == fingerprint)
+                        .map(|placed| Arc::clone(&placed.measure));
+                    let mut measure = reused.unwrap_or_else(|| {
+                        let home =
+                            definition(definitions, &block.opcode).unwrap_or(&default_def);
+                        Arc::new(Measure::new(
+                            ctx,
+                            id,
+                            block,
+                            home,
+                            workspace,
+                            definitions,
+                            palette,
+                            settings.as_deref(),
+                            text_style,
+                            &measures,
+                            &mut width_cache,
+                            &choices,
+                            rtl,
+                            debugger_blocks,
+                            flatten,
+                        ))
+                    });
                     if let Some((marker_id, width)) = marker
                         && id == marker_id
                     {
+                        let measure = Arc::make_mut(&mut measure);
                         measure.outline.size.x = measure.outline.size.x.max(width);
                         measure.stack_width = measure.stack_width.max(width);
                         measure.decorations.clear();
                         measure.empty.clear();
                     }
-                    measures.insert(id, Arc::new(measure));
+                    measures.insert(id, measure);
                     continue;
                 }
                 if !visiting.insert(id) {
@@ -802,11 +878,84 @@ impl Layout {
                     run_range: block_t_start..block_t_start,
                     image_range: block_img_start..block_img_start,
                     measure: visual,
+                    fingerprint: fingerprints.get(id).copied().unwrap_or(0),
                     tertiary,
                 };
                 script.bounds = script.bounds.union(item.bounds);
                 let visual = &item.measure;
                 let is_marker = marker.is_some_and(|(marker_id, _)| id == marker_id);
+                // 前回と同じ測りで、色も変えていないブロックは、頂点と文字と画像を移すだけにする。
+                let reused_block = if !is_marker && Arc::ptr_eq(&item.measure, measure) {
+                    previous
+                        .and_then(|(old, _)| old.block(id))
+                        .filter(|placed| {
+                            placed.fingerprint == item.fingerprint
+                                && Arc::ptr_eq(&placed.measure, measure)
+                        })
+                } else {
+                    None
+                };
+                if let Some(prev) = reused_block {
+                    let (old, _) = previous.expect("reuse source");
+                    let delta = at.to_vec2() - prev.at.to_vec2();
+                    let span_end = old
+                        .block_index
+                        .get(id)
+                        .and_then(|&(si, bi)| {
+                            let script = &old.scripts[si];
+                            if bi + 1 < script.blocks.len() {
+                                Some(script.blocks[bi + 1].path_vertices.start)
+                            } else {
+                                Some(old.solid.script_vertex_ranges[si].end)
+                            }
+                        })
+                        .unwrap_or(prev.path_vertices.end);
+                    let v_start = solid.vertices.len();
+                    solid.vertices.extend(
+                        old.solid.vertices[prev.path_vertices.start..span_end]
+                            .iter()
+                            .map(|v| {
+                                let mut v = *v;
+                                v.pos[0] += delta.x;
+                                v.pos[1] += delta.y;
+                                v
+                            }),
+                    );
+                    solid.indices.extend(
+                        old.solid.indices
+                            [prev.index_range.start as usize..prev.index_range.end as usize]
+                            .iter()
+                            .map(|&index| index - prev.path_vertices.start as u32 + v_start as u32),
+                    );
+                    item.path_vertices.end = v_start + prev.path_vertices.len();
+                    for run in &old.text.runs[prev.run_range.clone()] {
+                        let label = &old.text.unique_strings[run.string_id as usize];
+                        let string_id = if let Some(&sid) = string_ids.get(label.as_str()) {
+                            sid
+                        } else {
+                            let sid = text_scene.unique_strings.len() as u32;
+                            text_scene.unique_strings.push(label.clone());
+                            string_ids.insert(label.clone(), sid);
+                            sid
+                        };
+                        text_scene.runs.push(TextRun {
+                            string_id,
+                            world_pos: run.world_pos + delta,
+                            world_size: run.world_size,
+                            world_advance: run.world_advance,
+                            color: run.color,
+                            direction: run.direction,
+                        });
+                    }
+                    for image in &old.fallback_images[prev.image_range.clone()] {
+                        result.fallback_images.push(ImageInstance {
+                            source: image.source.clone(),
+                            rect: image.rect.translate(delta),
+                            opacity,
+                            flip_x: image.flip_x,
+                        });
+                    }
+                } else {
                 triangulate_outline(
                     &visual.outline,
                     at.to_vec2(),
@@ -954,6 +1103,7 @@ impl Layout {
                             }
                         }
                     }
+                }
                 }
 
                 place_stack.extend(measure.children.iter().rev().map(|(child, offset)| {
@@ -2669,6 +2819,95 @@ mod tests {
             assert_eq!(actual.text.script_run_ranges, expected.text.script_run_ranges);
             assert_eq!(actual.text.unique_strings, expected.text.unique_strings);
             assert_eq!(actual.block("c").unwrap().image_range, expected.block("c").unwrap().image_range);
+        }).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn reused_blocks_match_full_rebuild_when_middle_of_chain_is_removed() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut ws = Workspace::parse(r#"<xml>
+            <block id="hat" type="event_whenflagclicked" x="40" y="40">
+              <next><block id="b1" type="motion_movesteps"><field name="STEPS">1</field>
+              <next><block id="b2" type="motion_turnright"><field name="DEGREES">2</field>
+              <next><block id="b3" type="motion_goto"><field name="TO">x</field></block></next>
+              </block></next></block></next>
+            </block>
+        </xml>"#).unwrap();
+        // 作り置きは平行移動の足し算をするので、位置は丸め誤差の範囲で比べる。
+        // 色・法線・押し出し・個数・順番は完全に一致させる。
+        fn assert_vertices_match(actual: &Layout, expected: &Layout) {
+            assert_eq!(
+                actual.solid.vertices.len(),
+                expected.solid.vertices.len(),
+                "頂点数"
+            );
+            for (i, (a, b)) in actual
+                .solid
+                .vertices
+                .iter()
+                .zip(&expected.solid.vertices)
+                .enumerate()
+            {
+                let pos_diff = (a.pos[0] - b.pos[0])
+                    .abs()
+                    .max((a.pos[1] - b.pos[1]).abs());
+                assert!(
+                    pos_diff <= 0.01
+                        && a.normal == b.normal
+                        && a.extrude == b.extrude
+                        && a.color == b.color,
+                    "頂点{i}が違う: pos差={pos_diff} {a:?} vs {b:?}"
+                );
+            }
+        }
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let build = |ws: &Workspace, old: Option<&Layout>| Layout::build_reusing(
+                ui.ctx(), ws, &Definitions::new(), Palette::new(&theme, false, false),
+                None, |_, _| Vec::new(), None, Flatten::CANONICAL,
+                old.map(|layout| (layout, [Some(0), None])),
+            );
+            let old = build(&ws, None);
+            // 真ん中の b2 を外し、b1 の次に b3 をつなぐ。
+            ws.blocks.remove("b2");
+            ws.blocks.get_mut("b1").unwrap().next = Some("b3".into());
+            let actual = build(&ws, Some(&old));
+            let expected = build(&ws, None);
+            assert!(Arc::ptr_eq(&old.block("b3").unwrap().measure, &actual.block("b3").unwrap().measure), "変わらない末尾は測り置きを使う");
+            assert!(!Arc::ptr_eq(&old.block("b1").unwrap().measure, &actual.block("b1").unwrap().measure), "子が変わった祖先は測り直す");
+            assert!(actual.block("b2").is_none());
+            assert_vertices_match(&actual, &expected);
+            assert_eq!(actual.solid.indices, expected.solid.indices);
+            assert_eq!(actual.text.unique_strings, expected.text.unique_strings);
+            assert_eq!(actual.text.runs.len(), expected.text.runs.len());
+            for (a, b) in actual.text.runs.iter().zip(&expected.text.runs) {
+                assert_eq!((a.string_id, a.world_pos, a.world_size, a.world_advance, a.color), (b.string_id, b.world_pos, b.world_size, b.world_advance, b.color));
+            }
+            assert_eq!(actual.block("b3").unwrap().at, expected.block("b3").unwrap().at);
+
+            // 外した塊だけを取り出した配置も、作り置きと全面再構築で一致する。
+            let mut floating = Workspace::default();
+            let src = Workspace::parse(r#"<xml>
+                <block id="b2" type="motion_turnright"><field name="DEGREES">2</field>
+                <next><block id="b3" type="motion_goto"><field name="TO">x</field></block></next>
+                </block>
+            </xml>"#).unwrap();
+            floating.blocks = src.blocks.clone();
+            floating.roots = src.roots.clone();
+            let slice_actual = Layout::build_reusing(
+                ui.ctx(), &floating, &Definitions::new(), Palette::new(&theme, false, false),
+                None, |_, _| Vec::new(), None, Flatten::CANONICAL,
+                Some((&old, [Some(0), None])),
+            );
+            let slice_expected = Layout::build(
+                ui.ctx(), &floating, &Definitions::new(), Palette::new(&theme, false, false),
+                None, |_, _| Vec::new(),
+            );
+            assert!(Arc::ptr_eq(&old.block("b3").unwrap().measure, &slice_actual.block("b3").unwrap().measure));
+            assert_vertices_match(&slice_actual, &slice_expected);
+            assert_eq!(slice_actual.solid.indices, slice_expected.solid.indices);
         }).drop_without_applying_deltas();
     }
 
