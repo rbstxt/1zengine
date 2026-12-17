@@ -398,6 +398,7 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
             layout,
             writes: &mut writes,
             loops: BTreeMap::new(),
+            fast_counters: BTreeSet::new(),
             labels: Vec::new(),
             bytes: instructions,
         };
@@ -417,6 +418,11 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
                     let start = target.checked_sub(u32::from(repeat))?;
                     if start < range.start || body.loops.insert(start, (pc, repeat)).is_some() {
                         return None;
+                    }
+                    if repeat
+                        && let Some(counter) = fast_repeat_counter(code, &range, start, pc, target)
+                    {
+                        body.fast_counters.insert(counter);
                     }
                 }
             }
@@ -456,8 +462,62 @@ struct Body<'a> {
     layout: &'a Compiled,
     writes: &'a mut BTreeSet<u32>,
     loops: BTreeMap<u32, (u32, bool)>,
+    fast_counters: BTreeSet<u16>,
     labels: Vec<u32>,
     bytes: Bytes,
+}
+
+// 基本命令の回数ループに合う内部カウンタだけを調べる。
+fn fast_repeat_counter(
+    code: &Compiled,
+    range: &Range<u32>,
+    start: u32,
+    last: u32,
+    target: u32,
+) -> Option<u16> {
+    if start < range.start + 1 || last < start + 3 {
+        return None;
+    }
+    let Op::NImm { dst: one, c } = code.ops.get(start as usize - 1).copied()? else {
+        return None;
+    };
+    if code.consts.get(c as usize).copied() != Some(1.0) {
+        return None;
+    }
+    let Op::Jump(check) = code.ops.get(start as usize).copied()? else {
+        return None;
+    };
+    if check != last - 1 {
+        return None;
+    }
+    let Op::NBin {
+        kind: BIN_ADD,
+        dst,
+        a,
+        b,
+    } = code.ops.get(start as usize + 1).copied()?
+    else {
+        return None;
+    };
+    if dst != a || b != one {
+        return None;
+    }
+    let Op::NCmp {
+        kind: CMP_LT,
+        dst: cond,
+        a: compared,
+        ..
+    } = code.ops.get(last as usize - 1).copied()?
+    else {
+        return None;
+    };
+    if compared != dst {
+        return None;
+    }
+    let Op::JumpIf { r, ip } = code.ops.get(last as usize).copied()? else {
+        return None;
+    };
+    (r == cond && ip == target).then_some(dst)
 }
 
 fn fixed_num(layout: &Compiled, slot: u32) -> Option<u16> {
@@ -744,15 +804,21 @@ impl Body<'_> {
                     }
                     Op::NBin {
                         kind: kind @ (BIN_ADD | BIN_SUB | BIN_MUL | BIN_DIV),
+                        dst,
                         a,
                         b,
-                        ..
                     } => {
-                        let ac = const_reg(code, a);
-                        let bc = const_reg(code, b);
-                        w.number_operand(a, ac);
-                        w.number_operand(b, bc);
-                        w.put(&[0xa0 + kind]);
+                        if kind == BIN_ADD && dst == a && self.fast_counters.contains(&dst) {
+                            w.reg(a);
+                            w.float(1.0);
+                            w.put(&[0xa0]);
+                        } else {
+                            let ac = const_reg(code, a);
+                            let bc = const_reg(code, b);
+                            w.number_operand(a, ac);
+                            w.number_operand(b, bc);
+                            w.put(&[0xa0 + kind]);
+                        }
                     }
                     Op::NBin {
                         kind: BIN_MOD,
@@ -771,7 +837,15 @@ impl Body<'_> {
                         w.reg(a);
                         w.put(&[0x10, 2]);
                     }
-                    Op::NCmp { kind, a, b, .. } => w.compare_fast(kind, a, b),
+                    Op::NCmp { kind, a, b, .. } => {
+                        if kind == CMP_LT && self.fast_counters.contains(&a) {
+                            w.reg(a);
+                            w.reg(b);
+                            w.put(&[0x63, 0xb7]);
+                        } else {
+                            w.compare_fast(kind, a, b);
+                        }
+                    }
                     _ => return None,
                 }
                 if let Some(local) = local {
