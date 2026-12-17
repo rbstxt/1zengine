@@ -41,6 +41,12 @@ struct Effects {
     mosaic: f64,
 }
 
+struct JoinEntry {
+    a: String,
+    b: String,
+    out: Arc<str>,
+}
+
 struct LetterScan {
     _owner: Arc<str>,
     units: Vec<u16>,
@@ -72,6 +78,7 @@ pub struct Machine {
     cam_cache: Option<Cam>,
     letter_cache: HashMap<u16, Arc<str>>,
     letter_scan: HashMap<usize, LetterScan>,
+    join_cache: HashMap<u64, Vec<JoinEntry>>,
     diags: Vec<Diagnostic>,
     init_diags: Vec<Diagnostic>,
     miss_names: HashSet<String>,
@@ -252,6 +259,7 @@ impl Machine {
             cam_cache: None,
             letter_cache: HashMap::new(),
             letter_scan: HashMap::new(),
+            join_cache: HashMap::new(),
             diags: Vec::new(),
             init_diags: Vec::new(),
             miss_names: HashSet::new(),
@@ -599,7 +607,7 @@ impl Machine {
                 self.set_val(slot, joined);
             }
             Op::VJoin { dst, a, b } => {
-                let joined = join_cells(self.vref(a), self.vref(b));
+                let joined = self.join_cached(self.vref(a), self.vref(b));
                 self.vw(dst, joined);
             }
             Op::VCmp { kind, dst, a, b } => {
@@ -1916,6 +1924,40 @@ impl Machine {
         }
     }
 
+    fn join_cached(&mut self, a: &Cell, b: &Cell) -> Cell {
+        if let (Cell::Text(a), Cell::Text(b)) = (a, b) {
+            if a.is_empty() {
+                return Cell::Text(Arc::clone(b));
+            }
+            if b.is_empty() {
+                return Cell::Text(Arc::clone(a));
+            }
+        }
+        let a_text = crate::value::cell_string(a);
+        let b_text = crate::value::cell_string(b);
+        if a_text.len() + b_text.len() > 64 {
+            return Cell::Text(crate::value::join_str(&a_text, &b_text));
+        }
+        let key = join_key(&a_text, &b_text);
+        if let Some(entries) = self.join_cache.get(&key)
+            && let Some(entry) = entries
+                .iter()
+                .find(|entry| entry.a == a_text.as_ref() && entry.b == b_text.as_ref())
+        {
+            return Cell::Text(Arc::clone(&entry.out));
+        }
+        let out = crate::value::join_str(&a_text, &b_text);
+        if self.join_cache.len() >= 1024 {
+            self.join_cache.clear();
+        }
+        self.join_cache.entry(key).or_default().push(JoinEntry {
+            a: a_text.into_owned(),
+            b: b_text.into_owned(),
+            out: Arc::clone(&out),
+        });
+        Cell::Text(out)
+    }
+
     fn letter_unit_cached(&mut self, index: f64, text: Arc<str>) -> Option<u16> {
         let at = crate::value::letter_index(index)?;
         if text.len() < 16 {
@@ -2061,6 +2103,14 @@ impl Machine {
 }
 
 static ZERO_CELL: Cell = Cell::Num(0.0);
+
+fn join_key(a: &str, b: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in a.as_bytes().iter().chain(b.as_bytes()) {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+    }
+    hash ^ ((a.len() as u64) << 32) ^ b.len() as u64
+}
 
 fn same_cell(a: &Cell, b: &Cell) -> bool {
     match (a, b) {

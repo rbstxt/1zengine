@@ -342,7 +342,7 @@ pub(crate) fn join_cells(a: &Cell, b: &Cell) -> Cell {
     Cell::Text(join_str(&a, &b))
 }
 
-fn cell_string(cell: &Cell) -> Cow<'_, str> {
+pub(crate) fn cell_string(cell: &Cell) -> Cow<'_, str> {
     match cell {
         Cell::Num(value) => Cow::Owned(number_string(*value)),
         Cell::Bool(true) => Cow::Borrowed("true"),
