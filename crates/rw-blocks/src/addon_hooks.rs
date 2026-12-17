@@ -1139,12 +1139,12 @@ impl Editor {
         let Some(block) = self.layout.block(id) else {
             return false;
         };
-        if self.scroll_view_rect.is_positive() {
+        if self.workspace_rect.is_positive() {
             let view = self.view(self.workspace_rect);
             let top_left = view.point(block.at);
             let size = block.measure.outline.size * view.zoom;
-            let min = self.scroll_view_rect.min + vec2(32.0, 32.0);
-            let max = self.scroll_view_rect.max - vec2(8.0, 8.0);
+            let min = self.workspace_rect.min + vec2(32.0, 32.0);
+            let max = self.workspace_rect.max - vec2(8.0, 8.0);
             let right = top_left.x + size.x;
             let bottom = top_left.y + size.y;
             let available_x = (max.x - min.x).max(0.0);

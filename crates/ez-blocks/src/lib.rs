@@ -86,6 +86,7 @@ pub struct BlocksEditor {
     selected: Option<BlockId>,
     last_field: Option<(String, String)>,
     reveal_pending: Option<BlockId>,
+    section_switch_pending: bool,
     pending_events: Vec<BlocksEvent>,
     manage: Option<ManageDialog>,
 }
@@ -113,6 +114,7 @@ impl BlocksEditor {
             selected: None,
             last_field: None,
             reveal_pending: None,
+            section_switch_pending: false,
             pending_events: Vec::new(),
             manage: None,
         };
@@ -207,6 +209,7 @@ impl BlocksEditor {
             return true;
         }
         self.section = section;
+        self.section_switch_pending = true;
         self.state.editing_target = Some(section.target_id());
         self.send_section_if_needed();
         true
@@ -328,7 +331,10 @@ impl BlocksEditor {
             self.last_field = field;
         }
 
-        if let Some(reveal) = self.reveal_pending {
+        if self.section_switch_pending {
+            // 新しい対象の配置とスクロール範囲ができてから合わせる。
+            self.section_switch_pending = false;
+        } else if let Some(reveal) = self.reveal_pending {
             let internal = self
                 .workspace_to_block
                 .iter()
@@ -1058,4 +1064,133 @@ fn set_time_range_in_blocks(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, Pos2, Rect, vec2};
+    use ez_core::{
+        Assign, BinaryOp, Builtin, FORMAT, Function, Output, Place, Stage, Timeline, Var,
+    };
+
+    fn frame(ctx: &Context, editor: &mut BlocksEditor, theme: &Theme, screen: Rect) {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = editor.show_with_theme(ui, theme);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+
+    fn reveal_test_project() -> (Project, BlockId) {
+        let mut args = vec![None; Builtin::Easing.params().len()];
+        let text = |value: &str| Expr::Text {
+            value: value.to_owned(),
+        };
+        let num = |value| Expr::Num { value };
+        let long = "とても長い値でブロックを画面より広くする".repeat(12);
+        let wide = Expr::Binary {
+            kind: BinaryOp::Join,
+            a: Box::new(text(&long)),
+            b: Box::new(text(&long)),
+        };
+        for (name, value) in [
+            ("kind", text("In")),
+            ("start", num(4.0)),
+            ("length", num(4.0)),
+            ("from", num(0.0)),
+            ("to", wide),
+        ] {
+            let index = Builtin::Easing.param_index(name).unwrap();
+            args[index] = Some(value);
+        }
+        let block = BlockId(1);
+        let project = Project {
+            format: FORMAT,
+            name: "reveal".to_owned(),
+            stage: Stage {
+                width: 1280,
+                height: 720,
+                fps: 60.0,
+            },
+            timeline: Timeline {
+                bpm: 120.0,
+                offset: 0.0,
+                end: 32.0,
+                music: None,
+                sync: Vec::new(),
+                sections: Vec::new(),
+                lyrics: Vec::new(),
+            },
+            vars: vec![Var {
+                name: "camera.x".to_owned(),
+                kind: VarKind::Scalar,
+            }],
+            functions: vec![Function {
+                name: "Camera".to_owned(),
+                params: Vec::new(),
+                outputs: Vec::new(),
+                locals: Vec::new(),
+                body: vec![ProjectBlock {
+                    id: block,
+                    stmt: Stmt::Builtin {
+                        builtin: Builtin::Easing,
+                        args,
+                        outputs: vec![Output {
+                            to: Place {
+                                var: "camera.x".to_owned(),
+                                index: None,
+                            },
+                            how: Assign::Set,
+                        }],
+                    },
+                }],
+                role: FunctionRole::User,
+            }],
+            init: Vec::new(),
+            frame: Vec::new(),
+            costumes: Vec::new(),
+            sounds: Vec::new(),
+        };
+        (project, block)
+    }
+
+    #[test]
+    fn reveal_after_switching_tabs_places_the_block_start_in_the_code_area() {
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let (project, block) = reveal_test_project();
+        let mut editor = BlocksEditor::new(project, None);
+        frame(&ctx, &mut editor, &theme, screen);
+
+        assert!(editor.set_section(BlockSection::Function(0)));
+        frame(&ctx, &mut editor, &theme, screen);
+        frame(&ctx, &mut editor, &theme, screen);
+        let (_, zoom) = editor.editor.pan_zoom();
+        editor.editor.set_pan_zoom(vec2(-300.0, 0.0), zoom);
+
+        assert!(editor.set_section(BlockSection::Frame));
+        frame(&ctx, &mut editor, &theme, screen);
+        frame(&ctx, &mut editor, &theme, screen);
+
+        editor.reveal(block);
+        for _ in 0..4 {
+            frame(&ctx, &mut editor, &theme, screen);
+        }
+
+        assert_eq!(editor.section(), BlockSection::Function(0));
+        let (pan, zoom) = editor.editor.pan_zoom();
+        let expected = 32.0 - 40.0 * zoom;
+        assert!(
+            (pan.x - expected).abs() < 2.0,
+            "ブロックの左端がコード欄の内側にそろうはず: pan.x={pan.x}, expected={expected}"
+        );
+    }
 }
