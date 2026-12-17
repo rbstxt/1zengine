@@ -726,6 +726,33 @@ mod tests {
     }
 
     #[test]
+    fn drag_does_not_change_the_plan_key() {
+        let mut quality = QualityControl::default();
+        let before_texture =
+            quality.desired_size(Quality::Auto, [480, 360], [480, 360], false, 1.0);
+        let before = PlanKey {
+            machine: 1,
+            costumes: 2,
+            texture: before_texture,
+        };
+        let during_texture =
+            quality.desired_size(Quality::Auto, [480, 360], [960, 720], true, 1.05);
+        let during = PlanKey {
+            texture: during_texture,
+            ..before
+        };
+        assert_eq!(during, before);
+
+        let released_texture =
+            quality.desired_size(Quality::Auto, [480, 360], [960, 720], false, 1.2);
+        let released = PlanKey {
+            texture: released_texture,
+            ..before
+        };
+        assert_ne!(released, before);
+    }
+
+    #[test]
     fn quality_only_change_reuses_the_old_plan_until_replacement() {
         let old = PlanKey {
             machine: 1,
@@ -765,11 +792,20 @@ mod tests {
             costumes: 2,
             texture: [480, 360],
         };
-        let bundle = frame_bundle(Some(key), [480, 360], 7, 1.25).expect("同じ大きさ");
-        assert!(bundle.matches_input(7, 1.25));
-        assert!(!bundle.matches_input(8, 1.25));
-        assert!(!bundle.matches_input(7, 1.5));
+        let before = frame_bundle(Some(key), [480, 360], 7, 1.25).expect("同じ大きさ");
+        assert!(before.matches_input(7, 1.25));
+        assert!(!before.matches_input(8, 1.25));
+        assert!(!before.matches_input(7, 1.5));
         assert!(frame_bundle(Some(key), [960, 720], 7, 1.25).is_none());
+
+        let replacement_key = PlanKey {
+            texture: [960, 720],
+            ..key
+        };
+        let after = frame_bundle(Some(replacement_key), [960, 720], 7, 1.25)
+            .expect("入れ替え後も同じ大きさ");
+        assert!(after.matches_input(7, 1.25));
+        assert_ne!(before, after);
     }
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
