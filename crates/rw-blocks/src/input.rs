@@ -1022,13 +1022,6 @@ impl Editor {
                 &self.layout,
                 &self.definitions,
             );
-            let target_root = {
-                let mut cur = drag.root.clone();
-                while let Some(parent) = self.workspace.parent_of(&cur) {
-                    cur = parent.parent().clone();
-                }
-                cur
-            };
             if let Some(script_idx) = fast_translate_script
                 && self.layout.scripts.get(script_idx).is_some_and(|s| s.root == drag.root)
             {
@@ -1039,7 +1032,7 @@ impl Editor {
                         &mut self.workspace,
                         &self.layout,
                         &self.definitions,
-                        &target_root,
+                        &drag.root,
                     );
                     if !bumps.is_empty() {
                         for (idx, bump_delta) in bumps {
@@ -1066,12 +1059,13 @@ impl Editor {
                 None,
                 |b, a| toolbox::menu_options(&self.workspace, state, b, a),
             );
-            if !no_bumping {
+            if !no_bumping && let Some(index) = layout.script_index_of(&drag.root) {
+                let target_root = &layout.scripts[index].root;
                 let bumps = connect::bump_neighbours(
                     &mut self.workspace,
                     &layout,
                     &self.definitions,
-                    &target_root,
+                    target_root,
                 );
                 if !bumps.is_empty() {
                     for (script_idx, delta) in bumps {
@@ -1285,10 +1279,8 @@ impl Editor {
             self.selected_block = Some(block.id.clone());
             // `doBlockClick_` fires the scratch-specific stack-click event on the clicked
             // stack's root so the VM toggles the whole script (`core/gesture.js:756-761`).
-            let mut root = block.id.clone();
-            while let Some(parent) = self.workspace.parent_of(&root) {
-                root = parent.parent().clone();
-            }
+            let root = self.layout.script_index_of(&block.id)
+                .map_or(&block.id, |index| &self.layout.scripts[index].root);
             send(
                 rt,
                 json!({"type":"ui","element":"stackclick","blockId":root}),

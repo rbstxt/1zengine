@@ -47,19 +47,18 @@ fn workspace_to_project_inner(
     previous_ids: &BTreeMap<String, BlockId>,
     section: Option<BlockSection>,
 ) -> WorkspaceConversion {
-    let mut project = Project {
-        format: base.format,
-        name: base.name.clone(),
-        stage: base.stage,
-        timeline: base.timeline.clone(),
-        vars: parse_variables(workspace),
-        functions: Vec::new(),
-        init: Vec::new(),
-        frame: Vec::new(),
-        costumes: base.costumes.clone(),
-        sounds: base.sounds.clone(),
-    };
+    let mut project = base.clone();
+    let id_map = apply_workspace(workspace, &mut project, previous_ids, section);
+    WorkspaceConversion { project, id_map }
+}
 
+pub(crate) fn apply_workspace(
+    workspace: &Workspace,
+    project: &mut Project,
+    previous_ids: &BTreeMap<String, BlockId>,
+    section: Option<BlockSection>,
+) -> BTreeMap<String, BlockId> {
+    let base = &*project;
     let mut ids = IdAllocator::new(base, previous_ids);
     let system_functions: BTreeSet<String> = base
         .functions
@@ -69,7 +68,6 @@ fn workspace_to_project_inner(
         .collect();
     let sentinels = function_sentinels(workspace, base);
     let mut replacements: BTreeMap<usize, Function> = BTreeMap::new();
-    let mut parsed_functions = BTreeSet::new();
     let mut renames = BTreeMap::new();
     for (index, _, function) in &sentinels {
         if let Some(old) = base.functions.get(*index)
@@ -80,28 +78,12 @@ fn workspace_to_project_inner(
     }
     for (index, root, mut function) in sentinels {
         if let Some(block) = workspace.blocks.get(&root) {
-            parsed_functions.insert(index);
             if let Some(next) = &block.next {
                 function.body = parse_chain(workspace, next, &mut ids, &renames);
             }
         }
         replacements.insert(index, function);
     }
-
-    let mut functions = Vec::new();
-    for (index, original) in base.functions.iter().enumerate() {
-        if original.role == FunctionRole::User {
-            functions.push(
-                replacements
-                    .remove(&index)
-                    .unwrap_or_else(|| original.clone()),
-            );
-        } else {
-            functions.push(original.clone());
-        }
-    }
-    functions.extend(replacements.into_values());
-    project.functions = functions;
 
     // パレットから置いたばかりのブロックや、いったん外したブロックも消さない。
     // 孤立した文は、開いている場所の後ろへ移す。
@@ -120,52 +102,41 @@ fn workspace_to_project_inner(
         }
     }
 
-    match section {
-        None => {
-            project.init = section_chain(workspace, OP_INIT, &mut ids, &renames);
-            project.frame = section_chain(workspace, OP_FRAME, &mut ids, &renames);
-            project.frame.extend(orphans);
-            merge_system_calls(&base.init, &mut project.init, &system_functions);
-            merge_system_calls(&base.frame, &mut project.frame, &system_functions);
+    if let Some(BlockSection::Function(active)) = section {
+        if let Some(function) = replacements.get_mut(&active) {
+            function.body.extend(orphans);
+        } else if let Some(function) = project.functions.get_mut(active)
+            && function.role == FunctionRole::User
+        {
+            function.body.extend(orphans);
         }
-        Some(BlockSection::Init) => {
-            project.init = section_chain(workspace, OP_INIT, &mut ids, &renames);
-            project.init.extend(orphans);
-            project.frame = base.frame.clone();
-            merge_system_calls(&base.init, &mut project.init, &system_functions);
-        }
-        Some(BlockSection::Frame) => {
-            project.init = base.init.clone();
-            project.frame = section_chain(workspace, OP_FRAME, &mut ids, &renames);
-            project.frame.extend(orphans);
-            merge_system_calls(&base.frame, &mut project.frame, &system_functions);
-        }
-        Some(BlockSection::Function(active)) => {
-            project.init = base.init.clone();
-            project.frame = base.frame.clone();
-            if let Some(function) = project
-                .functions
-                .get_mut(active)
-                .filter(|function| function.role == FunctionRole::User)
-            {
-                function.body.extend(orphans);
-                if parsed_functions.contains(&active)
-                    && let Some(original) = base.functions.get(active)
-                {
-                    merge_system_calls(&original.body, &mut function.body, &system_functions);
-                }
+    } else {
+        if section != Some(BlockSection::Frame) {
+            let mut init = section_chain(workspace, OP_INIT, &mut ids, &renames);
+            if section.is_some() {
+                init.append(&mut orphans);
             }
+            merge_system_calls(&project.init, &mut init, &system_functions);
+            project.init = init;
+        }
+        if section != Some(BlockSection::Init) {
+            let mut frame = section_chain(workspace, OP_FRAME, &mut ids, &renames);
+            frame.extend(orphans);
+            merge_system_calls(&project.frame, &mut frame, &system_functions);
+            project.frame = frame;
         }
     }
-    if section.is_none_or(|section| !matches!(section, BlockSection::Function(_))) {
-        for index in parsed_functions {
-            if let (Some(original), Some(function)) =
-                (base.functions.get(index), project.functions.get_mut(index))
-            {
+    for (index, mut function) in replacements {
+        if let Some(original) = project.functions.get_mut(index) {
+            if original.role == FunctionRole::User {
                 merge_system_calls(&original.body, &mut function.body, &system_functions);
+                *original = function;
             }
+        } else {
+            project.functions.push(function);
         }
     }
+    project.vars = parse_variables(workspace);
 
     for (old, new) in &renames {
         rename_function_in_blocks(&mut project.init, old, new);
@@ -175,10 +146,7 @@ fn workspace_to_project_inner(
         }
     }
 
-    WorkspaceConversion {
-        project,
-        id_map: ids.map,
-    }
+    ids.map
 }
 
 fn rename_function_in_blocks(blocks: &mut [ProjectBlock], old: &str, new: &str) {
@@ -205,7 +173,11 @@ fn merge_nested_system_calls(
     system_functions: &BTreeSet<String>,
 ) {
     for block in parsed {
-        if let Some(original) = find_project_block(base, block.id) {
+        if matches!(
+            block.stmt,
+            Stmt::If { .. } | Stmt::Repeat { .. } | Stmt::RepeatUntil { .. }
+        ) && let Some(original) = find_project_block(base, block.id)
+        {
             merge_stmt_system_calls(&mut block.stmt, &original.stmt, system_functions);
         }
     }
@@ -246,6 +218,9 @@ fn merge_system_calls(
     parsed: &mut Vec<ProjectBlock>,
     system_functions: &BTreeSet<String>,
 ) {
+    if system_functions.is_empty() {
+        return;
+    }
     let originals: BTreeMap<BlockId, &ProjectBlock> =
         base.iter().map(|block| (block.id, block)).collect();
     for block in parsed.iter_mut() {

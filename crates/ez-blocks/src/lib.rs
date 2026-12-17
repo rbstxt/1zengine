@@ -79,6 +79,7 @@ pub struct BlocksEditor {
     section: BlockSection,
     loaded_sections: BTreeSet<BlockSection>,
     loaded: bool,
+    body_only: bool,
     reload_needed: bool,
     reset_viewport: bool,
     positions_override: Option<BTreeMap<String, (f32, f32)>>,
@@ -96,6 +97,7 @@ impl BlocksEditor {
         let mut editor = Editor::new(format);
         editor.set_hooks(Some(Arc::new(EzHooks)));
         editor.set_external_history(true);
+        editor.enable_local_edits();
         editor.set_extension_button_visible(false);
         editor.set_category_click_collapses_flyout(true);
         let section = BlockSection::Frame;
@@ -108,6 +110,7 @@ impl BlocksEditor {
             section,
             loaded_sections: BTreeSet::new(),
             loaded: false,
+            body_only: false,
             reload_needed: false,
             reset_viewport: false,
             positions_override: None,
@@ -120,6 +123,11 @@ impl BlocksEditor {
         };
         this.reload();
         this
+    }
+
+    /// 直前のフレームで、開いている本文だけを更新した場合の履歴用。
+    pub fn edited_body(&self) -> Option<BlockSection> {
+        self.body_only.then_some(self.section)
     }
 
     /// 今の `Project`。編集が確定した時点で更新される。
@@ -258,21 +266,23 @@ impl BlocksEditor {
         self.runtime.begin();
         self.editor
             .show(ui, &mut self.state, &mut self.runtime, theme);
-        let edited = self.runtime.edited;
+        let edited = self.editor.take_local_edit() || self.runtime.edited;
+        self.body_only = false;
         let extension_actions = self.runtime.finish();
 
         let mut events = std::mem::take(&mut self.pending_events);
         if edited {
             let signatures_before = user_function_signatures(&self.project);
-            let (project, id_map) = project_from_section_workspace(
+            let vars = self.project.vars.clone();
+            let id_map = xml_read::apply_workspace(
                 self.editor.workspace(),
-                &self.project,
+                &mut self.project,
                 &self.workspace_to_block,
-                self.section,
+                Some(self.section),
             );
-            let signatures_changed = signatures_before != user_function_signatures(&project);
-            self.project = project;
-            self.workspace_to_block = id_map;
+            let signatures_changed = signatures_before != user_function_signatures(&self.project);
+            self.body_only = events.is_empty() && !signatures_changed && vars == self.project.vars;
+            self.workspace_to_block.extend(id_map);
             if signatures_changed {
                 self.editor
                     .set_toolbox_xml(Some(toolbox_xml(&self.project)));
@@ -347,6 +357,7 @@ impl BlocksEditor {
         }
 
         if self.show_manage_window(ui) {
+            self.body_only = false;
             self.workspace_to_block = initial_id_map(&self.project);
             self.reload_needed = true;
             events.push(BlocksEvent::Edited);
@@ -359,23 +370,22 @@ impl BlocksEditor {
             return;
         };
         let changed = {
-            let project = self.project.clone();
+            let project = &self.project;
             let mut expanded = false;
             self.editor
                 .update_workspace(&mut self.runtime, |workspace| {
-                    expanded = expand::expand_builtin_inputs(workspace, &project, internal, block);
+                    expanded = expand::expand_builtin_inputs(workspace, project, internal, block);
                 });
             expanded
         };
         if changed {
-            let (project, id_map) = project_from_section_workspace(
+            self.editor.take_local_edit();
+            self.workspace_to_block.extend(xml_read::apply_workspace(
                 self.editor.workspace(),
-                &self.project,
+                &mut self.project,
                 &self.workspace_to_block,
-                self.section,
-            );
-            self.project = project;
-            self.workspace_to_block = id_map;
+                Some(self.section),
+            ));
             self.pending_events.push(BlocksEvent::Edited);
         }
     }

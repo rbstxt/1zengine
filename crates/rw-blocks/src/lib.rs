@@ -356,6 +356,7 @@ pub struct Editor {
     history: History,
     /// 埋め込み側が undo/redo を受け持つとき、内部履歴の操作を止める。
     external_history: bool,
+    local_edit: Option<bool>,
     definitions: Definitions,
     extension_definitions: BTreeMap<Id, Definitions>,
     last_blocks_json: String,
@@ -536,6 +537,7 @@ impl Editor {
             workspace: Workspace::default(),
             history: History::default(),
             external_history: false,
+            local_edit: None,
             definitions: Definitions::default(),
             extension_definitions: BTreeMap::new(),
             last_blocks_json: String::new(),
@@ -703,6 +705,15 @@ impl Editor {
     /// undo/redo を埋め込み側に任せる。キーは消費せず、右クリックの履歴項目も出さない。
     pub fn set_external_history(&mut self, external: bool) {
         self.external_history = external;
+    }
+
+    /// モデルを直接読むエディターでは、VM 用の XML と JSON の生成を省く。
+    pub fn enable_local_edits(&mut self) {
+        self.local_edit = Some(false);
+    }
+
+    pub fn take_local_edit(&mut self) -> bool {
+        self.local_edit.as_mut().is_some_and(std::mem::take)
     }
 
     pub fn take_addon_actions(&mut self) -> Vec<AddonAction> {
@@ -1890,8 +1901,12 @@ impl Editor {
         if before == self.workspace {
             return;
         }
-        let group = self.new_id();
-        emit_changes(&before, &self.workspace, &group, rt);
+        if let Some(edited) = &mut self.local_edit {
+            *edited = true;
+        } else {
+            let group = self.new_id();
+            emit_changes(&before, &self.workspace, &group, rt);
+        }
         if before.variables != self.workspace.variables
             || procedures_changed(&before, &self.workspace)
         {
