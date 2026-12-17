@@ -341,6 +341,9 @@ impl VmFrameSource {
         if now - self.last_change < PLAN_QUIET_SECONDS || self.compile_error.is_some() {
             return;
         }
+        let Some(project) = self.program_input.clone() else {
+            return;
+        };
         let Some((version, program)) = ({
             let mut shared = lock_vm(&self.shared);
             let version = shared.machine_version;
@@ -362,7 +365,7 @@ impl VmFrameSource {
         let shared = Arc::clone(&self.shared);
         wasm_bindgen_futures::spawn_local(async move {
             let measure = perf::measure("1z:wasm-compile");
-            let compiled = WasmFrame::compile(program).await;
+            let compiled = WasmFrame::compile(&project, program).await;
             drop(measure);
             let mut shared = lock_vm(&shared);
             if shared.wasm_compiling != Some(version) {
