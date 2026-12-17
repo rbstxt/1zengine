@@ -151,6 +151,11 @@ fn structural_costume_change(old: &[CostumeSource], new: &[CostumeSource]) -> bo
     old[index].center != new[index].center || old[index].size != new[index].size
 }
 
+/// 計画を作り始めたあとの入力番号と、今必要な番号が離れたか。
+fn plan_key_outdated(planner: PlanKey, desired: Option<PlanKey>) -> bool {
+    Some(planner) != desired
+}
+
 impl StageRenderState {
     pub fn new(target_format: Option<wgpu::TextureFormat>) -> Self {
         Self {
@@ -388,7 +393,7 @@ impl StageRenderState {
         if self
             .planner
             .as_ref()
-            .is_some_and(|planner| Some(planner.key) != desired)
+            .is_some_and(|planner| plan_key_outdated(planner.key, desired))
         {
             self.planner = None;
         }
@@ -583,4 +588,44 @@ pub fn costume_signatures(project: &Project, assets: &Assets) -> Vec<u64> {
     (0..project.costumes.len())
         .map(|index| costume_signature(project, assets, index))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn costume_source(byte: u8) -> CostumeSource {
+        CostumeSource {
+            format: CostumeFormat::Png,
+            bytes: Arc::from(vec![byte]),
+            center: [4.0, 5.0],
+            size: [10.0, 20.0],
+        }
+    }
+
+    #[test]
+    fn in_progress_plan_is_discarded_when_input_changes() {
+        let key = PlanKey {
+            machine: 1,
+            costumes: 2,
+            viewport: [480, 360],
+        };
+        assert!(!plan_key_outdated(key, Some(key)));
+
+        let changed_machine = PlanKey { machine: 2, ..key };
+        assert!(plan_key_outdated(key, Some(changed_machine)));
+        assert!(plan_key_outdated(key, None));
+    }
+
+    #[test]
+    fn costume_image_change_is_not_structural() {
+        let old = vec![costume_source(1)];
+        let mut new = vec![costume_source(2)];
+        new[0].center = old[0].center;
+        new[0].size = old[0].size;
+        assert!(!structural_costume_change(&old, &new));
+
+        new[0].center[0] += 1.0;
+        assert!(structural_costume_change(&old, &new));
+    }
 }
