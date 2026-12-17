@@ -6,6 +6,8 @@ use egui::{
 };
 use rw_theme::{Mode, Theme};
 
+mod sample;
+
 use crate::{
     archive::{ArchiveFormat, EzFileFormat},
     audio::AppAudio,
@@ -46,6 +48,11 @@ impl Clock for EguiClock {
     }
 }
 
+enum PendingOpen {
+    File(Loaded),
+    Sample,
+}
+
 pub struct EditorApp {
     document: Document,
     transport: Transport,
@@ -68,7 +75,7 @@ pub struct EditorApp {
     timeline_reveal: Option<ez_timeline::TrackId>,
     document_generation: u64,
     status: Option<String>,
-    pending_open: Option<Loaded>,
+    pending_open: Option<PendingOpen>,
     volume: f32,
     muted: bool,
     timeline_scrubbing: bool,
@@ -127,9 +134,10 @@ impl EditorApp {
         cc.egui_ctx.options_mut(|options| {
             options.input_options.max_click_duration = 2.0;
         });
+        let (sample_project, sample_assets) = sample::project_assets();
 
         Self {
-            document: Document::empty(),
+            document: Document::new(sample_project, sample_assets, None),
             transport: Transport::default(),
             audio,
             files: Files::default(),
@@ -224,6 +232,26 @@ impl EditorApp {
         }
     }
 
+    fn load_sample(&mut self) {
+        self.costumes_panel.leave(&mut self.document);
+        let (project, assets) = sample::project_assets();
+        self.document = Document::new(project, assets, None);
+        self.transport = Transport::default();
+        self.selected_block = None;
+        self.selected_time_arg = None;
+        self.timeline_reveal = None;
+        self.document_generation = self.document_generation.wrapping_add(1);
+        self.status = None;
+    }
+
+    fn request_sample(&mut self) {
+        if self.document.is_dirty() {
+            self.pending_open = Some(PendingOpen::Sample);
+        } else {
+            self.load_sample();
+        }
+    }
+
     fn handle_file_events(&mut self) {
         for event in self.files.take_events() {
             match event {
@@ -233,7 +261,7 @@ impl EditorApp {
                         continue;
                     }
                     if self.document.is_dirty() {
-                        self.pending_open = Some(loaded);
+                        self.pending_open = Some(PendingOpen::File(loaded));
                     } else {
                         self.load_project(loaded);
                     }
@@ -553,6 +581,7 @@ impl EditorApp {
             self.transport.seconds()
         );
         let mut open = false;
+        let mut open_sample = false;
         let mut save = false;
         let mut export = false;
         let mut undo = false;
@@ -600,6 +629,9 @@ impl EditorApp {
                 if Self::menu_button(ui, "開く", true, theme).clicked() {
                     open = true;
                 }
+                if Self::menu_button(ui, "サンプル", true, theme).clicked() {
+                    open_sample = true;
+                }
                 if Self::menu_button(ui, "保存", true, theme).clicked() {
                     save = true;
                 }
@@ -646,6 +678,9 @@ impl EditorApp {
 
         if open {
             self.request_open(ui.ctx());
+        }
+        if open_sample {
+            self.request_sample();
         }
         if save {
             self.save_document(false);
@@ -760,8 +795,12 @@ impl EditorApp {
         let escape = ui.input(|input| input.key_pressed(Key::Escape));
         if cancel_clicked || escape {
             self.pending_open = None;
-        } else if open_clicked && let Some(loaded) = self.pending_open.take() {
-            self.load_project(loaded);
+        } else if open_clicked {
+            match self.pending_open.take() {
+                Some(PendingOpen::File(loaded)) => self.load_project(loaded),
+                Some(PendingOpen::Sample) => self.load_sample(),
+                None => {}
+            }
         }
     }
 
