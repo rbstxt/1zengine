@@ -312,7 +312,7 @@ impl<'a> Gen<'a> {
             })
             .collect::<Vec<_>>();
         let mut prefix = if zero_effects {
-            Vec::new()
+            Self::hsva_zero_catchup(track)
         } else {
             self.effect_catchup_only(ctx, track, &[3, 4, 5, 6])
         };
@@ -1978,6 +1978,16 @@ impl<'a> Gen<'a> {
 
     // ---------- Line, Arc, Shape ----------
 
+    fn const_nonneg_equal(a: &Expr, b: &Expr) -> bool {
+        let (Some(x), Some(y)) = (
+            crate::generate::const_eval(a),
+            crate::generate::const_eval(b),
+        ) else {
+            return false;
+        };
+        x.to_number().max(0.0) == y.to_number().max(0.0)
+    }
+
     fn gen_arc_builtin(&mut self, args: &[Expr], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
         let hp = HsvaParams {
             h: self.lower_ez(&args[6], ctx),
@@ -1992,6 +2002,9 @@ impl<'a> Gen<'a> {
         let end = self.lower_ez(&args[3], ctx);
         let inn = self.lower_ez(&args[4], ctx);
         let out_s = self.lower_ez(&args[5], ctx);
+        if Self::const_nonneg_equal(&args[4], &args[5]) {
+            return Vec::new();
+        }
         self.gen_arc(ctx, track, x, y, start, end, inn, out_s, &hp, &no_cam)
     }
 
@@ -2848,6 +2861,9 @@ impl<'a> Gen<'a> {
         let inn_s = self.lower_ez(&args[3], ctx);
         let out_s_v = self.lower_ez(&args[4], ctx);
         let dir_s = self.lower_ez(&args[5], ctx);
+        if Self::const_nonneg_equal(&args[3], &args[4]) {
+            return Vec::new();
+        }
         self.gen_shape_core(
             type_s,
             shape_const,
@@ -3069,6 +3085,22 @@ impl<'a> Gen<'a> {
             ),
         ));
         let static_line_level = Self::line_level(&args[..5]);
+        let width_const = crate::generate::const_eval(&args[4]).map(|v| v.to_number());
+        let len_const = if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+            crate::generate::const_eval(&args[0]),
+            crate::generate::const_eval(&args[1]),
+            crate::generate::const_eval(&args[2]),
+            crate::generate::const_eval(&args[3]),
+        ) {
+            let dx = x2.to_number() - x1.to_number();
+            let dy = y2.to_number() - y1.to_number();
+            Some((dx * dx + dy * dy).sqrt())
+        } else {
+            None
+        };
+        if width_const.is_some_and(|width| width <= 0.0) || len_const == Some(0.0) {
+            return Vec::new();
+        }
         let entry = track.clone();
         let build_weighted = |g: &mut Gen<'a>, track: &mut Track| -> Vec<SStmt> {
             let mut stmts: Vec<SStmt> = Vec::new();
@@ -3308,7 +3340,27 @@ impl<'a> Gen<'a> {
                 }]
             }
         };
-        out.extend(branch_stmts);
+        let mut conditions = Vec::new();
+        if width_const.is_none() {
+            conditions.push(s_gt(w.clone(), SExpr::Num(0.0)));
+        }
+        if len_const.is_none() {
+            conditions.push(s_not(s_eq(len.clone(), SExpr::Num(0.0))));
+        }
+        if conditions.is_empty() {
+            out.extend(branch_stmts);
+        } else {
+            let mut iter = conditions.into_iter();
+            let mut cond = iter.next().expect("条件があります");
+            for part in iter {
+                cond = s_and(cond, part);
+            }
+            out.push(SStmt::If {
+                cond,
+                then: branch_stmts,
+                els: Vec::new(),
+            });
+        }
         out
     }
 

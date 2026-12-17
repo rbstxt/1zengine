@@ -149,6 +149,7 @@ struct FuncPlan {
     locals: HashMap<String, LocalPlan>,
     outputs: HashMap<String, (String, String)>,
     effect_writes: [bool; 7],
+    draw_writes: bool,
     global_writes: HashSet<String>,
 }
 
@@ -1138,6 +1139,7 @@ impl<'a> Gen<'a> {
                 locals,
                 outputs,
                 effect_writes: [false; 7],
+                draw_writes: false,
                 global_writes: HashSet::new(),
             });
         }
@@ -1148,6 +1150,7 @@ impl<'a> Gen<'a> {
     fn summarize_functions(&mut self) {
         let functions: Vec<Function> = self.project().functions.clone();
         let mut effect_direct: Vec<[bool; 7]> = Vec::new();
+        let mut draw_direct: Vec<bool> = Vec::new();
         let mut global_direct: Vec<HashSet<String>> = Vec::new();
         let mut calls_of: Vec<Vec<String>> = Vec::new();
         for function in &functions {
@@ -1179,6 +1182,39 @@ impl<'a> Gen<'a> {
             }
             scan_eff(&function.body, &mut eff);
             effect_direct.push(eff);
+
+            let mut draw = false;
+            fn scan_draw(stmts: &[Block], draw: &mut bool) {
+                for block in stmts {
+                    match &block.stmt {
+                        Stmt::Builtin { builtin, .. } => {
+                            if matches!(
+                                builtin,
+                                Builtin::Queue
+                                    | Builtin::HsvaQueue
+                                    | Builtin::Line
+                                    | Builtin::Arc
+                                    | Builtin::Shape
+                                    | Builtin::Shockwave
+                            ) {
+                                *draw = true;
+                            }
+                        }
+                        Stmt::If {
+                            then, otherwise, ..
+                        } => {
+                            scan_draw(then, draw);
+                            scan_draw(otherwise, draw);
+                        }
+                        Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                            scan_draw(body, draw);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            scan_draw(&function.body, &mut draw);
+            draw_direct.push(draw);
 
             let mut places = Vec::new();
             places_in_stmts(&function.body, &mut places);
@@ -1239,6 +1275,7 @@ impl<'a> Gen<'a> {
             let mut changed = false;
             for i in 0..functions.len() {
                 let mut eff = effect_direct[i];
+                let mut draw = draw_direct[i];
                 let mut globals = global_direct[i].clone();
                 for callee_name in &calls_of[i] {
                     if let Some(&callee) = self.func_by_name.get(callee_name) {
@@ -1248,15 +1285,18 @@ impl<'a> Gen<'a> {
                                 eff[k] = true;
                             }
                         }
+                        draw |= plan.draw_writes;
                         for name in &plan.global_writes {
                             globals.insert(name.clone());
                         }
                     }
                 }
                 if eff != self.func_plans[i].effect_writes
+                    || draw != self.func_plans[i].draw_writes
                     || globals != self.func_plans[i].global_writes
                 {
                     self.func_plans[i].effect_writes = eff;
+                    self.func_plans[i].draw_writes = draw;
                     self.func_plans[i].global_writes = globals;
                     changed = true;
                 }
@@ -3045,6 +3085,11 @@ impl<'a> Gen<'a> {
             if plan.effect_writes[i] {
                 track.ez[i] = None;
                 track.emitted[i] = None;
+            }
+        }
+        if plan.draw_writes {
+            for emitted in track.emitted.iter_mut().take(4) {
+                *emitted = None;
             }
         }
         out
