@@ -980,72 +980,118 @@ impl EditorApp {
     fn left_tab_button(
         ui: &mut Ui,
         rect: Rect,
+        icon: chrome::TabIcon,
         label: &str,
         selected: bool,
         theme: &Theme,
     ) -> bool {
         let response = ui.allocate_rect(rect, Sense::click());
-        if selected || response.hovered() {
-            ui.painter().rect_filled(
-                rect.shrink2(vec2(2.0, 2.0)),
-                4.0,
-                if selected {
-                    theme.ui_white
-                } else {
-                    theme.ui_black_transparent
-                },
-            );
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        let radius = egui::CornerRadius {
+            nw: 16,
+            ne: 16,
+            sw: 0,
+            se: 0,
+        };
+        let fill = if selected {
+            theme.ui_white
+        } else if response.hovered() {
+            theme.ui_primary
+        } else {
+            theme.ui_tertiary
+        };
+        ui.painter().rect(
+            rect,
+            radius,
+            fill,
+            Stroke::new(1.0, theme.ui_black_transparent),
+            egui::StrokeKind::Inside,
+        );
+
+        // gui.css: アイコン 1.375rem、文字 0.75rem、アイコンの右余白 0.125rem。
+        let icon_side = 22.0;
+        let gap = 2.0;
+        let font_size = 0.75 * rw_theme::REM;
+        let text_width = text::width(ui.ctx(), label, font_size, false);
+        let content_width = icon_side + gap + text_width;
+        let mut x = rect.center().x - content_width * 0.5;
+        let icon_rect = Rect::from_center_size(
+            pos2(x + icon_side * 0.5, rect.center().y),
+            vec2(icon_side, icon_side),
+        );
+        let tint = (!selected).then(|| theme.text_primary_transparent);
+        chrome::paint_tab_icon(ui, icon, icon_rect, tint);
+        x += icon_side + gap;
         text::paint(
             ui.painter(),
-            rect.center(),
-            Align2::CENTER_CENTER,
+            pos2(x, rect.center().y),
+            Align2::LEFT_CENTER,
             label,
-            text::NORMAL,
-            selected,
-            theme.text_primary,
+            font_size,
+            false,
+            if selected {
+                theme.looks_secondary
+            } else {
+                theme.text_primary_transparent
+            },
         );
         response.clicked()
     }
 
     /// 左上の切り替えを描き、本文に使う残りの領域を返す。
     fn left_tab_ui(&mut self, ui: &mut Ui, rect: Rect) -> Rect {
-        const TAB_H: f32 = 29.0;
-        let strip = Rect::from_min_size(rect.min, vec2(rect.width(), TAB_H.min(rect.height())));
-        ui.painter()
-            .rect_filled(strip, 0.0, self.theme.ui_secondary);
-        ui.painter().line_segment(
-            [strip.left_bottom(), strip.right_bottom()],
-            Stroke::new(1.0, self.theme.ui_black_transparent),
-        );
-        let width = 76.0_f32.min(strip.width() / 2.0);
+        let strip_h = chrome::STAGE_HEADER_HEIGHT.min(rect.height());
+        let strip = Rect::from_min_size(rect.min, vec2(rect.width(), strip_h));
+        ui.painter().rect_filled(strip, 0.0, self.theme.ui_primary);
+
+        let tabs = [
+            (LeftTab::Code, chrome::TabIcon::Code, "コード"),
+            (LeftTab::Costumes, chrome::TabIcon::Costumes, "コスチューム"),
+            (LeftTab::Sounds, chrome::TabIcon::Sounds, "音"),
+        ];
+        let overlap = 0.5 * rw_theme::REM;
+        let list_width = 250.0_f32.min(strip.width());
+        let tab_width = list_width / tabs.len() as f32;
+        let mut tab_rects = Vec::with_capacity(tabs.len());
+        let mut x = strip.left();
+        for (index, _) in tabs.iter().enumerate() {
+            let selected = self.left_tab == tabs[index].0;
+            let height = strip.height() * if selected { 0.9 } else { 0.8 };
+            tab_rects.push(Rect::from_min_max(
+                pos2(x, strip.bottom() - height),
+                pos2(x + tab_width, strip.bottom()),
+            ));
+            x += tab_width - overlap;
+        }
+
         let mut chosen = self.left_tab;
-        let code_rect = Rect::from_min_size(
-            pos2(strip.left() + 4.0, strip.top()),
-            vec2(width, strip.height()),
-        );
-        let costume_rect = Rect::from_min_size(
-            pos2(code_rect.right() + 2.0, strip.top()),
-            vec2(width, strip.height()),
-        );
+        let selected_index = tabs
+            .iter()
+            .position(|(tab, _, _)| *tab == self.left_tab)
+            .unwrap_or(0);
+        for index in [2, 1, 0] {
+            if index == selected_index {
+                continue;
+            }
+            let (tab, icon, label) = tabs[index];
+            if Self::left_tab_button(ui, tab_rects[index], icon, label, false, &self.theme) {
+                chosen = tab;
+            }
+        }
+        let (tab, icon, label) = tabs[selected_index];
         if Self::left_tab_button(
             ui,
-            code_rect,
-            "コード",
-            chosen == LeftTab::Code,
+            tab_rects[selected_index],
+            icon,
+            label,
+            true,
             &self.theme,
         ) {
-            chosen = LeftTab::Code;
+            chosen = tab;
         }
-        if Self::left_tab_button(
-            ui,
-            costume_rect,
-            "コスチューム",
-            chosen == LeftTab::Costumes,
-            &self.theme,
-        ) {
-            chosen = LeftTab::Costumes;
-        }
+
         if chosen != self.left_tab {
             if self.left_tab == LeftTab::Costumes {
                 self.costumes_panel.leave(&mut self.document);
@@ -1296,6 +1342,26 @@ impl eframe::App for EditorApp {
                     "costumes",
                     &mut panel_ctx,
                 ),
+                LeftTab::Sounds => {
+                    ui.scope_builder(
+                        UiBuilder::new().id_salt("sounds").max_rect(left_rect),
+                        |sound_ui| {
+                            let rect = sound_ui.max_rect();
+                            sound_ui
+                                .painter()
+                                .rect_filled(rect, 0.0, panel_ctx.theme.ui_white);
+                            text::paint(
+                                sound_ui.painter(),
+                                rect.center(),
+                                Align2::CENTER_CENTER,
+                                "音の編集は準備中です",
+                                text::NORMAL,
+                                false,
+                                panel_ctx.theme.text_primary_transparent,
+                            );
+                        },
+                    );
+                }
             }
             Self::show_panel(
                 self.stage_panel.as_mut(),

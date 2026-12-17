@@ -67,6 +67,7 @@ pub enum LeftTab {
     #[default]
     Code,
     Costumes,
+    Sounds,
 }
 
 #[derive(Clone, PartialEq)]
