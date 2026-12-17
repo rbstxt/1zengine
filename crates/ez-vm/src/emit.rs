@@ -61,6 +61,7 @@ struct Emit<'a> {
     fixed_n_count: u16,
     n_floor: u16,
     hoisted_nums: Vec<Vec<(String, u16)>>,
+    read_num_cache: HashMap<u32, u16>,
     basic: bool,
 }
 
@@ -226,6 +227,7 @@ impl<'a> Emit<'a> {
             fixed_n_count: n_start + const_count + scalar_count as u16,
             n_floor: 0,
             hoisted_nums: Vec::new(),
+            read_num_cache: HashMap::new(),
             basic,
         }
     }
@@ -522,6 +524,7 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_stmt(&mut self, id: BlockId, stmt: &Stmt) {
+        self.read_num_cache.clear();
         match stmt {
             Stmt::Assign { to, how, value } => self.emit_assign(to, *how, value),
             Stmt::Push { list, value } => {
@@ -1793,6 +1796,18 @@ impl<'a> Emit<'a> {
         {
             let dst = self.alloc_n();
             self.op(Op::VToNum { dst, src });
+            return dst;
+        }
+        if self.basic
+            && place.index.is_none()
+            && let Slot::Num(slot) = slot
+        {
+            if let Some(reg) = self.read_num_cache.get(&slot).copied() {
+                return reg;
+            }
+            let dst = self.alloc_n();
+            self.op(Op::NLoad { dst, slot });
+            self.read_num_cache.insert(slot, dst);
             return dst;
         }
         let dst = self.alloc_n();
