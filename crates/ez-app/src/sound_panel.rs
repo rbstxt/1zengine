@@ -484,6 +484,7 @@ enum SoundAction {
     StopPreview,
     Cut,
     Copy,
+    CopyToNew,
     Paste,
     DeleteRange,
     Trim,
@@ -1837,6 +1838,36 @@ impl SoundPanel {
                     op_index: sound.edits.ops.len(),
                 });
             }
+            SoundAction::CopyToNew => {
+                let Some(index) = self.selected else { return };
+                let Some(sound) = ctx.document.project().sounds.get(index) else {
+                    return;
+                };
+                let mut edits = sound.edits.clone();
+                if let Some(ready) = self.current_ready_for(index, sound)
+                    && let Some((start, end)) = self.normalized_selection(ready.clip.frame_count())
+                {
+                    edits.push(EditOp::Trim { start, end });
+                }
+                let mut copied = sound.clone();
+                copied.edits = edits;
+                copied.name = unique_name(&format!("{}のコピー", sound.name), |candidate| {
+                    ctx.document
+                        .project()
+                        .sounds
+                        .iter()
+                        .any(|sound| sound.name == candidate)
+                });
+                let insert_at = index + 1;
+                ctx.document.edit(SoundInsertEdit {
+                    index: insert_at,
+                    sound: copied,
+                    asset: None,
+                });
+                self.selected = Some(insert_at);
+                self.cursor = 0;
+                self.selection = None;
+            }
             SoundAction::Paste => {
                 let Some(index) = self.selected else { return };
                 let Some(clipboard) = self.clipboard.clone() else {
@@ -2891,6 +2922,12 @@ impl SoundPanel {
                         "貼り付け",
                         SoundAction::Paste,
                         current_ready.is_some() && self.clipboard.is_some(),
+                    ),
+                    (
+                        SoundIcon::CopyToNew,
+                        "新しくコピー",
+                        SoundAction::CopyToNew,
+                        current_ready.is_some(),
                     ),
                     (SoundIcon::Trim, "トリム", SoundAction::Trim, has_selection),
                     (

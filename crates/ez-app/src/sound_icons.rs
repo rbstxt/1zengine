@@ -13,6 +13,7 @@ pub enum SoundIcon {
     Redo,
     Copy,
     Paste,
+    CopyToNew,
     Delete,
     Trim,
     FadeIn,
@@ -33,6 +34,7 @@ impl SoundIcon {
             Self::Redo => "components/sound-editor/icon--redo.svg",
             Self::Copy => "components/sound-editor/icon--copy.svg",
             Self::Paste => "components/sound-editor/icon--paste.svg",
+            Self::CopyToNew => "components/sound-editor/icon--copy-to-new.svg",
             Self::Delete => "components/sound-editor/icon--delete.svg",
             Self::Trim => "components/sound-editor/icon--trim.svg",
             Self::FadeIn => "components/sound-editor/icon--fade-in.svg",
@@ -48,7 +50,13 @@ impl SoundIcon {
     fn recolor(self) -> bool {
         matches!(
             self,
-            Self::Undo | Self::Redo | Self::Copy | Self::Paste | Self::Delete | Self::Trim
+            Self::Undo
+                | Self::Redo
+                | Self::Copy
+                | Self::Paste
+                | Self::CopyToNew
+                | Self::Delete
+                | Self::Trim
         )
     }
 
@@ -69,6 +77,7 @@ impl SoundIcon {
             Self::Redo => asset!("components/sound-editor/icon--redo.svg"),
             Self::Copy => asset!("components/sound-editor/icon--copy.svg"),
             Self::Paste => asset!("components/sound-editor/icon--paste.svg"),
+            Self::CopyToNew => asset!("components/sound-editor/icon--copy-to-new.svg"),
             Self::Delete => asset!("components/sound-editor/icon--delete.svg"),
             Self::Trim => asset!("components/sound-editor/icon--trim.svg"),
             Self::FadeIn => asset!("components/sound-editor/icon--fade-in.svg"),
