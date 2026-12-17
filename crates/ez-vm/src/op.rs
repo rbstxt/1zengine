@@ -16,7 +16,6 @@ pub(crate) const CLK_LYRIC: u8 = 3;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Op {
     Stop,
-    SetBlock(u32),
     NImm {
         dst: u16,
         c: u32,
@@ -33,12 +32,65 @@ pub(crate) enum Op {
         slot: u32,
         src: u16,
     },
+    /// 固定レジスタへ置いた数値変数へ書く。スロットはフレーム前の退避に使う。
+    NStoreFixed {
+        slot: u32,
+        reg: u16,
+        src: u16,
+    },
+    NMove {
+        dst: u32,
+        src: u32,
+    },
+    /// 数値の二項計算を、途中レジスタを通さず変数へ書く。
+    NBinStore {
+        kind: u8,
+        slot: u32,
+        a: u16,
+        b: u16,
+    },
+    /// 数値の二項計算を、固定レジスタへ置いた変数へ書く。
+    NBinStoreFixed {
+        kind: u8,
+        slot: u32,
+        reg: u16,
+        a: u16,
+        b: u16,
+    },
+    /// 数値の二項計算を、固定レジスタへ置いた変数へ加算または乗算する。
+    NBinHowFixed {
+        kind: u8,
+        how: u8,
+        slot: u32,
+        reg: u16,
+        a: u16,
+        b: u16,
+    },
     NAddTo {
         slot: u32,
         src: u16,
     },
+    NAddToFixed {
+        slot: u32,
+        reg: u16,
+        src: u16,
+    },
+    /// 固定レジスタへの数値加算が2つ続くとき、順序を保ったまま1命令で行う。
+    NAddToFixed2 {
+        slot_a: u32,
+        reg_a: u16,
+        src_a: u16,
+        slot_b: u32,
+        reg_b: u16,
+        src_b: u16,
+    },
     NMulTo {
         slot: u32,
+        src: u16,
+    },
+    NMulToFixed {
+        slot: u32,
+        reg: u16,
         src: u16,
     },
     NLoadAt {
@@ -46,6 +98,14 @@ pub(crate) enum Op {
         base: u32,
         len: u32,
         idx: u16,
+    },
+    NLoadAtBin {
+        kind: u8,
+        dst: u16,
+        base: u32,
+        len: u32,
+        a: u16,
+        b: u16,
     },
     NStoreAt {
         base: u32,
@@ -71,6 +131,56 @@ pub(crate) enum Op {
         a: u16,
         b: u16,
     },
+    /// 入れ子の数値二項計算。内側の丸めを残したまま外側まで計算する。
+    NBin3 {
+        outer: u8,
+        inner: u8,
+        inner_left: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+    },
+    /// 両側が入れ子の数値二項計算。3段の丸めを残したまま計算する。
+    NBin4 {
+        outer: u8,
+        left: u8,
+        right: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        c: u16,
+        d: u16,
+    },
+    /// `NBin` の入力のうち、slots の bit に応じた側を変数から直接読む。
+    NBinVar {
+        kind: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        slots: u8,
+    },
+    /// `NBin` の入力のうち、vals の bit に応じた側を値レジスタから数値へ直して読む。
+    NBinVal {
+        kind: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        vals: u8,
+    },
+    /// 固定長の数値配列から読んだ値を、もう片方の数値とその場で計算する。
+    NBinLoadAt {
+        kind: u8,
+        index_kind: u8,
+        dst: u16,
+        value: u16,
+        base: u32,
+        len: u32,
+        a: u16,
+        b: u16,
+        other: u16,
+        array_first: u8,
+    },
     NUn {
         kind: u8,
         dst: u16,
@@ -82,6 +192,28 @@ pub(crate) enum Op {
         a: u16,
         b: u16,
     },
+    /// `NCmp` の入力のうち、slots の bit に応じた側を変数から直接読む。
+    NCmpVar {
+        kind: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        slots: u8,
+    },
+    /// `NCmp` の入力のうち、vals の bit に応じた側を値レジスタから数値へ直して読む。
+    NCmpVal {
+        kind: u8,
+        dst: u16,
+        a: u16,
+        b: u16,
+        vals: u8,
+    },
+    /// 繰り返しのカウンタを進め、まだ回るなら本体の先頭へ戻る。
+    NRepeat {
+        counter: u16,
+        limit: u16,
+        ip: u32,
+    },
     NTruth {
         dst: u16,
         src: u16,
@@ -92,6 +224,45 @@ pub(crate) enum Op {
         ip: u32,
     },
     JumpIfNot {
+        r: u16,
+        ip: u32,
+    },
+    JumpCmpIf {
+        kind: u8,
+        a: u16,
+        b: u16,
+        ip: u32,
+    },
+    JumpCmpIfNot {
+        kind: u8,
+        a: u16,
+        b: u16,
+        ip: u32,
+    },
+    /// 数値と固定長の数値配列の要素を比較して分岐する。範囲外の要素は空文字として比較する。
+    JumpCmpNumAtIf {
+        cmp: NumAtCmp,
+        ip: u32,
+    },
+    JumpCmpNumAtIfNot {
+        cmp: NumAtCmp,
+        ip: u32,
+    },
+    JumpContainsIf {
+        hay: u16,
+        needle: u16,
+        ip: u32,
+    },
+    JumpContainsIfNot {
+        hay: u16,
+        needle: u16,
+        ip: u32,
+    },
+    JumpVIf {
+        r: u16,
+        ip: u32,
+    },
+    JumpVIfNot {
         r: u16,
         ip: u32,
     },
@@ -124,6 +295,10 @@ pub(crate) enum Op {
         slot: u32,
         src: u16,
     },
+    VMove {
+        dst: u32,
+        src: u32,
+    },
     VLoadNumAt {
         dst: u16,
         base: u32,
@@ -146,6 +321,13 @@ pub(crate) enum Op {
         dst: u16,
         a: u16,
         b: u16,
+    },
+    /// `VJoin` の入力のうち、nums の bit に応じた側を数値レジスタから直接読む。
+    VJoinMixed {
+        dst: u16,
+        a: u16,
+        b: u16,
+        nums: u8,
     },
     VCmp {
         kind: u8,
@@ -210,6 +392,19 @@ pub(crate) enum Op {
         list: u32,
         idx: u16,
     },
+    /// リストの値を数値へ直して読む。途中の値レジスタを作らない。
+    LLoadNum {
+        dst: u16,
+        list: u32,
+        idx: u16,
+    },
+    LLoadNumBin {
+        kind: u8,
+        dst: u16,
+        list: u32,
+        a: u16,
+        b: u16,
+    },
     LStore {
         list: u32,
         idx: u16,
@@ -248,9 +443,7 @@ pub(crate) enum Op {
         dst: u16,
         kind: u8,
     },
-    Call {
-        func: u16,
-    },
+    Call(u32),
     Return {
         func: u16,
     },
@@ -276,6 +469,20 @@ pub(crate) enum Dest {
     Val(u32),
     ValAt { base: u32, len: u32, idx: u16 },
     List { id: u32, idx: u16 },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CallMove {
+    Num { slot: u32, src: u16 },
+    NumVal { slot: u32, src: u16 },
+    Val { slot: u32, src: u16 },
+    ValNum { slot: u32, src: u16 },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CallInst {
+    pub func: u16,
+    pub moves: Vec<CallMove>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -343,6 +550,10 @@ pub(crate) struct PairInst {
     pub y: Dest,
     pub x_how: u8,
     pub y_how: u8,
+    /// 角度が定数なら 1。そのとき `cos` と `sin` は変換時に求めてある。
+    pub angle_const: u8,
+    pub cos: f64,
+    pub sin: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -356,6 +567,18 @@ pub(crate) struct OneInst {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) struct NumAtCmp {
+    pub kind: u8,
+    pub num: u16,
+    pub base: u32,
+    pub len: u32,
+    pub index_kind: u8,
+    pub a: u16,
+    pub b: u16,
+    pub num_first: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum CostumeSrc {
     Index(u32),
     /// 定数の名前が無い。文字列プールの番号。
@@ -365,6 +588,21 @@ pub(crate) enum CostumeSrc {
         prefix: u32,
         num: u16,
     },
+    /// 連結を材料へ分け、名前を作るのは実行時だけにする。
+    Template(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CostumeTemplate {
+    pub start: u32,
+    pub len: u16,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CostumePart {
+    Text(u32),
+    Num(u16),
+    Val(u16),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -411,8 +649,25 @@ pub(crate) struct ShockInst {
 #[derive(Clone, Debug)]
 pub(crate) struct Compiled {
     pub ops: Vec<Op>,
+    /// 命令位置から元のブロックへの対応。実行時の命令にはしない。
+    pub blocks: Vec<(u32, u32)>,
     pub consts: Vec<f64>,
+    /// 先頭の定数レジスタの数。初期化の最初に一度だけ読み込む。
+    pub const_count: u16,
+    /// 数値スロットから固定レジスタへの対応。配列の要素や置ききれない変数は `u16::MAX`。
+    pub num_to_reg: Vec<u16>,
+    /// 固定レジスタへ置いた数値スロットとレジスタ。フレームのたびに初期値へ戻す。
+    pub num_reg_slots: Vec<(u32, u16)>,
+    /// 先頭の文字列定数レジスタの数。初期化の最初に一度だけ読み込む。
+    pub text_count: u16,
+    /// 値スロットから固定レジスタへの対応。配列の要素や置ききれない変数は `u16::MAX`。
+    pub val_to_reg: Vec<u16>,
+    /// 固定レジスタへ置いた値スロットとレジスタ。フレームのたびに初期値へ戻す。
+    pub val_reg_slots: Vec<(u32, u16)>,
     pub strs: Vec<std::sync::Arc<str>>,
+    pub costume_templates: Vec<CostumeTemplate>,
+    pub costume_parts: Vec<CostumePart>,
+    pub calls: Vec<CallInst>,
     pub eases: Vec<EaseInst>,
     pub batches: Vec<BatchInst>,
     pub beziers: Vec<BezierInst>,
@@ -428,4 +683,102 @@ pub(crate) struct Compiled {
     pub frame_ip: u32,
     pub nregs: u16,
     pub vregs: u16,
+}
+
+#[cfg(feature = "op-counts")]
+pub(crate) fn op_name(op: Op) -> &'static str {
+    match op {
+        Op::Stop => "Stop",
+        Op::NImm { .. } => "NImm",
+        Op::NCopy { .. } => "NCopy",
+        Op::NLoad { .. } => "NLoad",
+        Op::NStore { .. } => "NStore",
+        Op::NStoreFixed { .. } => "NStoreFixed",
+        Op::NMove { .. } => "NMove",
+        Op::NBinStore { .. } => "NBinStore",
+        Op::NBinStoreFixed { .. } => "NBinStoreFixed",
+        Op::NBinHowFixed { .. } => "NBinHowFixed",
+        Op::NAddTo { .. } => "NAddTo",
+        Op::NAddToFixed { .. } => "NAddToFixed",
+        Op::NAddToFixed2 { .. } => "NAddToFixed2",
+        Op::NMulTo { .. } => "NMulTo",
+        Op::NMulToFixed { .. } => "NMulToFixed",
+        Op::NLoadAt { .. } => "NLoadAt",
+        Op::NLoadAtBin { .. } => "NLoadAtBin",
+        Op::NStoreAt { .. } => "NStoreAt",
+        Op::NAddAt { .. } => "NAddAt",
+        Op::NMulAt { .. } => "NMulAt",
+        Op::NBin { .. } => "NBin",
+        Op::NBin3 { .. } => "NBin3",
+        Op::NBin4 { .. } => "NBin4",
+        Op::NBinVar { .. } => "NBinVar",
+        Op::NBinVal { .. } => "NBinVal",
+        Op::NBinLoadAt { .. } => "NBinLoadAt",
+        Op::NUn { .. } => "NUn",
+        Op::NCmp { .. } => "NCmp",
+        Op::NCmpVar { .. } => "NCmpVar",
+        Op::NCmpVal { .. } => "NCmpVal",
+        Op::NRepeat { .. } => "NRepeat",
+        Op::NTruth { .. } => "NTruth",
+        Op::Jump(_) => "Jump",
+        Op::JumpIf { .. } => "JumpIf",
+        Op::JumpIfNot { .. } => "JumpIfNot",
+        Op::JumpCmpIf { .. } => "JumpCmpIf",
+        Op::JumpCmpIfNot { .. } => "JumpCmpIfNot",
+        Op::JumpCmpNumAtIf { .. } => "JumpCmpNumAtIf",
+        Op::JumpCmpNumAtIfNot { .. } => "JumpCmpNumAtIfNot",
+        Op::JumpContainsIf { .. } => "JumpContainsIf",
+        Op::JumpContainsIfNot { .. } => "JumpContainsIfNot",
+        Op::JumpVIf { .. } => "JumpVIf",
+        Op::JumpVIfNot { .. } => "JumpVIfNot",
+        Op::VImm { .. } => "VImm",
+        Op::VBool { .. } => "VBool",
+        Op::VFromNum { .. } => "VFromNum",
+        Op::VFromFlag { .. } => "VFromFlag",
+        Op::VToNum { .. } => "VToNum",
+        Op::VLoad { .. } => "VLoad",
+        Op::VStore { .. } => "VStore",
+        Op::VMove { .. } => "VMove",
+        Op::VLoadNumAt { .. } => "VLoadNumAt",
+        Op::VAddTo { .. } => "VAddTo",
+        Op::VMulTo { .. } => "VMulTo",
+        Op::VJoinTo { .. } => "VJoinTo",
+        Op::VJoin { .. } => "VJoin",
+        Op::VJoinMixed { .. } => "VJoinMixed",
+        Op::VCmp { .. } => "VCmp",
+        Op::VTruth { .. } => "VTruth",
+        Op::VLen { .. } => "VLen",
+        Op::VLetter { .. } => "VLetter",
+        Op::VContains { .. } => "VContains",
+        Op::VLoadAt { .. } => "VLoadAt",
+        Op::VStoreAt { .. } => "VStoreAt",
+        Op::VAddAt { .. } => "VAddAt",
+        Op::VMulAt { .. } => "VMulAt",
+        Op::VJoinAt { .. } => "VJoinAt",
+        Op::LLen { .. } => "LLen",
+        Op::LLoad { .. } => "LLoad",
+        Op::LLoadNum { .. } => "LLoadNum",
+        Op::LLoadNumBin { .. } => "LLoadNumBin",
+        Op::LStore { .. } => "LStore",
+        Op::LAdd { .. } => "LAdd",
+        Op::LMul { .. } => "LMul",
+        Op::LJoin { .. } => "LJoin",
+        Op::LPush { .. } => "LPush",
+        Op::LClear { .. } => "LClear",
+        Op::ZeroNum { .. } => "ZeroNum",
+        Op::ZeroVal { .. } => "ZeroVal",
+        Op::Clock { .. } => "Clock",
+        Op::Call(_) => "Call",
+        Op::Return { .. } => "Return",
+        Op::Ease(_) => "Ease",
+        Op::Batch(_) => "Batch",
+        Op::Bezier(_) => "Bezier",
+        Op::Rotate(_) => "Rotate",
+        Op::Distance(_) => "Distance",
+        Op::Direction(_) => "Direction",
+        Op::ClampB(_) => "ClampB",
+        Op::Draw(_) => "Draw",
+        Op::Shock(_) => "Shock",
+        Op::Effect { .. } => "Effect",
+    }
 }

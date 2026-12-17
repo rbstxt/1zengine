@@ -2,6 +2,7 @@
 //!
 //! 再帰できないので、関数ごとにレジスタの範囲を固定し、呼び出し元を上書きしない。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ez_core::builtin::DefaultValue;
@@ -14,17 +15,30 @@ use crate::easing::{self, DYN};
 use crate::error::Diagnostic;
 use crate::geom::{parse_points, shape_kind};
 use crate::op::{
-    BatchInst, BatchStore, BezierInst, Compiled, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE,
-    DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst, EaseInst, HOW_ADD, HOW_JOIN, HOW_MUL, HOW_SET, OneInst,
-    Op, PairInst, ShockInst,
+    BatchInst, BatchStore, BezierInst, CallInst, CallMove, Compiled, CostumeSrc, DRAW_ARC,
+    DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst, EaseInst, HOW_ADD, HOW_JOIN,
+    HOW_MUL, HOW_SET, OneInst, Op, PairInst, ShockInst,
 };
-use crate::program::{CameraSlots, ClockData, Program, costume_index};
+use crate::program::{CameraSlots, ClockData, Program, costume_index, init_key, layout_key};
 use crate::value::Cell;
 use crate::value::{
     BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT, UN_ABS, UN_ACOS, UN_ASIN,
     UN_ATAN, UN_CEIL, UN_COS, UN_EXP, UN_EXP10, UN_FLOOR, UN_LN, UN_LOG, UN_ROUND, UN_SIN, UN_SQRT,
-    UN_TAN, bin_num, cmp_flag, compare_nums, num, to_number, un_num,
+    UN_TAN, bin_num, cmp_flag, compare_nums, num, scratch_cos, scratch_sin, to_number, un_num,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheDep {
+    Num(u32),
+    Val(u32),
+    List(u32),
+}
+
+#[derive(Clone, Default)]
+struct WriteSet {
+    deps: Vec<CacheDep>,
+    all: bool,
+}
 
 struct Emit<'a> {
     project: &'a Project,
@@ -41,16 +55,28 @@ struct Emit<'a> {
     v_max: u16,
     v_total: u64,
     reg_overflow: bool,
+    const_regs: HashMap<u64, u16>,
+    const_values: Vec<f64>,
+    text_regs: HashMap<String, u16>,
+    fixed_n_count: u16,
+    n_floor: u16,
+    hoisted_nums: Vec<Vec<(String, u16)>>,
 }
 
-pub(crate) fn emit(project: &Project, sem: Sem) -> Result<Program, Vec<Diagnostic>> {
-    let mut emit = Emit::new(project, &sem);
+pub(crate) fn emit(
+    project: &Project,
+    sem: Sem,
+    fixed_num_limit: u16,
+) -> Result<Program, Vec<Diagnostic>> {
+    let mut emit = Emit::new(project, &sem, fixed_num_limit);
     emit.lower();
     if !emit.diags.is_empty() {
         return Err(emit.diags);
     }
     let camera = camera_of(&sem);
     let mut program = Program::from_parts(&sem, emit.code, camera);
+    program.init_key = init_key(project);
+    program.layout_key = layout_key(&sem);
     program.costumes = costume_index(&project.costumes);
     program.clock = ClockData::from_timeline(&project.timeline);
     Ok(program)
@@ -75,14 +101,47 @@ fn camera_of(sem: &Sem) -> CameraSlots {
 }
 
 impl<'a> Emit<'a> {
-    fn new(project: &'a Project, sem: &'a Sem) -> Self {
+    fn new(project: &'a Project, sem: &'a Sem, fixed_num_limit: u16) -> Self {
+        let (const_regs, const_values) = collect_consts(project);
+        let const_count = const_values.len().min(usize::from(u16::MAX)) as u16;
+        let scalar_slots = collect_scalar_slots(sem);
+        let available = usize::from(fixed_num_limit).saturating_sub(const_count as usize);
+        let scalar_count = scalar_slots.len().min(available);
+        let (text_regs, text_values) = collect_text_consts(project);
+        let text_count = text_values.len().min(usize::from(u16::MAX)) as u16;
+        let val_slots = collect_val_slots(sem);
+        let val_available = usize::from(u16::MAX).saturating_sub(text_count as usize);
+        let val_count = val_slots.len().min(val_available);
+        let mut val_to_reg = vec![u16::MAX; sem.val_text.len()];
+        let mut val_reg_slots = Vec::with_capacity(val_count);
+        for (index, slot) in val_slots.iter().take(val_count).enumerate() {
+            let reg = text_count + index as u16;
+            val_to_reg[*slot as usize] = reg;
+            val_reg_slots.push((*slot, reg));
+        }
+        let mut num_to_reg = vec![u16::MAX; sem.num_init.len()];
+        let mut num_reg_slots = Vec::with_capacity(scalar_count);
+        for (index, slot) in scalar_slots.iter().take(scalar_count).enumerate() {
+            let reg = const_count + index as u16;
+            num_to_reg[*slot as usize] = reg;
+            num_reg_slots.push((*slot, reg));
+        }
         Self {
             project,
             sem,
             code: Compiled {
                 ops: Vec::new(),
-                consts: Vec::new(),
-                strs: Vec::new(),
+                blocks: Vec::new(),
+                consts: const_values.clone(),
+                const_count,
+                num_to_reg,
+                num_reg_slots,
+                text_count,
+                val_to_reg,
+                val_reg_slots,
+                strs: text_values,
+                costume_templates: Vec::new(),
+                costume_parts: Vec::new(),
                 eases: Vec::new(),
                 batches: Vec::new(),
                 beziers: Vec::new(),
@@ -93,6 +152,7 @@ impl<'a> Emit<'a> {
                 clamps: Vec::new(),
                 draws: Vec::new(),
                 shocks: Vec::new(),
+                calls: Vec::new(),
                 func_entry: vec![0; sem.funcs.len()],
                 init_ip: 0,
                 frame_ip: 0,
@@ -104,12 +164,18 @@ impl<'a> Emit<'a> {
             n_base: 0,
             n_top: 0,
             n_max: 0,
-            n_total: 0,
+            n_total: u64::from(const_count) + scalar_count as u64,
             v_base: 0,
             v_top: 0,
             v_max: 0,
-            v_total: 0,
+            v_total: u64::from(text_count) + val_count as u64,
             reg_overflow: false,
+            const_regs,
+            const_values,
+            text_regs,
+            fixed_n_count: const_count + scalar_count as u16,
+            n_floor: 0,
+            hoisted_nums: Vec::new(),
         }
     }
 
@@ -121,6 +187,7 @@ impl<'a> Emit<'a> {
             self.emit_func(index);
         }
         self.code.init_ip = self.code.ops.len() as u32;
+        self.emit_const_regs();
         self.begin_frame();
         self.emit_blocks(&self.project.init);
         self.op(Op::Stop);
@@ -176,6 +243,8 @@ impl<'a> Emit<'a> {
         self.v_top = 0;
         self.n_max = 0;
         self.v_max = 0;
+        self.n_floor = 0;
+        self.hoisted_nums.clear();
     }
 
     fn end_frame(&mut self) {
@@ -218,7 +287,35 @@ impl<'a> Emit<'a> {
         self.code.ops.push(op);
     }
 
+    fn mark_block(&mut self, id: u32) {
+        let at = self.code.ops.len() as u32;
+        if self.code.blocks.last().copied() == Some((at, id)) {
+            return;
+        }
+        self.code.blocks.push((at, id));
+    }
+
+    fn emit_const_regs(&mut self) {
+        let count = self.const_values.len();
+        for reg in 0..count {
+            self.op(Op::NImm {
+                dst: reg as u16,
+                c: reg as u32,
+            });
+        }
+        let text_count = self.code.text_count;
+        for reg in 0..text_count {
+            self.op(Op::VImm {
+                dst: reg,
+                s: u32::from(reg),
+            });
+        }
+    }
+
     fn imm_n(&mut self, value: f64) -> u16 {
+        if let Some(&reg) = self.const_regs.get(&value.to_bits()) {
+            return reg;
+        }
         let dst = self.alloc_n();
         let c = self.code.consts.len() as u32;
         self.code.consts.push(value);
@@ -226,7 +323,24 @@ impl<'a> Emit<'a> {
         dst
     }
 
+    fn is_fixed_reg(&self, reg: u16) -> bool {
+        reg < self.fixed_n_count
+    }
+
+    fn scalar_reg(&self, slot: u32) -> Option<u16> {
+        let reg = self.code.num_to_reg.get(slot as usize).copied()?;
+        (reg != u16::MAX).then_some(reg)
+    }
+
+    fn scalar_val_reg(&self, slot: u32) -> Option<u16> {
+        let reg = self.code.val_to_reg.get(slot as usize).copied()?;
+        (reg != u16::MAX).then_some(reg)
+    }
+
     fn imm_text(&mut self, value: &str) -> u16 {
+        if let Some(&reg) = self.text_regs.get(value) {
+            return reg;
+        }
         let dst = self.alloc_v();
         let s = self.intern(value);
         self.op(Op::VImm { dst, s });
@@ -248,14 +362,109 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_blocks(&mut self, blocks: &[Block]) {
-        for block in blocks {
+        let mut index = 0;
+        while index < blocks.len() {
             let n = self.n_top;
             let v = self.v_top;
-            self.op(Op::SetBlock(block.id.0));
-            self.emit_stmt(block.id, &block.stmt);
-            self.n_top = n;
+            let block = &blocks[index];
+            self.mark_block(block.id.0);
+            if index + 1 < blocks.len() && self.emit_add_pair(block, &blocks[index + 1]) {
+                index += 2;
+            } else {
+                self.emit_stmt(block.id, &block.stmt);
+                index += 1;
+            }
+            self.n_top = n.max(self.n_floor);
             self.v_top = v;
         }
+    }
+
+    fn write_set(&self, blocks: &[Block]) -> WriteSet {
+        let mut writes = WriteSet::default();
+        for block in blocks {
+            self.write_stmt(&block.stmt, &mut writes);
+        }
+        writes
+    }
+
+    fn write_stmt(&self, stmt: &Stmt, writes: &mut WriteSet) {
+        match stmt {
+            Stmt::Assign { to, .. } => self.write_place(to, writes),
+            Stmt::Push { list, .. } | Stmt::Clear { list } => {
+                if let Some(slot) = global_list_slot(self.sem, list) {
+                    add_dep(&mut writes.deps, CacheDep::List(slot));
+                } else {
+                    writes.all = true;
+                }
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                for block in then.iter().chain(otherwise) {
+                    self.write_stmt(&block.stmt, writes);
+                }
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                for block in body {
+                    self.write_stmt(&block.stmt, writes);
+                }
+            }
+            Stmt::Call { .. } => writes.all = true,
+            Stmt::Builtin { outputs, .. } => {
+                for output in outputs {
+                    self.write_place(&output.to, writes);
+                }
+            }
+            Stmt::Return | Stmt::Comment { .. } => {}
+        }
+    }
+
+    fn write_place(&self, place: &Place, writes: &mut WriteSet) {
+        let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
+            writes.all = true;
+            return;
+        };
+        if let Some(dep) = cache_dep(slot) {
+            add_dep(&mut writes.deps, dep);
+        }
+    }
+
+    fn emit_add_pair(&mut self, first: &Block, second: &Block) -> bool {
+        let Some((slot_a, reg_a, value_a)) = self.fixed_add(first) else {
+            return false;
+        };
+        let Some((slot_b, reg_b, value_b)) = self.fixed_add(second) else {
+            return false;
+        };
+        let first_dep = CacheDep::Num(slot_a);
+        if self.expr_deps(value_b).contains(&first_dep) {
+            return false;
+        }
+        let src_a = self.emit_num(value_a);
+        let src_b = self.emit_num(value_b);
+        self.op(Op::NAddToFixed2 {
+            slot_a,
+            reg_a,
+            src_a,
+            slot_b,
+            reg_b,
+            src_b,
+        });
+        true
+    }
+
+    fn fixed_add<'e>(&self, block: &'e Block) -> Option<(u32, u16, &'e Expr)> {
+        let Stmt::Assign { to, how, value } = &block.stmt else {
+            return None;
+        };
+        if *how != Assign::Add || to.index.is_some() {
+            return None;
+        }
+        let Some(Slot::Num(slot)) = slot_named(self.sem, self.func, &to.var) else {
+            return None;
+        };
+        let reg = self.scalar_reg(slot)?;
+        Some((slot, reg, value))
     }
 
     fn emit_stmt(&mut self, id: BlockId, stmt: &Stmt) {
@@ -277,23 +486,37 @@ impl<'a> Emit<'a> {
                 then,
                 otherwise,
             } => {
-                let cond = self.emit_cond(cond);
-                let else_at = self.jump_if_not(cond);
+                if let Some(value) = self.const_cond(cond) {
+                    if value {
+                        self.emit_blocks(then);
+                    } else {
+                        self.emit_blocks(otherwise);
+                    }
+                    return;
+                }
+                let else_jumps = self.emit_false_jumps(cond);
                 self.emit_blocks(then);
                 let end_at = self.jump();
-                self.patch(else_at);
+                for at in else_jumps {
+                    self.patch(at);
+                }
                 self.emit_blocks(otherwise);
                 self.patch(end_at);
             }
             Stmt::Repeat { times, body } => self.emit_repeat(times, body),
             Stmt::RepeatUntil { cond, body } => {
+                let writes = self.write_set(body);
+                let hoisted = self.prepare_hoisted_nums(body, &writes);
+                self.hoisted_nums.push(hoisted);
                 let loop_ip = self.code.ops.len() as u32;
-                self.op(Op::SetBlock(id.0));
-                let cond = self.emit_cond(cond);
-                let end_at = self.jump_if(cond);
+                self.mark_block(id.0);
+                let end_jumps = self.emit_true_jumps(cond);
                 self.emit_blocks(body);
+                self.hoisted_nums.pop();
                 self.op(Op::Jump(loop_ip));
-                self.patch(end_at);
+                for at in end_jumps {
+                    self.patch(at);
+                }
             }
             Stmt::Call {
                 function,
@@ -326,29 +549,20 @@ impl<'a> Emit<'a> {
         });
         let counter = self.alloc_n();
         let c = self.code.consts.len() as u32;
-        self.code.consts.push(0.0);
+        self.code.consts.push(-1.0);
         self.op(Op::NImm { dst: counter, c });
-        let one = self.imm_n(1.0);
+        let writes = self.write_set(body);
+        let hoisted = self.prepare_hoisted_nums(body, &writes);
+        self.hoisted_nums.push(hoisted);
         let skip = self.jump();
         let body_ip = self.code.ops.len() as u32;
-        self.op(Op::NBin {
-            kind: BIN_ADD,
-            dst: counter,
-            a: counter,
-            b: one,
-        });
         self.emit_blocks(body);
+        self.hoisted_nums.pop();
         let check = self.code.ops.len() as u32;
         self.patch_to(skip, check);
-        let cond = self.alloc_n();
-        self.op(Op::NCmp {
-            kind: CMP_LT,
-            dst: cond,
-            a: counter,
-            b: rounded,
-        });
-        self.op(Op::JumpIf {
-            r: cond,
+        self.op(Op::NRepeat {
+            counter,
+            limit: rounded,
             ip: body_ip,
         });
     }
@@ -377,7 +591,17 @@ impl<'a> Emit<'a> {
 
     fn patch_to(&mut self, at: usize, ip: u32) {
         match &mut self.code.ops[at] {
-            Op::Jump(slot) | Op::JumpIf { ip: slot, .. } | Op::JumpIfNot { ip: slot, .. } => {
+            Op::Jump(slot)
+            | Op::JumpIf { ip: slot, .. }
+            | Op::JumpIfNot { ip: slot, .. }
+            | Op::JumpCmpIf { ip: slot, .. }
+            | Op::JumpCmpIfNot { ip: slot, .. }
+            | Op::JumpCmpNumAtIf { ip: slot, .. }
+            | Op::JumpCmpNumAtIfNot { ip: slot, .. }
+            | Op::JumpContainsIf { ip: slot, .. }
+            | Op::JumpContainsIfNot { ip: slot, .. }
+            | Op::JumpVIf { ip: slot, .. }
+            | Op::JumpVIfNot { ip: slot, .. } => {
                 *slot = ip;
             }
             _ => {}
@@ -392,7 +616,239 @@ impl<'a> Emit<'a> {
         matches!(self.ty(expr), Ty::Num | Ty::Bool)
     }
 
+    fn join_numish(&self, expr: &Expr) -> bool {
+        self.ty(expr) == Ty::Num
+    }
+
+    fn hoisted_num_key(&self, key: &str) -> Option<u16> {
+        self.hoisted_nums.iter().rev().find_map(|entries| {
+            entries
+                .iter()
+                .find_map(|(cached, reg)| (cached == key).then_some(*reg))
+        })
+    }
+
+    fn prepare_hoisted_nums(&mut self, body: &[Block], writes: &WriteSet) -> Vec<(String, u16)> {
+        let mut candidates: HashMap<String, Expr> = HashMap::new();
+        for block in body {
+            self.hoist_stmt_candidates(&block.stmt, writes, &mut candidates);
+        }
+        let mut candidates: Vec<_> = candidates.into_iter().collect();
+        candidates.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut entries = Vec::new();
+        for (key, expr) in candidates {
+            if self.hoisted_num_key(&key).is_some() {
+                continue;
+            }
+            let top = self.n_top;
+            let hold = self.alloc_n();
+            let value = self.emit_num(&expr);
+            self.op(Op::NCopy {
+                dst: hold,
+                src: value,
+            });
+            self.n_top = top.saturating_add(1);
+            self.n_floor = self.n_floor.max(self.n_top);
+            entries.push((key, hold));
+        }
+        entries
+    }
+
+    fn hoist_stmt_candidates(
+        &self,
+        stmt: &Stmt,
+        writes: &WriteSet,
+        candidates: &mut HashMap<String, Expr>,
+    ) {
+        match stmt {
+            Stmt::Assign { to, value, .. } => {
+                if let Some(index) = &to.index {
+                    self.hoist_expr_candidates(index, writes, candidates);
+                }
+                self.hoist_expr_candidates(value, writes, candidates);
+            }
+            Stmt::Push { value, .. } => self.hoist_expr_candidates(value, writes, candidates),
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.hoist_expr_candidates(cond, writes, candidates);
+                for block in then.iter().chain(otherwise) {
+                    self.hoist_stmt_candidates(&block.stmt, writes, candidates);
+                }
+            }
+            Stmt::Repeat { times, body } => {
+                self.hoist_expr_candidates(times, writes, candidates);
+                for block in body {
+                    self.hoist_stmt_candidates(&block.stmt, writes, candidates);
+                }
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                self.hoist_expr_candidates(cond, writes, candidates);
+                for block in body {
+                    self.hoist_stmt_candidates(&block.stmt, writes, candidates);
+                }
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for expr in args {
+                    self.hoist_expr_candidates(expr, writes, candidates);
+                }
+                for output in outputs {
+                    if let Some(index) = &output.to.index {
+                        self.hoist_expr_candidates(index, writes, candidates);
+                    }
+                }
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for expr in args.iter().flatten() {
+                    self.hoist_expr_candidates(expr, writes, candidates);
+                }
+                for output in outputs {
+                    if let Some(index) = &output.to.index {
+                        self.hoist_expr_candidates(index, writes, candidates);
+                    }
+                }
+            }
+            Stmt::Clear { .. } | Stmt::Return | Stmt::Comment { .. } => {}
+        }
+    }
+
+    fn hoist_expr_candidates(
+        &self,
+        expr: &Expr,
+        writes: &WriteSet,
+        candidates: &mut HashMap<String, Expr>,
+    ) {
+        if self.hoist_candidate(expr, writes) {
+            candidates.insert(format!("{expr:?}"), expr.clone());
+            return;
+        }
+        match expr {
+            Expr::Read { place } => {
+                if let Some(index) = &place.index {
+                    self.hoist_expr_candidates(index, writes, candidates);
+                }
+            }
+            Expr::Binary { a, b, .. } => {
+                self.hoist_expr_candidates(a, writes, candidates);
+                self.hoist_expr_candidates(b, writes, candidates);
+            }
+            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
+                self.hoist_expr_candidates(a, writes, candidates);
+            }
+            Expr::Num { .. }
+            | Expr::Text { .. }
+            | Expr::Bool { .. }
+            | Expr::Arg { .. }
+            | Expr::Clock { .. }
+            | Expr::ListLength { .. } => {}
+        }
+    }
+
+    fn hoist_candidate(&self, expr: &Expr, writes: &WriteSet) -> bool {
+        let converts_value = match expr {
+            Expr::Read { place } => self.val_num_place(place),
+            Expr::Arg { name } => self.val_num_arg(name),
+            _ => false,
+        };
+        if (!matches!(self.ty(expr), Ty::Num | Ty::Bool) && !converts_value)
+            || self.const_num(expr).is_some()
+        {
+            return false;
+        }
+        let cost = match expr {
+            Expr::Binary { kind, .. } => match kind {
+                BinaryOp::Contains | BinaryOp::LetterOf | BinaryOp::Join => 3,
+                BinaryOp::And | BinaryOp::Or | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Eq => 0,
+                _ => 1,
+            },
+            Expr::Math { .. } | Expr::Length { .. } | Expr::ListLength { .. } => 2,
+            Expr::Read { place } => usize::from(self.val_num_place(place)),
+            Expr::Arg { name } => usize::from(self.val_num_arg(name)),
+            _ => 0,
+        };
+        if cost == 0 {
+            return false;
+        }
+        let deps = self.expr_deps(expr);
+        !(writes.all || deps.iter().any(|dep| writes.deps.contains(dep)))
+    }
+
+    fn val_num_place(&self, place: &Place) -> bool {
+        place.index.is_none()
+            && matches!(
+                slot_named(self.sem, self.func, &place.var),
+                Some(Slot::Val(_))
+            )
+    }
+
+    fn val_num_arg(&self, name: &str) -> bool {
+        let Some(func) = self.func else {
+            return false;
+        };
+        matches!(
+            crate::analyze::param_slot(self.sem, func, name),
+            Some(Slot::Val(_))
+        )
+    }
+
     fn emit_num(&mut self, expr: &Expr) -> u16 {
+        if self.const_num(expr).is_some() {
+            return self.emit_num_uncached(expr);
+        }
+        let key = format!("{expr:?}");
+        if let Some(reg) = self.hoisted_num_key(&key) {
+            return reg;
+        }
+        self.emit_num_uncached(expr)
+    }
+
+    fn expr_deps(&self, expr: &Expr) -> Vec<CacheDep> {
+        let mut deps = Vec::new();
+        self.add_expr_deps(expr, &mut deps);
+        deps
+    }
+
+    fn add_expr_deps(&self, expr: &Expr, deps: &mut Vec<CacheDep>) {
+        match expr {
+            Expr::Num { .. } | Expr::Text { .. } | Expr::Bool { .. } | Expr::Clock { .. } => {}
+            Expr::Read { place } => self.add_place_deps(place, deps),
+            Expr::Arg { name } => {
+                if let Some(func) = self.func
+                    && let Some(slot) = crate::analyze::param_slot(self.sem, func, name)
+                    && let Some(dep) = cache_dep(slot)
+                {
+                    add_dep(deps, dep);
+                }
+            }
+            Expr::Binary { a, b, .. } => {
+                self.add_expr_deps(a, deps);
+                self.add_expr_deps(b, deps);
+            }
+            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
+                self.add_expr_deps(a, deps);
+            }
+            Expr::ListLength { list } => {
+                if let Some(slot) = global_list_slot(self.sem, list) {
+                    add_dep(deps, CacheDep::List(slot));
+                }
+            }
+        }
+    }
+
+    fn add_place_deps(&self, place: &Place, deps: &mut Vec<CacheDep>) {
+        if let Some(index) = &place.index {
+            self.add_expr_deps(index, deps);
+        }
+        if let Some(slot) = slot_named(self.sem, self.func, &place.var)
+            && let Some(dep) = cache_dep(slot)
+        {
+            add_dep(deps, dep);
+        }
+    }
+
+    fn emit_num_uncached(&mut self, expr: &Expr) -> u16 {
         if let Some(value) = self.const_num(expr) {
             return self.imm_n(value);
         }
@@ -438,6 +894,9 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_bin_num(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
+        if let Some(dst) = self.emit_bin3(kind, a, b) {
+            return dst;
+        }
         match kind {
             BinaryOp::Add => self.bin(BIN_ADD, a, b),
             BinaryOp::Sub => self.bin(BIN_SUB, a, b),
@@ -464,8 +923,81 @@ impl<'a> Emit<'a> {
         }
     }
 
+    fn emit_bin3(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> Option<u16> {
+        let outer = arithmetic_kind(kind)?;
+        if let Some((left, left_a, left_b)) = arithmetic_inner(a)
+            && let Some((right, right_a, right_b)) = arithmetic_inner(b)
+            && self.const_num(a).is_none()
+            && self.const_num(b).is_none()
+        {
+            let a = self.emit_num(left_a);
+            let b = self.emit_num(left_b);
+            let c = self.emit_num(right_a);
+            let d = self.emit_num(right_b);
+            let dst = self.alloc_n();
+            self.op(Op::NBin4 {
+                outer,
+                left,
+                right,
+                dst,
+                a,
+                b,
+                c,
+                d,
+            });
+            return Some(dst);
+        }
+        if let Some((inner, inner_a, inner_b)) = arithmetic_inner(a)
+            && self.const_num(a).is_none()
+        {
+            let x = self.emit_num(inner_a);
+            let y = self.emit_num(inner_b);
+            let z = self.emit_num(b);
+            let dst = self.alloc_n();
+            self.op(Op::NBin3 {
+                outer,
+                inner,
+                inner_left: 1,
+                dst,
+                a: x,
+                b: y,
+                c: z,
+            });
+            return Some(dst);
+        }
+        if let Some((inner, inner_a, inner_b)) = arithmetic_inner(b)
+            && self.const_num(b).is_none()
+        {
+            let z = self.emit_num(a);
+            let x = self.emit_num(inner_a);
+            let y = self.emit_num(inner_b);
+            let dst = self.alloc_n();
+            self.op(Op::NBin3 {
+                outer,
+                inner,
+                inner_left: 0,
+                dst,
+                a: x,
+                b: y,
+                c: z,
+            });
+            return Some(dst);
+        }
+        None
+    }
+
     fn emit_cond_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
-        let left = self.emit_cond(a);
+        let left_src = self.emit_cond(a);
+        let left = if self.is_fixed_reg(left_src) {
+            let copy = self.alloc_n();
+            self.op(Op::NCopy {
+                dst: copy,
+                src: left_src,
+            });
+            copy
+        } else {
+            left_src
+        };
         let skip = if kind == BinaryOp::And {
             self.jump_if_not(left)
         } else {
@@ -483,10 +1015,29 @@ impl<'a> Emit<'a> {
     fn emit_val_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
         match kind {
             BinaryOp::Join => {
-                let a = self.emit_val(a);
-                let b = self.emit_val(b);
+                let a_num = self.join_numish(a);
+                let b_num = self.join_numish(b);
+                let a = if a_num {
+                    self.emit_num(a)
+                } else {
+                    self.emit_val(a)
+                };
+                let b = if b_num {
+                    self.emit_num(b)
+                } else {
+                    self.emit_val(b)
+                };
                 let dst = self.alloc_v();
-                self.op(Op::VJoin { dst, a, b });
+                if a_num || b_num {
+                    self.op(Op::VJoinMixed {
+                        dst,
+                        a,
+                        b,
+                        nums: u8::from(a_num) | (u8::from(b_num) << 1),
+                    });
+                } else {
+                    self.op(Op::VJoin { dst, a, b });
+                }
                 dst
             }
             BinaryOp::LetterOf => {
@@ -501,25 +1052,470 @@ impl<'a> Emit<'a> {
     }
 
     fn bin(&mut self, kind: u8, a: &Expr, b: &Expr) -> u16 {
-        let a = self.emit_num(a);
-        let b = self.emit_num(b);
+        if let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a) {
+            let index_a = self.emit_num(index_a);
+            let index_b = self.emit_num(index_b);
+            let other = self.emit_num(b);
+            let value = self.alloc_n();
+            let dst = self.alloc_n();
+            self.op(Op::NBinLoadAt {
+                kind,
+                index_kind,
+                dst,
+                value,
+                base,
+                len,
+                a: index_a,
+                b: index_b,
+                other,
+                array_first: 1,
+            });
+            return dst;
+        }
+        if let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b) {
+            let other = self.emit_num(a);
+            let index_a = self.emit_num(index_a);
+            let index_b = self.emit_num(index_b);
+            let value = self.alloc_n();
+            let dst = self.alloc_n();
+            self.op(Op::NBinLoadAt {
+                kind,
+                index_kind,
+                dst,
+                value,
+                base,
+                len,
+                a: index_a,
+                b: index_b,
+                other,
+                array_first: 0,
+            });
+            return dst;
+        }
+        let (a_slot, b_slot, a_val, b_val) = self.direct_num_operands(a, b);
+        let a_reg = if a_slot.is_none() && a_val.is_none() {
+            Some(self.emit_num(a))
+        } else {
+            None
+        };
+        let b_reg = if b_slot.is_none() && b_val.is_none() {
+            Some(self.emit_num(b))
+        } else {
+            None
+        };
         let dst = self.alloc_n();
-        self.op(Op::NBin { kind, dst, a, b });
+        if a_slot.is_some() || b_slot.is_some() {
+            let mut slots = 0;
+            if a_slot.is_some() {
+                slots |= 1;
+            }
+            if b_slot.is_some() {
+                slots |= 2;
+            }
+            self.op(Op::NBinVar {
+                kind,
+                dst,
+                a: a_slot.or(a_reg).unwrap_or(0),
+                b: b_slot.or(b_reg).unwrap_or(0),
+                slots,
+            });
+        } else if a_val.is_some() || b_val.is_some() {
+            let mut vals = 0;
+            if a_val.is_some() {
+                vals |= 1;
+            }
+            if b_val.is_some() {
+                vals |= 2;
+            }
+            self.op(Op::NBinVal {
+                kind,
+                dst,
+                a: a_val.or(a_reg).unwrap_or(0),
+                b: b_val.or(b_reg).unwrap_or(0),
+                vals,
+            });
+        } else {
+            self.op(Op::NBin {
+                kind,
+                dst,
+                a: a_reg.unwrap_or(0),
+                b: b_reg.unwrap_or(0),
+            });
+        }
         dst
+    }
+
+    fn direct_num_operands(
+        &self,
+        a: &Expr,
+        b: &Expr,
+    ) -> (Option<u16>, Option<u16>, Option<u16>, Option<u16>) {
+        let a_slot = self.direct_num_slot(a);
+        let b_slot = self.direct_num_slot(b);
+        let a_val = self.direct_val_reg(a);
+        let b_val = self.direct_val_reg(b);
+        if (a_slot.is_some() || b_slot.is_some()) && (a_val.is_some() || b_val.is_some()) {
+            (None, None, None, None)
+        } else {
+            (a_slot, b_slot, a_val, b_val)
+        }
+    }
+
+    fn direct_num_slot(&self, expr: &Expr) -> Option<u16> {
+        match expr {
+            Expr::Read { place } if place.index.is_none() => {
+                match slot_named(self.sem, self.func, &place.var)? {
+                    Slot::Num(slot) if self.scalar_reg(slot).is_none() => u16::try_from(slot).ok(),
+                    _ => None,
+                }
+            }
+            Expr::Arg { name } => {
+                let func = self.func?;
+                match crate::analyze::param_slot(self.sem, func, name)? {
+                    Slot::Num(slot) if self.scalar_reg(slot).is_none() => u16::try_from(slot).ok(),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn direct_val_reg(&self, expr: &Expr) -> Option<u16> {
+        match expr {
+            Expr::Read { place } if place.index.is_none() => {
+                match slot_named(self.sem, self.func, &place.var)? {
+                    Slot::Val(slot) => self.scalar_val_reg(slot),
+                    _ => None,
+                }
+            }
+            Expr::Arg { name } => {
+                let func = self.func?;
+                match crate::analyze::param_slot(self.sem, func, name)? {
+                    Slot::Val(slot) => self.scalar_val_reg(slot),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn emit_cmp(&mut self, kind: u8, a: &Expr, b: &Expr) -> u16 {
         let dst = self.alloc_n();
         if self.numish(a) && self.numish(b) {
-            let a = self.emit_num(a);
-            let b = self.emit_num(b);
-            self.op(Op::NCmp { kind, dst, a, b });
+            let (a_slot, b_slot, a_val, b_val) = self.direct_num_operands(a, b);
+            let a_reg = if a_slot.is_none() && a_val.is_none() {
+                Some(self.emit_num(a))
+            } else {
+                None
+            };
+            let b_reg = if b_slot.is_none() && b_val.is_none() {
+                Some(self.emit_num(b))
+            } else {
+                None
+            };
+            if a_slot.is_some() || b_slot.is_some() {
+                let mut slots = 0;
+                if a_slot.is_some() {
+                    slots |= 1;
+                }
+                if b_slot.is_some() {
+                    slots |= 2;
+                }
+                self.op(Op::NCmpVar {
+                    kind,
+                    dst,
+                    a: a_slot.or(a_reg).unwrap_or(0),
+                    b: b_slot.or(b_reg).unwrap_or(0),
+                    slots,
+                });
+            } else if a_val.is_some() || b_val.is_some() {
+                let mut vals = 0;
+                if a_val.is_some() {
+                    vals |= 1;
+                }
+                if b_val.is_some() {
+                    vals |= 2;
+                }
+                self.op(Op::NCmpVal {
+                    kind,
+                    dst,
+                    a: a_val.or(a_reg).unwrap_or(0),
+                    b: b_val.or(b_reg).unwrap_or(0),
+                    vals,
+                });
+            } else {
+                self.op(Op::NCmp {
+                    kind,
+                    dst,
+                    a: a_reg.unwrap_or(0),
+                    b: b_reg.unwrap_or(0),
+                });
+            }
         } else {
             let a = self.emit_val(a);
             let b = self.emit_val(b);
             self.op(Op::VCmp { kind, dst, a, b });
         }
         dst
+    }
+
+    fn cmp_branch(&mut self, expr: &Expr) -> Option<(u8, u16, u16)> {
+        let Expr::Binary { kind, a, b } = expr else {
+            return None;
+        };
+        let kind = match kind {
+            BinaryOp::Lt => CMP_LT,
+            BinaryOp::Gt => CMP_GT,
+            BinaryOp::Eq => CMP_EQ,
+            _ => return None,
+        };
+        if !self.numish(a) || !self.numish(b) || self.const_num(expr).is_some() {
+            return None;
+        }
+        let a = self.emit_num(a);
+        let b = self.emit_num(b);
+        Some((kind, a, b))
+    }
+
+    fn emit_false_jumps(&mut self, expr: &Expr) -> Vec<usize> {
+        self.emit_false_jumps_inner(expr)
+    }
+
+    fn emit_false_jumps_inner(&mut self, expr: &Expr) -> Vec<usize> {
+        if let Some(value) = self.const_cond(expr) {
+            if value {
+                return Vec::new();
+            }
+            return vec![self.jump()];
+        }
+        match expr {
+            Expr::Binary {
+                kind: BinaryOp::And,
+                a,
+                b,
+            } => {
+                let mut out = self.emit_false_jumps(a);
+                out.extend(self.emit_false_jumps(b));
+                out
+            }
+            Expr::Binary {
+                kind: BinaryOp::Or,
+                a,
+                b,
+            } => {
+                let true_jumps = self.emit_true_jumps(a);
+                let out = self.emit_false_jumps(b);
+                let end = self.code.ops.len() as u32;
+                for at in true_jumps {
+                    self.patch_to(at, end);
+                }
+                out
+            }
+            Expr::Not { a } => self.emit_true_jumps(a),
+            _ => vec![self.emit_simple_jump(expr, false)],
+        }
+    }
+
+    fn emit_true_jumps(&mut self, expr: &Expr) -> Vec<usize> {
+        self.emit_true_jumps_inner(expr)
+    }
+
+    fn emit_true_jumps_inner(&mut self, expr: &Expr) -> Vec<usize> {
+        if let Some(value) = self.const_cond(expr) {
+            if value {
+                return vec![self.jump()];
+            }
+            return Vec::new();
+        }
+        match expr {
+            Expr::Binary {
+                kind: BinaryOp::Or,
+                a,
+                b,
+            } => {
+                let mut out = self.emit_true_jumps(a);
+                out.extend(self.emit_true_jumps(b));
+                out
+            }
+            Expr::Binary {
+                kind: BinaryOp::And,
+                a,
+                b,
+            } => {
+                let false_jumps = self.emit_false_jumps(a);
+                let out = self.emit_true_jumps(b);
+                let end = self.code.ops.len() as u32;
+                for at in false_jumps {
+                    self.patch_to(at, end);
+                }
+                out
+            }
+            Expr::Not { a } => self.emit_false_jumps(a),
+            _ => vec![self.emit_simple_jump(expr, true)],
+        }
+    }
+
+    fn emit_simple_jump(&mut self, expr: &Expr, on_true: bool) -> usize {
+        if let Some(cond) = self.hoisted_num_key(&format!("{expr:?}")) {
+            return if on_true {
+                self.jump_if(cond)
+            } else {
+                self.jump_if_not(cond)
+            };
+        }
+        if let Some(at) = self.contains_jump(expr, on_true) {
+            return at;
+        }
+        if let Some(at) = self.num_at_cmp_jump(expr, on_true) {
+            return at;
+        }
+        if let Some((kind, a, b)) = self.cmp_branch(expr) {
+            let at = self.code.ops.len();
+            if on_true {
+                self.op(Op::JumpCmpIf { kind, a, b, ip: 0 });
+            } else {
+                self.op(Op::JumpCmpIfNot { kind, a, b, ip: 0 });
+            }
+            return at;
+        }
+        if self.ty(expr) == Ty::Num {
+            let cond = self.emit_num(expr);
+            return if on_true {
+                self.jump_if(cond)
+            } else {
+                self.jump_if_not(cond)
+            };
+        }
+        if let Some(cond) = self.val_branch(expr) {
+            let at = self.code.ops.len();
+            if on_true {
+                self.op(Op::JumpVIf { r: cond, ip: 0 });
+            } else {
+                self.op(Op::JumpVIfNot { r: cond, ip: 0 });
+            }
+            return at;
+        }
+        let cond = self.emit_cond(expr);
+        if on_true {
+            self.jump_if(cond)
+        } else {
+            self.jump_if_not(cond)
+        }
+    }
+
+    fn contains_jump(&mut self, expr: &Expr, on_true: bool) -> Option<usize> {
+        let Expr::Binary {
+            kind: BinaryOp::Contains,
+            a,
+            b,
+        } = expr
+        else {
+            return None;
+        };
+        let hay = self.emit_val(a);
+        let needle = self.emit_val(b);
+        let at = self.code.ops.len();
+        if on_true {
+            self.op(Op::JumpContainsIf { hay, needle, ip: 0 });
+        } else {
+            self.op(Op::JumpContainsIfNot { hay, needle, ip: 0 });
+        }
+        Some(at)
+    }
+
+    fn num_at_cmp_jump(&mut self, expr: &Expr, on_true: bool) -> Option<usize> {
+        let Expr::Binary { kind, a, b } = expr else {
+            return None;
+        };
+        let kind = match kind {
+            BinaryOp::Lt => CMP_LT,
+            BinaryOp::Gt => CMP_GT,
+            BinaryOp::Eq => CMP_EQ,
+            _ => return None,
+        };
+        if self.const_num(expr).is_some() {
+            return None;
+        }
+        if self.ty(a) == Ty::Num
+            && !self.numish(b)
+            && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b)
+        {
+            let num = self.emit_num(a);
+            let index_a = self.emit_num(index_a);
+            let index_b = self.emit_num(index_b);
+            let cmp = crate::op::NumAtCmp {
+                kind,
+                num,
+                base,
+                len,
+                index_kind,
+                a: index_a,
+                b: index_b,
+                num_first: 1,
+            };
+            return Some(self.num_at_jump_op(cmp, on_true));
+        }
+        if self.ty(b) == Ty::Num
+            && !self.numish(a)
+            && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a)
+        {
+            let index_a = self.emit_num(index_a);
+            let index_b = self.emit_num(index_b);
+            let num = self.emit_num(b);
+            let cmp = crate::op::NumAtCmp {
+                kind,
+                num,
+                base,
+                len,
+                index_kind,
+                a: index_a,
+                b: index_b,
+                num_first: 0,
+            };
+            return Some(self.num_at_jump_op(cmp, on_true));
+        }
+        None
+    }
+
+    fn num_array_parts<'e>(&self, expr: &'e Expr) -> Option<(u32, u32, u8, &'e Expr, &'e Expr)> {
+        let Expr::Read { place } = expr else {
+            return None;
+        };
+        let index = place.index.as_deref()?;
+        let Expr::Binary { kind, a, b } = index else {
+            return None;
+        };
+        let kind = arithmetic_kind(*kind)?;
+        let Some(Slot::Nums { base, len }) = slot_named(self.sem, self.func, &place.var) else {
+            return None;
+        };
+        Some((base, len, kind, a, b))
+    }
+
+    fn num_at_jump_op(&mut self, cmp: crate::op::NumAtCmp, on_true: bool) -> usize {
+        let at = self.code.ops.len();
+        if on_true {
+            self.op(Op::JumpCmpNumAtIf { cmp, ip: 0 });
+        } else {
+            self.op(Op::JumpCmpNumAtIfNot { cmp, ip: 0 });
+        }
+        at
+    }
+
+    fn val_branch(&mut self, expr: &Expr) -> Option<u16> {
+        if self.const_cond(expr).is_some() {
+            return None;
+        }
+        match expr {
+            Expr::Read { .. }
+            | Expr::Arg { .. }
+            | Expr::Text { .. }
+            | Expr::Binary {
+                kind: BinaryOp::Join | BinaryOp::LetterOf,
+                ..
+            } => Some(self.emit_val(expr)),
+            _ => None,
+        }
     }
 
     fn emit_cond(&mut self, expr: &Expr) -> u16 {
@@ -622,37 +1618,7 @@ impl<'a> Emit<'a> {
     }
 
     fn const_num(&self, expr: &Expr) -> Option<f64> {
-        match expr {
-            Expr::Num { value } => Some(num(*value)),
-            Expr::Bool { value } => Some(if *value { 1.0 } else { 0.0 }),
-            Expr::Binary { kind, a, b } => {
-                let a = self.const_num(a)?;
-                let b = self.const_num(b)?;
-                Some(match kind {
-                    BinaryOp::Add => bin_num(BIN_ADD, a, b),
-                    BinaryOp::Sub => bin_num(BIN_SUB, a, b),
-                    BinaryOp::Mul => bin_num(BIN_MUL, a, b),
-                    BinaryOp::Div => bin_num(BIN_DIV, a, b),
-                    BinaryOp::Mod => bin_num(BIN_MOD, a, b),
-                    BinaryOp::Lt => cmp_flag(CMP_LT, compare_nums(a, b)),
-                    BinaryOp::Gt => cmp_flag(CMP_GT, compare_nums(a, b)),
-                    BinaryOp::Eq => cmp_flag(CMP_EQ, compare_nums(a, b)),
-                    BinaryOp::And => {
-                        f64::from(crate::value::truth_num(a) && crate::value::truth_num(b))
-                    }
-                    BinaryOp::Or => {
-                        f64::from(crate::value::truth_num(a) || crate::value::truth_num(b))
-                    }
-                    _ => return None,
-                })
-            }
-            Expr::Not { a } => {
-                let a = self.const_num(a)?;
-                Some(if crate::value::truth_num(a) { 0.0 } else { 1.0 })
-            }
-            Expr::Math { kind, a } => Some(un_num(math_kind(*kind), self.const_num(a)?)),
-            _ => None,
-        }
+        const_num(expr)
     }
 
     fn const_cond(&self, expr: &Expr) -> Option<bool> {
@@ -670,32 +1636,47 @@ impl<'a> Emit<'a> {
     }
 
     fn const_text(&self, expr: &Expr) -> Option<String> {
-        match expr {
-            Expr::Text { value } => Some(value.clone()),
-            Expr::Binary {
-                kind: BinaryOp::Join,
-                a,
-                b,
-            } => Some(format!("{}{}", self.const_text(a)?, self.const_text(b)?)),
-            _ => None,
-        }
+        const_text(expr)
     }
 
     fn read_num(&mut self, place: &Place) -> u16 {
         let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
             return self.imm_n(0.0);
         };
+        if let Slot::Num(slot) = slot
+            && let Some(reg) = self.scalar_reg(slot)
+        {
+            return reg;
+        }
+        if let Slot::Val(slot) = slot
+            && let Some(src) = self.scalar_val_reg(slot)
+        {
+            let dst = self.alloc_n();
+            self.op(Op::VToNum { dst, src });
+            return dst;
+        }
         let dst = self.alloc_n();
         match slot {
             Slot::Num(slot) => self.op(Op::NLoad { dst, slot }),
             Slot::Nums { base, len } => {
-                let idx = self.index_reg(place);
-                self.op(Op::NLoadAt {
-                    dst,
-                    base,
-                    len,
-                    idx,
-                });
+                if let Some((kind, a, b)) = self.arithmetic_index(place) {
+                    self.op(Op::NLoadAtBin {
+                        kind,
+                        dst,
+                        base,
+                        len,
+                        a,
+                        b,
+                    });
+                } else {
+                    let idx = self.index_reg(place);
+                    self.op(Op::NLoadAt {
+                        dst,
+                        base,
+                        len,
+                        idx,
+                    });
+                }
             }
             Slot::Val(slot) => {
                 let src = self.alloc_v();
@@ -714,14 +1695,18 @@ impl<'a> Emit<'a> {
                 self.op(Op::VToNum { dst, src });
             }
             Slot::List(list) => {
-                let idx = self.index_reg(place);
-                let src = self.alloc_v();
-                self.op(Op::LLoad {
-                    dst: src,
-                    list,
-                    idx,
-                });
-                self.op(Op::VToNum { dst, src });
+                if let Some((kind, a, b)) = self.arithmetic_index(place) {
+                    self.op(Op::LLoadNumBin {
+                        kind,
+                        dst,
+                        list,
+                        a,
+                        b,
+                    });
+                } else {
+                    let idx = self.index_reg(place);
+                    self.op(Op::LLoadNum { dst, list, idx });
+                }
             }
             Slot::Empty => {
                 let c = self.zero_const();
@@ -735,11 +1720,21 @@ impl<'a> Emit<'a> {
         let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
             return self.imm_text("");
         };
+        if let Slot::Val(slot) = slot
+            && let Some(reg) = self.scalar_val_reg(slot)
+        {
+            return reg;
+        }
         let dst = self.alloc_v();
         match slot {
             Slot::Num(slot) => {
-                let src = self.alloc_n();
-                self.op(Op::NLoad { dst: src, slot });
+                let src = if let Some(reg) = self.scalar_reg(slot) {
+                    reg
+                } else {
+                    let src = self.alloc_n();
+                    self.op(Op::NLoad { dst: src, slot });
+                    src
+                };
                 self.op(Op::VFromNum { dst, src });
             }
             Slot::Nums { base, len } => {
@@ -773,6 +1768,20 @@ impl<'a> Emit<'a> {
         dst
     }
 
+    fn arithmetic_index(&mut self, place: &Place) -> Option<(u8, u16, u16)> {
+        let index = place.index.as_deref()?;
+        if self.const_num(index).is_some() {
+            return None;
+        }
+        let Expr::Binary { kind, a, b } = index else {
+            return None;
+        };
+        let kind = arithmetic_kind(*kind)?;
+        let a = self.emit_num(a);
+        let b = self.emit_num(b);
+        Some((kind, a, b))
+    }
+
     fn index_reg(&mut self, place: &Place) -> u16 {
         match &place.index {
             Some(index) => self.emit_num(index),
@@ -787,6 +1796,18 @@ impl<'a> Emit<'a> {
         let Some(slot) = crate::analyze::param_slot(self.sem, func, name) else {
             return self.imm_n(0.0);
         };
+        if let Slot::Num(slot) = slot
+            && let Some(reg) = self.scalar_reg(slot)
+        {
+            return reg;
+        }
+        if let Slot::Val(slot) = slot
+            && let Some(src) = self.scalar_val_reg(slot)
+        {
+            let dst = self.alloc_n();
+            self.op(Op::VToNum { dst, src });
+            return dst;
+        }
         let dst = self.alloc_n();
         match slot {
             Slot::Num(slot) => self.op(Op::NLoad { dst, slot }),
@@ -810,11 +1831,21 @@ impl<'a> Emit<'a> {
         let Some(slot) = crate::analyze::param_slot(self.sem, func, name) else {
             return self.imm_text("");
         };
+        if let Slot::Val(slot) = slot
+            && let Some(reg) = self.scalar_val_reg(slot)
+        {
+            return reg;
+        }
         let dst = self.alloc_v();
         match slot {
             Slot::Num(slot) => {
-                let src = self.alloc_n();
-                self.op(Op::NLoad { dst: src, slot });
+                let src = if let Some(reg) = self.scalar_reg(slot) {
+                    reg
+                } else {
+                    let src = self.alloc_n();
+                    self.op(Op::NLoad { dst: src, slot });
+                    src
+                };
                 self.op(Op::VFromNum { dst, src });
             }
             Slot::Val(slot) => self.op(Op::VLoad { dst, slot }),
@@ -838,6 +1869,24 @@ impl<'a> Emit<'a> {
         };
         match how {
             Assign::Add | Assign::Mul => {
+                if place.index.is_none()
+                    && let (Slot::Num(num_slot), Expr::Binary { kind, a, b }) = (slot, expr)
+                    && let Some(kind) = arithmetic_kind(*kind)
+                    && let Some(reg) = self.scalar_reg(num_slot)
+                {
+                    let a = self.emit_num(a);
+                    let b = self.emit_num(b);
+                    let how = if how == Assign::Add { HOW_ADD } else { HOW_MUL };
+                    self.op(Op::NBinHowFixed {
+                        kind,
+                        how,
+                        slot: num_slot,
+                        reg,
+                        a,
+                        b,
+                    });
+                    return;
+                }
                 let src = self.emit_num(expr);
                 let index = place.index.as_ref().map(|_| ());
                 let idx = if index.is_some() {
@@ -855,6 +1904,30 @@ impl<'a> Emit<'a> {
             }
             Assign::Set => {
                 if is_num_slot(slot) && self.numish(expr) {
+                    if place.index.is_none()
+                        && let (Slot::Num(num_slot), Expr::Binary { kind, a, b }) = (slot, expr)
+                        && let Some(kind) = arithmetic_kind(*kind)
+                    {
+                        let a = self.emit_num(a);
+                        let b = self.emit_num(b);
+                        if let Some(reg) = self.scalar_reg(num_slot) {
+                            self.op(Op::NBinStoreFixed {
+                                kind,
+                                slot: num_slot,
+                                reg,
+                                a,
+                                b,
+                            });
+                        } else {
+                            self.op(Op::NBinStore {
+                                kind,
+                                slot: num_slot,
+                                a,
+                                b,
+                            });
+                        }
+                        return;
+                    }
                     let src = self.emit_num(expr);
                     let indexed = place.index.is_some();
                     let idx = if indexed { self.index_reg(place) } else { 0 };
@@ -891,6 +1964,17 @@ impl<'a> Emit<'a> {
     }
 
     fn num_store(&mut self, slot: Slot, idx: u16, indexed: bool, src: u16, how: Assign) {
+        if let Slot::Num(slot) = slot
+            && let Some(reg) = self.scalar_reg(slot)
+        {
+            match how {
+                Assign::Set => self.op(Op::NStoreFixed { slot, reg, src }),
+                Assign::Add => self.op(Op::NAddToFixed { slot, reg, src }),
+                Assign::Mul => self.op(Op::NMulToFixed { slot, reg, src }),
+                Assign::Join => {}
+            }
+            return;
+        }
         match (slot, indexed, how) {
             (Slot::Num(slot), _, Assign::Set) => self.op(Op::NStore { slot, src }),
             (Slot::Num(slot), _, Assign::Add) => self.op(Op::NAddTo { slot, src }),
@@ -987,11 +2071,32 @@ impl<'a> Emit<'a> {
         };
         let params = self.project.functions[callee].params.clone();
         let output_names = self.project.functions[callee].outputs.clone();
+        let mut params_moves = Vec::new();
         for (param, arg) in params.iter().zip(args) {
             let Some(slot) = crate::analyze::param_slot(self.sem, callee, param) else {
                 continue;
             };
-            self.store_slot(slot, arg);
+            match slot {
+                Slot::Num(slot) => {
+                    if self.numish(arg) {
+                        let src = self.emit_num(arg);
+                        params_moves.push(CallMove::Num { slot, src });
+                    } else {
+                        let src = self.emit_val(arg);
+                        params_moves.push(CallMove::NumVal { slot, src });
+                    }
+                }
+                Slot::Val(slot) => {
+                    if self.numish(arg) {
+                        let src = self.emit_num(arg);
+                        params_moves.push(CallMove::ValNum { slot, src });
+                    } else {
+                        let src = self.emit_val(arg);
+                        params_moves.push(CallMove::Val { slot, src });
+                    }
+                }
+                _ => self.store_slot(slot, arg),
+            }
         }
         let mut moves = Vec::new();
         for (output, name) in outputs.iter().zip(&output_names) {
@@ -1000,9 +2105,12 @@ impl<'a> Emit<'a> {
             };
             moves.push((src, self.dest_of(&output.to), output.how));
         }
-        self.op(Op::Call {
+        let index = self.code.calls.len() as u32;
+        self.code.calls.push(CallInst {
             func: callee as u16,
+            moves: params_moves,
         });
+        self.op(Op::Call(index));
         for (src, dest, how) in moves {
             self.transfer(src, dest, how);
         }
@@ -1038,6 +2146,17 @@ impl<'a> Emit<'a> {
     }
 
     fn transfer(&mut self, src: Slot, dest: Dest, how: Assign) {
+        match (src, dest, how) {
+            (Slot::Num(src), Dest::Num(dst), Assign::Set) => {
+                self.op(Op::NMove { dst, src });
+                return;
+            }
+            (Slot::Val(src), Dest::Val(dst), Assign::Set) => {
+                self.op(Op::VMove { dst, src });
+                return;
+            }
+            _ => {}
+        }
         match src {
             Slot::Num(slot) => {
                 let reg = self.alloc_n();
@@ -1344,6 +2463,9 @@ impl<'a> Emit<'a> {
 
     fn emit_rotate(&mut self, args: &[Option<Expr>], outputs: &[ez_core::Output]) {
         let (x, y, x_how, y_how) = self.pair_outs(outputs);
+        let angle_const = self
+            .expr_arg(Builtin::Rotate, args, "angle")
+            .and_then(|expr| self.const_num(expr));
         let a = self.num_arg(Builtin::Rotate, args, "x");
         let b = self.num_arg(Builtin::Rotate, args, "y");
         let c = self.num_arg(Builtin::Rotate, args, "angle");
@@ -1358,6 +2480,9 @@ impl<'a> Emit<'a> {
             y,
             x_how,
             y_how,
+            angle_const: u8::from(angle_const.is_some()),
+            cos: angle_const.map(scratch_cos).unwrap_or(0.0),
+            sin: angle_const.map(scratch_sin).unwrap_or(0.0),
         });
         self.op(Op::Rotate(index));
     }
@@ -1456,6 +2581,16 @@ impl<'a> Emit<'a> {
         )
     }
 
+    fn expr_arg<'b>(
+        &self,
+        builtin: Builtin,
+        args: &'b [Option<Expr>],
+        name: &str,
+    ) -> Option<&'b Expr> {
+        let index = builtin.param_index(name)?;
+        args.get(index)?.as_ref()
+    }
+
     fn num_arg(&mut self, builtin: Builtin, args: &[Option<Expr>], name: &str) -> u16 {
         let Some(index) = builtin.param_index(name) else {
             return self.imm_n(0.0);
@@ -1535,7 +2670,70 @@ impl<'a> Emit<'a> {
                 num,
             };
         }
+        if let Some(value) = self.const_text(expr) {
+            return self.costume_const(&value);
+        }
+        if let Some(template) = self.costume_template(expr) {
+            return CostumeSrc::Template(template);
+        }
         CostumeSrc::Dynamic(self.emit_val(expr))
+    }
+
+    fn costume_template(&mut self, expr: &Expr) -> Option<u32> {
+        if !matches!(
+            expr,
+            Expr::Binary {
+                kind: BinaryOp::Join,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let start = self.code.costume_parts.len();
+        self.costume_part(expr);
+        let len = self.code.costume_parts.len() - start;
+        if len == 0 || len > usize::from(u16::MAX) {
+            return None;
+        }
+        let index = self.code.costume_templates.len() as u32;
+        self.code
+            .costume_templates
+            .push(crate::op::CostumeTemplate {
+                start: start as u32,
+                len: len as u16,
+            });
+        Some(index)
+    }
+
+    fn costume_part(&mut self, expr: &Expr) {
+        if let Expr::Binary {
+            kind: BinaryOp::Join,
+            a,
+            b,
+        } = expr
+        {
+            self.costume_part(a);
+            self.costume_part(b);
+            return;
+        }
+        if let Some(value) = self.const_text(expr) {
+            let s = self.intern(&value);
+            self.code
+                .costume_parts
+                .push(crate::op::CostumePart::Text(s));
+            return;
+        }
+        if self.ty(expr) == Ty::Num {
+            let reg = self.emit_num(expr);
+            self.code
+                .costume_parts
+                .push(crate::op::CostumePart::Num(reg));
+        } else {
+            let reg = self.emit_val(expr);
+            self.code
+                .costume_parts
+                .push(crate::op::CostumePart::Val(reg));
+        }
     }
 
     fn costume_const(&mut self, name: &str) -> CostumeSrc {
@@ -1584,6 +2782,364 @@ impl<'a> Emit<'a> {
             _ => TextArg::Const(default.to_string()),
         }
     }
+}
+
+fn arithmetic_inner(expr: &Expr) -> Option<(u8, &Expr, &Expr)> {
+    let Expr::Binary { kind, a, b } = expr else {
+        return None;
+    };
+    arithmetic_kind(*kind).map(|kind| (kind, a.as_ref(), b.as_ref()))
+}
+
+fn arithmetic_kind(kind: BinaryOp) -> Option<u8> {
+    Some(match kind {
+        BinaryOp::Add => BIN_ADD,
+        BinaryOp::Sub => BIN_SUB,
+        BinaryOp::Mul => BIN_MUL,
+        BinaryOp::Div => BIN_DIV,
+        BinaryOp::Mod => BIN_MOD,
+        _ => return None,
+    })
+}
+
+fn const_num(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Num { value } => Some(num(*value)),
+        Expr::Bool { value } => Some(if *value { 1.0 } else { 0.0 }),
+        Expr::Binary { kind, a, b } => {
+            let a = const_num(a)?;
+            let b = const_num(b)?;
+            Some(match kind {
+                BinaryOp::Add => bin_num(BIN_ADD, a, b),
+                BinaryOp::Sub => bin_num(BIN_SUB, a, b),
+                BinaryOp::Mul => bin_num(BIN_MUL, a, b),
+                BinaryOp::Div => bin_num(BIN_DIV, a, b),
+                BinaryOp::Mod => bin_num(BIN_MOD, a, b),
+                BinaryOp::Lt => cmp_flag(CMP_LT, compare_nums(a, b)),
+                BinaryOp::Gt => cmp_flag(CMP_GT, compare_nums(a, b)),
+                BinaryOp::Eq => cmp_flag(CMP_EQ, compare_nums(a, b)),
+                BinaryOp::And => {
+                    f64::from(crate::value::truth_num(a) && crate::value::truth_num(b))
+                }
+                BinaryOp::Or => f64::from(crate::value::truth_num(a) || crate::value::truth_num(b)),
+                _ => return None,
+            })
+        }
+        Expr::Not { a } => {
+            let a = const_num(a)?;
+            Some(if crate::value::truth_num(a) { 0.0 } else { 1.0 })
+        }
+        Expr::Math { kind, a } => Some(un_num(math_kind(*kind), const_num(a)?)),
+        _ => None,
+    }
+}
+
+struct ConstCollect {
+    regs: HashMap<u64, u16>,
+    values: Vec<f64>,
+}
+
+impl ConstCollect {
+    fn new() -> Self {
+        let mut collect = Self {
+            regs: HashMap::new(),
+            values: Vec::new(),
+        };
+        collect.insert(0.0);
+        collect.insert(1.0);
+        collect
+    }
+
+    fn insert(&mut self, value: f64) {
+        if self.values.len() >= usize::from(u16::MAX) {
+            return;
+        }
+        let bits = value.to_bits();
+        if self.regs.contains_key(&bits) {
+            return;
+        }
+        let reg = self.values.len() as u16;
+        self.values.push(value);
+        self.regs.insert(bits, reg);
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        if let Some(value) = const_num(expr) {
+            self.insert(value);
+            return;
+        }
+        match expr {
+            Expr::Text { value } => self.insert(to_number(&Cell::text(value))),
+            Expr::Read { place } => self.place(place),
+            Expr::Binary { a, b, .. } => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => self.expr(a),
+            Expr::Num { .. }
+            | Expr::Bool { .. }
+            | Expr::Arg { .. }
+            | Expr::Clock { .. }
+            | Expr::ListLength { .. } => {}
+        }
+    }
+
+    fn place(&mut self, place: &Place) {
+        if let Some(index) = &place.index {
+            self.expr(index);
+        }
+    }
+
+    fn blocks(&mut self, blocks: &[Block]) {
+        for block in blocks {
+            self.stmt(&block.stmt);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Assign { to, value, .. } => {
+                self.place(to);
+                self.expr(value);
+            }
+            Stmt::Push { value, .. } => self.expr(value),
+            Stmt::Clear { .. } | Stmt::Return | Stmt::Comment { .. } => {}
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.expr(cond);
+                self.blocks(then);
+                self.blocks(otherwise);
+            }
+            Stmt::Repeat { times, body } => {
+                self.expr(times);
+                self.blocks(body);
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                self.expr(cond);
+                self.blocks(body);
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for arg in args {
+                    self.expr(arg);
+                }
+                for output in outputs {
+                    self.place(&output.to);
+                }
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for arg in args.iter().flatten() {
+                    self.expr(arg);
+                }
+                for output in outputs {
+                    self.place(&output.to);
+                }
+            }
+        }
+    }
+}
+
+fn const_text(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Text { value } => Some(value.clone()),
+        Expr::Binary {
+            kind: BinaryOp::Join,
+            a,
+            b,
+        } => Some(format!("{}{}", const_text(a)?, const_text(b)?)),
+        _ => None,
+    }
+}
+
+struct TextConstCollect {
+    regs: HashMap<String, u16>,
+    values: Vec<Arc<str>>,
+}
+
+impl TextConstCollect {
+    fn new() -> Self {
+        let mut collect = Self {
+            regs: HashMap::new(),
+            values: Vec::new(),
+        };
+        collect.insert("");
+        collect
+    }
+
+    fn insert(&mut self, value: &str) {
+        if self.values.len() >= usize::from(u16::MAX) || self.regs.contains_key(value) {
+            return;
+        }
+        let reg = self.values.len() as u16;
+        self.values.push(Arc::from(value));
+        self.regs.insert(value.to_owned(), reg);
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        if let Some(value) = const_text(expr) {
+            self.insert(&value);
+            return;
+        }
+        match expr {
+            Expr::Read { place } => self.place(place),
+            Expr::Binary { a, b, .. } => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => self.expr(a),
+            Expr::Num { .. }
+            | Expr::Text { .. }
+            | Expr::Bool { .. }
+            | Expr::Arg { .. }
+            | Expr::Clock { .. }
+            | Expr::ListLength { .. } => {}
+        }
+    }
+
+    fn place(&mut self, place: &Place) {
+        if let Some(index) = &place.index {
+            self.expr(index);
+        }
+    }
+
+    fn blocks(&mut self, blocks: &[Block]) {
+        for block in blocks {
+            self.stmt(&block.stmt);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Assign { to, value, .. } => {
+                self.place(to);
+                self.expr(value);
+            }
+            Stmt::Push { value, .. } => self.expr(value),
+            Stmt::Clear { .. } | Stmt::Return | Stmt::Comment { .. } => {}
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.expr(cond);
+                self.blocks(then);
+                self.blocks(otherwise);
+            }
+            Stmt::Repeat { times, body } => {
+                self.expr(times);
+                self.blocks(body);
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                self.expr(cond);
+                self.blocks(body);
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for arg in args {
+                    self.expr(arg);
+                }
+                for output in outputs {
+                    self.place(&output.to);
+                }
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for arg in args.iter().flatten() {
+                    self.expr(arg);
+                }
+                for output in outputs {
+                    self.place(&output.to);
+                }
+            }
+        }
+    }
+}
+
+fn cache_dep(slot: Slot) -> Option<CacheDep> {
+    match slot {
+        Slot::Num(slot) => Some(CacheDep::Num(slot)),
+        Slot::Nums { base, .. } => Some(CacheDep::Num(base)),
+        Slot::Val(slot) => Some(CacheDep::Val(slot)),
+        Slot::Vals { base, .. } => Some(CacheDep::Val(base)),
+        Slot::List(slot) => Some(CacheDep::List(slot)),
+        Slot::Empty => None,
+    }
+}
+
+fn add_dep(deps: &mut Vec<CacheDep>, dep: CacheDep) {
+    if !deps.contains(&dep) {
+        deps.push(dep);
+    }
+}
+
+fn collect_text_consts(project: &Project) -> (HashMap<String, u16>, Vec<Arc<str>>) {
+    let mut collect = TextConstCollect::new();
+    for builtin in Builtin::ALL {
+        for param in builtin.params() {
+            if let DefaultValue::Text(value) = param.default {
+                collect.insert(value);
+            }
+        }
+    }
+    for func in &project.functions {
+        collect.blocks(&func.body);
+    }
+    collect.blocks(&project.init);
+    collect.blocks(&project.frame);
+    (collect.regs, collect.values)
+}
+
+fn collect_scalar_slots(sem: &Sem) -> Vec<u32> {
+    let mut slots = Vec::new();
+    for global in &sem.globals {
+        if let Slot::Num(slot) = global.slot {
+            slots.push(slot);
+        }
+    }
+    for locals in &sem.func_locals {
+        for local in locals {
+            if let Slot::Num(slot) = local.slot {
+                slots.push(slot);
+            }
+        }
+    }
+    slots
+}
+
+fn collect_val_slots(sem: &Sem) -> Vec<u32> {
+    let mut slots = Vec::new();
+    for global in &sem.globals {
+        if let Slot::Val(slot) = global.slot {
+            slots.push(slot);
+        }
+    }
+    for locals in &sem.func_locals {
+        for local in locals {
+            if let Slot::Val(slot) = local.slot {
+                slots.push(slot);
+            }
+        }
+    }
+    slots
+}
+
+fn collect_consts(project: &Project) -> (HashMap<u64, u16>, Vec<f64>) {
+    let mut collect = ConstCollect::new();
+    for builtin in Builtin::ALL {
+        for param in builtin.params() {
+            match param.default {
+                DefaultValue::Num(value) => collect.insert(num(value)),
+                DefaultValue::Flag(value) => collect.insert(f64::from(value)),
+                DefaultValue::Text(value) => collect.insert(to_number(&Cell::text(value))),
+            }
+        }
+    }
+    for func in &project.functions {
+        collect.blocks(&func.body);
+    }
+    collect.blocks(&project.init);
+    collect.blocks(&project.frame);
+    (collect.regs, collect.values)
 }
 
 enum TextArg {

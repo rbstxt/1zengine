@@ -1,11 +1,8 @@
 //! 座標、色、ベジェ。描画命令の引数は `ez_core::draw` のコメントに合わせる。
 
-use crate::value::{num, scratch_atan_deg, scratch_clamp, scratch_cos, scratch_sin};
+use crate::value::{num, scratch_atan_deg, scratch_clamp};
 
-pub(crate) fn rotate(x: f64, y: f64, angle: f64, scale: f64) -> (f64, f64) {
-    let (x, y, angle, scale) = (num(x), num(y), num(angle), num(scale));
-    let c = scratch_cos(angle);
-    let s = scratch_sin(angle);
+pub(crate) fn rotate_trig(x: f64, y: f64, c: f64, s: f64, scale: f64) -> (f64, f64) {
     (scale * (x * c + y * s), scale * (y * c - x * s))
 }
 
@@ -138,7 +135,7 @@ mod tests {
 
     #[test]
     fn geometry_and_color() {
-        let (x, y) = rotate(1.0, 0.0, 90.0, 2.0);
+        let (x, y) = rotate_trig(1.0, 0.0, 0.0, 1.0, 2.0);
         assert_eq!(x, 0.0);
         assert_eq!(y, -2.0);
         assert_eq!(distance(0.0, 0.0, 3.0, 4.0), 5.0);

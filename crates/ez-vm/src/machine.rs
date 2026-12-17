@@ -6,11 +6,11 @@ use std::sync::Arc;
 use ez_core::{BlockId, DrawCommand, DrawKind};
 
 use crate::Value;
-use crate::easing::{self, DYN, EaseIn, element_offset, eval, unit_out};
+use crate::easing::{self, DYN, EaseIn, EaseShape, element_offset, eval_with_shape, unit_out};
 use crate::error::{Diagnostic, RuntimeError};
 use crate::geom::{
     Cubic, bezier_at, clamp_value, direction, distance, f32_finite, hsv_to_rgb, parse_points,
-    rotate, shape_kind,
+    rotate_trig, shape_kind,
 };
 use crate::op::{
     BatchStore, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst,
@@ -19,8 +19,9 @@ use crate::op::{
 use crate::program::ClockNow;
 use crate::program::{NameKind, Program, lookup_prefix};
 use crate::value::{
-    Cell, UN_ROUND, bin_num, cmp_flag, compare, compare_nums, finite_i64, join_cells, list_index,
-    num, number_string, scratch_atan_deg, scratch_mod, to_number, truth, truth_num, un_num,
+    BIN_ADD, Cell, UN_ROUND, bin_num, cmp_flag, compare, compare_nums, finite_i64, join_cells,
+    list_index, num, number_string, scratch_atan_deg, scratch_cos, scratch_mod, scratch_sin,
+    to_number, truth, truth_num, un_num,
 };
 use ez_curve::{BatchOrder, CurveKind};
 
@@ -40,6 +41,34 @@ struct Effects {
     mosaic: f64,
 }
 
+struct JoinEntry {
+    _a: Cell,
+    _b: Cell,
+    out: Arc<str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct JoinKey {
+    a_tag: u8,
+    a: u64,
+    b_tag: u8,
+    b: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EaseShapeKey {
+    kind: u8,
+    values: [u64; 6],
+}
+
+type EaseShapeCacheEntry = (EaseShapeKey, EaseShape);
+type DirectionCacheEntry = ([u64; 4], f64);
+
+struct LetterScan {
+    _owner: Arc<str>,
+    units: Vec<u16>,
+}
+
 /// 変換済みプログラムを、時刻を変えて繰り返し実行する。
 pub struct Machine {
     program: Arc<Program>,
@@ -54,19 +83,36 @@ pub struct Machine {
     lists: Vec<Vec<Cell>>,
     list_undo: Vec<Option<ListUndo>>,
     dirty_lists: Vec<u32>,
+    record: bool,
     nreg: Vec<f64>,
     vreg: Vec<Cell>,
     ret: Vec<u32>,
     effects: Effects,
     clock: ClockNow,
-    block: Option<BlockId>,
     steps: u32,
     frame_step_limit: u32,
     step_kind: &'static str,
     bezier_cache: Option<(String, Arc<[Cubic]>)>,
+    trig_cache: [(u64, f64, f64); 8],
+    trig_cache_len: usize,
+    trig_cache_next: usize,
+    ease_shape_cache: [Option<EaseShapeCacheEntry>; 64],
+    direction_cache: [Option<DirectionCacheEntry>; 64],
+    cam_cache: Option<Cam>,
+    letter_cache: HashMap<u16, Arc<str>>,
+    letter_scan: HashMap<usize, LetterScan>,
+    join_cache: HashMap<JoinKey, JoinEntry>,
     diags: Vec<Diagnostic>,
+    init_diags: Vec<Diagnostic>,
     miss_names: HashSet<String>,
     miss_prefix: HashSet<(u32, i64)>,
+    init_miss_names: HashSet<String>,
+    init_miss_prefix: HashSet<(u32, i64)>,
+    reused_init: bool,
+    #[cfg(feature = "op-counts")]
+    op_counts: std::collections::BTreeMap<&'static str, u64>,
+    #[cfg(feature = "op-counts")]
+    ip_counts: std::collections::BTreeMap<u32, u64>,
     empty: Arc<str>,
 }
 
@@ -78,6 +124,83 @@ impl Machine {
         machine.run(machine.program.code.init_ip, &mut Vec::new())?;
         machine.snapshot();
         Ok(machine)
+    }
+
+    /// `init` の入力と変数の並びが同じなら、前の機械の `init` 直後の状態を使い回す。
+    /// 少しでも違えば `init` を実行し直す。
+    pub fn with_program(previous: Machine, program: Arc<Program>) -> Result<Self, RuntimeError> {
+        if previous.program.init_key != program.init_key
+            || previous.program.layout_key != program.layout_key
+        {
+            return Self::new(program);
+        }
+        let mut machine = previous;
+        machine.restore();
+        machine.program = program;
+        machine
+            .nreg
+            .resize(machine.program.code.nregs as usize, 0.0);
+        machine
+            .vreg
+            .resize(machine.program.code.vregs as usize, Cell::num(0.0));
+        machine.ret.resize(machine.program.code.func_entry.len(), 0);
+        let const_count = machine.program.code.const_count as usize;
+        let consts = machine.program.code.consts[..const_count].to_vec();
+        for (reg, value) in consts.into_iter().enumerate() {
+            machine.nw(reg as u16, value);
+        }
+        machine.sync_num_regs();
+        let text_count = machine.program.code.text_count as usize;
+        let texts = machine.program.code.strs[..text_count].to_vec();
+        for (reg, text) in texts.into_iter().enumerate() {
+            machine.vw(reg as u16, Cell::Text(text));
+        }
+        machine.sync_val_regs();
+        machine.effects = Effects::default();
+        machine.bezier_cache = None;
+        machine.diags = machine.init_diags.clone();
+        machine.miss_names = machine.init_miss_names.clone();
+        machine.miss_prefix = machine.init_miss_prefix.clone();
+        machine.reused_init = true;
+        Ok(machine)
+    }
+
+    /// 直前の `with_program` で `init` を使い回したか。
+    pub fn reused_init(&self) -> bool {
+        self.reused_init
+    }
+
+    #[cfg(feature = "op-counts")]
+    pub fn clear_op_counts(&mut self) {
+        self.op_counts.clear();
+        self.ip_counts.clear();
+    }
+
+    #[cfg(feature = "op-counts")]
+    pub fn op_counts(&self) -> &std::collections::BTreeMap<&'static str, u64> {
+        &self.op_counts
+    }
+
+    #[cfg(feature = "op-counts")]
+    pub fn op_hotspots(&self, limit: usize) -> Vec<String> {
+        let mut entries: Vec<_> = self.ip_counts.iter().collect();
+        entries.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+        entries
+            .into_iter()
+            .take(limit)
+            .map(|(ip, count)| {
+                let block = self.block_at(*ip).map(|id| id.0).unwrap_or(0);
+                let op = self
+                    .program
+                    .code
+                    .ops
+                    .get(*ip as usize)
+                    .copied()
+                    .map(crate::op::op_name)
+                    .unwrap_or("?");
+                format!("{ip}#{block}:{op}:{count}")
+            })
+            .collect()
     }
 
     /// `out` を空にして、`init` 直後の変数から `frame` を 1 回実行する。
@@ -93,7 +216,6 @@ impl Machine {
         self.clock = self.program.clock.at(seconds);
         self.steps = self.frame_step_limit;
         self.step_kind = "フレーム";
-        self.block = None;
     }
 
     /// 直前のフレーム（まだフレームが無ければ `init` の直後）の値。添字は 1 から。
@@ -104,7 +226,7 @@ impl Machine {
                 if index.is_some() {
                     return None;
                 }
-                self.nums.get(slot as usize).copied().map(Value::Num)
+                Some(Value::Num(self.get_num(slot)))
             }
             NameKind::Nums { base, len } => {
                 let index = index?;
@@ -120,7 +242,7 @@ impl Machine {
                 if index.is_some() {
                     return None;
                 }
-                self.vals.get(slot as usize).map(Cell::to_value)
+                Some(self.get_val(slot).to_value())
             }
             NameKind::Vals { base, len } => {
                 let index = index?;
@@ -166,7 +288,7 @@ impl Machine {
         let lists = vec![Vec::new(); program.list_count as usize];
         let nregs = program.code.nregs as usize;
         let vregs = program.code.vregs as usize;
-        Self {
+        let mut machine = Self {
             ret: vec![0; program.code.func_entry.len()],
             num_base: nums.clone(),
             num_stamp: vec![0; nums.len()],
@@ -178,6 +300,7 @@ impl Machine {
             vals,
             list_undo: (0..lists.len()).map(|_| None).collect(),
             dirty_lists: Vec::new(),
+            record: false,
             lists,
             nreg: vec![0.0; nregs],
             vreg: vec![Cell::num(0.0); vregs],
@@ -188,40 +311,86 @@ impl Machine {
                 section: 0.0,
                 lyric: 0.0,
             },
-            block: None,
             steps: FRAME_STEP_LIMIT,
             frame_step_limit: FRAME_STEP_LIMIT,
             step_kind: "初期化",
             bezier_cache: None,
+            trig_cache: [(0.0f64.to_bits(), 1.0, 0.0); 8],
+            trig_cache_len: 1,
+            trig_cache_next: 1,
+            ease_shape_cache: [None; 64],
+            direction_cache: [None; 64],
+            cam_cache: None,
+            letter_cache: HashMap::new(),
+            letter_scan: HashMap::new(),
+            join_cache: HashMap::new(),
             diags: Vec::new(),
+            init_diags: Vec::new(),
             miss_names: HashSet::new(),
             miss_prefix: HashSet::new(),
+            init_miss_names: HashSet::new(),
+            init_miss_prefix: HashSet::new(),
+            reused_init: false,
+            #[cfg(feature = "op-counts")]
+            op_counts: std::collections::BTreeMap::new(),
+            #[cfg(feature = "op-counts")]
+            ip_counts: std::collections::BTreeMap::new(),
             empty: Arc::from(""),
             program,
-        }
+        };
+        machine.sync_num_regs();
+        machine.sync_val_regs();
+        machine
     }
 
     fn snapshot(&mut self) {
         self.num_base.clone_from(&self.nums);
+        let num_reg_slots = &self.program.code.num_reg_slots;
+        let nreg = &self.nreg;
+        let num_base = &mut self.num_base;
+        for &(slot, reg) in num_reg_slots {
+            num_base[slot as usize] = nreg[reg as usize];
+        }
         self.val_base.clone_from(&self.vals);
+        let val_reg_slots = &self.program.code.val_reg_slots;
+        let vreg = &self.vreg;
+        let val_base = &mut self.val_base;
+        for &(slot, reg) in val_reg_slots {
+            val_base[slot as usize] = vreg[reg as usize].clone();
+        }
         self.dirty_nums.clear();
         self.dirty_vals.clear();
         self.dirty_lists.clear();
         self.num_stamp.fill(0);
         self.val_stamp.fill(0);
         self.list_undo.fill_with(|| None);
+        self.init_diags = self.diags.clone();
+        self.init_miss_names = self.miss_names.clone();
+        self.init_miss_prefix = self.miss_prefix.clone();
+        self.record = true;
     }
 
     fn restore(&mut self) {
-        for &slot in &self.dirty_nums {
+        for dirty_index in 0..self.dirty_nums.len() {
+            let slot = self.dirty_nums[dirty_index];
             let index = slot as usize;
-            self.nums[index] = self.num_base[index];
+            if let Some(reg) = self.num_reg(slot) {
+                self.nw(reg, self.num_base[index]);
+            } else {
+                self.nums[index] = self.num_base[index];
+            }
             self.num_stamp[index] = 0;
         }
         self.dirty_nums.clear();
-        for &slot in &self.dirty_vals {
+        for dirty_index in 0..self.dirty_vals.len() {
+            let slot = self.dirty_vals[dirty_index];
             let index = slot as usize;
-            self.vals[index] = self.val_base[index].clone();
+            let value = self.val_base[index].clone();
+            if let Some(reg) = self.val_reg(slot) {
+                self.vw(reg, value);
+            } else {
+                self.vals[index] = value;
+            }
             self.val_stamp[index] = 0;
         }
         self.dirty_vals.clear();
@@ -247,13 +416,24 @@ impl Machine {
 
     fn run(&mut self, start: u32, out: &mut Vec<DrawCommand>) -> Result<(), RuntimeError> {
         let mut pc = start;
+        // `exec` は残り回数を見ないので、メモリではなくレジスタで数える。
+        let mut steps = self.steps;
         loop {
-            self.tick()?;
+            let ip = pc;
+            if steps == 0 {
+                return Err(self.step_error(ip));
+            }
+            steps -= 1;
             let Some(op) = self.program.code.ops.get(pc as usize).copied() else {
-                return Err(self.internal());
+                return Err(self.internal(ip));
             };
+            #[cfg(feature = "op-counts")]
+            {
+                *self.op_counts.entry(crate::op::op_name(op)).or_insert(0) += 1;
+                *self.ip_counts.entry(ip).or_insert(0) += 1;
+            }
             pc += 1;
-            self.exec(op, &mut pc, out)?;
+            steps = self.exec(op, &mut pc, out, ip, steps)?;
             if matches!(op, Op::Stop) {
                 break;
             }
@@ -266,10 +446,11 @@ impl Machine {
         op: Op,
         pc: &mut u32,
         out: &mut Vec<DrawCommand>,
-    ) -> Result<(), RuntimeError> {
+        ip: u32,
+        steps: u32,
+    ) -> Result<u32, RuntimeError> {
         match op {
             Op::Stop => {}
-            Op::SetBlock(id) => self.block = Some(BlockId(id)),
             Op::NImm { dst, c } => {
                 let value = self.const_n(c);
                 self.nw(dst, value);
@@ -277,13 +458,73 @@ impl Machine {
             Op::NCopy { dst, src } => self.nw(dst, self.nr(src)),
             Op::NLoad { dst, slot } => self.nw(dst, self.get_num(slot)),
             Op::NStore { slot, src } => self.set_num(slot, self.nr(src)),
+            Op::NStoreFixed { slot, reg, src } => {
+                let value = self.nr(src);
+                self.set_fixed_num(slot, reg, value);
+            }
+            Op::NMove { dst, src } => {
+                let value = self.get_num(src);
+                self.set_num(dst, value);
+            }
+            Op::NBinStore { kind, slot, a, b } => {
+                let value = bin_num(kind, self.nr(a), self.nr(b));
+                self.set_num(slot, value);
+            }
+            Op::NBinStoreFixed {
+                kind,
+                slot,
+                reg,
+                a,
+                b,
+            } => {
+                let value = bin_num(kind, self.nr(a), self.nr(b));
+                self.set_fixed_num(slot, reg, value);
+            }
+            Op::NBinHowFixed {
+                kind,
+                how,
+                slot,
+                reg,
+                a,
+                b,
+            } => {
+                let value = num(bin_num(kind, self.nr(a), self.nr(b)));
+                let current = num(self.nr(reg));
+                let next = if how == HOW_ADD {
+                    current + value
+                } else {
+                    current * value
+                };
+                self.set_fixed_num(slot, reg, next);
+            }
             Op::NAddTo { slot, src } => {
                 let next = num(self.get_num(slot)) + num(self.nr(src));
                 self.set_num(slot, next);
             }
+            Op::NAddToFixed { slot, reg, src } => {
+                let next = num(self.nr(reg)) + num(self.nr(src));
+                self.set_fixed_num(slot, reg, next);
+            }
+            Op::NAddToFixed2 {
+                slot_a,
+                reg_a,
+                src_a,
+                slot_b,
+                reg_b,
+                src_b,
+            } => {
+                let next = num(self.nr(reg_a)) + num(self.nr(src_a));
+                self.set_fixed_num(slot_a, reg_a, next);
+                let next = num(self.nr(reg_b)) + num(self.nr(src_b));
+                self.set_fixed_num(slot_b, reg_b, next);
+            }
             Op::NMulTo { slot, src } => {
                 let next = num(self.get_num(slot)) * num(self.nr(src));
                 self.set_num(slot, next);
+            }
+            Op::NMulToFixed { slot, reg, src } => {
+                let next = num(self.nr(reg)) * num(self.nr(src));
+                self.set_fixed_num(slot, reg, next);
             }
             Op::NLoadAt {
                 dst,
@@ -291,6 +532,21 @@ impl Machine {
                 len,
                 idx,
             } => self.nw(dst, self.load_num_at(base, len, idx).unwrap_or(0.0)),
+            Op::NLoadAtBin {
+                kind,
+                dst,
+                base,
+                len,
+                a,
+                b,
+            } => {
+                let index = bin_num(kind, self.nr(a), self.nr(b));
+                let value = self
+                    .elem_raw(base, len, index)
+                    .map(|slot| self.raw_num(slot))
+                    .unwrap_or(0.0);
+                self.nw(dst, value);
+            }
             Op::NStoreAt {
                 base,
                 len,
@@ -308,7 +564,7 @@ impl Machine {
                 src,
             } => {
                 if let Some(at) = self.elem(base, len, idx) {
-                    let next = num(self.get_num(at)) + num(self.nr(src));
+                    let next = num(self.raw_num(at)) + num(self.nr(src));
                     self.set_num(at, next);
                 }
             }
@@ -319,14 +575,154 @@ impl Machine {
                 src,
             } => {
                 if let Some(at) = self.elem(base, len, idx) {
-                    let next = num(self.get_num(at)) * num(self.nr(src));
+                    let next = num(self.raw_num(at)) * num(self.nr(src));
                     self.set_num(at, next);
                 }
             }
             Op::NBin { kind, dst, a, b } => self.nw(dst, bin_num(kind, self.nr(a), self.nr(b))),
+            Op::NBin3 {
+                outer,
+                inner,
+                inner_left,
+                dst,
+                a,
+                b,
+                c,
+            } => {
+                let inner = bin_num(inner, self.nr(a), self.nr(b));
+                let value = if inner_left != 0 {
+                    bin_num(outer, inner, self.nr(c))
+                } else {
+                    bin_num(outer, self.nr(c), inner)
+                };
+                self.nw(dst, value);
+            }
+            Op::NBin4 {
+                outer,
+                left,
+                right,
+                dst,
+                a,
+                b,
+                c,
+                d,
+            } => {
+                let left = bin_num(left, self.nr(a), self.nr(b));
+                let right = bin_num(right, self.nr(c), self.nr(d));
+                self.nw(dst, bin_num(outer, left, right));
+            }
+            Op::NBinVar {
+                kind,
+                dst,
+                a,
+                b,
+                slots,
+            } => {
+                let a = if slots & 1 != 0 {
+                    self.get_num(u32::from(a))
+                } else {
+                    self.nr(a)
+                };
+                let b = if slots & 2 != 0 {
+                    self.get_num(u32::from(b))
+                } else {
+                    self.nr(b)
+                };
+                self.nw(dst, bin_num(kind, a, b));
+            }
+            Op::NBinVal {
+                kind,
+                dst,
+                a,
+                b,
+                vals,
+            } => {
+                let a = if vals & 1 != 0 {
+                    to_number(self.vref(a))
+                } else {
+                    self.nr(a)
+                };
+                let b = if vals & 2 != 0 {
+                    to_number(self.vref(b))
+                } else {
+                    self.nr(b)
+                };
+                self.nw(dst, bin_num(kind, a, b));
+            }
+            Op::NBinLoadAt {
+                kind,
+                index_kind,
+                dst,
+                value: value_dst,
+                base,
+                len,
+                a,
+                b,
+                other,
+                array_first,
+            } => {
+                let index = bin_num(index_kind, self.nr(a), self.nr(b));
+                let value = self
+                    .elem_raw(base, len, index)
+                    .map(|slot| self.raw_num(slot))
+                    .unwrap_or(0.0);
+                self.nw(value_dst, value);
+                let other = self.nr(other);
+                let (left, right) = if array_first != 0 {
+                    (value, other)
+                } else {
+                    (other, value)
+                };
+                self.nw(dst, bin_num(kind, left, right));
+            }
             Op::NUn { kind, dst, a } => self.nw(dst, un_num(kind, self.nr(a))),
             Op::NCmp { kind, dst, a, b } => {
                 self.nw(dst, cmp_flag(kind, compare_nums(self.nr(a), self.nr(b))))
+            }
+            Op::NCmpVar {
+                kind,
+                dst,
+                a,
+                b,
+                slots,
+            } => {
+                let a = if slots & 1 != 0 {
+                    self.get_num(u32::from(a))
+                } else {
+                    self.nr(a)
+                };
+                let b = if slots & 2 != 0 {
+                    self.get_num(u32::from(b))
+                } else {
+                    self.nr(b)
+                };
+                self.nw(dst, cmp_flag(kind, compare_nums(a, b)));
+            }
+            Op::NCmpVal {
+                kind,
+                dst,
+                a,
+                b,
+                vals,
+            } => {
+                let a = if vals & 1 != 0 {
+                    to_number(self.vref(a))
+                } else {
+                    self.nr(a)
+                };
+                let b = if vals & 2 != 0 {
+                    to_number(self.vref(b))
+                } else {
+                    self.nr(b)
+                };
+                self.nw(dst, cmp_flag(kind, compare_nums(a, b)));
+            }
+            Op::NRepeat { counter, limit, ip } => {
+                let next = bin_num(BIN_ADD, self.nr(counter), 1.0);
+                self.nw(counter, next);
+                if compare_nums(next, self.nr(limit)) < 0 {
+                    *pc = ip;
+                }
             }
             Op::NTruth { dst, src } => self.nw(dst, f64::from(truth_num(self.nr(src)))),
             Op::Jump(ip) => *pc = ip,
@@ -340,6 +736,46 @@ impl Machine {
                     *pc = ip;
                 }
             }
+            Op::JumpCmpIf { kind, a, b, ip } => {
+                if cmp_flag(kind, compare_nums(self.nr(a), self.nr(b))) != 0.0 {
+                    *pc = ip;
+                }
+            }
+            Op::JumpCmpIfNot { kind, a, b, ip } => {
+                if cmp_flag(kind, compare_nums(self.nr(a), self.nr(b))) == 0.0 {
+                    *pc = ip;
+                }
+            }
+            Op::JumpCmpNumAtIf { cmp, ip } => {
+                if self.num_at_cmp(cmp) {
+                    *pc = ip;
+                }
+            }
+            Op::JumpCmpNumAtIfNot { cmp, ip } => {
+                if !self.num_at_cmp(cmp) {
+                    *pc = ip;
+                }
+            }
+            Op::JumpContainsIf { hay, needle, ip } => {
+                if self.contains_regs(hay, needle) {
+                    *pc = ip;
+                }
+            }
+            Op::JumpContainsIfNot { hay, needle, ip } => {
+                if !self.contains_regs(hay, needle) {
+                    *pc = ip;
+                }
+            }
+            Op::JumpVIf { r, ip } => {
+                if truth(self.vref(r)) {
+                    *pc = ip;
+                }
+            }
+            Op::JumpVIfNot { r, ip } => {
+                if !truth(self.vref(r)) {
+                    *pc = ip;
+                }
+            }
             Op::VImm { dst, s } => self.vw(dst, Cell::Text(self.str_at(s))),
             Op::VBool { dst, v } => self.vw(dst, Cell::Bool(v != 0)),
             Op::VFromNum { dst, src } => self.vw(dst, Cell::Num(self.nr(src))),
@@ -347,6 +783,10 @@ impl Machine {
             Op::VToNum { dst, src } => self.nw(dst, to_number(self.vref(src))),
             Op::VLoad { dst, slot } => self.vw(dst, self.get_val(slot)),
             Op::VStore { slot, src } => self.set_val(slot, self.vr(src)),
+            Op::VMove { dst, src } => {
+                let value = self.get_val(src);
+                self.set_val(dst, value);
+            }
             Op::VLoadNumAt {
                 dst,
                 base,
@@ -354,7 +794,7 @@ impl Machine {
                 idx,
             } => {
                 let cell = match self.elem(base, len, idx) {
-                    Some(slot) => Cell::Num(self.get_num(slot)),
+                    Some(slot) => Cell::Num(self.raw_num(slot)),
                     None => Cell::Text(Arc::clone(&self.empty)),
                 };
                 self.vw(dst, cell);
@@ -372,7 +812,23 @@ impl Machine {
                 self.set_val(slot, joined);
             }
             Op::VJoin { dst, a, b } => {
-                let joined = join_cells(self.vref(a), self.vref(b));
+                let a = self.vr(a);
+                let b = self.vr(b);
+                let joined = self.join_cached(&a, &b);
+                self.vw(dst, joined);
+            }
+            Op::VJoinMixed { dst, a, b, nums } => {
+                let a = if nums & 1 != 0 {
+                    Cell::Num(self.nr(a))
+                } else {
+                    self.vr(a)
+                };
+                let b = if nums & 2 != 0 {
+                    Cell::Num(self.nr(b))
+                } else {
+                    self.vr(b)
+                };
+                let joined = self.join_cached(&a, &b);
                 self.vw(dst, joined);
             }
             Op::VCmp { kind, dst, a, b } => {
@@ -385,17 +841,24 @@ impl Machine {
                 self.nw(dst, len);
             }
             Op::VLetter { dst, s, i } => {
-                let letter = with_cell_str(self.vref(s), |text| {
-                    crate::value::letter_of(self.nr(i), text)
-                });
+                let index = self.nr(i);
+                let text = match self.vref(s) {
+                    Cell::Text(text) => Some(Arc::clone(text)),
+                    _ => None,
+                };
+                let unit = if let Some(text) = text {
+                    self.letter_unit_cached(index, text)
+                } else {
+                    with_cell_str(self.vref(s), |text| crate::value::letter_unit(index, text))
+                };
+                let letter = match unit {
+                    Some(unit) => self.letter_cell(unit),
+                    None => Cell::Text(Arc::clone(&self.empty)),
+                };
                 self.vw(dst, letter);
             }
             Op::VContains { dst, hay, needle } => {
-                let yes = with_cell_str(self.vref(hay), |hay| {
-                    with_cell_str(self.vref(needle), |needle| {
-                        crate::value::contains(hay, needle)
-                    })
-                });
+                let yes = self.contains_regs(hay, needle);
                 self.nw(dst, f64::from(yes));
             }
             Op::VLoadAt {
@@ -458,6 +921,19 @@ impl Machine {
                 self.nw(dst, len as f64);
             }
             Op::LLoad { dst, list, idx } => self.vw(dst, self.list_get(list, idx)),
+            Op::LLoadNum { dst, list, idx } => {
+                self.nw(dst, to_number(self.list_ref(list, idx)));
+            }
+            Op::LLoadNumBin {
+                kind,
+                dst,
+                list,
+                a,
+                b,
+            } => {
+                let index = bin_num(kind, self.nr(a), self.nr(b));
+                self.nw(dst, to_number(self.list_ref_raw(list, index)));
+            }
             Op::LStore { list, idx, src } => self.list_set(list, idx, self.vr(src)),
             Op::LAdd { list, idx, src } => {
                 let next = num(to_number(self.list_ref(list, idx))) + num(self.nr(src));
@@ -483,9 +959,15 @@ impl Machine {
                 self.set_val(slot, cell);
             }
             Op::Clock { dst, kind } => self.nw(dst, self.clock_kind(kind)),
-            Op::Call { func } => {
-                let Some(entry) = self.program.code.func_entry.get(func as usize).copied() else {
-                    return Err(self.internal());
+            Op::Call(index) => {
+                let program = Arc::clone(&self.program);
+                let Some(inst) = program.code.calls.get(index as usize) else {
+                    return Err(self.internal(ip));
+                };
+                self.call_moves(inst);
+                let func = inst.func;
+                let Some(entry) = program.code.func_entry.get(func as usize).copied() else {
+                    return Err(self.internal(ip));
                 };
                 if let Some(slot) = self.ret.get_mut(func as usize) {
                     *slot = *pc;
@@ -497,31 +979,31 @@ impl Machine {
             }
             Op::Ease(index) => {
                 let Some(inst) = self.program.code.eases.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_ease(inst);
             }
             Op::Batch(index) => {
                 let Some(inst) = self.program.code.batches.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
-                self.exec_batch(inst)?;
+                return self.exec_batch(inst, ip, steps);
             }
             Op::Bezier(index) => {
                 let Some(inst) = self.program.code.beziers.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_bezier(inst);
             }
             Op::Rotate(index) => {
                 let Some(inst) = self.program.code.rotates.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_rotate(inst);
             }
             Op::Distance(index) => {
                 let Some(inst) = self.program.code.distances.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_one(
                     inst,
@@ -535,21 +1017,19 @@ impl Machine {
             }
             Op::Direction(index) => {
                 let Some(inst) = self.program.code.directions.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
-                self.exec_one(
-                    inst,
-                    direction(
-                        self.nr(inst.a),
-                        self.nr(inst.b),
-                        self.nr(inst.c),
-                        self.nr(inst.d),
-                    ),
+                let value = self.direction_cached(
+                    self.nr(inst.a),
+                    self.nr(inst.b),
+                    self.nr(inst.c),
+                    self.nr(inst.d),
                 );
+                self.exec_one(inst, value);
             }
             Op::ClampB(index) => {
                 let Some(inst) = self.program.code.clamps.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_one(
                     inst,
@@ -558,13 +1038,13 @@ impl Machine {
             }
             Op::Draw(index) => {
                 let Some(inst) = self.program.code.draws.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_draw(inst, out);
             }
             Op::Shock(index) => {
                 let Some(inst) = self.program.code.shocks.get(index as usize).copied() else {
-                    return Err(self.internal());
+                    return Err(self.internal(ip));
                 };
                 self.exec_shock(inst, out);
             }
@@ -580,7 +1060,70 @@ impl Machine {
                 }
             }
         }
-        Ok(())
+        Ok(steps)
+    }
+
+    fn eval_ease(&mut self, kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
+        let shape = self.ease_shape(kind, input);
+        eval_with_shape(kind, input, shape)
+    }
+
+    fn ease_shape(&mut self, kind: CurveKind, input: EaseIn) -> EaseShape {
+        let key = EaseShapeKey {
+            kind: kind as u8,
+            values: [
+                num(input.beat).to_bits(),
+                num(input.start).to_bits(),
+                num(input.length).to_bits(),
+                num(input.offset).to_bits(),
+                num(input.power).to_bits(),
+                num(input.speed).to_bits(),
+            ],
+        };
+        let mut mix = u64::from(key.kind);
+        for part in key.values {
+            mix = mix.rotate_left(17) ^ part;
+        }
+        let at = (mix as usize) & (self.ease_shape_cache.len() - 1);
+        if let Some((cached, shape)) = self.ease_shape_cache[at]
+            && cached == key
+        {
+            return shape;
+        }
+        let shape = easing::shape(kind, input);
+        self.ease_shape_cache[at] = Some((key, shape));
+        shape
+    }
+
+    fn call_moves(&mut self, inst: &crate::op::CallInst) {
+        for mv in &inst.moves {
+            match *mv {
+                crate::op::CallMove::Num { slot, src } => {
+                    let value = self.nr(src);
+                    if self.get_num(slot).to_bits() != value.to_bits() {
+                        self.set_num(slot, value);
+                    }
+                }
+                crate::op::CallMove::NumVal { slot, src } => {
+                    let value = to_number(self.vref(src));
+                    if self.get_num(slot).to_bits() != value.to_bits() {
+                        self.set_num(slot, value);
+                    }
+                }
+                crate::op::CallMove::Val { slot, src } => {
+                    if !same_cell(self.vref(src), self.val_ref(slot)) {
+                        let value = self.vr(src);
+                        self.set_val(slot, value);
+                    }
+                }
+                crate::op::CallMove::ValNum { slot, src } => {
+                    let value = Cell::Num(self.nr(src));
+                    if !same_cell(&value, self.val_ref(slot)) {
+                        self.set_val(slot, value);
+                    }
+                }
+            }
+        }
     }
 
     fn exec_ease(&mut self, inst: crate::op::EaseInst) {
@@ -588,7 +1131,7 @@ impl Machine {
             self.apply_num(inst.dest, inst.how, 0.0);
             return;
         };
-        let (value, inn, outn) = eval(kind, self.ease_in(inst));
+        let (value, inn, outn) = self.eval_ease(kind, self.ease_in(inst));
         if inst.how == HOW_MUL && kind == CurveKind::InOut {
             let current = num(self.dest_num(inst.dest));
             self.dest_set_num(inst.dest, current * num(inn) + num(outn));
@@ -597,7 +1140,12 @@ impl Machine {
         }
     }
 
-    fn exec_batch(&mut self, inst: crate::op::BatchInst) -> Result<(), RuntimeError> {
+    fn exec_batch(
+        &mut self,
+        inst: crate::op::BatchInst,
+        ip: u32,
+        mut steps: u32,
+    ) -> Result<u32, RuntimeError> {
         let count = un_num(UN_ROUND, self.nr(inst.count));
         let len = match inst.store {
             BatchStore::Num { len, .. } | BatchStore::Val { len, .. } => len as usize,
@@ -606,14 +1154,17 @@ impl Machine {
         let count = count.min(len as f64);
         let start = num(self.nr(inst.start_index)).floor();
         let Some(kind) = self.ease_kind(inst.kind, inst.kind_reg) else {
-            return Ok(());
+            return Ok(steps);
         };
         let Some(order) = self.batch_order(inst.order, inst.order_reg) else {
-            return Ok(());
+            return Ok(steps);
         };
         let mut n = 0.0;
         while n < count {
-            self.tick()?;
+            if steps == 0 {
+                return Err(self.step_error(ip));
+            }
+            steps -= 1;
             let offset = element_offset(
                 order,
                 n,
@@ -622,7 +1173,7 @@ impl Machine {
                 self.nr(inst.step),
                 self.nr(inst.offset_power),
             );
-            let (value, inn, outn) = eval(
+            let (value, inn, outn) = self.eval_ease(
                 kind,
                 EaseIn {
                     beat: self.clock.beat,
@@ -638,7 +1189,7 @@ impl Machine {
             self.write_indexed(inst.store, start + n, inst.how, kind, (value, inn, outn));
             n += 1.0;
         }
-        Ok(())
+        Ok(steps)
     }
 
     fn write_indexed(
@@ -727,13 +1278,66 @@ impl Machine {
         segments
     }
 
+    fn direction_cached(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+        let key = [
+            num(x1).to_bits(),
+            num(y1).to_bits(),
+            num(x2).to_bits(),
+            num(y2).to_bits(),
+        ];
+        let mut mix = key[0];
+        for part in &key[1..] {
+            mix = mix.rotate_left(17) ^ part;
+        }
+        let at = (mix as usize) & (self.direction_cache.len() - 1);
+        if let Some((cached, value)) = self.direction_cache[at]
+            && cached == key
+        {
+            return value;
+        }
+        let value = direction(x1, y1, x2, y2);
+        self.direction_cache[at] = Some((key, value));
+        value
+    }
+
+    fn trig(&mut self, angle: f64) -> (f64, f64) {
+        let key = angle.to_bits();
+        for entry in &self.trig_cache[..self.trig_cache_len] {
+            if entry.0 == key {
+                return (entry.1, entry.2);
+            }
+        }
+        let value = (scratch_cos(angle), scratch_sin(angle));
+        let at = if self.trig_cache_len < self.trig_cache.len() {
+            let at = self.trig_cache_len;
+            self.trig_cache_len += 1;
+            at
+        } else {
+            let at = self.trig_cache_next;
+            self.trig_cache_next = (self.trig_cache_next + 1) % self.trig_cache.len();
+            at
+        };
+        self.trig_cache[at] = (key, value.0, value.1);
+        value
+    }
+
     fn exec_rotate(&mut self, inst: PairInst) {
-        let (x, y) = rotate(
-            self.nr(inst.a),
-            self.nr(inst.b),
-            self.nr(inst.c),
-            self.nr(inst.d),
-        );
+        let (x, y) = if inst.angle_const != 0 {
+            rotate_trig(
+                num(self.nr(inst.a)),
+                num(self.nr(inst.b)),
+                inst.cos,
+                inst.sin,
+                num(self.nr(inst.d)),
+            )
+        } else {
+            let x = num(self.nr(inst.a));
+            let y = num(self.nr(inst.b));
+            let angle = num(self.nr(inst.c));
+            let scale = num(self.nr(inst.d));
+            let (cos, sin) = self.trig(angle);
+            rotate_trig(x, y, cos, sin, scale)
+        };
         self.apply_num(inst.x, inst.x_how, x);
         self.apply_num(inst.y, inst.y_how, y);
     }
@@ -1204,31 +1808,57 @@ impl Machine {
         Some([rgb[0], rgb[1], rgb[2], alpha])
     }
 
-    fn map_xy(&self, x: f64, y: f64, no_camera: bool) -> (f64, f64, f64) {
+    fn map_xy(&mut self, x: f64, y: f64, no_camera: bool) -> (f64, f64, f64) {
         let (x, y) = (num(x), num(y));
         if no_camera {
             return (x, y, 1.0);
         }
         let cam = self.cam();
-        let (x, y) = rotate(x, y, cam.direction, cam.zoom);
+        let (x, y) = rotate_trig(x, y, cam.cos, cam.sin, cam.zoom);
         let x = x + cam.x;
         let y = y + cam.y;
-        let (x, y) = rotate(x, y, cam.sdir, cam.szoom);
+        let (x, y) = rotate_trig(x, y, cam.scos, cam.ssin, cam.szoom);
         (x + cam.sx, y + cam.sy, cam.zoom * cam.szoom)
     }
 
-    fn cam(&self) -> Cam {
+    fn cam(&mut self) -> Cam {
         let c = &self.program.camera;
-        Cam {
-            x: num(self.get_num(c.x)),
-            y: num(self.get_num(c.y)),
-            zoom: num(self.get_num(c.zoom)),
-            direction: num(self.get_num(c.direction)),
-            sx: num(self.get_num(c.sx)),
-            sy: num(self.get_num(c.sy)),
-            szoom: num(self.get_num(c.szoom)),
-            sdir: num(self.get_num(c.sdir)),
+        let x = num(self.get_num(c.x));
+        let y = num(self.get_num(c.y));
+        let zoom = num(self.get_num(c.zoom));
+        let direction = num(self.get_num(c.direction));
+        let sx = num(self.get_num(c.sx));
+        let sy = num(self.get_num(c.sy));
+        let szoom = num(self.get_num(c.szoom));
+        let sdir = num(self.get_num(c.sdir));
+        if let Some(cam) = self.cam_cache
+            && cam.x == x
+            && cam.y == y
+            && cam.zoom == zoom
+            && cam.direction == direction
+            && cam.sx == sx
+            && cam.sy == sy
+            && cam.szoom == szoom
+            && cam.sdir == sdir
+        {
+            return cam;
         }
+        let cam = Cam {
+            x,
+            y,
+            zoom,
+            direction,
+            sx,
+            sy,
+            szoom,
+            sdir,
+            cos: crate::value::scratch_cos(direction),
+            sin: crate::value::scratch_sin(direction),
+            scos: crate::value::scratch_cos(sdir),
+            ssin: crate::value::scratch_sin(sdir),
+        };
+        self.cam_cache = Some(cam);
+        cam
     }
 
     fn hue(&self) -> f64 {
@@ -1250,6 +1880,38 @@ impl Machine {
                 } else {
                     let name = with_cell_str(self.vref(reg), str::to_owned);
                     self.note_missing_name(name, block);
+                    None
+                }
+            }
+            CostumeSrc::Template(index) => {
+                let template = self
+                    .program
+                    .code
+                    .costume_templates
+                    .get(index as usize)
+                    .copied()?;
+                let mut name = Cell::Text(Arc::clone(&self.empty));
+                for at in 0..usize::from(template.len) {
+                    let part = self
+                        .program
+                        .code
+                        .costume_parts
+                        .get(template.start as usize + at)
+                        .copied()?;
+                    let piece = match part {
+                        crate::op::CostumePart::Text(index) => Cell::Text(self.str_at(index)),
+                        crate::op::CostumePart::Num(reg) => Cell::Num(self.nr(reg)),
+                        crate::op::CostumePart::Val(reg) => self.vr(reg),
+                    };
+                    name = self.join_cached(&name, &piece);
+                }
+                if let Some(index) = with_cell_str(&name, |name| {
+                    self.program.costumes.by_name.get(name).copied()
+                }) {
+                    Some(index)
+                } else {
+                    let missing = with_cell_str(&name, str::to_owned);
+                    self.note_missing_name(missing, block);
                     None
                 }
             }
@@ -1281,6 +1943,29 @@ impl Machine {
                 None
             }
         }
+    }
+
+    fn contains_regs(&self, hay: u16, needle: u16) -> bool {
+        with_cell_str(self.vref(hay), |hay| {
+            with_cell_str(self.vref(needle), |needle| {
+                crate::value::contains(hay, needle)
+            })
+        })
+    }
+
+    fn num_at_cmp(&self, cmp: crate::op::NumAtCmp) -> bool {
+        let index = bin_num(cmp.index_kind, self.nr(cmp.a), self.nr(cmp.b));
+        let at = match self.elem_raw(cmp.base, cmp.len, index) {
+            Some(slot) => Cell::Num(self.raw_num(slot)),
+            None => Cell::Text(Arc::clone(&self.empty)),
+        };
+        let value = Cell::Num(self.nr(cmp.num));
+        let order = if cmp.num_first != 0 {
+            compare(&value, &at)
+        } else {
+            compare(&at, &value)
+        };
+        cmp_flag(cmp.kind, order) != 0.0
     }
 
     fn note_missing_str(&mut self, index: u32, block: u32) {
@@ -1434,12 +2119,16 @@ impl Machine {
     }
 
     fn elem(&self, base: u32, len: u32, idx: u16) -> Option<u32> {
-        let at = list_index(self.nr(idx), len as usize)?;
+        self.elem_raw(base, len, self.nr(idx))
+    }
+
+    fn elem_raw(&self, base: u32, len: u32, index: f64) -> Option<u32> {
+        let at = list_index(index, len as usize)?;
         Some(base + at as u32)
     }
 
     fn load_num_at(&self, base: u32, len: u32, idx: u16) -> Option<f64> {
-        self.elem(base, len, idx).map(|slot| self.get_num(slot))
+        self.elem(base, len, idx).map(|slot| self.raw_num(slot))
     }
 
     fn list_get(&self, id: u32, idx: u16) -> Cell {
@@ -1453,10 +2142,14 @@ impl Machine {
     }
 
     fn list_ref(&self, id: u32, idx: u16) -> &Cell {
+        self.list_ref_raw(id, self.nr(idx))
+    }
+
+    fn list_ref_raw(&self, id: u32, index: f64) -> &Cell {
         let Some(list) = self.lists.get(id as usize) else {
             return &ZERO_CELL;
         };
-        let Some(at) = list_index(self.nr(idx), list.len()) else {
+        let Some(at) = list_index(index, list.len()) else {
             return &ZERO_CELL;
         };
         list.get(at).unwrap_or(&ZERO_CELL)
@@ -1519,6 +2212,9 @@ impl Machine {
     }
 
     fn touch_list(&mut self, id: u32) {
+        if !self.record {
+            return;
+        }
         let index = id as usize;
         if self.list_undo.get(index).is_none_or(Option::is_some) {
             return;
@@ -1533,22 +2229,24 @@ impl Machine {
         self.dirty_lists.push(id);
     }
 
-    fn tick(&mut self) -> Result<(), RuntimeError> {
-        if self.steps == 0 {
-            return Err(RuntimeError {
-                block: self.block,
-                message: format!("{}の実行回数の上限を超えました", self.step_kind),
-            });
+    fn step_error(&self, ip: u32) -> RuntimeError {
+        RuntimeError {
+            block: self.block_at(ip),
+            message: format!("{}の実行回数の上限を超えました", self.step_kind),
         }
-        self.steps -= 1;
-        Ok(())
     }
 
-    fn internal(&self) -> RuntimeError {
+    fn internal(&self, ip: u32) -> RuntimeError {
         RuntimeError {
-            block: self.block,
+            block: self.block_at(ip),
             message: "内部エラーです".into(),
         }
+    }
+
+    fn block_at(&self, ip: u32) -> Option<BlockId> {
+        let blocks = &self.program.code.blocks;
+        let at = blocks.partition_point(|(at, _)| *at <= ip);
+        at.checked_sub(1).map(|index| BlockId(blocks[index].1))
     }
 
     /// レジスタ番号は変換時に `nreg.len()` 未満へ収めてある。境界検査を外してフレームの内側を短くする。
@@ -1583,43 +2281,173 @@ impl Machine {
         }
     }
 
-    fn get_num(&self, slot: u32) -> f64 {
+    fn join_cached(&mut self, a: &Cell, b: &Cell) -> Cell {
+        if let (Cell::Text(a), Cell::Text(b)) = (a, b) {
+            if a.is_empty() {
+                return Cell::Text(Arc::clone(b));
+            }
+            if b.is_empty() {
+                return Cell::Text(Arc::clone(a));
+            }
+        }
+        if join_len_bound(a) + join_len_bound(b) > 64 {
+            return join_cells(a, b);
+        }
+        let key = join_key_cells(a, b);
+        if let Some(entry) = self.join_cache.get(&key) {
+            return Cell::Text(Arc::clone(&entry.out));
+        }
+        let joined = join_cells(a, b);
+        let Cell::Text(out) = &joined else {
+            return joined;
+        };
+        if self.join_cache.len() >= 1024 {
+            self.join_cache.clear();
+        }
+        self.join_cache.insert(
+            key,
+            JoinEntry {
+                _a: a.clone(),
+                _b: b.clone(),
+                out: Arc::clone(out),
+            },
+        );
+        joined
+    }
+
+    fn letter_unit_cached(&mut self, index: f64, text: Arc<str>) -> Option<u16> {
+        let at = crate::value::letter_index(index)?;
+        if text.len() < 16 {
+            return crate::value::letter_unit(index, &text);
+        }
+        let key = Arc::as_ptr(&text) as *const u8 as usize;
+        if !self.letter_scan.contains_key(&key) {
+            if self.letter_scan.len() >= 128 {
+                self.letter_scan.clear();
+            }
+            let units = text.encode_utf16().collect();
+            self.letter_scan.insert(
+                key,
+                LetterScan {
+                    _owner: text,
+                    units,
+                },
+            );
+        }
+        self.letter_scan.get(&key)?.units.get(at).copied()
+    }
+
+    fn letter_cell(&mut self, unit: u16) -> Cell {
+        if let Some(text) = self.letter_cache.get(&unit) {
+            return Cell::Text(Arc::clone(text));
+        }
+        let text: Arc<str> = String::from_utf16_lossy(&[unit]).into();
+        self.letter_cache.insert(unit, Arc::clone(&text));
+        Cell::Text(text)
+    }
+
+    fn raw_num(&self, slot: u32) -> f64 {
         let index = slot as usize;
         debug_assert!(index < self.nums.len());
         // SAFETY: スロット番号は変換時に `nums.len()` 未満。
         unsafe { *self.nums.get_unchecked(index) }
     }
 
+    fn num_reg(&self, slot: u32) -> Option<u16> {
+        let reg = *self.program.code.num_to_reg.get(slot as usize)?;
+        (reg != u16::MAX).then_some(reg)
+    }
+
+    fn get_num(&self, slot: u32) -> f64 {
+        if let Some(reg) = self.num_reg(slot) {
+            self.nr(reg)
+        } else {
+            self.raw_num(slot)
+        }
+    }
+
+    fn touch_num(&mut self, slot: u32) {
+        let index = slot as usize;
+        debug_assert!(index < self.nums.len());
+        if self.record && self.num_stamp[index] == 0 {
+            self.num_stamp[index] = 1;
+            self.dirty_nums.push(slot);
+        }
+    }
+
+    fn set_fixed_num(&mut self, slot: u32, reg: u16, value: f64) {
+        self.touch_num(slot);
+        self.nw(reg, value);
+    }
+
     fn set_num(&mut self, slot: u32, value: f64) {
         let index = slot as usize;
         debug_assert!(index < self.nums.len());
-        if self.num_stamp[index] == 0 {
-            self.num_stamp[index] = 1;
-            self.dirty_nums.push(slot);
+        self.touch_num(slot);
+        if let Some(reg) = self.num_reg(slot) {
+            self.nw(reg, value);
+            return;
         }
         // SAFETY: スロット番号は変換時に範囲内。書いた要素だけ次のフレームで戻す。
         unsafe { *self.nums.get_unchecked_mut(index) = value }
     }
 
+    fn sync_num_regs(&mut self) {
+        let num_reg_slots = &self.program.code.num_reg_slots;
+        let num_base = &self.num_base;
+        let nreg = &mut self.nreg;
+        for &(slot, reg) in num_reg_slots {
+            if let Some(dest) = nreg.get_mut(reg as usize) {
+                *dest = num_base[slot as usize];
+            }
+        }
+    }
+
+    fn val_reg(&self, slot: u32) -> Option<u16> {
+        let reg = *self.program.code.val_to_reg.get(slot as usize)?;
+        (reg != u16::MAX).then_some(reg)
+    }
+
     fn get_val(&self, slot: u32) -> Cell {
-        self.vals
-            .get(slot as usize)
-            .cloned()
-            .unwrap_or_else(|| Cell::num(0.0))
+        if let Some(reg) = self.val_reg(slot) {
+            self.vr(reg)
+        } else {
+            self.vals
+                .get(slot as usize)
+                .cloned()
+                .unwrap_or_else(|| Cell::num(0.0))
+        }
     }
 
     fn val_ref(&self, slot: u32) -> &Cell {
-        self.vals.get(slot as usize).unwrap_or(&ZERO_CELL)
+        if let Some(reg) = self.val_reg(slot) {
+            self.vref(reg)
+        } else {
+            self.vals.get(slot as usize).unwrap_or(&ZERO_CELL)
+        }
     }
 
     fn set_val(&mut self, slot: u32, cell: Cell) {
         let index = slot as usize;
-        if self.val_stamp.get(index).copied() == Some(0) {
+        if self.record && self.val_stamp.get(index).copied() == Some(0) {
             self.val_stamp[index] = 1;
             self.dirty_vals.push(slot);
         }
-        if let Some(dest) = self.vals.get_mut(index) {
+        if let Some(reg) = self.val_reg(slot) {
+            self.vw(reg, cell);
+        } else if let Some(dest) = self.vals.get_mut(index) {
             *dest = cell;
+        }
+    }
+
+    fn sync_val_regs(&mut self) {
+        let val_reg_slots = &self.program.code.val_reg_slots;
+        let val_base = &self.val_base;
+        let vreg = &mut self.vreg;
+        for &(slot, reg) in val_reg_slots {
+            if let Some(dest) = vreg.get_mut(reg as usize) {
+                *dest = val_base[slot as usize].clone();
+            }
         }
     }
 
@@ -1643,6 +2471,49 @@ impl Machine {
 }
 
 static ZERO_CELL: Cell = Cell::Num(0.0);
+
+fn join_len_bound(cell: &Cell) -> usize {
+    match cell {
+        Cell::Num(_) => 32,
+        Cell::Text(value) => value.len(),
+        Cell::Bool(value) => {
+            if *value {
+                4
+            } else {
+                5
+            }
+        }
+    }
+}
+
+fn join_key_cells(a: &Cell, b: &Cell) -> JoinKey {
+    let (a_tag, a_key) = join_operand_key(a);
+    let (b_tag, b_key) = join_operand_key(b);
+    JoinKey {
+        a_tag,
+        a: a_key,
+        b_tag,
+        b: b_key,
+    }
+}
+
+fn join_operand_key(cell: &Cell) -> (u8, u64) {
+    match cell {
+        Cell::Num(value) => (0, value.to_bits()),
+        // キャッシュの要素が Arc を持つので、番地が生きている文字列へ戻ることはない。
+        Cell::Text(value) => (1, Arc::as_ptr(value) as *const u8 as usize as u64),
+        Cell::Bool(value) => (2, u64::from(*value)),
+    }
+}
+
+fn same_cell(a: &Cell, b: &Cell) -> bool {
+    match (a, b) {
+        (Cell::Num(a), Cell::Num(b)) => a.to_bits() == b.to_bits(),
+        (Cell::Text(a), Cell::Text(b)) => Arc::ptr_eq(a, b) || a == b,
+        (Cell::Bool(a), Cell::Bool(b)) => a == b,
+        _ => false,
+    }
+}
 
 fn with_cell_str<R>(cell: &Cell, f: impl FnOnce(&str) -> R) -> R {
     match cell {
@@ -1682,6 +2553,7 @@ struct ShockRing {
     color: [f64; 4],
 }
 
+#[derive(Clone, Copy)]
 struct Cam {
     x: f64,
     y: f64,
@@ -1691,6 +2563,10 @@ struct Cam {
     sy: f64,
     szoom: f64,
     sdir: f64,
+    cos: f64,
+    sin: f64,
+    scos: f64,
+    ssin: f64,
 }
 
 fn pack4(value: [f64; 4]) -> Option<[f32; 4]> {

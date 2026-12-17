@@ -9,11 +9,15 @@ mod error;
 mod geom;
 mod machine;
 mod op;
+#[cfg(feature = "oracle")]
+mod oracle;
 mod program;
 mod value;
 
 pub use error::{Diagnostic, RuntimeError};
 pub use machine::Machine;
+#[cfg(feature = "oracle")]
+pub use oracle::Oracle;
 pub use program::Program;
 pub use value::Value;
 

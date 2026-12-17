@@ -1081,6 +1081,7 @@ version = "0.1.0"
 dependencies = [
  "ez-core",
  "ez-curve",
+ "ez-workloads",
  "js-sys",
  "serde_json",
  "wasm-bindgen",
