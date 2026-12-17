@@ -192,6 +192,14 @@ pub(crate) fn element_offset(
     }
 }
 
+fn finite_usize(value: f64) -> Option<usize> {
+    if value.is_finite() && value >= 0.0 && value < usize::MAX as f64 {
+        Some(value as usize)
+    } else {
+        None
+    }
+}
+
 #[inline]
 fn clamp_scratch(value: f64) -> f64 {
     // NaN（長さ 0 で、ちょうど開始の拍）は Scratch の比較に合わせて 1 にする
