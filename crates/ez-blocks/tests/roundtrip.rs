@@ -933,3 +933,160 @@ fn renaming_a_function_in_its_section_updates_calls_elsewhere() {
     });
     assert!(calls_renamed);
 }
+
+#[test]
+fn builtin_definitions_match_the_workspace_and_palette() {
+    for builtin in Builtin::ALL {
+        let project = single_builtin_project(builtin, Vec::new());
+        let document = document_for_project(&project, &BTreeMap::new());
+        let (saved, _, workspace) = roundtrip(&project);
+        assert_eq!(saved, project);
+        let block = &workspace.blocks["b1"];
+        let definitions: Vec<serde_json::Value> =
+            serde_json::from_str(&document.definitions_json).unwrap();
+        let def = definitions
+            .iter()
+            .find(|def| def["type"] == block.opcode)
+            .unwrap();
+        let message = def["message0"].as_str().unwrap();
+        let args = def["args0"].as_array().unwrap();
+        let names: Vec<_> = args
+            .iter()
+            .map(|arg| arg["name"].as_str().unwrap())
+            .collect();
+        let palette = document
+            .toolbox_xml
+            .split_once(&format!(r#"type="{}""#, block.opcode))
+            .unwrap()
+            .1;
+        let palette = palette.split("</block>").next().unwrap();
+        for name in block.inputs.keys() {
+            if builtin == Builtin::Shockwave && name == "P_length" {
+                assert!(!names.contains(&"P_length"));
+            } else {
+                assert!(names.contains(&name.as_str()), "{builtin:?} {name}");
+            }
+        }
+        for (index, arg) in args.iter().enumerate() {
+            let name = names[index];
+            if name.starts_with("C_") {
+                assert_eq!(arg["type"], "field_colour_slider");
+                assert_eq!(block.fields[name].text, "#ffffffff");
+                assert!(palette.contains(&format!(r#"<field name="{name}">#ffffffff</field>"#)));
+            }
+            if arg["check"] == "Boolean" {
+                let field = format!("B_{}", name.strip_prefix("P_").unwrap());
+                assert_eq!(block.fields[&field].text, "false");
+                assert!(!block.inputs.contains_key(name));
+            }
+        }
+        if !builtin.outputs().is_empty() {
+            assert_eq!(
+                &names[..4],
+                &["OUT0", "OUTIDXOPEN0", "OUTINDEX0", "OUTIDXCLOSE0"]
+            );
+            assert!(message.starts_with(&format!("{} ", builtin.label())));
+        }
+        if builtin.outputs().len() == 2 {
+            assert_eq!(names[5], "OUT1");
+            assert!(message.contains("( %1%2%3%4%5 , %6%7%8%9%10 ) = "));
+        }
+        assert_eq!(
+            names.contains(&"T_start"),
+            matches!(builtin, Builtin::Easing | Builtin::BatchEasing)
+        );
+        if builtin == Builtin::Shockwave {
+            assert_eq!(names[0], "P_start");
+            assert!(names.contains(&"C_h") && names.contains(&"C_stroke_h"));
+        }
+    }
+}
+
+#[test]
+fn conditional_values_and_output_modes_survive_edits() {
+    for (builtin, values) in [
+        (
+            Builtin::Shockwave,
+            vec![
+                ("length", read("score")),
+                ("shape", read("score")),
+                ("grid", num(12.5)),
+            ],
+        ),
+        (
+            Builtin::BatchEasing,
+            vec![("speed", num(2.5)), ("offset_power", read("score"))],
+        ),
+        (Builtin::Queue, vec![("costume", text("grid:dot"))]),
+        (Builtin::Rotate, vec![]),
+        (Builtin::Bezier, vec![]),
+    ] {
+        let mut project = single_builtin_project(builtin, builtin_args(builtin, &values));
+        if let Stmt::Builtin { outputs, .. } = &mut project.frame[0].stmt
+            && builtin.outputs().len() == 2
+        {
+            *outputs = vec![
+                output_at("table", Assign::Set),
+                output_at("items", Assign::Mul),
+            ];
+        }
+        let (saved, _, _) = roundtrip(&project);
+        assert_eq!(saved, project);
+    }
+}
+
+#[test]
+fn checkbox_and_stroke_color_can_be_edited_after_omitting_arguments() {
+    let builtin = Builtin::Shockwave;
+    let project = single_builtin_project(builtin, vec![None, Some(num(4.0)), Some(num(7.0))]);
+    let (_, _, mut workspace) = roundtrip(&project);
+    let block = workspace.blocks.get_mut("b1").unwrap();
+    block.fields.get_mut("B_no_shadow").unwrap().text = "true".into();
+    block.fields.get_mut("C_stroke_h").unwrap().text = "#00ffff00".into();
+    block.fields.get_mut("F_shape").unwrap().text = "grid:Rect".into();
+    let (saved, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let Stmt::Builtin { args, .. } = &saved.frame[0].stmt else {
+        unreachable!()
+    };
+    assert_eq!(
+        *args,
+        builtin_args(
+            builtin,
+            &[
+                ("shape", text("Rect")),
+                ("start", num(4.0)),
+                ("length", num(7.0)),
+                ("grid", num(10.0)),
+                ("no_shadow", bool_expr(true)),
+                ("stroke_h", num(50.0)),
+                ("stroke_s", num(100.0)),
+                ("stroke_v", num(100.0)),
+                ("stroke_a", num(100.0)),
+            ]
+        )[..=builtin.param_index("stroke_a").unwrap()]
+    );
+    assert_eq!(roundtrip(&saved).0, saved);
+}
+
+#[test]
+fn boolean_reporter_can_be_removed_to_restore_the_checkbox() {
+    let builtin = Builtin::Line;
+    let args = builtin_args(
+        builtin,
+        &[("weighted", binary(BinaryOp::Lt, num(1.0), num(2.0)))],
+    );
+    let project = single_builtin_project(builtin, args);
+    let (saved, _, mut workspace) = roundtrip(&project);
+    assert_eq!(saved, project);
+    let block = workspace.blocks.get_mut("b1").unwrap();
+    assert!(block.inputs.remove("P_weighted").unwrap().active.is_some());
+    assert_eq!(block.fields["B_weighted"].text, "false");
+    let (saved, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
+    let Stmt::Builtin { args, .. } = &saved.frame[0].stmt else {
+        unreachable!()
+    };
+    assert_eq!(
+        args[builtin.param_index("weighted").unwrap()],
+        Some(bool_expr(false))
+    );
+}
