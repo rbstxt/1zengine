@@ -153,6 +153,7 @@ pub(crate) fn end_value(kind: CurveKind, input: EaseIn) -> Option<(f64, f64, f64
 }
 
 /// 結果と、`InOut` を乗算するときの前半・後半。
+#[cfg(test)]
 pub(crate) fn eval(kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
     if let Some(value) = end_value(kind, input) {
         return value;
