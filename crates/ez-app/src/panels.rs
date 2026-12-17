@@ -486,6 +486,7 @@ mod tests {
         selected_time_arg: Option<(BlockId, usize)>,
         reveal: Option<TrackId>,
         drops: Vec<egui::DroppedFileHandle>,
+        sound_drops: Vec<egui::DroppedFileHandle>,
         scrubbing: bool,
     }
 
@@ -510,8 +511,11 @@ mod tests {
                                 timeline_reveal: &mut self.reveal,
                                 document_generation: 0,
                                 costume_drops: &mut self.drops,
+                                sound_drops: &mut self.sound_drops,
                                 waveform: None,
                                 timeline_scrubbing: &mut self.scrubbing,
+                                output_volume: 1.0,
+                                output_muted: false,
                                 theme,
                             };
                             self.panel.ui(ui, &mut panel_ctx);
@@ -552,6 +556,7 @@ mod tests {
             selected_time_arg: Some((BlockId(7), 1)),
             reveal: None,
             drops: Vec::new(),
+            sound_drops: Vec::new(),
             scrubbing: false,
         };
         let theme = Theme::default();

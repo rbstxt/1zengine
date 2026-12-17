@@ -51,7 +51,6 @@ impl Clock for EguiClock {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PendingOpen {
     File(Loaded),
     Sample,
