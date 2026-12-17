@@ -10,15 +10,17 @@ pub struct AudioClip {
 impl AudioClip {
     pub fn new(sample_rate: u32, mut channels: Vec<Vec<f32>>) -> Result<Self, AudioError> {
         if sample_rate == 0 {
-            return Err(AudioError::InvalidClip("サンプルレートが0です".to_owned()));
+            return Err(AudioError::InvalidClip("Sample rate is zero".to_owned()));
         }
         if channels.is_empty() || channels.len() > 2 {
-            return Err(AudioError::InvalidClip("チャンネル数は1か2です".to_owned()));
+            return Err(AudioError::InvalidClip(
+                "The channel count must be 1 or 2".to_owned(),
+            ));
         }
         let frames = channels[0].len();
         if channels.iter().any(|channel| channel.len() != frames) {
             return Err(AudioError::InvalidClip(
-                "チャンネルの長さがそろっていません".to_owned(),
+                "The channel lengths differ".to_owned(),
             ));
         }
         for channel in &mut channels {
@@ -34,13 +36,40 @@ impl AudioClip {
         })
     }
 
+    /// すでに有限値だけを持つPCMから作る。コピー時の再走査を避ける内部向けの入口。
+    pub fn new_presuming_finite(
+        sample_rate: u32,
+        channels: Vec<Vec<f32>>,
+    ) -> Result<Self, AudioError> {
+        if sample_rate == 0 {
+            return Err(AudioError::InvalidClip("Sample rate is zero".to_owned()));
+        }
+        if channels.is_empty() || channels.len() > 2 {
+            return Err(AudioError::InvalidClip(
+                "The channel count must be 1 or 2".to_owned(),
+            ));
+        }
+        let frames = channels[0].len();
+        if channels.iter().any(|channel| channel.len() != frames) {
+            return Err(AudioError::InvalidClip(
+                "The channel lengths differ".to_owned(),
+            ));
+        }
+        Ok(Self {
+            sample_rate,
+            channels,
+        })
+    }
+
     pub fn empty(sample_rate: u32, channels: usize) -> Result<Self, AudioError> {
         Self::with_len(sample_rate, channels, 0)
     }
 
     pub fn with_len(sample_rate: u32, channels: usize, frames: usize) -> Result<Self, AudioError> {
         if channels == 0 || channels > 2 {
-            return Err(AudioError::InvalidClip("チャンネル数は1か2です".to_owned()));
+            return Err(AudioError::InvalidClip(
+                "The channel count must be 1 or 2".to_owned(),
+            ));
         }
         Self::new(sample_rate, vec![vec![0.0; frames]; channels])
     }

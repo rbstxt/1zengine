@@ -9,7 +9,9 @@ pub mod builtin;
 pub mod cast;
 pub mod draw;
 pub mod project;
+pub mod sound;
 
 pub use builtin::{Builtin, Param, ParamKind};
 pub use draw::{DrawCommand, DrawKind};
 pub use project::*;
+pub use sound::{EditList, EditOp};

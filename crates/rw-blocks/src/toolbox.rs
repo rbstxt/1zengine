@@ -122,6 +122,7 @@ pub(crate) struct Flyout {
     pub labels: Vec<Label>,
     pub checkboxes: Vec<Checkbox>,
     content_height: f32,
+    content_width: f32,
 }
 
 impl Category {
@@ -542,6 +543,7 @@ impl Flyout {
         // excluding the trailing layout gap.
         let mut top = f32::INFINITY;
         let mut bottom = f32::NEG_INFINITY;
+        let mut right = 0.0_f32;
         // getBoundingRectangle starts at the root's origin even for a hat and ends at
         // origin + getHeightWidth().height (scratch-blocks/core/block_svg.js:533-546,
         // core/block_render_svg_vertical.js:613-624). Script bounds also include ink and inputs.
@@ -549,6 +551,7 @@ impl Flyout {
             let root = &script.blocks[0];
             top = top.min(root.at.y);
             bottom = bottom.max(root.at.y + root.measure.stack_height);
+            right = right.max(script.bounds.right());
         }
         if layout.scripts.is_empty() {
             top = 0.0;
@@ -557,8 +560,13 @@ impl Flyout {
         for label in &result.labels {
             top = top.min(label.rect.top());
             bottom = bottom.max(label.rect.bottom());
+            right = right.max(label.rect.right());
+        }
+        for checkbox in &result.checkboxes {
+            right = right.max(checkbox.rect.right());
         }
         result.content_height = (bottom - top) * START_SCALE;
+        result.content_width = right * START_SCALE;
         result.layout = layout;
         result
     }
@@ -1829,6 +1837,10 @@ fn prepare_extension_category_chunks(safe_ext: &str) -> Vec<String> {
 }
 
 impl Flyout {
+    pub(crate) fn scroll_content_width(&self) -> f32 {
+        self.content_width + MARGIN * START_SCALE
+    }
+
     pub(crate) fn scroll_content_height(&self, view_height: f32) -> f32 {
         // scratch-blocks/core/flyout_vertical.js:255-268 extends the scroll range
         // so the final heading can always reach the top.

@@ -9,7 +9,7 @@ pub fn resample_channel(
 ) -> Result<Vec<f32>, AudioError> {
     if source_rate == 0 || target_rate == 0 {
         return Err(AudioError::InvalidOperation(
-            "サンプルレートが0です".to_owned(),
+            "Sample rate is zero".to_owned(),
         ));
     }
     if samples.is_empty() {
@@ -32,71 +32,184 @@ fn encode_pcm16(sample: f32) -> i16 {
         .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
+struct WavResampleState {
+    channel: usize,
+    resampler: SincResampler,
+    output: Vec<f32>,
+    converted: Vec<Vec<f32>>,
+}
+
+/// 16bit PCMのWAVを少しずつ作る器。完了後に `finish` でバイト列を返す。
+pub struct WavEncoder {
+    clip: Option<AudioClip>,
+    frames: usize,
+    channels: usize,
+    data_len: usize,
+    converted: Option<Vec<Vec<f32>>>,
+    resample: Option<WavResampleState>,
+    out: Vec<u8>,
+    next_frame: usize,
+}
+
+impl WavEncoder {
+    pub fn new_owned(clip: AudioClip, target_sample_rate: Option<u32>) -> Result<Self, AudioError> {
+        let source_rate = clip.sample_rate();
+        let sample_rate = target_sample_rate.unwrap_or(source_rate);
+        if sample_rate == 0 {
+            return Err(AudioError::EncodeFailed("Sample rate is zero".to_owned()));
+        }
+        let source_frames = clip.frame_count();
+        let frames = if sample_rate == source_rate {
+            source_frames
+        } else {
+            resampled_len(source_frames, source_rate, sample_rate)
+                .map_err(|error| AudioError::EncodeFailed(error.to_string()))?
+        };
+        let channels = clip.channel_count();
+        let data_len = frames
+            .checked_mul(channels)
+            .and_then(|len| len.checked_mul(2))
+            .ok_or_else(|| AudioError::EncodeFailed("The WAV is too large".to_owned()))?;
+        if data_len > u32::MAX as usize - 36 || data_len > usize::MAX - 44 {
+            return Err(AudioError::EncodeFailed("The WAV is too large".to_owned()));
+        }
+
+        let mut out = Vec::with_capacity(44 + data_len);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&(channels as u16).to_le_bytes());
+        let byte_rate = sample_rate
+            .checked_mul(channels as u32 * 2)
+            .ok_or_else(|| AudioError::EncodeFailed("The sample rate is too high".to_owned()))?;
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&(channels as u16 * 2).to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data_len as u32).to_le_bytes());
+
+        let resample = (sample_rate != source_rate && source_frames > 0)
+            .then(|| {
+                SincResampler::new(f64::from(source_rate) / f64::from(sample_rate), frames).map(
+                    |resampler| WavResampleState {
+                        channel: 0,
+                        resampler,
+                        output: Vec::with_capacity(frames),
+                        converted: Vec::with_capacity(channels),
+                    },
+                )
+            })
+            .transpose()
+            .map_err(|error| AudioError::EncodeFailed(error.to_string()))?;
+
+        Ok(Self {
+            clip: Some(clip),
+            frames,
+            channels,
+            data_len,
+            converted: None,
+            resample,
+            out,
+            next_frame: 0,
+        })
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.resample.is_none() && self.next_frame >= self.frames
+    }
+
+    /// `budget_frames` を目安に進める。完了したときだけ `true`。
+    pub fn step(&mut self, budget_frames: usize) -> Result<bool, AudioError> {
+        if self.is_complete() {
+            return Ok(true);
+        }
+        if budget_frames == 0 {
+            return Ok(false);
+        }
+        if let Some(mut resample) = self.resample.take() {
+            let Some(clip) = &self.clip else {
+                return Err(AudioError::EncodeFailed(
+                    "There is no audio data".to_owned(),
+                ));
+            };
+            let input = clip.channel(resample.channel).unwrap_or(&[]);
+            resample
+                .resampler
+                .write(input, &mut resample.output, budget_frames);
+            if resample.output.len() < self.frames {
+                self.resample = Some(resample);
+                return Ok(false);
+            }
+            resample
+                .converted
+                .push(std::mem::take(&mut resample.output));
+            resample.channel += 1;
+            if resample.channel < self.channels {
+                resample.output = Vec::with_capacity(self.frames);
+                self.resample = Some(resample);
+                return Ok(false);
+            }
+            self.converted = Some(resample.converted);
+            self.clip = None;
+        }
+
+        let end = self
+            .next_frame
+            .saturating_add(budget_frames)
+            .min(self.frames);
+        for frame in self.next_frame..end {
+            for channel in 0..self.channels {
+                let sample = if let Some(converted) = &self.converted {
+                    converted
+                        .get(channel)
+                        .and_then(|samples| samples.get(frame))
+                        .copied()
+                        .unwrap_or(0.0)
+                } else {
+                    self.clip
+                        .as_ref()
+                        .and_then(|clip| clip.channel(channel))
+                        .and_then(|samples| samples.get(frame))
+                        .copied()
+                        .unwrap_or(0.0)
+                };
+                self.out
+                    .extend_from_slice(&encode_pcm16(sample).to_le_bytes());
+            }
+        }
+        self.next_frame = end;
+        if self.next_frame >= self.frames {
+            self.resample = None;
+            self.clip = None;
+        }
+        Ok(self.is_complete())
+    }
+
+    pub fn finish(self) -> Result<Vec<u8>, AudioError> {
+        if self.is_complete() && self.out.len() == 44 + self.data_len {
+            Ok(self.out)
+        } else {
+            Err(AudioError::EncodeFailed(
+                "The WAV export is unfinished".to_owned(),
+            ))
+        }
+    }
+}
+
 /// 16bit PCMのWAVへする。チャンネル数は入力のまま、`target_sample_rate` を付けると変換する。
 pub fn encode_wav16(
     clip: &AudioClip,
     target_sample_rate: Option<u32>,
 ) -> Result<Vec<u8>, AudioError> {
-    let source_rate = clip.sample_rate();
-    let sample_rate = target_sample_rate.unwrap_or(source_rate);
-    if sample_rate == 0 {
-        return Err(AudioError::EncodeFailed("サンプルレートが0です".to_owned()));
+    let mut encoder = WavEncoder::new_owned(clip.clone(), target_sample_rate)?;
+    while !encoder.is_complete() {
+        encoder.step(65_536)?;
     }
-    let source_frames = clip.frame_count();
-    let frames = if sample_rate == source_rate {
-        source_frames
-    } else {
-        resampled_len(source_frames, source_rate, sample_rate)
-            .map_err(|error| AudioError::EncodeFailed(error.to_string()))?
-    };
-    let channels = clip.channel_count();
-    let data_len = frames
-        .checked_mul(channels)
-        .and_then(|len| len.checked_mul(2))
-        .ok_or_else(|| AudioError::EncodeFailed("WAVが大きすぎます".to_owned()))?;
-    if data_len > u32::MAX as usize - 36 || data_len > usize::MAX - 44 {
-        return Err(AudioError::EncodeFailed("WAVが大きすぎます".to_owned()));
-    }
-
-    let converted_channels = if sample_rate == source_rate {
-        None
-    } else {
-        let resampler = SincResampler::new(f64::from(source_rate) / f64::from(sample_rate), frames)
-            .map_err(|error| AudioError::EncodeFailed(error.to_string()))?;
-        Some(
-            clip.channels()
-                .iter()
-                .map(|channel| resampler.resample(channel))
-                .collect::<Vec<_>>(),
-        )
-    };
-    let channels_data = converted_channels.as_deref().unwrap_or(clip.channels());
-
-    let mut out = Vec::with_capacity(44 + data_len);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&(channels as u16).to_le_bytes());
-    let byte_rate = sample_rate
-        .checked_mul(channels as u32 * 2)
-        .ok_or_else(|| AudioError::EncodeFailed("サンプルレートが大きすぎます".to_owned()))?;
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&(channels as u16 * 2).to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&(data_len as u32).to_le_bytes());
-
-    for frame in 0..frames {
-        for channel in channels_data {
-            let sample = channel.get(frame).copied().unwrap_or(0.0);
-            out.extend_from_slice(&encode_pcm16(sample).to_le_bytes());
-        }
-    }
-    Ok(out)
+    encoder.finish()
 }
 
 #[cfg(test)]
@@ -181,7 +294,7 @@ mod tests {
         assert!(aliased < 0.001, "折り返しの振幅が{aliased}あります");
         assert!(
             central_rms(&output) < 0.001,
-            "折り返しを含む出力が大きすぎます"
+            "Output containing aliasing is too loud"
         );
     }
 
@@ -211,6 +324,18 @@ mod tests {
     #[test]
     fn resampled_length_has_a_limit() {
         assert!(resampled_len(crate::MAX_AUDIO_FRAMES, 48_000, 96_000).is_err());
+    }
+
+    #[test]
+    fn chunked_wav_encoding_matches_one_shot_encoding() {
+        let left = sine(1_037, 0.03);
+        let right = sine(1_037, 0.07);
+        let clip = AudioClip::new(48_000, vec![left, right]).unwrap();
+        let mut one_shot = WavEncoder::new_owned(clip.clone(), Some(24_000)).unwrap();
+        while !one_shot.step(1_000_000).unwrap() {}
+        let mut chunked = WavEncoder::new_owned(clip, Some(24_000)).unwrap();
+        while !chunked.step(17).unwrap() {}
+        assert_eq!(one_shot.finish().unwrap(), chunked.finish().unwrap());
     }
 
     #[test]

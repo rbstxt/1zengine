@@ -46,16 +46,16 @@ pub enum FileError {
 impl std::fmt::Display for FileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::BrokenZip(error) => write!(f, "ZIPとして読めません: {error}"),
-            Self::MissingProjectJson => write!(f, "project.json がありません"),
-            Self::InvalidProject(error) => write!(f, "project.json を読めません: {error}"),
+            Self::BrokenZip(error) => write!(f, "Could not read the ZIP file: {error}"),
+            Self::MissingProjectJson => write!(f, "project.json is missing"),
+            Self::InvalidProject(error) => write!(f, "Could not read project.json: {error}"),
             Self::UnsupportedFormat(format) => {
-                write!(f, "この形式には対応していません: format {format}")
+                write!(f, "Unsupported project format: {format}")
             }
-            Self::MissingAsset(name) => write!(f, "素材がありません: {name}"),
-            Self::InvalidName(name) => write!(f, "素材名が不正です: {name}"),
-            Self::TooLarge => write!(f, "展開後のサイズが上限（1GiB）を超えています"),
-            Self::WriteZip(error) => write!(f, "ZIPを書き出せません: {error}"),
+            Self::MissingAsset(name) => write!(f, "Missing asset: {name}"),
+            Self::InvalidName(name) => write!(f, "Invalid asset name: {name}"),
+            Self::TooLarge => write!(f, "The uncompressed size exceeds the 1 GiB limit"),
+            Self::WriteZip(error) => write!(f, "Could not write the ZIP file: {error}"),
         }
     }
 }
@@ -118,24 +118,53 @@ fn compression_method(name: &str) -> CompressionMethod {
     }
 }
 
+/// 素材ファイル名を作るためのSHA-256。読み込みと同時に少しずつ進められる。
+pub struct AssetNameHasher {
+    inner: Sha256,
+}
+
+impl AssetNameHasher {
+    pub fn new() -> Self {
+        Self {
+            inner: Sha256::new(),
+        }
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.inner.update(bytes);
+    }
+
+    pub fn finish_name(self, extension: &str) -> String {
+        let digest = self.inner.finalize();
+        let mut name = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            name.push_str(&format!("{byte:02x}"));
+        }
+        let extension: String = extension
+            .trim_start_matches('.')
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if !extension.is_empty() {
+            name.push('.');
+            name.push_str(&extension);
+        }
+        name
+    }
+}
+
+impl Default for AssetNameHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// 中身のSHA-256と拡張子から素材ファイル名を作る。
 pub fn asset_file_name(bytes: &[u8], extension: &str) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut name = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        name.push_str(&format!("{byte:02x}"));
-    }
-    let extension: String = extension
-        .trim_start_matches('.')
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if !extension.is_empty() {
-        name.push('.');
-        name.push_str(&extension);
-    }
-    name
+    let mut hasher = AssetNameHasher::new();
+    hasher.update(bytes);
+    hasher.finish_name(extension)
 }
 
 impl EzFile {
@@ -293,6 +322,7 @@ mod tests {
             sounds: vec![Sound {
                 name: "音1".to_owned(),
                 file: "b.svg".to_owned(),
+                edits: ez_core::EditList::new(),
             }],
         }
     }
@@ -344,6 +374,36 @@ mod tests {
         assert_eq!(&*read.assets["a.png"], &[1u8, 2, 3][..]);
         assert_eq!(&*read.assets["b.svg"], &b"<svg/>"[..]);
         assert!(!read.assets.contains_key("unused.txt"));
+    }
+
+    #[test]
+    fn sound_edits_roundtrip_and_empty_edits_stay_hidden() {
+        let mut file = sample_file();
+        file.project.sounds[0]
+            .edits
+            .push(ez_core::EditOp::Trim { start: 4, end: 20 });
+        let bytes = file.write().unwrap();
+        let read = EzFile::read(&bytes).unwrap();
+        assert_eq!(read.project.sounds[0].edits, file.project.sounds[0].edits);
+
+        file.project.sounds[0].edits = ez_core::EditList::new();
+        let unedited = file.write().unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(&unedited)).unwrap();
+        let mut project_json = String::new();
+        archive
+            .by_name("project.json")
+            .unwrap()
+            .read_to_string(&mut project_json)
+            .unwrap();
+        assert!(!project_json.contains("edits"));
+    }
+
+    #[test]
+    fn old_sound_without_edits_loads() {
+        let file = sample_file();
+        let bytes = file.write().unwrap();
+        let read = EzFile::read(&bytes).unwrap();
+        assert!(read.project.sounds[0].edits.is_empty());
     }
 
     #[test]

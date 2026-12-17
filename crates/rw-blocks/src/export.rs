@@ -82,6 +82,20 @@ pub(crate) fn blocks_svg(blocks: &[&PlacedBlock], bounds: Rect, bold: bool, shad
                         color(*border),
                     );
                 }
+                Visual::ColorSwatch { rect, color: fill, border }
+                | Visual::Checkbox { rect, fill, border } => {
+                    let r = rect.translate(block.at.to_vec2());
+                    let _ = write!(
+                        svg,
+                        r#"<rect x="{}" y="{}" width="{}" height="{}" rx="2" ry="2" fill="{}" stroke="{}" stroke-width="1"/>"#,
+                        r.min.x,
+                        r.min.y,
+                        r.width(),
+                        r.height(),
+                        color(*fill),
+                        color(*border),
+                    );
+                }
                 Visual::Matrix { at, cells, off } => {
                     let origin = *at + block.at.to_vec2();
                     for (idx, &lit) in cells.iter().enumerate() {

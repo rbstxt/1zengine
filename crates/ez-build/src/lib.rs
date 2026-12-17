@@ -106,16 +106,16 @@ fn top_counts_text(counts: &BTreeMap<String, usize>) -> String {
     entries
         .into_iter()
         .take(5)
-        .map(|(name, count)| format!("{name} {count}個"))
+        .map(|(name, count)| format!("{name} {count}"))
         .collect::<Vec<_>>()
-        .join("、")
+        .join(", ")
 }
 
 impl BuildReport {
     /// 書き出し結果を1行で示す。
     pub fn summary_line(&self) -> String {
         format!(
-            "ブロック{}個、変数{}個、リスト{}個、素材{}個（{}）、圧縮後{}",
+            "{} blocks, {} variables, {} lists, {} assets ({}), compressed {}",
             self.block_count,
             self.variable_count,
             self.list_count,
@@ -196,6 +196,103 @@ struct AssetEntry {
     stored: bool,
 }
 
+struct RenderedSound {
+    wav: Vec<u8>,
+    sample_rate: u32,
+    frames: usize,
+}
+
+fn wav_rate_and_count(bytes: &[u8]) -> Option<(u32, usize)> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut offset = 12usize;
+    let mut sample_rate = None;
+    let mut block_align = None;
+    let mut format_tag = None;
+    let mut samples_per_block = None;
+    let mut data_size = None;
+    while offset.checked_add(8)? <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().ok()?) as usize;
+        let data = offset.checked_add(8)?;
+        let end = data.checked_add(size)?;
+        if end > bytes.len() {
+            break;
+        }
+        if id == b"fmt " && size >= 16 {
+            format_tag = Some(u16::from_le_bytes(bytes[data..data + 2].try_into().ok()?));
+            sample_rate = Some(u32::from_le_bytes(
+                bytes[data + 4..data + 8].try_into().ok()?,
+            ));
+            block_align =
+                Some(u16::from_le_bytes(bytes[data + 12..data + 14].try_into().ok()?) as usize);
+            if size >= 20 {
+                samples_per_block =
+                    Some(u16::from_le_bytes(bytes[data + 18..data + 20].try_into().ok()?) as usize);
+            }
+        } else if id == b"data" {
+            data_size = Some(size);
+        }
+        offset = end.checked_add(size % 2)?;
+    }
+    let block_align = block_align?.max(1);
+    let data_size = data_size?;
+    let frames = if format_tag? == 0x0011 {
+        (data_size / block_align).saturating_mul(samples_per_block?.max(1))
+    } else {
+        data_size / block_align
+    };
+    Some((sample_rate?, frames))
+}
+
+fn decode_sound_for_render(bytes: &[u8], extension: &str) -> Result<ez_audio::AudioClip, String> {
+    match ez_audio::decode_audio(bytes, Some(extension)) {
+        Ok(clip) => Ok(clip),
+        Err(error) => {
+            let decoded =
+                rw_native_audio::decode_audio(bytes, Some(extension)).map_err(|fallback| {
+                    format!("{error}。Scratch形式の音も復号できません: {fallback}")
+                })?;
+            let channels = usize::from(decoded.channels.max(1)).min(2);
+            let frames = decoded.samples.len() / channels;
+            let mut planar = vec![Vec::with_capacity(frames); channels];
+            for frame in decoded.samples.chunks_exact(channels).take(frames) {
+                for (target, sample) in planar.iter_mut().zip(frame.iter()) {
+                    target.push(*sample);
+                }
+            }
+            ez_audio::AudioClip::new(decoded.sample_rate, planar)
+                .map_err(|clip_error| clip_error.to_string())
+        }
+    }
+}
+
+/// 編集済みの音は16bitステレオWAVにする。モノラルの入力は左右同じ音でステレオへそろえる。
+fn render_edited_sound(
+    bytes: &[u8],
+    extension: &str,
+    edits: &ez_core::EditList,
+) -> Result<RenderedSound, String> {
+    let source = decode_sound_for_render(bytes, extension)?;
+    let rendered = ez_audio::render(&source, edits).map_err(|error| error.to_string())?;
+    let stereo = if rendered.channel_count() == 1 {
+        let channel = rendered.channel(0).unwrap_or(&[]).to_vec();
+        ez_audio::AudioClip::new(rendered.sample_rate(), vec![channel.clone(), channel])
+            .map_err(|error| error.to_string())?
+    } else {
+        rendered
+    };
+    let frames = stereo.frame_count();
+    let sample_rate = stereo.sample_rate();
+    let wav = ez_audio::encode_wav16(&stereo, None).map_err(|error| error.to_string())?;
+    Ok(RenderedSound {
+        wav,
+        sample_rate,
+        frames,
+    })
+}
+
 fn costume_json(
     name: &str,
     asset_id: &str,
@@ -245,16 +342,14 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
         }
     }
     if program.costume_unknown {
-        warnings.push(
-            "コスチューム名を実行時に組み立てるため、すべてのコスチュームを残しました".to_owned(),
-        );
+        warnings.push("Costume names are built at runtime, so all costumes were kept".to_owned());
     }
     for name in &program.costume_exact {
         if !name.is_empty()
             && !project.costumes.iter().any(|c| c.name == *name)
             && !generated_names.contains(name.as_str())
         {
-            let message = format!("コスチュームが見つかりません: {name}");
+            let message = format!("Costume not found: {name}");
             if !warnings.contains(&message) {
                 warnings.push(message);
             }
@@ -295,16 +390,13 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     for costume in &kept_costumes {
         let Some(format) = data_format(&costume.file) else {
             errors.push(BuildError::new(format!(
-                "対応していないコスチュームの形式です: {}",
+                "Unsupported costume format: {}",
                 costume.file
             )));
             continue;
         };
         let Some(bytes) = file.assets.get(&costume.file) else {
-            errors.push(BuildError::new(format!(
-                "素材がありません: {}",
-                costume.file
-            )));
+            errors.push(BuildError::new(format!("Missing asset: {}", costume.file)));
             continue;
         };
         used_files.insert(costume.file.clone());
@@ -350,26 +442,59 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     let mut sprite_sounds: Vec<Value> = Vec::new();
     for sound in &kept_sounds {
         let Some(bytes) = file.assets.get(&sound.file) else {
-            errors.push(BuildError::new(format!("素材がありません: {}", sound.file)));
+            errors.push(BuildError::new(format!("Missing asset: {}", sound.file)));
             continue;
         };
         used_files.insert(sound.file.clone());
-        let format = sound_format(&sound.file);
-        let id = format!("{:x}", md5::compute(bytes));
+        let mut format = sound_format(&sound.file);
+        let mut asset_bytes = bytes.to_vec();
+        let mut rate = 44_100;
+        let mut sample_count = 0;
+        if !sound.edits.is_empty() {
+            let extension = sound.file.rsplit('.').next().unwrap_or("");
+            match render_edited_sound(bytes, extension, &sound.edits) {
+                Ok(rendered) => {
+                    rate = rendered.sample_rate;
+                    sample_count = rendered.frames;
+                    asset_bytes = rendered.wav;
+                    format = "wav".to_owned();
+                }
+                Err(message) => {
+                    errors.push(BuildError::new(format!(
+                        "音「{}」を編集できません: {message}",
+                        sound.name
+                    )));
+                    continue;
+                }
+            }
+        } else if format == "wav"
+            && let Some((wav_rate, wav_sample_count)) = wav_rate_and_count(&asset_bytes)
+        {
+            rate = wav_rate;
+            sample_count = wav_sample_count;
+        }
+        if asset_bytes.len() > 10_000_000 {
+            warnings.push(format!(
+                "音「{}」が10MBを超えています（{}）。Scratchへ載らないことがあります",
+                sound.name,
+                size_text(asset_bytes.len())
+            ));
+        }
+        let id = format!("{:x}", md5::compute(&asset_bytes));
         sprite_sounds.push(json!({
             "name": sound.name,
             "assetId": id,
             "dataFormat": format,
             "format": "",
-            "rate": 44100,
-            "sampleCount": 0,
+            "rate": rate,
+            "sampleCount": sample_count,
             "md5ext": format!("{id}.{format}"),
         }));
         let file_name = format!("{id}.{format}");
         if seen_files.insert(file_name.clone()) {
             entries.push(AssetEntry {
                 file_name,
-                bytes: bytes.to_vec(),
+                bytes: asset_bytes,
                 stored: format == "mp3",
             });
         }
@@ -524,11 +649,14 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             "agent": "ez-build",
         },
     });
-    let project_json_text = serde_json::to_string(&project_json)
-        .map_err(|e| vec![BuildError::new(format!("project.json を作れません: {e}"))])?;
+    let project_json_text = serde_json::to_string(&project_json).map_err(|e| {
+        vec![BuildError::new(format!(
+            "Could not create project.json: {e}"
+        ))]
+    })?;
     if project_json_text.len() > 2_500_000 {
         warnings.push(format!(
-            "project.json が展開の上限 2.5MB を超えています（{}）。大きい関数: {}。大きい標準ブロック: {}",
+            "project.json exceeds the 2.5MB decompression limit ({}). Largest functions: {}. Largest builtin blocks: {}",
             size_text(project_json_text.len()),
             top_counts_text(&program.function_block_counts),
             top_counts_text(&program.builtin_block_counts)
@@ -536,7 +664,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     }
     if project_json_text.len() > 5_000_000 {
         warnings.push(format!(
-            "project.json が Scratch の上限 5MB を超えています（{}）",
+            "project.json exceeds Scratch's 5MB limit ({})",
             size_text(project_json_text.len())
         ));
     }
@@ -571,7 +699,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     for entry in output_assets {
         if entry.1.len() > 10_000_000 {
             warnings.push(format!(
-                "素材 {} が Scratch の上限 10MB を超えています（{}）",
+                "Asset {} exceeds Scratch's 10MB limit ({})",
                 entry.0,
                 size_text(entry.1.len())
             ));
@@ -589,16 +717,22 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
         let zip_options = SimpleFileOptions::default()
             .compression_method(method)
             .last_modified_time(fixed_time);
-        writer
-            .start_file(name, zip_options)
-            .map_err(|e| vec![BuildError::new(format!("ZIPを書けません: {e}"))])?;
-        writer
-            .write_all(bytes)
-            .map_err(|e| vec![BuildError::new(format!("ZIPを書けません: {e}"))])?;
+        writer.start_file(name, zip_options).map_err(|e| {
+            vec![BuildError::new(format!(
+                "Could not write the ZIP file: {e}"
+            ))]
+        })?;
+        writer.write_all(bytes).map_err(|e| {
+            vec![BuildError::new(format!(
+                "Could not write the ZIP file: {e}"
+            ))]
+        })?;
     }
-    let cursor = writer
-        .finish()
-        .map_err(|e| vec![BuildError::new(format!("ZIPを書けません: {e}"))])?;
+    let cursor = writer.finish().map_err(|e| {
+        vec![BuildError::new(format!(
+            "Could not write the ZIP file: {e}"
+        ))]
+    })?;
     let sb3 = cursor.into_inner();
     let compressed_size = sb3.len();
 
@@ -671,6 +805,7 @@ mod tests {
             sounds: vec![Sound {
                 name: "music".to_owned(),
                 file: "music.mp3".to_owned(),
+                edits: ez_core::EditList::new(),
             }],
         }
     }
@@ -779,6 +914,131 @@ mod tests {
                 outputs: Vec::new(),
             },
         )
+    }
+
+    fn ima_adpcm_wav() -> Vec<u8> {
+        let sample_rate = 22_050u32;
+        let nibbles = [0x00, 0x12, 0x34, 0x88];
+        let block_size = 4 + nibbles.len();
+        let samples_per_block = (1 + nibbles.len() * 2) as u16;
+        let data_bytes = block_size as u32;
+        let fmt_size = 20u32;
+        let riff_size = 4 + (8 + fmt_size) + (8 + data_bytes);
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&riff_size.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&fmt_size.to_le_bytes());
+        out.extend_from_slice(&0x0011u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&(sample_rate / 2).to_le_bytes());
+        out.extend_from_slice(&(block_size as u16).to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&samples_per_block.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_bytes.to_le_bytes());
+        out.extend_from_slice(&16384i16.to_le_bytes());
+        out.push(10);
+        out.push(0);
+        out.extend_from_slice(&nibbles);
+        out
+    }
+
+    #[test]
+    fn ima_adpcm_wav_decodes_and_reports_real_length() {
+        let wav = ima_adpcm_wav();
+        let clip = decode_sound_for_render(&wav, "wav").unwrap();
+        assert_eq!(clip.sample_rate(), 22_050);
+        assert_eq!(clip.frame_count(), 9);
+        assert_eq!(wav_rate_and_count(&wav), Some((22_050, 9)));
+    }
+
+    fn small_wav() -> Vec<u8> {
+        let left = vec![0.0, 0.25, -0.25, 0.5, -0.5, 0.0];
+        let right = vec![0.0, -0.25, 0.25, -0.5, 0.5, 0.0];
+        let clip = ez_audio::AudioClip::new(44_100, vec![left, right]).unwrap();
+        ez_audio::encode_wav16(&clip, None).unwrap()
+    }
+
+    #[test]
+    fn unedited_sound_is_written_byte_for_byte() {
+        let mut file = sample_file(Vec::new());
+        file.project.timeline.music = Some(0);
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let project_text = unzip_project(&output.sb3);
+        let project: Value = serde_json::from_str(&project_text).unwrap();
+        let md5ext = project["targets"][1]["sounds"][0]["md5ext"]
+            .as_str()
+            .unwrap();
+        assert!(md5ext.ends_with(".mp3"));
+        assert_eq!(unzip_file(&output.sb3, md5ext), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn oversized_sound_is_warned() {
+        let mut file = sample_file(Vec::new());
+        file.project.timeline.music = Some(0);
+        file.project.sounds[0].file = "big.wav".to_owned();
+        file.assets.insert(
+            "big.wav".to_owned(),
+            std::sync::Arc::from(vec![0u8; 10_000_001].into_boxed_slice()),
+        );
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        assert!(
+            output
+                .report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("10MBを超え"))
+        );
+    }
+
+    #[test]
+    fn unedited_wav_keeps_bytes_and_writes_real_length() {
+        let mut file = sample_file(Vec::new());
+        file.project.timeline.music = Some(0);
+        file.project.sounds[0].file = "music.wav".to_owned();
+        file.assets.remove("music.mp3");
+        file.assets.insert(
+            "music.wav".to_owned(),
+            Arc::from(small_wav().into_boxed_slice()),
+        );
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let project: Value = serde_json::from_str(&unzip_project(&output.sb3)).unwrap();
+        let sound = &project["targets"][1]["sounds"][0];
+        assert_eq!(sound["sampleCount"], 6);
+        assert_eq!(sound["rate"], 44_100);
+    }
+
+    #[test]
+    fn edited_sound_is_stereo_wav() {
+        let mut file = sample_file(Vec::new());
+        file.project.timeline.music = Some(0);
+        file.project.sounds[0].file = "music.wav".to_owned();
+        file.project.sounds[0]
+            .edits
+            .push(ez_core::EditOp::Trim { start: 1, end: 5 });
+        file.assets.remove("music.mp3");
+        file.assets.insert(
+            "music.wav".to_owned(),
+            Arc::from(small_wav().into_boxed_slice()),
+        );
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let project_text = unzip_project(&output.sb3);
+        let project: Value = serde_json::from_str(&project_text).unwrap();
+        let sound = &project["targets"][1]["sounds"][0];
+        assert_eq!(sound["dataFormat"], "wav");
+        assert_eq!(sound["sampleCount"], 4);
+        assert_eq!(sound["rate"], 44_100);
+        let md5ext = sound["md5ext"].as_str().unwrap();
+        assert!(md5ext.ends_with(".wav"));
+        let wav = unzip_file(&output.sb3, md5ext);
+        let clip = ez_audio::decode_audio(&wav, Some("wav")).unwrap();
+        assert_eq!(clip.channel_count(), 2);
+        assert_eq!(clip.frame_count(), 4);
     }
 
     #[test]
@@ -938,7 +1198,7 @@ mod tests {
         assert!(output.report.block_count > 0);
         assert_eq!(output.report.compressed_size, output.sb3.len());
         assert!(output.report.asset_count > 0);
-        assert!(output.report.summary_line().contains("圧縮後"));
+        assert!(output.report.summary_line().contains("compressed"));
         // 曲は指定されていないので、音は残らない。
         assert_eq!(output.report.removed_asset_count, 1);
     }
@@ -986,10 +1246,8 @@ mod tests {
             panic!("未定義の関数呼び出しがエラーになっていません");
         };
         assert!(
-            errors
-                .iter()
-                .any(|error| error.message.contains("ブロック 1")
-                    && error.message.contains("関数が見つかりません")),
+            errors.iter().any(|error| error.message.contains("Block 1")
+                && error.message.contains("Function not found")),
             "原因のブロックがエラーに出ていません: {errors:?}"
         );
     }
@@ -1029,6 +1287,25 @@ mod tests {
         assert!(
             md5s.len() < shock.len(),
             "見分けがつかないコマが共有されていない"
+        );
+    }
+
+    #[test]
+    fn shockwave_omitted_length_is_1_2_seconds_in_sb3() {
+        let mut shock = shockwave_block(1, "Circle", 0.0, 100.0, 0.0, 0.0);
+        let Stmt::Builtin { args, .. } = &mut shock.stmt else {
+            unreachable!();
+        };
+        args[Builtin::Shockwave.param_index("length").unwrap()] = None;
+        let output = build(&sample_file(vec![shock]), &BuildOptions::default()).unwrap();
+        let json = unzip_project(&output.sb3);
+        assert!(json.contains("2.4"), "120bpmなら長さは2.4拍: {json}");
+        let names = costume_names(&json);
+        assert!(
+            names
+                .iter()
+                .any(|name| name.starts_with("Shock//Circle_g0_f36_")),
+            "1.2秒分の連番がない: {names:?}"
         );
     }
 
@@ -1269,9 +1546,7 @@ mod tests {
         let result = build(&sample_file(vec![shock]), &BuildOptions::default());
         let errors = result.expect_err("格子が読めないのにビルドできました");
         assert!(
-            errors
-                .iter()
-                .any(|error| error.message.contains("ブロック 1")),
+            errors.iter().any(|error| error.message.contains("Block 1")),
             "{errors:?}"
         );
     }

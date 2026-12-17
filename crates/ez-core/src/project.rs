@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::builtin::Builtin;
+use crate::sound::EditList;
 
 /// 書き出す `format` の値。互換性のない変更をしたら増やす。
 pub const FORMAT: u32 = 1;
@@ -320,6 +321,9 @@ pub struct Costume {
 pub struct Sound {
     pub name: String,
     pub file: String,
+    /// 原本へ適用する編集。空なら保存へ書かず、原本をそのまま使う。
+    #[serde(default, skip_serializing_if = "EditList::is_empty")]
+    pub edits: EditList,
 }
 
 impl Project {
@@ -356,8 +360,8 @@ pub enum ProjectError {
 impl std::fmt::Display for ProjectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Json(error) => write!(f, "project.json を読めません: {error}"),
-            Self::Format(format) => write!(f, "この形式には対応していません: format {format}"),
+            Self::Json(error) => write!(f, "Could not read project.json: {error}"),
+            Self::Format(format) => write!(f, "Unsupported project format: {format}"),
         }
     }
 }
