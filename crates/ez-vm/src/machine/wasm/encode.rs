@@ -13,7 +13,7 @@ const CLOCK: u8 = 4;
 const STEPS: u8 = 5;
 const FIRST: u8 = 6;
 const TEMP: u8 = 7;
-const IMPORTS: u32 = 5;
+const IMPORTS: u32 = 6;
 const STRAIGHT_LINE_MIN: usize = 64;
 
 #[derive(Default)]
@@ -131,8 +131,11 @@ pub(super) fn worth(code: &Compiled) -> bool {
                 return true;
             };
             match op {
-                Op::Call { func } => {
-                    let index = func as usize;
+                Op::Call(call) => {
+                    let Some(inst) = code.calls.get(call as usize) else {
+                        return true;
+                    };
+                    let index = inst.func as usize;
                     if let Some(mark) = seen.get_mut(index)
                         && !*mark
                     {
@@ -185,13 +188,14 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
     bytes.section(1, &types);
 
     let mut imports = Bytes::default();
-    imports.put(&[6]);
+    imports.put(&[7]);
     for (name, ty) in [
         ("exec", 0),
         ("binary", 1),
         ("unary", 2),
         ("compare", 1),
         ("branch", 4),
+        ("prepare", 4),
         ("memory", 3),
     ] {
         imports.blob(b"vm");
@@ -373,7 +377,7 @@ impl Body<'_> {
                     || branch(op).is_some()
                     || matches!(
                         op,
-                        Op::Stop | Op::Return { .. } | Op::Call { .. } | Op::Batch(_)
+                        Op::Stop | Op::Return { .. } | Op::Call(_) | Op::Batch(_)
                     )
                 {
                     break;
@@ -397,9 +401,13 @@ impl Body<'_> {
         let op = self.op(pc)?;
         let w = &mut self.bytes;
         match op {
-            Op::SetBlock(_) => {}
             Op::Stop | Op::Return { .. } => w.put(&[0x0f]),
-            Op::Call { func } => {
+            Op::Call(call) => {
+                w.put(&[0x20, 0]);
+                w.int(pc);
+                w.put(&[0x10, 5]);
+                w.trap_if();
+                let func = self.code.calls.get(call as usize)?.func;
                 for i in 0..6 {
                     w.put(&[0x20, i]);
                 }

@@ -48,6 +48,7 @@ impl WasmFrame {
             ("unary", unary as *const () as u32),
             ("compare", compare as *const () as u32),
             ("branch", eval_branch as *const () as u32),
+            ("prepare", prepare_call as *const () as u32),
         ] {
             let function = table.get(index).ok()?;
             Reflect::set(&env, &name.into(), &function).ok()?;
@@ -215,6 +216,19 @@ extern "C" fn eval_branch(machine: &mut Machine, pc: u32) -> u32 {
         _ => false,
     };
     u32::from(taken)
+}
+
+// 関数へ入る前の引数代入だけを本体側で行う。関数本体の呼び出しは生成したwasmが行う。
+extern "C" fn prepare_call(machine: &mut Machine, pc: u32) -> u32 {
+    let Some(&crate::op::Op::Call(index)) = machine.program.code.ops.get(pc as usize) else {
+        return 1;
+    };
+    let program = Arc::clone(&machine.program);
+    let Some(inst) = program.code.calls.get(index as usize) else {
+        return 1;
+    };
+    machine.call_moves(inst);
+    0
 }
 
 extern "C" fn binary(kind: u32, a: f64, b: f64) -> f64 {

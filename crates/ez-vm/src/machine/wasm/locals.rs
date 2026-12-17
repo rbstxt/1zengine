@@ -8,7 +8,6 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
     for &op in ops {
         match op {
             Op::NImm { dst, .. }
-            | Op::NLoad { dst, .. }
             | Op::NCopy { dst, .. }
             | Op::NBin { dst, .. }
             | Op::NUn { dst, .. }
@@ -16,6 +15,12 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
             | Op::NTruth { dst, .. }
             | Op::Clock { dst, .. } => {
                 candidates.insert(dst);
+            }
+            Op::NLoad { dst, .. } => {
+                shared.insert(dst);
+            }
+            Op::NStore { src, .. } | Op::NAddTo { src, .. } | Op::NMulTo { src, .. } => {
+                shared.insert(src);
             }
             Op::NLoadAt { dst, idx, .. } => shared.extend([idx, dst]),
             Op::NStoreAt { idx, src, .. }
@@ -117,10 +122,6 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
                 ]);
             }
             Op::Stop
-            | Op::SetBlock(_)
-            | Op::NStore { .. }
-            | Op::NAddTo { .. }
-            | Op::NMulTo { .. }
             | Op::Jump(_)
             | Op::JumpIf { .. }
             | Op::JumpIfNot { .. }
@@ -134,7 +135,7 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
             | Op::LClear { .. }
             | Op::ZeroNum { .. }
             | Op::ZeroVal { .. }
-            | Op::Call { .. }
+            | Op::Call(_)
             | Op::Return { .. } => {}
             // 畳み込んだ命令は本体へ返す。その命令が使うレジスタをwasmの局所変数へ移さない。
             _ => return Vec::new(),

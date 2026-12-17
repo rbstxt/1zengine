@@ -964,34 +964,7 @@ impl Machine {
                 let Some(inst) = program.code.calls.get(index as usize) else {
                     return Err(self.internal(ip));
                 };
-                for mv in &inst.moves {
-                    match *mv {
-                        crate::op::CallMove::Num { slot, src } => {
-                            let value = self.nr(src);
-                            if self.get_num(slot).to_bits() != value.to_bits() {
-                                self.set_num(slot, value);
-                            }
-                        }
-                        crate::op::CallMove::NumVal { slot, src } => {
-                            let value = to_number(self.vref(src));
-                            if self.get_num(slot).to_bits() != value.to_bits() {
-                                self.set_num(slot, value);
-                            }
-                        }
-                        crate::op::CallMove::Val { slot, src } => {
-                            if !same_cell(self.vref(src), self.val_ref(slot)) {
-                                let value = self.vr(src);
-                                self.set_val(slot, value);
-                            }
-                        }
-                        crate::op::CallMove::ValNum { slot, src } => {
-                            let value = Cell::Num(self.nr(src));
-                            if !same_cell(&value, self.val_ref(slot)) {
-                                self.set_val(slot, value);
-                            }
-                        }
-                    }
-                }
+                self.call_moves(inst);
                 let func = inst.func;
                 let Some(entry) = program.code.func_entry.get(func as usize).copied() else {
                     return Err(self.internal(ip));
@@ -1120,6 +1093,37 @@ impl Machine {
         let shape = easing::shape(kind, input);
         self.ease_shape_cache[at] = Some((key, shape));
         shape
+    }
+
+    fn call_moves(&mut self, inst: &crate::op::CallInst) {
+        for mv in &inst.moves {
+            match *mv {
+                crate::op::CallMove::Num { slot, src } => {
+                    let value = self.nr(src);
+                    if self.get_num(slot).to_bits() != value.to_bits() {
+                        self.set_num(slot, value);
+                    }
+                }
+                crate::op::CallMove::NumVal { slot, src } => {
+                    let value = to_number(self.vref(src));
+                    if self.get_num(slot).to_bits() != value.to_bits() {
+                        self.set_num(slot, value);
+                    }
+                }
+                crate::op::CallMove::Val { slot, src } => {
+                    if !same_cell(self.vref(src), self.val_ref(slot)) {
+                        let value = self.vr(src);
+                        self.set_val(slot, value);
+                    }
+                }
+                crate::op::CallMove::ValNum { slot, src } => {
+                    let value = Cell::Num(self.nr(src));
+                    if !same_cell(&value, self.val_ref(slot)) {
+                        self.set_val(slot, value);
+                    }
+                }
+            }
+        }
     }
 
     fn exec_ease(&mut self, inst: crate::op::EaseInst) {
