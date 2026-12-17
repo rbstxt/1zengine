@@ -82,7 +82,6 @@ fn every_block(base: &Project) -> Project {
     let var = |name: &str, kind| Var {
         name: name.to_owned(),
         kind,
-        ..base.vars[0].clone()
     };
     project.vars = vec![
         var("score", VarKind::Scalar),
@@ -316,7 +315,7 @@ fn main() {
     let ctx = egui::Context::default();
     theme.install(&ctx);
     let mut cases: Vec<Value> = Vec::new();
-    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         cases.clear();
         let mut add = |name: String, xml: &str, definitions: &str| {
             let report = rw_blocks::layout_report(ui.ctx(), &theme, xml, definitions)
@@ -348,6 +347,7 @@ fn main() {
             );
         }
     });
+    output.textures_delta.clear();
     std::fs::write(output, serde_json::to_vec(&cases).expect("JSON にできる"))
         .expect("書き出せません");
 }
