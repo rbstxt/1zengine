@@ -659,6 +659,36 @@ impl Machine {
                     *pc = ip;
                 }
             }
+            Op::JumpCmpNumAtIf {
+                kind,
+                num: num_reg,
+                base,
+                len,
+                index_kind,
+                a,
+                b,
+                num_first,
+                ip,
+            } => {
+                if self.num_at_cmp(kind, num_reg, base, len, index_kind, a, b, num_first) {
+                    *pc = ip;
+                }
+            }
+            Op::JumpCmpNumAtIfNot {
+                kind,
+                num: num_reg,
+                base,
+                len,
+                index_kind,
+                a,
+                b,
+                num_first,
+                ip,
+            } => {
+                if !self.num_at_cmp(kind, num_reg, base, len, index_kind, a, b, num_first) {
+                    *pc = ip;
+                }
+            }
             Op::JumpVIf { r, ip } => {
                 if truth(self.vref(r)) {
                     *pc = ip;
@@ -1731,6 +1761,31 @@ impl Machine {
                 None
             }
         }
+    }
+
+    fn num_at_cmp(
+        &self,
+        kind: u8,
+        num_reg: u16,
+        base: u32,
+        len: u32,
+        index_kind: u8,
+        a: u16,
+        b: u16,
+        num_first: u8,
+    ) -> bool {
+        let index = bin_num(index_kind, self.nr(a), self.nr(b));
+        let at = match self.elem_raw(base, len, index) {
+            Some(slot) => Cell::Num(self.raw_num(slot)),
+            None => Cell::Text(Arc::clone(&self.empty)),
+        };
+        let value = Cell::Num(self.nr(num_reg));
+        let order = if num_first != 0 {
+            compare(&value, &at)
+        } else {
+            compare(&at, &value)
+        };
+        cmp_flag(kind, order) != 0.0
     }
 
     fn note_missing_str(&mut self, index: u32, block: u32) {

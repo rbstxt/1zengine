@@ -468,6 +468,8 @@ impl<'a> Emit<'a> {
             | Op::JumpIfNot { ip: slot, .. }
             | Op::JumpCmpIf { ip: slot, .. }
             | Op::JumpCmpIfNot { ip: slot, .. }
+            | Op::JumpCmpNumAtIf { ip: slot, .. }
+            | Op::JumpCmpNumAtIfNot { ip: slot, .. }
             | Op::JumpVIf { ip: slot, .. }
             | Op::JumpVIfNot { ip: slot, .. } => {
                 *slot = ip;
@@ -936,6 +938,9 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_simple_jump(&mut self, expr: &Expr, on_true: bool) -> usize {
+        if let Some(at) = self.num_at_cmp_jump(expr, on_true) {
+            return at;
+        }
         if let Some((kind, a, b)) = self.cmp_branch(expr) {
             let at = self.code.ops.len();
             if on_true {
@@ -968,6 +973,100 @@ impl<'a> Emit<'a> {
         } else {
             self.jump_if_not(cond)
         }
+    }
+
+    fn num_at_cmp_jump(&mut self, expr: &Expr, on_true: bool) -> Option<usize> {
+        let Expr::Binary { kind, a, b } = expr else {
+            return None;
+        };
+        let kind = match kind {
+            BinaryOp::Lt => CMP_LT,
+            BinaryOp::Gt => CMP_GT,
+            BinaryOp::Eq => CMP_EQ,
+            _ => return None,
+        };
+        if self.const_num(expr).is_some() {
+            return None;
+        }
+        if self.ty(a) == Ty::Num && !self.numish(b) {
+            if let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b) {
+                let num = self.emit_num(a);
+                let index_a = self.emit_num(index_a);
+                let index_b = self.emit_num(index_b);
+                return Some(self.num_at_jump_op(
+                    kind, num, base, len, index_kind, index_a, index_b, 1, on_true,
+                ));
+            }
+        }
+        if self.ty(b) == Ty::Num && !self.numish(a) {
+            if let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a) {
+                let index_a = self.emit_num(index_a);
+                let index_b = self.emit_num(index_b);
+                let num = self.emit_num(b);
+                return Some(self.num_at_jump_op(
+                    kind, num, base, len, index_kind, index_a, index_b, 0, on_true,
+                ));
+            }
+        }
+        None
+    }
+
+    fn num_array_parts<'e>(&self, expr: &'e Expr) -> Option<(u32, u32, u8, &'e Expr, &'e Expr)> {
+        let Expr::Read { place } = expr else {
+            return None;
+        };
+        let Some(index) = place.index.as_deref() else {
+            return None;
+        };
+        let Expr::Binary { kind, a, b } = index else {
+            return None;
+        };
+        let kind = arithmetic_kind(*kind)?;
+        let Some(Slot::Nums { base, len }) = slot_named(self.sem, self.func, &place.var) else {
+            return None;
+        };
+        Some((base, len, kind, a, b))
+    }
+
+    fn num_at_jump_op(
+        &mut self,
+        kind: u8,
+        num: u16,
+        base: u32,
+        len: u32,
+        index_kind: u8,
+        a: u16,
+        b: u16,
+        num_first: u8,
+        on_true: bool,
+    ) -> usize {
+        let at = self.code.ops.len();
+        if on_true {
+            self.op(Op::JumpCmpNumAtIf {
+                kind,
+                num,
+                base,
+                len,
+                index_kind,
+                a,
+                b,
+                num_first,
+                ip: 0,
+            });
+        } else {
+            self.op(Op::JumpCmpNumAtIfNot {
+                kind,
+                num,
+                base,
+                len,
+                index_kind,
+                a,
+                b,
+                num_first,
+                ip: 0,
+            });
+        }
+        at
     }
 
     fn val_branch(&mut self, expr: &Expr) -> Option<u16> {
