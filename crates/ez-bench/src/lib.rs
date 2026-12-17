@@ -754,9 +754,11 @@ fn compare_state(
                         break;
                     }
                     if !same_value_opt(a.as_ref(), b.as_ref()) {
-                        return Err(
-                            format!("{time} 秒の {}[{index}] が違います: {a:?} / {b:?}").into()
-                        );
+                        return Err(format!(
+                            "{time} 秒の {name}[{index}] が違います: {a:?} / {b:?}",
+                            name = var.name
+                        )
+                        .into());
                     }
                 }
             }
