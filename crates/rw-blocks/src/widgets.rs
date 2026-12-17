@@ -8021,7 +8021,7 @@ mod tests {
             block: block.into(),
             from_flyout: false,
             field: FieldHit {
-                arg: Arg {
+                arg: definitions::Arg {
                     kind: "field_variable".into(),
                     name: name.into(),
                     variable_types: if variable_type.is_empty() {
