@@ -694,6 +694,42 @@ impl<'a> Emit<'a> {
     }
 
     fn bin(&mut self, kind: u8, a: &Expr, b: &Expr) -> u16 {
+        if let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a) {
+            let index_a = self.emit_num(index_a);
+            let index_b = self.emit_num(index_b);
+            let other = self.emit_num(b);
+            let dst = self.alloc_n();
+            self.op(Op::NBinLoadAt {
+                kind,
+                index_kind,
+                dst,
+                base,
+                len,
+                a: index_a,
+                b: index_b,
+                other,
+                array_first: 1,
+            });
+            return dst;
+        }
+        if let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b) {
+            let other = self.emit_num(a);
+            let index_a = self.emit_num(index_a);
+            let index_b = self.emit_num(index_b);
+            let dst = self.alloc_n();
+            self.op(Op::NBinLoadAt {
+                kind,
+                index_kind,
+                dst,
+                base,
+                len,
+                a: index_a,
+                b: index_b,
+                other,
+                array_first: 0,
+            });
+            return dst;
+        }
         let a_slot = self.direct_num_slot(a);
         let b_slot = self.direct_num_slot(b);
         let a_val = self.direct_val_reg(a);
@@ -988,25 +1024,43 @@ impl<'a> Emit<'a> {
         if self.const_num(expr).is_some() {
             return None;
         }
-        if self.ty(a) == Ty::Num && !self.numish(b) {
-            if let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b) {
-                let num = self.emit_num(a);
-                let index_a = self.emit_num(index_a);
-                let index_b = self.emit_num(index_b);
-                return Some(self.num_at_jump_op(
-                    kind, num, base, len, index_kind, index_a, index_b, 1, on_true,
-                ));
-            }
+        if self.ty(a) == Ty::Num
+            && !self.numish(b)
+            && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b)
+        {
+            let num = self.emit_num(a);
+            let index_a = self.emit_num(index_a);
+            let index_b = self.emit_num(index_b);
+            let cmp = crate::op::NumAtCmp {
+                kind,
+                num,
+                base,
+                len,
+                index_kind,
+                a: index_a,
+                b: index_b,
+                num_first: 1,
+            };
+            return Some(self.num_at_jump_op(cmp, on_true));
         }
-        if self.ty(b) == Ty::Num && !self.numish(a) {
-            if let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a) {
-                let index_a = self.emit_num(index_a);
-                let index_b = self.emit_num(index_b);
-                let num = self.emit_num(b);
-                return Some(self.num_at_jump_op(
-                    kind, num, base, len, index_kind, index_a, index_b, 0, on_true,
-                ));
-            }
+        if self.ty(b) == Ty::Num
+            && !self.numish(a)
+            && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a)
+        {
+            let index_a = self.emit_num(index_a);
+            let index_b = self.emit_num(index_b);
+            let num = self.emit_num(b);
+            let cmp = crate::op::NumAtCmp {
+                kind,
+                num,
+                base,
+                len,
+                index_kind,
+                a: index_a,
+                b: index_b,
+                num_first: 0,
+            };
+            return Some(self.num_at_jump_op(cmp, on_true));
         }
         None
     }
@@ -1015,9 +1069,7 @@ impl<'a> Emit<'a> {
         let Expr::Read { place } = expr else {
             return None;
         };
-        let Some(index) = place.index.as_deref() else {
-            return None;
-        };
+        let index = place.index.as_deref()?;
         let Expr::Binary { kind, a, b } = index else {
             return None;
         };
@@ -1028,43 +1080,12 @@ impl<'a> Emit<'a> {
         Some((base, len, kind, a, b))
     }
 
-    fn num_at_jump_op(
-        &mut self,
-        kind: u8,
-        num: u16,
-        base: u32,
-        len: u32,
-        index_kind: u8,
-        a: u16,
-        b: u16,
-        num_first: u8,
-        on_true: bool,
-    ) -> usize {
+    fn num_at_jump_op(&mut self, cmp: crate::op::NumAtCmp, on_true: bool) -> usize {
         let at = self.code.ops.len();
         if on_true {
-            self.op(Op::JumpCmpNumAtIf {
-                kind,
-                num,
-                base,
-                len,
-                index_kind,
-                a,
-                b,
-                num_first,
-                ip: 0,
-            });
+            self.op(Op::JumpCmpNumAtIf { cmp, ip: 0 });
         } else {
-            self.op(Op::JumpCmpNumAtIfNot {
-                kind,
-                num,
-                base,
-                len,
-                index_kind,
-                a,
-                b,
-                num_first,
-                ip: 0,
-            });
+            self.op(Op::JumpCmpNumAtIfNot { cmp, ip: 0 });
         }
         at
     }

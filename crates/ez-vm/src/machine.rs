@@ -588,6 +588,30 @@ impl Machine {
                 };
                 self.nw(dst, bin_num(kind, a, b));
             }
+            Op::NBinLoadAt {
+                kind,
+                index_kind,
+                dst,
+                base,
+                len,
+                a,
+                b,
+                other,
+                array_first,
+            } => {
+                let index = bin_num(index_kind, self.nr(a), self.nr(b));
+                let value = self
+                    .elem_raw(base, len, index)
+                    .map(|slot| self.raw_num(slot))
+                    .unwrap_or(0.0);
+                let other = self.nr(other);
+                let (left, right) = if array_first != 0 {
+                    (value, other)
+                } else {
+                    (other, value)
+                };
+                self.nw(dst, bin_num(kind, left, right));
+            }
             Op::NUn { kind, dst, a } => self.nw(dst, un_num(kind, self.nr(a))),
             Op::NCmp { kind, dst, a, b } => {
                 self.nw(dst, cmp_flag(kind, compare_nums(self.nr(a), self.nr(b))))
@@ -659,33 +683,13 @@ impl Machine {
                     *pc = ip;
                 }
             }
-            Op::JumpCmpNumAtIf {
-                kind,
-                num: num_reg,
-                base,
-                len,
-                index_kind,
-                a,
-                b,
-                num_first,
-                ip,
-            } => {
-                if self.num_at_cmp(kind, num_reg, base, len, index_kind, a, b, num_first) {
+            Op::JumpCmpNumAtIf { cmp, ip } => {
+                if self.num_at_cmp(cmp) {
                     *pc = ip;
                 }
             }
-            Op::JumpCmpNumAtIfNot {
-                kind,
-                num: num_reg,
-                base,
-                len,
-                index_kind,
-                a,
-                b,
-                num_first,
-                ip,
-            } => {
-                if !self.num_at_cmp(kind, num_reg, base, len, index_kind, a, b, num_first) {
+            Op::JumpCmpNumAtIfNot { cmp, ip } => {
+                if !self.num_at_cmp(cmp) {
                     *pc = ip;
                 }
             }
@@ -1763,29 +1767,19 @@ impl Machine {
         }
     }
 
-    fn num_at_cmp(
-        &self,
-        kind: u8,
-        num_reg: u16,
-        base: u32,
-        len: u32,
-        index_kind: u8,
-        a: u16,
-        b: u16,
-        num_first: u8,
-    ) -> bool {
-        let index = bin_num(index_kind, self.nr(a), self.nr(b));
-        let at = match self.elem_raw(base, len, index) {
+    fn num_at_cmp(&self, cmp: crate::op::NumAtCmp) -> bool {
+        let index = bin_num(cmp.index_kind, self.nr(cmp.a), self.nr(cmp.b));
+        let at = match self.elem_raw(cmp.base, cmp.len, index) {
             Some(slot) => Cell::Num(self.raw_num(slot)),
             None => Cell::Text(Arc::clone(&self.empty)),
         };
-        let value = Cell::Num(self.nr(num_reg));
-        let order = if num_first != 0 {
+        let value = Cell::Num(self.nr(cmp.num));
+        let order = if cmp.num_first != 0 {
             compare(&value, &at)
         } else {
             compare(&at, &value)
         };
-        cmp_flag(kind, order) != 0.0
+        cmp_flag(cmp.kind, order) != 0.0
     }
 
     fn note_missing_str(&mut self, index: u32, block: u32) {

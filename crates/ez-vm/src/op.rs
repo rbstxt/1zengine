@@ -150,6 +150,18 @@ pub(crate) enum Op {
         b: u16,
         vals: u8,
     },
+    /// 固定長の数値配列から読んだ値を、もう片方の数値とその場で計算する。
+    NBinLoadAt {
+        kind: u8,
+        index_kind: u8,
+        dst: u16,
+        base: u32,
+        len: u32,
+        a: u16,
+        b: u16,
+        other: u16,
+        array_first: u8,
+    },
     NUn {
         kind: u8,
         dst: u16,
@@ -210,25 +222,11 @@ pub(crate) enum Op {
     },
     /// 数値と固定長の数値配列の要素を比較して分岐する。範囲外の要素は空文字として比較する。
     JumpCmpNumAtIf {
-        kind: u8,
-        num: u16,
-        base: u32,
-        len: u32,
-        index_kind: u8,
-        a: u16,
-        b: u16,
-        num_first: u8,
+        cmp: NumAtCmp,
         ip: u32,
     },
     JumpCmpNumAtIfNot {
-        kind: u8,
-        num: u16,
-        base: u32,
-        len: u32,
-        index_kind: u8,
-        a: u16,
-        b: u16,
-        num_first: u8,
+        cmp: NumAtCmp,
         ip: u32,
     },
     JumpVIf {
@@ -540,6 +538,18 @@ pub(crate) struct OneInst {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) struct NumAtCmp {
+    pub kind: u8,
+    pub num: u16,
+    pub base: u32,
+    pub len: u32,
+    pub index_kind: u8,
+    pub a: u16,
+    pub b: u16,
+    pub num_first: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum CostumeSrc {
     Index(u32),
     /// 定数の名前が無い。文字列プールの番号。
@@ -655,6 +665,7 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::NBin4 { .. } => "NBin4",
         Op::NBinVar { .. } => "NBinVar",
         Op::NBinVal { .. } => "NBinVal",
+        Op::NBinLoadAt { .. } => "NBinLoadAt",
         Op::NUn { .. } => "NUn",
         Op::NCmp { .. } => "NCmp",
         Op::NCmpVar { .. } => "NCmpVar",
