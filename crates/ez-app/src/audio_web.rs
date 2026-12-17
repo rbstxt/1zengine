@@ -19,6 +19,7 @@ struct MusicKey {
     file: String,
 }
 
+#[derive(Clone)]
 struct DecodeSuccess {
     buffer: web_sys::AudioBuffer,
     waveform: Arc<WaveformPeaks>,
@@ -46,6 +47,7 @@ pub struct AppAudio {
     playback: Option<WebPlayback>,
     was_playing: bool,
     scrub_stopped: bool,
+    start_blocked: bool,
     volume: f32,
     muted: bool,
     error: Option<String>,
@@ -63,6 +65,7 @@ impl AppAudio {
             playback: None,
             was_playing: false,
             scrub_stopped: false,
+            start_blocked: false,
             volume: 100.0,
             muted: false,
             error: None,
@@ -165,6 +168,7 @@ impl AppAudio {
         self.error = None;
         self.was_playing = false;
         self.scrub_stopped = false;
+        self.start_blocked = false;
     }
 
     fn poll_decode(&mut self) {
@@ -230,16 +234,15 @@ impl AppAudio {
         let seek = transport.take_seek_request();
         let playing = transport.is_playing();
 
+        let explicit_start = !self.was_playing || seek.is_some() || self.scrub_stopped;
+        let decode_retry = self.playback.is_none() && !self.start_blocked;
         if scrubbing && self.playback.is_some() {
             self.stop();
             self.scrub_stopped = true;
-        } else if !scrubbing
-            && playing
-            && (!self.was_playing
-                || seek.is_some()
-                || self.scrub_stopped
-                || self.playback.is_none())
-        {
+        } else if !scrubbing && playing && (explicit_start || decode_retry) {
+            if explicit_start {
+                self.start_blocked = false;
+            }
             self.start(transport.seconds(), timeline);
             self.scrub_stopped = false;
         } else if !scrubbing && !playing && self.playback.is_some() {
@@ -249,31 +252,31 @@ impl AppAudio {
     }
 
     fn start(&mut self, seconds: f64, timeline: &Timeline) {
-        self.stop();
-        self.resume();
-        let Some(decoded) = self.decoded.as_ref() else {
-            return;
-        };
-        let Some(context) = self.context.as_ref() else {
-            return;
-        };
-        let Some(gain) = self.gain.as_ref() else {
+        let Some(decoded) = self.decoded.clone() else {
             return;
         };
         let project_end = timeline.beat_to_seconds(timeline.end);
         let Some(offset) = sound_position_at(seconds, decoded.duration) else {
+            self.start_blocked = true;
             return;
         };
         let remaining_sound = decoded.duration - offset;
         let remaining_project = project_end - seconds;
         let play_duration = remaining_sound.min(remaining_project);
         if play_duration <= 0.0 {
+            self.start_blocked = true;
             return;
         }
+        let Some(context) = self.context.clone() else {
+            return;
+        };
+        let Some(gain) = self.gain.clone() else {
+            return;
+        };
+        self.stop();
+        self.resume();
 
         let buffer = decoded.buffer.clone();
-        let context = context.clone();
-        let gain = gain.clone();
         let start_context_time = context.current_time();
         let end_project = seconds + play_duration;
         let result = (|| -> Result<web_sys::AudioBufferSourceNode, JsValue> {
@@ -297,6 +300,7 @@ impl AppAudio {
                 });
             }
             Err(error) => {
+                self.start_blocked = true;
                 self.error = Some(format!("曲を再生できませんでした: {error:?}"));
             }
         }
