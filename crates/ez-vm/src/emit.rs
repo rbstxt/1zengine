@@ -40,7 +40,7 @@ struct WriteSet {
     all: bool,
 }
 
-struct ArrayCacheEntry {
+struct NumCacheEntry {
     reg: u16,
     deps: Vec<CacheDep>,
 }
@@ -66,7 +66,7 @@ struct Emit<'a> {
     fixed_n_count: u16,
     n_floor: u16,
     hoisted_nums: Vec<Vec<(String, u16)>>,
-    array_cache: HashMap<String, ArrayCacheEntry>,
+    num_cache: HashMap<String, NumCacheEntry>,
     cache_barrier: u16,
 }
 
@@ -179,7 +179,7 @@ impl<'a> Emit<'a> {
             fixed_n_count: const_count + scalar_count as u16,
             n_floor: 0,
             hoisted_nums: Vec::new(),
-            array_cache: HashMap::new(),
+            num_cache: HashMap::new(),
             cache_barrier: 0,
         }
     }
@@ -250,7 +250,7 @@ impl<'a> Emit<'a> {
         self.v_max = 0;
         self.n_floor = 0;
         self.hoisted_nums.clear();
-        self.array_cache.clear();
+        self.num_cache.clear();
         self.cache_barrier = 0;
     }
 
@@ -369,7 +369,7 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_blocks(&mut self, blocks: &[Block]) {
-        let outer_cache = std::mem::take(&mut self.array_cache);
+        let outer_cache = std::mem::take(&mut self.num_cache);
         let mut index = 0;
         while index < blocks.len() {
             let n = self.n_top;
@@ -388,7 +388,7 @@ impl<'a> Emit<'a> {
             self.n_top = n.max(self.n_floor);
             self.v_top = v;
         }
-        self.array_cache = outer_cache;
+        self.num_cache = outer_cache;
     }
 
     fn write_set(&self, blocks: &[Block]) -> WriteSet {
@@ -448,7 +448,7 @@ impl<'a> Emit<'a> {
                 if let Some(slot) = global_list_slot(self.sem, list) {
                     self.invalidate_dep(CacheDep::List(slot));
                 } else {
-                    self.array_cache.clear();
+                    self.num_cache.clear();
                 }
             }
             Stmt::Builtin { outputs, .. } => {
@@ -459,14 +459,14 @@ impl<'a> Emit<'a> {
             Stmt::If { .. }
             | Stmt::Repeat { .. }
             | Stmt::RepeatUntil { .. }
-            | Stmt::Call { .. } => self.array_cache.clear(),
+            | Stmt::Call { .. } => self.num_cache.clear(),
             Stmt::Return | Stmt::Comment { .. } => {}
         }
     }
 
     fn invalidate_place(&mut self, place: &Place) {
         let Some(slot) = slot_named(self.sem, self.func, &place.var) else {
-            self.array_cache.clear();
+            self.num_cache.clear();
             return;
         };
         if let Some(dep) = cache_dep(slot) {
@@ -475,28 +475,30 @@ impl<'a> Emit<'a> {
     }
 
     fn invalidate_dep(&mut self, dep: CacheDep) {
-        self.array_cache
-            .retain(|_, entry| !entry.deps.contains(&dep));
+        self.num_cache.retain(|_, entry| !entry.deps.contains(&dep));
     }
 
-    fn is_array_read(expr: &Expr) -> bool {
-        matches!(expr, Expr::Read { place } if place.index.is_some())
+    fn cacheable_num(&self, expr: &Expr) -> bool {
+        !matches!(
+            expr,
+            Expr::Num { .. } | Expr::Text { .. } | Expr::Bool { .. }
+        ) && self.const_num(expr).is_none()
     }
 
-    fn array_cached(&self, expr: &Expr) -> bool {
-        Self::is_array_read(expr) && self.array_cache.contains_key(&format!("{expr:?}"))
+    fn num_cached(&self, expr: &Expr) -> bool {
+        self.cacheable_num(expr) && self.num_cache.contains_key(&format!("{expr:?}"))
     }
 
-    fn remember_array(&mut self, key: String, expr: &Expr, reg: u16) {
+    fn remember_num(&mut self, key: String, expr: &Expr, reg: u16) {
         if self.cache_barrier != 0
-            || !Self::is_array_read(expr)
+            || !self.cacheable_num(expr)
             || reg == u16::MAX
             || reg < self.n_base
         {
             return;
         }
         let deps = self.expr_deps(expr);
-        self.array_cache.insert(key, ArrayCacheEntry { reg, deps });
+        self.num_cache.insert(key, NumCacheEntry { reg, deps });
         let rel = reg - self.n_base;
         self.n_floor = self.n_floor.max(rel.saturating_add(1));
     }
@@ -843,11 +845,11 @@ impl<'a> Emit<'a> {
         if let Some(reg) = self.hoisted_num_key(&key) {
             return reg;
         }
-        if let Some(entry) = self.array_cache.get(&key) {
+        if let Some(entry) = self.num_cache.get(&key) {
             return entry.reg;
         }
         let reg = self.emit_num_uncached(expr);
-        self.remember_array(key, expr, reg);
+        self.remember_num(key, expr, reg);
         reg
     }
 
@@ -1036,7 +1038,7 @@ impl<'a> Emit<'a> {
     fn emit_cond_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
         self.cache_barrier += 1;
         let left_src = self.emit_cond(a);
-        let cached = self.array_cache.values().any(|entry| entry.reg == left_src);
+        let cached = self.num_cache.values().any(|entry| entry.reg == left_src);
         let left = if self.is_fixed_reg(left_src) || cached {
             let copy = self.alloc_n();
             self.op(Op::NCopy {
@@ -1102,7 +1104,7 @@ impl<'a> Emit<'a> {
     }
 
     fn bin(&mut self, kind: u8, a: &Expr, b: &Expr) -> u16 {
-        if !self.array_cached(a)
+        if !self.num_cached(a)
             && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a)
         {
             let index_a = self.emit_num(index_a);
@@ -1122,10 +1124,10 @@ impl<'a> Emit<'a> {
                 other,
                 array_first: 1,
             });
-            self.remember_array(format!("{a:?}"), a, value);
+            self.remember_num(format!("{a:?}"), a, value);
             return dst;
         }
-        if !self.array_cached(b)
+        if !self.num_cached(b)
             && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b)
         {
             let other = self.emit_num(a);
@@ -1145,7 +1147,7 @@ impl<'a> Emit<'a> {
                 other,
                 array_first: 0,
             });
-            self.remember_array(format!("{b:?}"), b, value);
+            self.remember_num(format!("{b:?}"), b, value);
             return dst;
         }
         let a_slot = self.direct_num_slot(a);
@@ -1490,7 +1492,7 @@ impl<'a> Emit<'a> {
         }
         if self.ty(a) == Ty::Num
             && !self.numish(b)
-            && !self.array_cached(b)
+            && !self.num_cached(b)
             && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(b)
         {
             let num = self.emit_num(a);
@@ -1510,7 +1512,7 @@ impl<'a> Emit<'a> {
         }
         if self.ty(b) == Ty::Num
             && !self.numish(a)
-            && !self.array_cached(a)
+            && !self.num_cached(a)
             && let Some((base, len, index_kind, index_a, index_b)) = self.num_array_parts(a)
         {
             let index_a = self.emit_num(index_a);
