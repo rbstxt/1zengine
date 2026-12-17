@@ -11,6 +11,7 @@ mod ir;
 mod lower;
 mod shapes;
 mod svgfix;
+mod tint;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Write as _};
@@ -387,6 +388,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             stored: false,
         });
     }
+    let mut hsva_mismatches: Vec<&str> = Vec::new();
     for costume in &kept_costumes {
         let Some(format) = data_format(&costume.file) else {
             errors.push(BuildError::new(format!(
@@ -409,6 +411,16 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             center[0] += shift[0];
             center[1] += shift[1];
         }
+        if program.hsva_costumes.contains(&costume.name) {
+            // 普通の Queue でも使う絵は、色を変えると見た目が変わる。
+            if format == "svg" && !program.queue_costumes.contains(&costume.name) {
+                if let Some(red) = tint::tint_red(&asset_bytes) {
+                    asset_bytes = red;
+                }
+            } else if format != "svg" || !tint::is_red(&asset_bytes) {
+                hsva_mismatches.push(costume.name.as_str());
+            }
+        }
         let id = format!("{:x}", md5::compute(&asset_bytes));
         let resolution = bitmap_resolution(&asset_bytes, format, costume.size);
         sprite_costumes.push(costume_json(&costume.name, &id, format, center, resolution));
@@ -420,6 +432,16 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
                 stored: format != "svg",
             });
         }
+    }
+    if let Some(first) = hsva_mismatches.first() {
+        warnings.push(format!(
+            "HSVA Queue needs red costumes in Scratch. The colors of {} (e.g. \"{first}\") may differ from the editor",
+            if hsva_mismatches.len() == 1 {
+                "1 costume".to_owned()
+            } else {
+                format!("{} costumes", hsva_mismatches.len())
+            }
+        ));
     }
     for generated_costume in &generated {
         let id = format!("{:x}", md5::compute(&generated_costume.bytes));
