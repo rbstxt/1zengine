@@ -605,7 +605,9 @@ impl Machine {
                 self.set_val(slot, joined);
             }
             Op::VJoin { dst, a, b } => {
-                let joined = self.join_cached(self.vref(a), self.vref(b));
+                let a = self.vr(a);
+                let b = self.vr(b);
+                let joined = self.join_cached(&a, &b);
                 self.vw(dst, joined);
             }
             Op::VCmp { kind, dst, a, b } => {
