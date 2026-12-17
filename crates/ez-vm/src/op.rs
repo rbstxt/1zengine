@@ -238,6 +238,16 @@ pub(crate) enum Op {
         cmp: NumAtCmp,
         ip: u32,
     },
+    JumpContainsIf {
+        hay: u16,
+        needle: u16,
+        ip: u32,
+    },
+    JumpContainsIfNot {
+        hay: u16,
+        needle: u16,
+        ip: u32,
+    },
     JumpVIf {
         r: u16,
         ip: u32,
@@ -706,6 +716,8 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::JumpCmpIfNot { .. } => "JumpCmpIfNot",
         Op::JumpCmpNumAtIf { .. } => "JumpCmpNumAtIf",
         Op::JumpCmpNumAtIfNot { .. } => "JumpCmpNumAtIfNot",
+        Op::JumpContainsIf { .. } => "JumpContainsIf",
+        Op::JumpContainsIfNot { .. } => "JumpContainsIfNot",
         Op::JumpVIf { .. } => "JumpVIf",
         Op::JumpVIfNot { .. } => "JumpVIfNot",
         Op::VImm { .. } => "VImm",

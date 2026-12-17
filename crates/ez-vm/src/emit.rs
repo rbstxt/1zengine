@@ -514,6 +514,8 @@ impl<'a> Emit<'a> {
             | Op::JumpCmpIfNot { ip: slot, .. }
             | Op::JumpCmpNumAtIf { ip: slot, .. }
             | Op::JumpCmpNumAtIfNot { ip: slot, .. }
+            | Op::JumpContainsIf { ip: slot, .. }
+            | Op::JumpContainsIfNot { ip: slot, .. }
             | Op::JumpVIf { ip: slot, .. }
             | Op::JumpVIfNot { ip: slot, .. } => {
                 *slot = ip;
@@ -1018,6 +1020,9 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_simple_jump(&mut self, expr: &Expr, on_true: bool) -> usize {
+        if let Some(at) = self.contains_jump(expr, on_true) {
+            return at;
+        }
         if let Some(at) = self.num_at_cmp_jump(expr, on_true) {
             return at;
         }
@@ -1053,6 +1058,26 @@ impl<'a> Emit<'a> {
         } else {
             self.jump_if_not(cond)
         }
+    }
+
+    fn contains_jump(&mut self, expr: &Expr, on_true: bool) -> Option<usize> {
+        let Expr::Binary {
+            kind: BinaryOp::Contains,
+            a,
+            b,
+        } = expr
+        else {
+            return None;
+        };
+        let hay = self.emit_val(a);
+        let needle = self.emit_val(b);
+        let at = self.code.ops.len();
+        if on_true {
+            self.op(Op::JumpContainsIf { hay, needle, ip: 0 });
+        } else {
+            self.op(Op::JumpContainsIfNot { hay, needle, ip: 0 });
+        }
+        Some(at)
     }
 
     fn num_at_cmp_jump(&mut self, expr: &Expr, on_true: bool) -> Option<usize> {

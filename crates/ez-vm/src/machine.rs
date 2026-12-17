@@ -706,6 +706,16 @@ impl Machine {
                     *pc = ip;
                 }
             }
+            Op::JumpContainsIf { hay, needle, ip } => {
+                if self.contains_regs(hay, needle) {
+                    *pc = ip;
+                }
+            }
+            Op::JumpContainsIfNot { hay, needle, ip } => {
+                if !self.contains_regs(hay, needle) {
+                    *pc = ip;
+                }
+            }
             Op::JumpVIf { r, ip } => {
                 if truth(self.vref(r)) {
                     *pc = ip;
@@ -798,11 +808,7 @@ impl Machine {
                 self.vw(dst, letter);
             }
             Op::VContains { dst, hay, needle } => {
-                let yes = with_cell_str(self.vref(hay), |hay| {
-                    with_cell_str(self.vref(needle), |needle| {
-                        crate::value::contains(hay, needle)
-                    })
-                });
+                let yes = self.contains_regs(hay, needle);
                 self.nw(dst, f64::from(yes));
             }
             Op::VLoadAt {
@@ -1751,26 +1757,20 @@ impl Machine {
                 }
             }
             CostumeSrc::Template(index) => {
-                let Some(template) = self
+                let template = self
                     .program
                     .code
                     .costume_templates
                     .get(index as usize)
-                    .copied()
-                else {
-                    return None;
-                };
+                    .copied()?;
                 let mut name = Cell::Text(Arc::clone(&self.empty));
                 for at in 0..usize::from(template.len) {
-                    let Some(part) = self
+                    let part = self
                         .program
                         .code
                         .costume_parts
                         .get(template.start as usize + at)
-                        .copied()
-                    else {
-                        return None;
-                    };
+                        .copied()?;
                     let piece = match part {
                         crate::op::CostumePart::Text(index) => Cell::Text(self.str_at(index)),
                         crate::op::CostumePart::Num(reg) => Cell::Num(self.nr(reg)),
@@ -1816,6 +1816,14 @@ impl Machine {
                 None
             }
         }
+    }
+
+    fn contains_regs(&self, hay: u16, needle: u16) -> bool {
+        with_cell_str(self.vref(hay), |hay| {
+            with_cell_str(self.vref(needle), |needle| {
+                crate::value::contains(hay, needle)
+            })
+        })
     }
 
     fn num_at_cmp(&self, cmp: crate::op::NumAtCmp) -> bool {
