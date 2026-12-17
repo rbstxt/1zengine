@@ -1148,7 +1148,6 @@ fn paint_body_grid(
     }
 }
 
-#[expect(clippy::too_many_arguments)]
 fn paint_ruler(
     painter: &egui::Painter,
     rect: Rect,
