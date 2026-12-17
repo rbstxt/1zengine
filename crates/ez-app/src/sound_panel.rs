@@ -23,7 +23,7 @@ use crate::{
 
 const LIST_WIDTH: f32 = 224.0;
 const LIST_ROW_H: f32 = 54.0;
-const TOOLBAR_H: f32 = 82.0;
+const TOOLBAR_H: f32 = 106.0;
 const RULER_H: f32 = 22.0;
 const BEAT_RULER_H: f32 = 16.0;
 const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
@@ -2609,16 +2609,18 @@ impl SoundPanel {
         ui.scope_builder(UiBuilder::new().max_rect(toolbar), |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
+                let name_width = text::width(ui.ctx(), &name, text::NORMAL, true);
+                let (name_rect, _) =
+                    ui.allocate_exact_size(vec2(name_width + 8.0, 22.0), Sense::hover());
                 text::paint(
                     ui.painter(),
-                    pos2(ui.cursor().left(), ui.cursor().center().y + 10.0),
+                    name_rect.left_center(),
                     Align2::LEFT_CENTER,
                     &name,
                     text::NORMAL,
                     true,
                     ctx.theme.text_primary,
                 );
-                ui.add_space(text::width(ui.ctx(), &name, text::NORMAL, true) + 8.0);
                 if ui.button("選択を再生").clicked() {
                     actions.push(SoundAction::PlaySelection);
                 }

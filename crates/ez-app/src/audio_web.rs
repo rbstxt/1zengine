@@ -25,9 +25,12 @@ struct DecodeSuccess {
     waveform: Option<Arc<WaveformPeaks>>,
     waveform_builder: Option<WebWaveformBuilder>,
     duration: f64,
+    edit_work: Option<EditWork>,
 }
 
 const WAVEFORM_COPY_FRAMES: usize = 8192;
+const EDIT_COPY_FRAMES: usize = 16_384;
+const EDIT_RENDER_FRAMES: usize = 32_768;
 const WAVEFORM_MAX_CHUNKS_PER_FRAME: usize = 8;
 const WAVEFORM_BUDGET_MS: f64 = 3.0;
 
@@ -78,6 +81,199 @@ impl WebWaveformBuilder {
     }
 }
 
+/// 元の `AudioBuffer` から平面PCMを少しずつ取り出す。
+struct EditExtract {
+    planar: Vec<Vec<f32>>,
+    frames: usize,
+    next_frame: usize,
+}
+
+impl EditExtract {
+    fn new(buffer: &web_sys::AudioBuffer) -> Self {
+        let frames = buffer.length() as usize;
+        let channels = buffer.number_of_channels().clamp(1, 2) as usize;
+        Self {
+            planar: vec![vec![0.0; frames]; channels],
+            frames,
+            next_frame: 0,
+        }
+    }
+
+    fn poll(&mut self, buffer: &web_sys::AudioBuffer, started_ms: f64) -> Result<bool, JsValue> {
+        loop {
+            if self.next_frame >= self.frames {
+                return Ok(true);
+            }
+            let start = self.next_frame;
+            let len = (self.frames - start).min(EDIT_COPY_FRAMES);
+            for (channel_index, channel) in self.planar.iter_mut().enumerate() {
+                buffer.copy_from_channel_with_start_in_channel(
+                    &mut channel[start..start + len],
+                    channel_index as i32,
+                    start as u32,
+                )?;
+            }
+            self.next_frame += len;
+            if self.next_frame >= self.frames || performance_now() - started_ms >= 3.0 {
+                return Ok(self.next_frame >= self.frames);
+            }
+        }
+    }
+}
+
+/// 編集後のPCMを `AudioBuffer` へ少しずつ書き、同じ断片で波形も作る。
+struct EditWrite {
+    clip: ez_audio::AudioClip,
+    buffer: web_sys::AudioBuffer,
+    next_frame: usize,
+    waveform_builder: WebWaveformBuilder,
+}
+
+impl EditWrite {
+    fn poll(&mut self, started_ms: f64) -> Result<bool, JsValue> {
+        loop {
+            let frames = self.clip.frame_count();
+            if self.next_frame >= frames {
+                return Ok(true);
+            }
+            let start = self.next_frame;
+            let len = (frames - start).min(EDIT_COPY_FRAMES);
+            for channel in 0..self.clip.channel_count() {
+                let Some(samples) = self.clip.channel(channel) else {
+                    continue;
+                };
+                let samples = &samples[start..start + len];
+                self.buffer.copy_to_channel_with_start_in_channel(
+                    samples,
+                    channel as i32,
+                    start as u32,
+                )?;
+                self.waveform_builder.inner.push_frames(channel, samples);
+            }
+            self.waveform_builder.inner.advance_frames(len);
+            self.next_frame += len;
+            if self.next_frame >= frames || performance_now() - started_ms >= 3.0 {
+                return Ok(self.next_frame >= frames);
+            }
+        }
+    }
+}
+
+enum EditWork {
+    Extracting {
+        source: web_sys::AudioBuffer,
+        extract: EditExtract,
+        edits: EditList,
+        context: web_sys::AudioContext,
+    },
+    Rendering {
+        job: ez_audio::RenderJob,
+        context: web_sys::AudioContext,
+    },
+    Writing(EditWrite),
+}
+
+enum EditProgress {
+    Working(EditWork),
+    Done {
+        buffer: web_sys::AudioBuffer,
+        duration: f64,
+        waveform: Arc<WaveformPeaks>,
+    },
+}
+
+impl EditWork {
+    fn start(
+        buffer: web_sys::AudioBuffer,
+        edits: EditList,
+        context: web_sys::AudioContext,
+    ) -> Self {
+        Self::Extracting {
+            extract: EditExtract::new(&buffer),
+            source: buffer,
+            edits,
+            context,
+        }
+    }
+
+    fn step(self) -> Result<EditProgress, String> {
+        match self {
+            Self::Extracting {
+                source,
+                mut extract,
+                edits,
+                context,
+            } => {
+                let complete = extract
+                    .poll(&source, performance_now())
+                    .map_err(|error| format!("曲の音声を読めませんでした: {error:?}"))?;
+                if complete {
+                    let clip = ez_audio::AudioClip::new(
+                        source.sample_rate().max(1.0) as u32,
+                        extract.planar,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    return Ok(EditProgress::Working(Self::Rendering {
+                        job: ez_audio::RenderJob::new_owned(clip, edits),
+                        context,
+                    }));
+                }
+                Ok(EditProgress::Working(Self::Extracting {
+                    source,
+                    extract,
+                    edits,
+                    context,
+                }))
+            }
+            Self::Rendering { mut job, context } => {
+                if !job
+                    .step(EDIT_RENDER_FRAMES)
+                    .map_err(|error| format!("曲の編集を適用できませんでした: {error}"))?
+                {
+                    return Ok(EditProgress::Working(Self::Rendering { job, context }));
+                }
+                let clip = job
+                    .finish()
+                    .map_err(|error| format!("曲の編集を適用できませんでした: {error}"))?;
+                let output_frames = clip.frame_count().max(1).min(u32::MAX as usize) as u32;
+                let buffer = context
+                    .create_buffer(
+                        clip.channel_count() as u32,
+                        output_frames,
+                        clip.sample_rate().max(1) as f32,
+                    )
+                    .map_err(|error| format!("編集した曲を用意できませんでした: {error:?}"))?;
+                let waveform_builder = WebWaveformBuilder::new(
+                    clip.sample_rate(),
+                    clip.channel_count(),
+                    clip.frame_count(),
+                );
+                Ok(EditProgress::Working(Self::Writing(EditWrite {
+                    clip,
+                    buffer,
+                    next_frame: 0,
+                    waveform_builder,
+                })))
+            }
+            Self::Writing(mut write) => {
+                let complete = write
+                    .poll(performance_now())
+                    .map_err(|error| format!("編集した曲を写せませんでした: {error:?}"))?;
+                if !complete {
+                    return Ok(EditProgress::Working(Self::Writing(write)));
+                }
+                let frames = write.clip.frame_count();
+                let duration = frames as f64 / f64::from(write.clip.sample_rate().max(1));
+                Ok(EditProgress::Done {
+                    buffer: write.buffer,
+                    duration,
+                    waveform: write.waveform_builder.inner.finish(),
+                })
+            }
+        }
+    }
+}
+
 impl DecodeSuccess {
     /// 波形作成を進める。まだ残っているとき `true`。
     fn poll_waveform(&mut self) -> Result<bool, String> {
@@ -96,6 +292,30 @@ impl DecodeSuccess {
             self.waveform_builder = Some(builder);
         }
         Ok(!complete)
+    }
+
+    /// 編集の適用を進める。まだ残っているとき `true`。
+    fn poll_edit(&mut self) -> Result<bool, String> {
+        let Some(work) = self.edit_work.take() else {
+            return Ok(false);
+        };
+        match work.step()? {
+            EditProgress::Working(work) => {
+                self.edit_work = Some(work);
+                Ok(true)
+            }
+            EditProgress::Done {
+                buffer,
+                duration,
+                waveform,
+            } => {
+                self.buffer = buffer;
+                self.duration = duration;
+                self.waveform = Some(waveform);
+                self.waveform_builder = None;
+                Ok(false)
+            }
+        }
     }
 }
 
@@ -284,8 +504,26 @@ impl AppAudio {
         }
     }
 
+    fn poll_edit_work(&mut self) {
+        let mut working = false;
+        let mut edit_error = None;
+        if let Some(decoded) = self.decoded.as_mut() {
+            match decoded.poll_edit() {
+                Ok(rest) => working = rest,
+                Err(error) => edit_error = Some(error),
+            }
+        }
+        if let Some(error) = edit_error {
+            self.error = Some(error);
+        }
+        if working {
+            self.repaint.request_repaint();
+        }
+    }
+
     pub fn waveform(&mut self) -> Option<Arc<WaveformPeaks>> {
         self.poll_decode();
+        self.poll_edit_work();
         let mut building = false;
         let mut build_error = None;
         if let Some(decoded) = self.decoded.as_mut() {
@@ -353,6 +591,7 @@ impl AppAudio {
     /// 再生状態とシークに合わせて曲を動かす。
     pub fn sync(&mut self, transport: &mut Transport, timeline: &Timeline, scrubbing: bool) {
         self.poll_decode();
+        self.poll_edit_work();
         let seek = transport.take_seek_request();
         let playing = transport.is_playing();
 
@@ -386,6 +625,14 @@ impl AppAudio {
     }
 
     fn start(&mut self, seconds: f64, timeline: &Timeline) {
+        self.poll_edit_work();
+        if self
+            .decoded
+            .as_ref()
+            .is_some_and(|decoded| decoded.edit_work.is_some())
+        {
+            return;
+        }
         let Some((buffer, duration)) = self
             .decoded
             .as_ref()
@@ -469,59 +716,24 @@ impl Drop for AppAudio {
     }
 }
 
-fn render_edited_buffer(
-    buffer: &web_sys::AudioBuffer,
-    edits: &EditList,
-    context: &web_sys::AudioContext,
-) -> Result<web_sys::AudioBuffer, String> {
-    let frames = buffer.length() as usize;
-    let channels = buffer.number_of_channels().clamp(1, 2) as usize;
-    let mut planar = vec![vec![0.0; frames]; channels];
-    for (index, channel) in planar.iter_mut().enumerate() {
-        buffer
-            .copy_from_channel_with_start_in_channel(channel, index as i32, 0)
-            .map_err(|error| format!("曲の音声を読めませんでした: {error:?}"))?;
-    }
-    let clip = ez_audio::AudioClip::new(buffer.sample_rate() as u32, planar)
-        .map_err(|error| error.to_string())?;
-    let rendered = ez_audio::render(&clip, edits)
-        .map_err(|error| format!("曲の編集を適用できませんでした: {error}"))?;
-    let out = context
-        .create_buffer(
-            rendered.channel_count() as u32,
-            rendered.frame_count().min(u32::MAX as usize) as u32,
-            rendered.sample_rate() as f32,
-        )
-        .map_err(|error| format!("編集した曲を用意できませんでした: {error:?}"))?;
-    for channel in 0..rendered.channel_count() {
-        if let Some(samples) = rendered.channel(channel) {
-            out.copy_to_channel(samples, channel as i32)
-                .map_err(|error| format!("編集した曲を写せませんでした: {error:?}"))?;
-        }
-    }
-    Ok(out)
-}
-
 fn make_decoded(
     buffer: web_sys::AudioBuffer,
     edits: &EditList,
     context: &web_sys::AudioContext,
 ) -> Result<DecodeSuccess, String> {
-    let buffer = if edits.is_empty() {
-        buffer
-    } else {
-        render_edited_buffer(&buffer, edits, context)?
-    };
     let channel_count = buffer.number_of_channels().clamp(1, 2) as usize;
     let frames = buffer.length() as usize;
     let duration = frames as f64 / f64::from(buffer.sample_rate().max(1.0));
-    let waveform_builder = (frames > 0)
+    let edit_work = (!edits.is_empty())
+        .then(|| EditWork::start(buffer.clone(), edits.clone(), context.clone()));
+    let waveform_builder = (frames > 0 && edit_work.is_none())
         .then(|| WebWaveformBuilder::new(buffer.sample_rate() as u32, channel_count, frames));
     Ok(DecodeSuccess {
         buffer,
         waveform: None,
         waveform_builder,
         duration,
+        edit_work,
     })
 }
 
