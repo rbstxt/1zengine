@@ -677,6 +677,8 @@ impl Layout {
             fallback_images,
             // ドラッグ中の配置は空間索引では探さないので作らない。
             spatial: SpatialGrid::default(),
+            width_cache: Arc::clone(&self.width_cache),
+            width_cache_salt: self.width_cache_salt,
         })
     }
 
