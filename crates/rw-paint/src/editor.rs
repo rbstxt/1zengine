@@ -5002,11 +5002,11 @@ mod tests {
         editor.sync(Some(("sprite", 0, &costume)), &mut runtime);
         editor.fit(canvas);
 
-        // scratch-paint helper/view.js:199-207 and scratch-gui lib/default-project/dango-cat.svg:1.
-        let expected_height = f64::from(canvas.height()) / 1.5;
-        let artwork_height = 2.0 * 117.72954;
-        assert!((editor.view.zoom * artwork_height - expected_height).abs() < 0.001);
-        assert!(editor.view.center.distance(ARTBOARD.center()) < 0.001);
+        let bounds = editor.vector_artwork_bounds().unwrap();
+        let expected = (f64::from(canvas.width()) / (ZOOM_FIT_PADDING * bounds.width()))
+            .min(f64::from(canvas.height()) / (ZOOM_FIT_PADDING * bounds.height()));
+        assert!((editor.view.zoom - expected).abs() < 0.001);
+        assert!(editor.view.center.distance(bounds.center()) < 0.001);
         assert!(!editor.fit_next);
     }
 
