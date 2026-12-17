@@ -151,6 +151,65 @@ impl<'a> Gen<'a> {
         def_index
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn shared_flag_dispatch(
+        &mut self,
+        builtin: Builtin,
+        args: &[Expr],
+        flag_positions: &[usize],
+        flag_exprs: &[SExpr],
+        depth: usize,
+        positions: &[usize],
+        ctx: &Ctx,
+    ) -> Vec<SStmt> {
+        if depth == flag_positions.len() {
+            let key = self
+                .shared_builtin_key(builtin, args)
+                .expect("共有する標準ブロックの鍵がありません");
+            let def = self.shared_builtin_def(builtin, &key, args);
+            let mut call_args = Vec::new();
+            for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
+                let is_baked =
+                    positions.contains(&pos) && crate::generate::const_eval(arg).is_some();
+                if !is_baked {
+                    call_args.push(self.lower_ez(arg, ctx));
+                }
+            }
+            return vec![SStmt::Call {
+                def,
+                args: call_args,
+            }];
+        }
+        let pos = flag_positions[depth];
+        let mut true_args = args.to_vec();
+        true_args[pos] = Expr::Bool { value: true };
+        let mut false_args = args.to_vec();
+        false_args[pos] = Expr::Bool { value: false };
+        let then = self.shared_flag_dispatch(
+            builtin,
+            &true_args,
+            flag_positions,
+            flag_exprs,
+            depth + 1,
+            positions,
+            ctx,
+        );
+        let els = self.shared_flag_dispatch(
+            builtin,
+            &false_args,
+            flag_positions,
+            flag_exprs,
+            depth + 1,
+            positions,
+            ctx,
+        );
+        vec![SStmt::If {
+            cond: flag_exprs[depth].clone(),
+            then,
+            els,
+        }]
+    }
+
     fn record_shared_builtin_need(&mut self, builtin: Builtin, args: &[Expr], ctx: &Ctx) {
         match builtin {
             Builtin::Line => {
@@ -230,6 +289,36 @@ impl<'a> Gen<'a> {
         }
         let positions = crate::generate::Gen::shared_builtin_positions(builtin);
         self.record_shared_builtin_need(builtin, args, ctx);
+        let flag_positions = positions
+            .iter()
+            .copied()
+            .filter(|&pos| {
+                matches!(builtin.params()[pos].kind, ez_core::ParamKind::Flag)
+                    && crate::generate::const_eval(&args[pos]).is_none()
+            })
+            .collect::<Vec<_>>();
+        if !flag_positions.is_empty() {
+            let mut out = Vec::new();
+            let mut flag_exprs = Vec::new();
+            for &pos in &flag_positions {
+                let key = format!("share_flag_{pos}");
+                let desired = format!("~share_flag{pos}");
+                let place = self.temp(&key, &desired, false);
+                let value = self.lower_ez(&args[pos], ctx);
+                out.push(self.set_temp_pub(&place, value));
+                flag_exprs.push(place);
+            }
+            out.extend(self.shared_flag_dispatch(
+                builtin,
+                args,
+                &flag_positions,
+                &flag_exprs,
+                0,
+                positions,
+                ctx,
+            ));
+            return Some(out);
+        }
         let def = self.shared_builtin_def(builtin, &key, args);
         let mut call_args = Vec::new();
         for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {

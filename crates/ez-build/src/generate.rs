@@ -364,6 +364,162 @@ fn call_targets(stmts: &[Block], out: &mut Vec<String>) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum ParamConstState {
+    Value(ConstVal),
+    Conflict,
+}
+
+fn const_to_expr(value: &ConstVal) -> Expr {
+    match value {
+        ConstVal::Num(n) => Expr::Num { value: *n },
+        ConstVal::Text(text) => Expr::Text {
+            value: text.clone(),
+        },
+        ConstVal::Bool(value) => Expr::Bool { value: *value },
+    }
+}
+
+fn substitute_param_consts(expr: &Expr, consts: &HashMap<String, ConstVal>) -> Expr {
+    match expr {
+        Expr::Num { value } => Expr::Num { value: *value },
+        Expr::Text { value } => Expr::Text {
+            value: value.clone(),
+        },
+        Expr::Bool { value } => Expr::Bool { value: *value },
+        Expr::Read { place } => Expr::Read {
+            place: substitute_place_consts(place, consts),
+        },
+        Expr::Arg { name } => consts
+            .get(name)
+            .map(const_to_expr)
+            .unwrap_or_else(|| Expr::Arg { name: name.clone() }),
+        Expr::Clock { clock } => Expr::Clock { clock: *clock },
+        Expr::Binary { kind, a, b } => Expr::Binary {
+            kind: *kind,
+            a: Box::new(substitute_param_consts(a, consts)),
+            b: Box::new(substitute_param_consts(b, consts)),
+        },
+        Expr::Not { a } => Expr::Not {
+            a: Box::new(substitute_param_consts(a, consts)),
+        },
+        Expr::Math { kind, a } => Expr::Math {
+            kind: *kind,
+            a: Box::new(substitute_param_consts(a, consts)),
+        },
+        Expr::Length { a } => Expr::Length {
+            a: Box::new(substitute_param_consts(a, consts)),
+        },
+        Expr::ListLength { list } => Expr::ListLength { list: list.clone() },
+    }
+}
+
+fn substitute_place_consts(place: &Place, consts: &HashMap<String, ConstVal>) -> Place {
+    Place {
+        var: place.var.clone(),
+        index: place
+            .index
+            .as_ref()
+            .map(|index| Box::new(substitute_param_consts(index, consts))),
+    }
+}
+
+fn rewrite_stmts_param_consts(stmts: &mut Vec<Block>, consts: &HashMap<String, ConstVal>) {
+    if consts.is_empty() {
+        return;
+    }
+    for block in stmts.iter_mut() {
+        match &mut block.stmt {
+            Stmt::Assign { to, value, .. } => {
+                *to = substitute_place_consts(to, consts);
+                *value = substitute_param_consts(value, consts);
+            }
+            Stmt::Push { value, .. } => {
+                *value = substitute_param_consts(value, consts);
+            }
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                *cond = substitute_param_consts(cond, consts);
+                rewrite_stmts_param_consts(then, consts);
+                rewrite_stmts_param_consts(otherwise, consts);
+            }
+            Stmt::Repeat { times, body } => {
+                *times = substitute_param_consts(times, consts);
+                rewrite_stmts_param_consts(body, consts);
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                *cond = substitute_param_consts(cond, consts);
+                rewrite_stmts_param_consts(body, consts);
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for arg in args {
+                    *arg = substitute_param_consts(arg, consts);
+                }
+                for output in outputs {
+                    output.to = substitute_place_consts(&output.to, consts);
+                }
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for arg in args.iter_mut().flatten() {
+                    *arg = substitute_param_consts(arg, consts);
+                }
+                for output in outputs {
+                    output.to = substitute_place_consts(&output.to, consts);
+                }
+            }
+            Stmt::Return | Stmt::Comment { .. } | Stmt::Clear { .. } => {}
+        }
+    }
+
+    let mut rewritten = Vec::with_capacity(stmts.len());
+    for mut block in std::mem::take(stmts) {
+        if let Stmt::If {
+            cond,
+            then,
+            otherwise,
+        } = &mut block.stmt
+            && let Some(value) = const_eval(cond)
+        {
+            let mut chosen = if value.to_bool() {
+                std::mem::take(then)
+            } else {
+                std::mem::take(otherwise)
+            };
+            rewritten.append(&mut chosen);
+            continue;
+        }
+        rewritten.push(block);
+    }
+    *stmts = rewritten;
+}
+
+fn collect_call_sites(
+    stmts: &[Block],
+    func: Option<usize>,
+    out: &mut Vec<(Option<usize>, String, Vec<Expr>)>,
+) {
+    for block in stmts {
+        match &block.stmt {
+            Stmt::Call { function, args, .. } => {
+                out.push((func, function.clone(), args.clone()));
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                collect_call_sites(then, func, out);
+                collect_call_sites(otherwise, func, out);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                collect_call_sites(body, func, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn collect_arg_calls(stmts: &[Block], func_name: &str, param_index: usize, out: &mut Vec<Expr>) {
     for block in stmts {
         match &block.stmt {
@@ -1196,7 +1352,7 @@ impl<'a> Gen<'a> {
 
     /// 全体の入口。
     pub fn run(mut self, options: &BuildOptions) -> Result<BuiltProgram, Vec<BuildError>> {
-        let project = self.project().clone();
+        let mut project = self.project().clone();
         if !project.timeline.bpm.is_finite() || project.timeline.bpm <= 0.0 {
             self.error("タイムラインの bpm が正しくありません");
         }
@@ -1314,6 +1470,8 @@ impl<'a> Gen<'a> {
         }
 
         self.make_func_plans(&used_funcs);
+        let param_consts = self.evaluate_param_consts(&project);
+        self.rewrite_param_consts(&mut project, &param_consts);
         self.summarize_functions();
 
         // 全体変数の走査。
@@ -2879,6 +3037,125 @@ impl<'a> Gen<'a> {
             }
         }
         out
+    }
+
+    fn evaluate_param_consts(
+        &self,
+        project: &Project,
+    ) -> HashMap<usize, HashMap<String, ConstVal>> {
+        let mut calls = Vec::new();
+        collect_call_sites(&project.init, None, &mut calls);
+        collect_call_sites(&project.frame, None, &mut calls);
+        for (index, function) in project.functions.iter().enumerate() {
+            collect_call_sites(&function.body, Some(index), &mut calls);
+        }
+
+        let mut states: HashMap<(usize, String), ParamConstState> = HashMap::new();
+        let caller_values =
+            |caller: Option<usize>, states: &HashMap<(usize, String), ParamConstState>| {
+                let mut values = HashMap::new();
+                if let Some(caller) = caller {
+                    for ((func, name), state) in states {
+                        if *func == caller
+                            && matches!(
+                                self.func_plans[caller].params.get(name),
+                                Some(ParamPlan::Direct)
+                            )
+                            && let ParamConstState::Value(value) = state
+                        {
+                            values.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
+                values
+            };
+
+        loop {
+            let mut changed = false;
+            for (caller, target_name, args) in &calls {
+                let Some(&target) = self.func_by_name.get(target_name) else {
+                    continue;
+                };
+                let values = caller_values(*caller, &states);
+                for (pos, param) in project.functions[target].params.iter().enumerate() {
+                    let key = (target, param.clone());
+                    if matches!(states.get(&key), Some(ParamConstState::Conflict)) {
+                        continue;
+                    }
+                    let Some(arg) = args.get(pos) else {
+                        states.insert(key, ParamConstState::Conflict);
+                        changed = true;
+                        continue;
+                    };
+                    let substituted = substitute_param_consts(arg, &values);
+                    let Some(value) = const_eval(&substituted) else {
+                        continue;
+                    };
+                    match states.get(&key) {
+                        None => {
+                            states.insert(key, ParamConstState::Value(value));
+                            changed = true;
+                        }
+                        Some(ParamConstState::Value(old)) if old == &value => {}
+                        Some(ParamConstState::Value(_)) => {
+                            states.insert(key, ParamConstState::Conflict);
+                            changed = true;
+                        }
+                        Some(ParamConstState::Conflict) => {}
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // 最後まで読めない呼び出しが1つでもあれば定数にしない。
+        for (caller, target_name, args) in &calls {
+            let Some(&target) = self.func_by_name.get(target_name) else {
+                continue;
+            };
+            let values = caller_values(*caller, &states);
+            for (pos, param) in project.functions[target].params.iter().enumerate() {
+                let key = (target, param.clone());
+                let Some(ParamConstState::Value(value)) = states.get(&key) else {
+                    continue;
+                };
+                let resolved = args
+                    .get(pos)
+                    .and_then(|arg| const_eval(&substitute_param_consts(arg, &values)));
+                if resolved.as_ref() != Some(value) {
+                    states.insert(key, ParamConstState::Conflict);
+                }
+            }
+        }
+
+        let mut out: HashMap<usize, HashMap<String, ConstVal>> = HashMap::new();
+        for ((func, name), state) in states {
+            if let ParamConstState::Value(value) = state {
+                out.entry(func).or_default().insert(name, value);
+            }
+        }
+        out
+    }
+
+    fn rewrite_param_consts(
+        &self,
+        project: &mut Project,
+        consts: &HashMap<usize, HashMap<String, ConstVal>>,
+    ) {
+        for (func, values) in consts {
+            let mut direct_only = HashMap::new();
+            for (name, value) in values {
+                if matches!(
+                    self.func_plans[*func].params.get(name),
+                    Some(ParamPlan::Direct)
+                ) {
+                    direct_only.insert(name.clone(), value.clone());
+                }
+            }
+            rewrite_stmts_param_consts(&mut project.functions[*func].body, &direct_only);
+        }
     }
 
     pub(crate) fn shared_builtin_positions(builtin: Builtin) -> &'static [usize] {
