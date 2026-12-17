@@ -192,7 +192,6 @@ impl BlocksEditor {
         editor.set_procedure_outputs_enabled(true);
         editor.enable_local_edits();
         editor.set_extension_button_visible(false);
-        editor.set_category_click_collapses_flyout(true);
         let section = BlockSection::Frame;
         let mut this = Self {
             editor,
