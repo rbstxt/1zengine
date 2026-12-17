@@ -356,8 +356,8 @@ pub enum ProjectError {
 impl std::fmt::Display for ProjectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Json(error) => write!(f, "project.json を読めません: {error}"),
-            Self::Format(format) => write!(f, "この形式には対応していません: format {format}"),
+            Self::Json(error) => write!(f, "Could not read project.json: {error}"),
+            Self::Format(format) => write!(f, "Unsupported project format: {format}"),
         }
     }
 }

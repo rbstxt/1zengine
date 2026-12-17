@@ -761,6 +761,25 @@ impl Editor {
                 );
             }
             fp.extend(flyout_glows);
+            let pointer = ui.ctx().pointer_hover_pos();
+            let hovered_overflow = pointer.and_then(|pointer| {
+                if !clip.contains(pointer) {
+                    return None;
+                }
+                let at = fview.world(pointer);
+                let viewport = self.viewport(clip, fview);
+                let hit = self.flyout.layout.hit_in(at, viewport)?;
+                let (script_index, _) = *self.flyout.layout.block_index.get(&hit.id)?;
+                let script = self.flyout.layout.scripts.get(script_index)?;
+                let ink = script
+                    .blocks
+                    .iter()
+                    .fold(Rect::NOTHING, |rect, block| rect.union(block.ink));
+                let screen_ink = fview.rect(ink);
+                (screen_ink.left() < clip.left() - 1.0 || screen_ink.right() > clip.right() + 1.0)
+                    .then_some(script_index)
+            });
+            let flyout_skip: Vec<_> = hovered_overflow.into_iter().collect();
             render::draw(
                 &fp,
                 &self.flyout.layout,
@@ -769,12 +788,44 @@ impl Editor {
                 self.format,
                 WidgetId::unique((&self.instance_key, "flyout")),
                 None,
-                &[],
+                &flyout_skip,
                 None,
                 None,
                 grouped_glows,
             );
-            let pointer = ui.ctx().pointer_hover_pos();
+            if let Some(script_index) = hovered_overflow {
+                let overflow_clip = if rtl {
+                    Rect::from_min_max(
+                        pos2(outer.left(), clip.top()),
+                        pos2(flyout.right(), clip.bottom()),
+                    )
+                } else {
+                    Rect::from_min_max(
+                        pos2(flyout.left(), clip.top()),
+                        pos2(outer.right(), clip.bottom()),
+                    )
+                };
+                if overflow_clip.is_positive() {
+                    let overlay = flyout_painter
+                        .with_clip_rect(flyout_painter.clip_rect().intersect(overflow_clip));
+                    let overlay_skip: Vec<_> = (0..self.flyout.layout.scripts.len())
+                        .filter(|index| *index != script_index)
+                        .collect();
+                    render::draw(
+                        &overlay,
+                        &self.flyout.layout,
+                        overflow_clip,
+                        fview,
+                        self.format,
+                        WidgetId::unique((&self.instance_key, "flyout-hover")),
+                        None,
+                        &overlay_skip,
+                        None,
+                        None,
+                        Vec::new(),
+                    );
+                }
+            }
             for label in &self.flyout.labels {
                 let rect = fview.rect(label.rect);
                 if !rect.expand(1.0).intersects(flyout) {

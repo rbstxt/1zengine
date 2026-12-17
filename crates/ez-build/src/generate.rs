@@ -647,18 +647,18 @@ enum Resolved {
 
 fn block_context(block: &Block) -> String {
     let kind = match &block.stmt {
-        Stmt::Assign { to, .. } => format!("{}への代入", to.var),
-        Stmt::Push { list, .. } => format!("{list}への追加"),
-        Stmt::Clear { list } => format!("{list}を空にする"),
-        Stmt::If { .. } => "もし".to_owned(),
-        Stmt::Repeat { .. } => "繰り返す".to_owned(),
-        Stmt::RepeatUntil { .. } => "まで繰り返す".to_owned(),
-        Stmt::Call { function, .. } => format!("関数 {function}"),
+        Stmt::Assign { to, .. } => format!("assignment to {}", to.var),
+        Stmt::Push { list, .. } => format!("append to {list}"),
+        Stmt::Clear { list } => format!("clear {list}"),
+        Stmt::If { .. } => "if".to_owned(),
+        Stmt::Repeat { .. } => "repeat".to_owned(),
+        Stmt::RepeatUntil { .. } => "repeat until".to_owned(),
+        Stmt::Call { function, .. } => format!("function {function}"),
         Stmt::Builtin { builtin, .. } => builtin.label().to_owned(),
-        Stmt::Return => "戻る".to_owned(),
-        Stmt::Comment { .. } => "コメント".to_owned(),
+        Stmt::Return => "return".to_owned(),
+        Stmt::Comment { .. } => "comment".to_owned(),
     };
-    format!("ブロック {}「{kind}」", block.id.0)
+    format!("Block {} ({kind})", block.id.0)
 }
 
 impl<'a> Gen<'a> {
@@ -713,7 +713,7 @@ impl<'a> Gen<'a> {
             n /= 64;
         }
         chars.reverse();
-        String::from_utf8(chars).expect("IDの文字が不正です")
+        String::from_utf8(chars).expect("invalid ID characters")
     }
 
     pub fn error(&mut self, message: impl Into<String>) {
@@ -987,12 +987,15 @@ impl<'a> Gen<'a> {
                     scan.used = true;
                 } else {
                     scan.dynamic = true;
-                    self.error(format!("変数が宣言されていません: {}", place.var));
+                    self.error(format!("Variable is not declared: {}", place.var));
                 }
             }
             Some(ez_core::VarKind::Scalar) => {
                 if place.index.is_some() {
-                    self.error(format!("1つの値の変数に添字は使えません: {}", place.var));
+                    self.error(format!(
+                        "A scalar variable cannot be indexed: {}",
+                        place.var
+                    ));
                 }
             }
             Some(ez_core::VarKind::Array { .. }) => match &place.index {
@@ -1036,12 +1039,12 @@ impl<'a> Gen<'a> {
             Some(ez_core::VarKind::List) | Some(ez_core::VarKind::Scalar) => {
                 if matches!(self.var_kind(name), Some(ez_core::VarKind::Scalar)) {
                     self.error(format!(
-                        "リストでない変数をリストとして使っています: {name}"
+                        "Variable that is not a list is used as a list: {name}"
                     ));
                 }
             }
             None => {
-                self.error(format!("変数が宣言されていません: {name}"));
+                self.error(format!("Variable is not declared: {name}"));
             }
         }
     }
@@ -1513,18 +1516,20 @@ impl<'a> Gen<'a> {
     pub fn run(mut self, options: &BuildOptions) -> Result<BuiltProgram, Vec<BuildError>> {
         let mut project = self.project().clone();
         if !project.timeline.bpm.is_finite() || project.timeline.bpm <= 0.0 {
-            self.error("タイムラインの bpm が正しくありません");
+            self.error("The timeline BPM is invalid");
         }
         if !project.stage.fps.is_finite() || project.stage.fps <= 0.0 {
-            self.error("フレームレートが正しくありません");
+            self.error("The frame rate is invalid");
         }
         if project.stage.width != 480 || project.stage.height != 360 {
-            self.warn("ステージの大きさが 480x360 でないため、Scratch の座標に合わせて出力します");
+            self.warn(
+                "The stage size is not 480x360, so output is adjusted to Scratch coordinates",
+            );
         }
         // 関数名の写像。
         for (i, function) in project.functions.iter().enumerate() {
             if self.func_by_name.insert(function.name.clone(), i).is_some() {
-                self.error(format!("関数名が重複しています: {}", function.name));
+                self.error(format!("Duplicate function name: {}", function.name));
             }
         }
         // 変数名の重複。
@@ -1532,7 +1537,7 @@ impl<'a> Gen<'a> {
             let mut seen: HashSet<&str> = HashSet::new();
             for var in &project.vars {
                 if !seen.insert(var.name.as_str()) {
-                    self.error(format!("変数名が重複しています: {}", var.name));
+                    self.error(format!("Duplicate variable name: {}", var.name));
                 }
             }
         }
@@ -1591,7 +1596,7 @@ impl<'a> Gen<'a> {
             }
             if let Some(idx) = found {
                 self.error(format!(
-                    "再帰する関数は作れません: {}",
+                    "Recursive functions are not supported: {}",
                     project.functions[idx].name
                 ));
             }
@@ -1624,7 +1629,7 @@ impl<'a> Gen<'a> {
             }
             let unused = project.functions.len() - used_funcs.len();
             if unused > 0 {
-                self.warn(format!("使わない関数を{unused}個削除しました"));
+                self.warn(format!("Removed {unused} unused functions"));
             }
         }
 
@@ -1779,7 +1784,7 @@ impl<'a> Gen<'a> {
                 }
                 if !init_writes.contains(&name) && !frame_writes.contains(&name) {
                     self.error(format!(
-                        "{context}: 変数「{name}」は代入される前に読まれています"
+                        "{context}: variable '{name}' is read before it is assigned"
                     ));
                 }
             }
@@ -1847,7 +1852,7 @@ impl<'a> Gen<'a> {
                     self.music_sound = Some(sound.name.clone());
                 }
                 None => {
-                    self.error("タイムラインの曲の番号が範囲外です");
+                    self.error("The timeline music index is out of range");
                 }
             }
         }
@@ -2802,7 +2807,7 @@ impl<'a> Gen<'a> {
             if function.params.contains(&place.var) {
                 if place.index.is_some() {
                     self.error(format!(
-                        "関数の引数を配列として使うことには対応していません: {}",
+                        "Using a function argument as an array is not supported: {}",
                         place.var
                     ));
                     return Resolved::Invalid;
@@ -2834,7 +2839,7 @@ impl<'a> Gen<'a> {
             if function.outputs.contains(&place.var) {
                 if place.index.is_some() {
                     self.error(format!(
-                        "関数の出力を配列として使うことには対応していません: {}",
+                        "Using a function output as an array is not supported: {}",
                         place.var
                     ));
                     return Resolved::Invalid;
@@ -2851,7 +2856,10 @@ impl<'a> Gen<'a> {
         match self.plans.get(&place.var).cloned() {
             Some(GlobalPlan::Scalar { id, name }) => {
                 if place.index.is_some() {
-                    self.error(format!("1つの値の変数に添字は使えません: {}", place.var));
+                    self.error(format!(
+                        "A scalar variable cannot be indexed: {}",
+                        place.var
+                    ));
                     Resolved::Invalid
                 } else {
                     Resolved::Var { id, name }
@@ -2865,20 +2873,23 @@ impl<'a> Gen<'a> {
                             let (id, name) = id_name[(n as usize) - 1].clone();
                             Resolved::Var { id, name }
                         } else {
-                            self.error(format!("配列「{}」の添字が範囲外です", place.var));
+                            self.error(format!(
+                                "The index of array '{}' is out of range",
+                                place.var
+                            ));
                             Resolved::Invalid
                         }
                     }
                     None => {
                         self.error(format!(
-                            "計算した添字で読む配列はリストになります: {}",
+                            "Array read with a computed index becomes a list: {}",
                             place.var
                         ));
                         Resolved::Invalid
                     }
                 },
                 None => {
-                    self.error(format!("配列「{}」には添字が必要です", place.var));
+                    self.error(format!("Array '{}' requires an index", place.var));
                     Resolved::Invalid
                 }
             },
@@ -2888,7 +2899,7 @@ impl<'a> Gen<'a> {
                     && !CAMERA_VARS.iter().any(|(n, _)| *n == place.var)
                     && !self.is_shadowed(ctx.func, &place.var)
                 {
-                    self.error(format!("変数が宣言されていません: {}", place.var));
+                    self.error(format!("Variable is not declared: {}", place.var));
                 }
                 Resolved::Invalid
             }
@@ -3009,7 +3020,7 @@ impl<'a> Gen<'a> {
                 out
             }
             Resolved::Arg { .. } => {
-                self.error("関数の引数には書き込めません");
+                self.error("Function arguments cannot be written");
                 Vec::new()
             }
             Resolved::Invalid => Vec::new(),
@@ -3025,7 +3036,7 @@ impl<'a> Gen<'a> {
             Resolved::List { id, name } => Some((id, name)),
             _ => {
                 self.error(format!(
-                    "リストでない変数をリストとして使っています: {name}"
+                    "Variable that is not a list is used as a list: {name}"
                 ));
                 None
             }
@@ -3048,14 +3059,14 @@ impl<'a> Gen<'a> {
                             SExpr::var(&id, &real, false)
                         }
                         None => {
-                            self.error(format!("関数の引数が見つかりません: {name}"));
+                            self.error(format!("Function argument not found: {name}"));
                             SExpr::Text(String::new())
                         }
                     }
                 } else if ctx.proc_args {
                     SExpr::Arg { name: name.clone() }
                 } else {
-                    self.error("関数の引数は関数の外で読めません");
+                    self.error("Function arguments cannot be read outside their function");
                     SExpr::Text(String::new())
                 }
             }
@@ -3244,7 +3255,7 @@ impl<'a> Gen<'a> {
         track: &mut Track,
     ) -> Vec<SStmt> {
         let Some(&func_idx) = self.func_by_name.get(function) else {
-            self.error(format!("関数が見つかりません: {function}"));
+            self.error(format!("Function not found: {function}"));
             return Vec::new();
         };
         let Some(&def_idx) = self.def_index_of_func.get(&func_idx) else {
@@ -3253,7 +3264,9 @@ impl<'a> Gen<'a> {
         };
         let project_function = self.project().functions[func_idx].clone();
         if args.len() != project_function.params.len() {
-            self.error(format!("関数「{function}」の引数の数が合いません"));
+            self.error(format!(
+                "Function '{function}' has the wrong number of arguments"
+            ));
         }
         let plan = self.func_plans[func_idx].clone();
         let mut out: Vec<SStmt> = Vec::new();

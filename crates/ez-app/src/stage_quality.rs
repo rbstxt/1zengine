@@ -1,6 +1,6 @@
 //! ステージの画質選択と、表示サイズから切り離した描画先の大きさ。
 
-use egui::{Align2, Sense, Ui, pos2, vec2};
+use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use rw_theme::Theme;
 use serde::{Deserialize, Serialize};
 
@@ -143,27 +143,28 @@ impl QualityControl {
     }
 }
 
-/// メニューの右側に置く画質選択。文字はメニューの前景色、ポップアップは rw-theme の色を使う。
-pub fn menu_ui(ui: &mut Ui, theme: &Theme) {
+/// ステージの上の欄の右に置く画質選択。幅は今の文字に合わせ、記号をすぐ右に並べる。
+pub fn header_ui(ui: &mut Ui, area: Rect, theme: &Theme) {
     let current = selected_quality(ui.ctx());
-    let label_width = Quality::ALL
-        .iter()
-        .map(|quality| text::width(ui.ctx(), quality.label(), text::NORMAL, true))
-        .fold(0.0_f32, f32::max);
-    let width = label_width + 28.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width.max(76.0), 24.0), Sense::click());
+    let label_width = text::width(ui.ctx(), current.label(), text::NORMAL, true);
+    let width = label_width + 30.0;
+    let height = 24.0;
+    let rect = Rect::from_min_size(
+        pos2(area.right() - 8.0 - width, area.center().y - height * 0.5),
+        vec2(width, height),
+    );
+    let response = ui.interact(rect, egui::Id::unique("stage-quality"), Sense::click());
     if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 3.0, theme.ui_black_transparent);
+        ui.painter().rect_filled(rect, 3.0, theme.looks_transparent);
     }
     text::paint(
         ui.painter(),
-        pos2(rect.left() + 9.0, rect.center().y),
+        pos2(rect.left() + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
         current.label(),
         text::NORMAL,
         true,
-        theme.menu_bar_foreground,
+        theme.text_primary,
     );
     text::paint(
         ui.painter(),
@@ -172,7 +173,7 @@ pub fn menu_ui(ui: &mut Ui, theme: &Theme) {
         "▾",
         text::NORMAL,
         false,
-        theme.menu_bar_foreground,
+        theme.text_primary,
     );
 
     let mut chosen = None;

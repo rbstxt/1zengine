@@ -235,7 +235,15 @@ impl Editor {
             if categories.contains(pointer) {
                 self.category_scroll -= wheel.y;
             } else if in_flyout {
-                if wheel.y != 0.0 {
+                let horizontal_wheel = if modifiers.shift && wheel.x == 0.0 {
+                    wheel.y
+                } else {
+                    wheel.x
+                };
+                if horizontal_wheel != 0.0 {
+                    self.flyout_scroll_x -= horizontal_wheel;
+                }
+                if wheel.y != 0.0 && !(modifiers.shift && wheel.x == 0.0) {
                     self.flyout_scroll_target = None;
                     self.flyout_scroll -= wheel.y;
                 }
@@ -468,8 +476,8 @@ impl Editor {
                     }
                 } else {
                     Press::FlyoutScroll {
-                        start: pointer.y,
-                        scroll: self.flyout_scroll,
+                        start: pointer,
+                        scroll: vec2(self.flyout_scroll_x, self.flyout_scroll),
                     }
                 });
             } else if workspace.contains(pointer) {
@@ -553,16 +561,17 @@ impl Editor {
                             at,
                         });
                     } else if from_flyout
-                        && self.flyout_limit(flyout) > 0.0
+                        && (self.flyout_limit(flyout) > 0.0 || self.flyout_x_limit(flyout) > 0.0)
                         && !flyout_drag_toward_workspace(delta)
                     {
                         // A flyout drag outside the 70° cone orthogonal to the flyout edge scrolls
                         // the flyout instead of creating a block
                         // (`core/flyout_base.js:259`, `core/flyout_vertical.js:699-717`).
                         self.flyout_scroll -= delta.y;
+                        self.flyout_scroll_x -= delta.x;
                         self.press = Some(Press::FlyoutScroll {
-                            start: at.y,
-                            scroll: self.flyout_scroll + delta.y,
+                            start: at,
+                            scroll: vec2(self.flyout_scroll_x, self.flyout_scroll) + delta,
                         });
                     } else if let Some(id) = self.drag_target(id, from_flyout) {
                         self.start_drag(
@@ -585,7 +594,9 @@ impl Editor {
                     self.press = Some(Press::Pan { start, pan });
                 }
                 Press::FlyoutScroll { start, scroll } => {
-                    self.flyout_scroll = scroll + start - pointer.y;
+                    let delta = pointer - start;
+                    self.flyout_scroll_x = scroll.x - delta.x;
+                    self.flyout_scroll = scroll.y - delta.y;
                     self.press = Some(Press::FlyoutScroll { start, scroll });
                 }
                 Press::Scrollbar {
@@ -706,7 +717,7 @@ impl Editor {
                         self.click_block(pointer, workspace, flyout, from_flyout, touch, rt);
                     }
                     Some(Press::FlyoutScroll { start, .. })
-                        if (pointer.y - start).abs() <= 3.0 && in_flyout =>
+                        if (pointer - start).length() <= 3.0 && in_flyout =>
                     {
                         self.click_flyout(pointer, flyout, rt);
                     }
@@ -1561,6 +1572,7 @@ impl Editor {
 
     fn clamp_scroll(&mut self, workspace: Rect, flyout: Rect, categories: Rect) {
         self.flyout_scroll = self.flyout_scroll.clamp(0.0, self.flyout_limit(flyout));
+        self.flyout_scroll_x = self.flyout_scroll_x.clamp(0.0, self.flyout_x_limit(flyout));
         let compact = self
             .addon_settings
             .as_deref()
@@ -1628,6 +1640,14 @@ impl Editor {
         )
     }
 
+    fn flyout_x_limit(&self, flyout: Rect) -> f32 {
+        if rw_i18n::is_rtl() {
+            return 0.0;
+        }
+        let view_width = toolbox::flyout_clip(flyout).width();
+        (self.flyout.scroll_content_width() - view_width).max(0.0)
+    }
+
     pub(super) fn scrollbars(&self, workspace: Rect, flyout: Rect) -> Vec<Scrollbar> {
         let rtl = rw_i18n::is_rtl();
         let mut bars = Vec::new();
@@ -1646,9 +1666,21 @@ impl Editor {
         if self.options.show_flyout && flyout.is_positive() {
             // scratch-blocks/core/flyout_vertical.js:247-252,269-279.
             // The clip supplies the metric sizes. The scrollbar starts at absoluteTop.
-            let view = toolbox::flyout_clip(flyout)
-                .translate(vec2(0.0, toolbox::FLYOUT_SCROLLBAR_PADDING));
+            let clip = toolbox::flyout_clip(flyout);
+            let view = clip.translate(vec2(0.0, toolbox::FLYOUT_SCROLLBAR_PADDING));
             let content_height = self.flyout.scroll_content_height(view.height());
+            let content_width = self.flyout.scroll_content_width();
+            if !rtl && let Some(bar) = Scrollbar::new(
+                clip,
+                true,
+                false,
+                rtl,
+                thickness,
+                vec2(content_width, view.height()),
+                vec2(self.flyout_scroll_x, 0.0),
+            ) {
+                bars.push(bar);
+            }
             if let Some(bar) = Scrollbar::new(
                 view,
                 false,
@@ -1688,8 +1720,12 @@ impl Editor {
     fn scroll_from_handle(&mut self, workspace: Rect, bar: &Scrollbar, position: f32) {
         let scroll = bar.scroll_for_position(position);
         if bar.flyout {
-            // scratch-blocks/core/flyout_vertical.js:291-301.
-            self.flyout_scroll = scroll;
+            if bar.horizontal {
+                self.flyout_scroll_x = scroll;
+            } else {
+                // scratch-blocks/core/flyout_vertical.js:291-301.
+                self.flyout_scroll = scroll;
+            }
         } else {
             // scratch-blocks/core/workspace_svg.js:2165-2176.
             let (_, max) = self.pan_limits(workspace);

@@ -1504,7 +1504,7 @@ fn flow_reads_compound_assignments_and_stops_after_return() {
     );
     assert!(has(
         &messages(&compound),
-        "変数「x」は代入される前に読まれています"
+        "Variable 'x' is read before it is assigned"
     ));
 
     let after_return = bare(
@@ -1533,7 +1533,7 @@ fn flow_reads_compound_assignments_and_stops_after_return() {
     );
     assert!(has(
         &messages(&after_return),
-        "変数「x」は代入される前に読まれています"
+        "Variable 'x' is read before it is assigned"
     ));
 
     let branch_return = bare(
@@ -1572,7 +1572,7 @@ fn flow_reads_compound_assignments_and_stops_after_return() {
     );
     assert!(has(
         &messages(&branch_return),
-        "変数「x」は代入される前に読まれています"
+        "Variable 'x' is read before it is assigned"
     ));
 }
 
@@ -1589,7 +1589,7 @@ fn step_limit_reports_the_block() {
     let mut machine = Machine::new(Arc::new(Program::compile(&project).unwrap())).unwrap();
     let err = machine.frame(0.0, &mut Vec::new()).unwrap_err();
     assert_eq!(err.block, Some(BlockId(9)));
-    assert!(err.message.contains("上限"));
+    assert!(err.message.contains("execution limit"));
 }
 
 #[test]
@@ -1667,23 +1667,32 @@ fn diagnostics_cover_names_calls_and_types() {
         Timeline::default_for_test(),
     );
     let diags = messages(&bad);
-    assert!(has(&diags, "名前「x」が重複しています"));
-    assert!(has(&diags, "関数「f」は再帰しています"));
-    assert!(has(&diags, "関数「g」は再帰しています"));
-    assert!(has(&diags, "名前「a」が重複しています"));
-    assert!(has(&diags, "変数「missing」は定義されていません"));
-    assert!(has(&diags, "「s」は配列ではないので添字を使えません"));
-    assert!(has(&diags, "関数「nope」は定義されていません"));
-    assert!(has(&diags, "関数「f」の引数の数が違います"));
-    assert!(has(&diags, "関数「f」の出力の数が違います"));
-    assert!(has(&diags, "変数「fresh」は代入される前に読まれています"));
+    assert!(has(&diags, "Duplicate name: x"));
+    assert!(has(&diags, "Function 'f' is recursive"));
+    assert!(has(&diags, "Function 'g' is recursive"));
+    assert!(has(&diags, "Duplicate name: a"));
+    assert!(has(&diags, "Variable 'missing' is not defined"));
     assert!(has(
         &diags,
-        "標準ブロック Easing の種類「Nope」は使えません"
+        "'s' is not an array, so it cannot use an index"
     ));
-    assert!(has(&diags, "標準ブロック Easing の出力の数が違います"));
-    assert!(has(&diags, "配列かリスト"));
-    assert!(has(&diags, "「camera.x」は数値の変数である必要があります"));
+    assert!(has(&diags, "Function 'nope' is not defined"));
+    assert!(has(
+        &diags,
+        "Function 'f' has the wrong number of arguments"
+    ));
+    assert!(has(&diags, "Function 'f' has the wrong number of outputs"));
+    assert!(has(
+        &diags,
+        "Variable 'fresh' is read before it is assigned"
+    ));
+    assert!(has(&diags, "Builtin block Easing cannot use kind 'Nope'"));
+    assert!(has(
+        &diags,
+        "Builtin block Easing has the wrong number of outputs"
+    ));
+    assert!(has(&diags, "must be an array or a list"));
+    assert!(has(&diags, "'camera.x' must be a numeric variable"));
     let list = project(
         vec![var("s", VarKind::Scalar)],
         vec![],
@@ -1695,11 +1704,11 @@ fn diagnostics_cover_names_calls_and_types() {
             },
         )],
     );
-    assert!(has(&messages(&list), "「s」はリストではありません"));
+    assert!(has(&messages(&list), "'s' is not a list"));
     let hole = project(
         vec![var("a", VarKind::Array { len: 2 })],
         vec![],
         vec![block(1, set("a", num(1.0)))],
     );
-    assert!(has(&messages(&hole), "配列「a」の添字がありません"));
+    assert!(has(&messages(&hole), "Array 'a' requires an index"));
 }

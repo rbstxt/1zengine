@@ -96,7 +96,7 @@ pub(crate) fn lock_vm(shared: &Mutex<VmShared>) -> MutexGuard<'_, VmShared> {
 
 pub(crate) fn problem_text(block: Option<BlockId>, message: &str) -> String {
     if let Some(BlockId(id)) = block {
-        format!("ブロック{id}: {message}")
+        format!("Block {id}: {message}")
     } else {
         message.to_owned()
     }
@@ -280,7 +280,7 @@ impl VmFrameSource {
             errors
                 .first()
                 .map(|error| problem_text(error.block, &error.message))
-                .unwrap_or_else(|| "プロジェクトを変換できません".to_owned())
+                .unwrap_or_else(|| "Could not compile the project".to_owned())
         });
         drop(compile_measure);
         let program = match program {
@@ -485,17 +485,17 @@ impl FrameSource for VmFrameSource {
 /// 計画対象のフレーム数。両端を含める。
 pub(crate) fn plan_frame_count(end_seconds: f64, fps: f64) -> Result<usize, String> {
     if !end_seconds.is_finite() || end_seconds < 0.0 {
-        return Err("再生区間を決められません".into());
+        return Err("Could not determine the playback range".into());
     }
     if !fps.is_finite() || fps <= 0.0 {
-        return Err("フレームレートを決められません".into());
+        return Err("Could not determine the frame rate".into());
     }
     if end_seconds == 0.0 {
         return Ok(1);
     }
     let frames = (end_seconds * fps).ceil() + 1.0;
     if frames > MAX_PLAN_FRAMES as f64 {
-        return Err("再生区間が長すぎます".into());
+        return Err("The playback range is too long".into());
     }
     Ok(frames as usize)
 }
