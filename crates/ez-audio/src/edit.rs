@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 use ez_core::{EditList, EditOp};
 
-use crate::resample::SincResampler;
 use crate::{AudioClip, AudioError};
 
 /// メモリ不足で止まる前に、変換後の長さを制限する。3分48kHzステレオの4倍弱まで。
@@ -282,9 +281,8 @@ impl OpState {
                         "The sound is too long after changing speed".to_owned(),
                     ));
                 }
-                let new_len = (scaled.round() as usize).max(1);
+                let new_len = (scaled.floor() as usize).max(1);
                 checked_len(len - range_len + new_len)?;
-                let resampler = SincResampler::new(f64::from(factor), new_len)?;
                 Ok(Some(Self::Speed(SpeedState {
                     start,
                     end,
@@ -292,7 +290,7 @@ impl OpState {
                     channel: 0,
                     output: Vec::with_capacity(new_len),
                     written: 0,
-                    resampler,
+                    resampler: PlaybackRateResampler::new(f64::from(factor), new_len),
                 })))
             }
             EditOp::Trim { .. }
@@ -1000,6 +998,48 @@ impl ReverseState {
     }
 }
 
+/// WebAudioの再生レートに近い線形補間。係数表を作らず、1出力2回程度の読み出しで済む。
+struct PlaybackRateResampler {
+    step: f64,
+    output_len: usize,
+}
+
+impl PlaybackRateResampler {
+    fn new(step: f64, output_len: usize) -> Self {
+        Self { step, output_len }
+    }
+
+    fn write(&self, input: &[f32], out: &mut Vec<f32>, frames: usize) {
+        if input.is_empty() || out.len() >= self.output_len {
+            return;
+        }
+        let end = out.len().saturating_add(frames).min(self.output_len);
+        out.reserve(end.saturating_sub(out.len()));
+        if self.step == 1.0 && self.output_len == input.len() {
+            out.extend_from_slice(&input[out.len()..end]);
+            return;
+        }
+        while out.len() < end {
+            let position = out.len() as f64 * self.step;
+            let index = position.floor() as usize;
+            let fraction = (position - index as f64) as f32;
+            let Some(&sample) = input.get(index) else {
+                out.push(0.0);
+                continue;
+            };
+            let value = if let Some(&next) = input.get(index + 1) {
+                sample + (next - sample) * fraction
+            } else if index > 0 {
+                let previous = input[index - 1];
+                sample + (sample - previous) * fraction
+            } else {
+                sample
+            };
+            out.push(if value.is_finite() { value } else { 0.0 });
+        }
+    }
+}
+
 struct SpeedState {
     start: usize,
     end: usize,
@@ -1007,7 +1047,7 @@ struct SpeedState {
     channel: usize,
     output: Vec<f32>,
     written: usize,
-    resampler: SincResampler,
+    resampler: PlaybackRateResampler,
 }
 
 impl SpeedState {
@@ -1178,29 +1218,21 @@ mod tests {
     }
 
     #[test]
-    fn fast_speed_suppresses_aliasing() {
-        let samples = (0..8_192)
-            .map(|frame| (2.0 * std::f64::consts::PI * 0.4 * frame as f64).sin() as f32)
-            .collect();
-        let source = AudioClip::new(48_000, vec![samples]).unwrap();
+    fn fractional_speed_uses_linear_interpolation() {
+        let source = AudioClip::new(48_000, vec![vec![0.0, 1.0, 0.0, -1.0]]).unwrap();
         let out = render(
             &source,
             &edit(EditOp::Speed {
                 start: 0,
-                end: 8_192,
-                factor: 2.0,
+                end: 4,
+                factor: 0.5,
             }),
         )
         .unwrap();
-        let samples = out.channel(0).unwrap();
-        let start = samples.len() / 4;
-        let end = samples.len() * 3 / 4;
-        let power = samples[start..end]
-            .iter()
-            .map(|sample| f64::from(*sample) * f64::from(*sample))
-            .sum::<f64>()
-            / (end - start) as f64;
-        assert!(power.sqrt() < 0.001, "折り返しが残っています");
+        assert_eq!(
+            out.channel(0),
+            Some(&[0.0, 0.5, 1.0, 0.5, 0.0, -0.5, -1.0, -1.5][..])
+        );
     }
 
     #[test]

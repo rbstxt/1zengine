@@ -37,7 +37,7 @@ const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
 #[cfg(target_arch = "wasm32")]
 const PEAK_CHUNK_FRAMES: usize = 131_072;
 #[cfg(target_arch = "wasm32")]
-const RENDER_CHUNK_FRAMES: usize = 131_072;
+const RENDER_CHUNK_FRAMES: usize = 32_768;
 #[cfg(target_arch = "wasm32")]
 const WEB_WORK_BUDGET_MS: f64 = 4.0;
 #[cfg(target_arch = "wasm32")]
@@ -3709,20 +3709,6 @@ impl SoundPanel {
                     }
                 }
                 ui.add_space(4.0);
-                ui.label("Volume");
-                ui.add(
-                    egui::DragValue::new(&mut self.gain_db)
-                        .speed(0.1)
-                        .range(-120.0..=60.0)
-                        .suffix("dB"),
-                );
-                ui.label("Speed");
-                ui.add(
-                    egui::DragValue::new(&mut self.speed_factor)
-                        .speed(0.01)
-                        .range(0.05..=20.0)
-                        .suffix("×"),
-                );
                 ui.checkbox(&mut self.loop_preview, "Loop");
             });
         });
