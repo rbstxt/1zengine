@@ -16,7 +16,7 @@ const INIT_CHUNK_OPS: u32 = 500;
 const MAX_PLAN_FRAMES: usize = 100_000;
 
 /// 実行する VM と、描画側の準備状況。UI と描画コールバックで共有する。
-pub(crate) struct VmShared {
+pub struct VmShared {
     pub(crate) machine: Option<Machine>,
     pub(crate) program: Option<Arc<Program>>,
     pub(crate) machine_version: u64,
