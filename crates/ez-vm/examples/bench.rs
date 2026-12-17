@@ -104,6 +104,7 @@ fn measure(name: &str, project: &Project) {
         draws as f64 / times as f64,
         out_value(&machine),
     );
+    println!("{name} diagnostics={}", machine.diagnostics().len());
 }
 
 fn synthetic_project() -> Project {
