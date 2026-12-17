@@ -1014,7 +1014,8 @@ impl EditorApp {
             None,
         );
 
-        if rect.width() > x - rect.left() + 140.0 {
+        // 右端の110pxは画質ドロップダウン用に空けておく。
+        if x + 140.0 <= rect.right() - 110.0 {
             let time_rect = Rect::from_min_size(pos2(x, rect.center().y - 12.0), vec2(132.0, 24.0));
             ui.painter().rect(
                 time_rect,
