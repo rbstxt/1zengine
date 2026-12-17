@@ -1805,6 +1805,8 @@ impl<'a> Gen<'a> {
         let hv_g = self.temp("hv_g", "~hv_g", true);
         let hv_b = self.temp("hv_b", "~hv_b", true);
         let hv_alpha = self.temp("hv_alpha", "~hv_alpha", true);
+        let hv_hstep = self.temp("hv_hstep", "~hv_hstep", true);
+        let hv_aden = self.temp("hv_aden", "~hv_aden", true);
         let hv_idx = self.temp("hv_idx", "~hv_idx", true);
         let hv_term = self.temp("hv_term", "~hv_term", true);
         let v163 = self.temp("hv_163", "~hv163", true);
@@ -1831,25 +1833,20 @@ impl<'a> Gen<'a> {
         out.push(self.set_temp_pub(&hv_s, s_mul(hp.s.clone(), SExpr::Num(0.01))));
         out.push(self.set_temp_pub(&hv_v, s_mul(hp.v.clone(), SExpr::Num(0.01))));
         out.push(self.set_temp_pub(&hv_c, s_mul(hv_s.clone(), hv_v.clone())));
+        out.push(self.set_temp_pub(&hv_hstep, s_mul(hv_h.clone(), SExpr::Num(0.016666))));
         let x_expr = s_mul(
             hv_c.clone(),
             s_sub(
                 SExpr::Num(1.0),
                 s_math(
                     MathOp::Abs,
-                    s_sub(
-                        s_mod(s_mul(hv_h.clone(), SExpr::Num(0.016666)), SExpr::Num(2.0)),
-                        SExpr::Num(1.0),
-                    ),
+                    s_sub(s_mod(hv_hstep.clone(), SExpr::Num(2.0)), SExpr::Num(1.0)),
                 ),
             ),
         );
         out.push(self.set_temp_pub(&hv_x, x_expr));
         out.push(self.set_temp_pub(&hv_m, s_sub(hv_v.clone(), hv_c.clone())));
-        out.push(self.set_temp_pub(
-            &hv_sec,
-            s_math(MathOp::Floor, s_mul(hv_h.clone(), SExpr::Num(0.016666))),
-        ));
+        out.push(self.set_temp_pub(&hv_sec, s_math(MathOp::Floor, hv_hstep.clone())));
         // R, G, B。元の Alt の式と同じ向きにする。
         for (offset, channel) in [
             (0.0, hv_r.clone()),
@@ -2014,31 +2011,23 @@ impl<'a> Gen<'a> {
                 cond: s_gt(hv_alpha.clone(), SExpr::Num(0.0)),
                 then: vec![
                     self.set_temp_pub(
-                        &v171,
-                        s_sub(
-                            SExpr::Num(100.0),
-                            s_mul(
-                                SExpr::Num(100.0),
-                                s_div(
-                                    s_mul(hv_alpha.clone(), v172.clone()),
-                                    s_sub(
-                                        SExpr::Num(100.0),
-                                        s_mul(
-                                            hv_alpha.clone(),
-                                            s_sub(SExpr::Num(100.0), v172.clone()),
-                                        ),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    ),
-                    self.set_temp_pub(
-                        &v172,
+                        &hv_aden,
                         s_sub(
                             SExpr::Num(100.0),
                             s_mul(hv_alpha.clone(), s_sub(SExpr::Num(100.0), v172.clone())),
                         ),
                     ),
+                    self.set_temp_pub(
+                        &v171,
+                        s_sub(
+                            SExpr::Num(100.0),
+                            s_mul(
+                                SExpr::Num(100.0),
+                                s_div(s_mul(hv_alpha.clone(), v172.clone()), hv_aden.clone()),
+                            ),
+                        ),
+                    ),
+                    self.set_temp_pub(&v172, hv_aden.clone()),
                 ],
                 els: vec![
                     self.set_temp_pub(&v171, SExpr::Num(100.0)),
