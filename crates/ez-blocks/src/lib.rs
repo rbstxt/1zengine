@@ -10,7 +10,7 @@ mod schema;
 mod xml_read;
 mod xml_write;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ez_core::{Block as ProjectBlock, BlockId, Expr, FunctionRole, Project, Stmt, VarKind};
@@ -19,7 +19,10 @@ use rw_bridge::Runtime;
 use rw_core::{AppState, Command, Event, Target};
 use rw_theme::Theme;
 
-pub use convert::{WorkspaceDocument, document_for_project, project_from_workspace};
+pub use convert::{
+    WorkspaceDocument, document_for_project, document_for_section, project_from_section_workspace,
+    project_from_workspace,
+};
 pub use ops::{
     EditError, create_function, create_variable, delete_function, delete_variable, rename_function,
     rename_variable,
@@ -27,9 +30,34 @@ pub use ops::{
 pub use schema::{format_time_range, hsva_to_hex, parse_time_range};
 
 use convert::root_positions;
-use schema::{block_ref, parse_block_ref, parse_builtin_opcode};
+use definitions::{param_input, time_field};
+use schema::{
+    TIME_BIT, block_ref, builtin_features, is_time_pair, number_text, parse_block_ref,
+    parse_builtin_opcode,
+};
+use xml_write::toolbox_xml;
 
-const TARGET_ID: &str = "ez-project";
+const TARGET_INIT: &str = "ez-init";
+const TARGET_FRAME: &str = "ez-frame";
+const TARGET_FUNCTION_PREFIX: &str = "ez-fn-";
+
+/// ブロック欄で編集する場所。関数は `Project::functions` の添字で指す。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BlockSection {
+    Init,
+    Frame,
+    Function(usize),
+}
+
+impl BlockSection {
+    fn target_id(self) -> String {
+        match self {
+            Self::Init => TARGET_INIT.to_owned(),
+            Self::Frame => TARGET_FRAME.to_owned(),
+            Self::Function(index) => format!("{TARGET_FUNCTION_PREFIX}{index}"),
+        }
+    }
+}
 
 /// 1 フレーム分の通知。
 #[derive(Clone, Debug, PartialEq)]
@@ -48,9 +76,12 @@ pub struct BlocksEditor {
     state: AppState,
     runtime: CaptureRuntime,
     project: Project,
+    section: BlockSection,
+    loaded_sections: BTreeSet<BlockSection>,
     loaded: bool,
     reload_needed: bool,
     reset_viewport: bool,
+    positions_override: Option<BTreeMap<String, (f32, f32)>>,
     workspace_to_block: BTreeMap<String, BlockId>,
     selected: Option<BlockId>,
     last_field: Option<(String, String)>,
@@ -63,15 +94,20 @@ impl BlocksEditor {
     pub fn new(project: Project, format: Option<wgpu::TextureFormat>) -> Self {
         let mut editor = Editor::new(format);
         editor.set_hooks(Some(Arc::new(EzHooks)));
+        editor.set_external_history(true);
+        let section = BlockSection::Init;
         let mut this = Self {
             editor,
-            state: target_state(),
+            state: target_state(&project, section),
             runtime: CaptureRuntime::default(),
             workspace_to_block: initial_id_map(&project),
             project,
+            section,
+            loaded_sections: BTreeSet::new(),
             loaded: false,
             reload_needed: false,
             reset_viewport: false,
+            positions_override: None,
             selected: None,
             last_field: None,
             reveal_pending: None,
@@ -92,11 +128,93 @@ impl BlocksEditor {
         self.project = project;
         self.reload_needed = true;
         self.reset_viewport = true;
+        self.positions_override = None;
     }
 
-    /// ブロックまでスクロールし、短く点滅させる。
+    /// タイムラインなどから来た変更に合わせる。見える位置は保つ。
+    pub fn update_project(&mut self, project: Project) {
+        self.project = project;
+        self.reload_needed = true;
+    }
+
+    /// 開いている場所にあるルートブロックの位置。undo の画面状態に使う。
+    pub fn root_positions(&self) -> BTreeMap<String, (f32, f32)> {
+        if self.loaded {
+            let workspace = self
+                .editor
+                .drag_before_workspace()
+                .unwrap_or_else(|| self.editor.workspace());
+            root_positions(workspace)
+                .into_iter()
+                .map(|(internal, at)| {
+                    let stable = self
+                        .project_block_id(&internal)
+                        .map(block_ref)
+                        .unwrap_or(internal);
+                    (stable, at)
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        }
+    }
+
+    /// 次の再読み込みで使うルートブロックの位置を戻す。
+    pub fn restore_root_positions(&mut self, positions: BTreeMap<String, (f32, f32)>) {
+        self.positions_override = Some(positions);
+    }
+
+    /// ドラッグ中の数値だけを、ワークスペースを作り直さずに表示へ写す。
+    pub fn sync_display_project(&mut self, project: &Project) {
+        self.project.clone_from(project);
+        let section = self.section;
+        self.editor.patch_workspace(|workspace| {
+            patch_workspace_display(workspace, project, section);
+        });
+    }
+
+    /// 開いている編集場所。
+    pub fn section(&self) -> BlockSection {
+        self.section
+    }
+
+    /// タブに出す編集場所。System と Library の関数は出さない。
+    pub fn sections(&self) -> Vec<(BlockSection, String)> {
+        let mut sections = vec![
+            (BlockSection::Init, "init".to_owned()),
+            (BlockSection::Frame, "frame".to_owned()),
+        ];
+        sections.extend(
+            self.project
+                .functions
+                .iter()
+                .enumerate()
+                .filter(|(_, function)| function.role == FunctionRole::User)
+                .map(|(index, function)| (BlockSection::Function(index), function.name.clone())),
+        );
+        sections
+    }
+
+    /// 編集場所を切り替える。ワークスペースは rw-blocks の対象キャッシュに任せる。
+    pub fn set_section(&mut self, section: BlockSection) -> bool {
+        if !section_valid(&self.project, section) {
+            return false;
+        }
+        if self.section == section {
+            return true;
+        }
+        self.section = section;
+        self.state.editing_target = Some(section.target_id());
+        self.send_section_if_needed();
+        true
+    }
+
+    /// ブロックまでスクロールし、短く点滅させる。別の関数にあるときは先にその場所へ移る。
     pub fn reveal(&mut self, block: BlockId) {
-        self.reveal_pending = Some(block);
+        if let Some(section) = section_containing_block(&self.project, block) {
+            self.set_section(section);
+            self.reveal_pending = Some(block);
+        }
     }
 
     /// 標準ブロックの時間範囲を、開始拍と長さで書き換える。
@@ -115,6 +233,7 @@ impl BlocksEditor {
                 return false;
             }
         }
+        self.loaded_sections.clear();
         self.reload_needed = true;
         self.pending_events.push(BlocksEvent::Edited);
         true
@@ -128,6 +247,7 @@ impl BlocksEditor {
 
     /// 指定したテーマで描き、そのフレームの通知を返す。
     pub fn show_with_theme(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Vec<BlocksEvent> {
+        self.sync_targets();
         self.ensure_loaded();
         self.runtime.begin();
         self.editor
@@ -138,17 +258,20 @@ impl BlocksEditor {
         let mut events = std::mem::take(&mut self.pending_events);
         if edited {
             let signatures_before = user_function_signatures(&self.project);
-            let (project, id_map) = project_from_workspace(
+            let (project, id_map) = project_from_section_workspace(
                 self.editor.workspace(),
                 &self.project,
                 &self.workspace_to_block,
+                self.section,
             );
             let signatures_changed = signatures_before != user_function_signatures(&project);
             self.project = project;
             self.workspace_to_block = id_map;
             if signatures_changed {
+                self.editor
+                    .set_toolbox_xml(Some(toolbox_xml(&self.project)));
                 self.editor.on_event(&Event::ToolboxUpdate {
-                    target: Some(TARGET_ID.to_owned()),
+                    target: Some(self.section.target_id()),
                     xml: String::new(),
                     blocks_json: definitions::definitions_json(&self.project),
                 });
@@ -236,10 +359,11 @@ impl BlocksEditor {
             expanded
         };
         if changed {
-            let (project, id_map) = project_from_workspace(
+            let (project, id_map) = project_from_section_workspace(
                 self.editor.workspace(),
                 &self.project,
                 &self.workspace_to_block,
+                self.section,
             );
             self.project = project;
             self.workspace_to_block = id_map;
@@ -268,33 +392,77 @@ impl BlocksEditor {
     }
 
     fn reload(&mut self) {
-        let positions = if self.loaded {
-            root_positions(self.editor.workspace())
-        } else {
-            BTreeMap::new()
-        };
+        let positions = self.positions_override.take().unwrap_or_else(|| {
+            if self.loaded && !self.reset_viewport {
+                self.root_positions()
+            } else {
+                BTreeMap::new()
+            }
+        });
         let viewport = (self.loaded && !self.reset_viewport).then(|| self.editor.pan_zoom());
         self.reset_viewport = false;
-        let document = document_for_project(&self.project, &positions);
         self.editor.on_event(&Event::ProjectLoaded);
         if let Some((pan, zoom)) = viewport {
             self.editor.set_pan_zoom(pan, zoom);
         }
-        self.editor
-            .set_toolbox_xml(Some(document.toolbox_xml.clone()));
-        self.editor.on_event(&Event::WorkspaceUpdate {
-            target: TARGET_ID.to_owned(),
-            xml: document.workspace_xml,
-        });
-        self.editor.on_event(&Event::ToolboxUpdate {
-            target: Some(TARGET_ID.to_owned()),
-            xml: String::new(),
-            blocks_json: document.definitions_json,
-        });
-        self.state = target_state();
+        self.state = target_state(&self.project, self.section);
+        self.loaded_sections.clear();
+        self.send_section_workspace(&positions);
         self.workspace_to_block = initial_id_map(&self.project);
         self.loaded = true;
         self.last_field = None;
+    }
+
+    fn send_section_if_needed(&mut self) {
+        if !self.loaded || self.reload_needed {
+            return;
+        }
+        let target = self.section.target_id();
+        let available = self.editor.current_target() == Some(target.as_str())
+            || self.editor.target_cached(&target);
+        if !self.loaded_sections.contains(&self.section) || !available {
+            let positions = self.root_positions();
+            self.send_section_workspace(&positions);
+        }
+    }
+
+    fn send_section_workspace(&mut self, positions: &BTreeMap<String, (f32, f32)>) {
+        let document = document_for_section(&self.project, self.section, positions);
+        self.editor
+            .set_toolbox_xml(Some(document.toolbox_xml.clone()));
+        let target = self.section.target_id();
+        self.editor.on_event(&Event::WorkspaceUpdate {
+            target: target.clone(),
+            xml: document.workspace_xml,
+        });
+        self.editor.on_event(&Event::ToolboxUpdate {
+            target: Some(target),
+            xml: String::new(),
+            blocks_json: document.definitions_json,
+        });
+        self.loaded_sections.insert(self.section);
+    }
+
+    fn sync_targets(&mut self) {
+        if !section_valid(&self.project, self.section) {
+            self.section = BlockSection::Init;
+        }
+        let targets = section_targets(&self.project);
+        let same = self.state.targets.len() == targets.len()
+            && self
+                .state
+                .targets
+                .iter()
+                .zip(&targets)
+                .all(|(old, new)| old.id == new.id && old.name == new.name);
+        if !same {
+            self.state.targets = targets;
+        }
+        let target = self.section.target_id();
+        if self.state.editing_target.as_ref() != Some(&target) {
+            self.state.editing_target = Some(target);
+        }
+        self.send_section_if_needed();
     }
 
     fn show_manage_window(&mut self, ui: &mut egui::Ui) -> bool {
@@ -321,16 +489,48 @@ impl BlocksEditor {
     }
 }
 
-fn target_state() -> AppState {
+fn target_state(project: &Project, section: BlockSection) -> AppState {
     AppState {
-        targets: vec![Target {
-            id: TARGET_ID.to_owned(),
-            name: "プロジェクト".to_owned(),
-            is_stage: true,
-            ..Target::default()
-        }],
-        editing_target: Some(TARGET_ID.to_owned()),
+        targets: section_targets(project),
+        editing_target: Some(section.target_id()),
         ..AppState::default()
+    }
+}
+
+fn section_targets(project: &Project) -> Vec<Target> {
+    let target = |id: String, name: String| Target {
+        id,
+        name,
+        is_stage: true,
+        ..Target::default()
+    };
+    let mut targets = vec![
+        target(TARGET_INIT.to_owned(), "init".to_owned()),
+        target(TARGET_FRAME.to_owned(), "frame".to_owned()),
+    ];
+    targets.extend(
+        project
+            .functions
+            .iter()
+            .enumerate()
+            .filter(|(_, function)| function.role == FunctionRole::User)
+            .map(|(index, function)| {
+                target(
+                    BlockSection::Function(index).target_id(),
+                    function.name.clone(),
+                )
+            }),
+    );
+    targets
+}
+
+fn section_valid(project: &Project, section: BlockSection) -> bool {
+    match section {
+        BlockSection::Init | BlockSection::Frame => true,
+        BlockSection::Function(index) => project
+            .functions
+            .get(index)
+            .is_some_and(|function| function.role == FunctionRole::User),
     }
 }
 
@@ -645,6 +845,144 @@ fn user_function_signatures(project: &Project) -> Vec<FunctionSignature> {
             )
         })
         .collect()
+}
+
+fn patch_workspace_display(
+    workspace: &mut rw_blocks::blocks_model::Workspace,
+    project: &Project,
+    section: BlockSection,
+) {
+    let blocks: &[ProjectBlock] = match section {
+        BlockSection::Init => &project.init,
+        BlockSection::Frame => &project.frame,
+        BlockSection::Function(index) => project
+            .functions
+            .get(index)
+            .filter(|function| function.role == FunctionRole::User)
+            .map_or(&[], |function| function.body.as_slice()),
+    };
+    patch_chain_display(workspace, blocks);
+}
+
+fn patch_chain_display(
+    workspace: &mut rw_blocks::blocks_model::Workspace,
+    blocks: &[ProjectBlock],
+) {
+    for block in blocks {
+        if let Stmt::Builtin { builtin, args, .. } = &block.stmt {
+            patch_builtin_display(workspace, block.id, *builtin, args);
+        }
+        match &block.stmt {
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                patch_chain_display(workspace, then);
+                patch_chain_display(workspace, otherwise);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                patch_chain_display(workspace, body);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn patch_builtin_display(
+    workspace: &mut rw_blocks::blocks_model::Workspace,
+    id: BlockId,
+    builtin: ez_core::Builtin,
+    args: &[Option<Expr>],
+) {
+    let internal = block_ref(id);
+    let params = builtin.params();
+    let bits = builtin_features(builtin, args);
+    let mut index = 0;
+    while index < params.len() {
+        let param = &params[index];
+        if bits & TIME_BIT != 0 && is_time_pair(params, index) {
+            let start = args.get(index).and_then(Option::as_ref).and_then(num_expr);
+            let length = args
+                .get(index + 1)
+                .and_then(Option::as_ref)
+                .and_then(num_expr);
+            if let (Some(start), Some(length)) = (start, length)
+                && let Some(field) = workspace
+                    .blocks
+                    .get_mut(&internal)
+                    .and_then(|block| block.fields.get_mut(&time_field(param)))
+            {
+                field.text = schema::format_time_range(start, length);
+            }
+            index += 2;
+            continue;
+        }
+        if let Some(value) = args.get(index).and_then(Option::as_ref).and_then(num_expr) {
+            patch_number_input(workspace, &internal, &param_input(param), value);
+        }
+        index += 1;
+    }
+}
+
+fn patch_number_input(
+    workspace: &mut rw_blocks::blocks_model::Workspace,
+    parent: &str,
+    input: &str,
+    value: f64,
+) {
+    let Some(input_id) = workspace
+        .blocks
+        .get(parent)
+        .and_then(|block| block.inputs.get(input))
+        .and_then(|input| input.visible().cloned())
+    else {
+        return;
+    };
+    if let Some(field) = workspace
+        .blocks
+        .get_mut(&input_id)
+        .and_then(|block| block.fields.get_mut("NUM"))
+    {
+        field.text = number_text(value);
+    }
+}
+
+fn num_expr(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Num { value } => Some(*value),
+        _ => None,
+    }
+}
+
+fn section_containing_block(project: &Project, id: BlockId) -> Option<BlockSection> {
+    if chain_contains(&project.init, id) {
+        return Some(BlockSection::Init);
+    }
+    if chain_contains(&project.frame, id) {
+        return Some(BlockSection::Frame);
+    }
+    project
+        .functions
+        .iter()
+        .enumerate()
+        .find(|(_, function)| {
+            function.role == FunctionRole::User && chain_contains(&function.body, id)
+        })
+        .map(|(index, _)| BlockSection::Function(index))
+}
+
+fn chain_contains(blocks: &[ProjectBlock], id: BlockId) -> bool {
+    blocks.iter().any(|block| {
+        block.id == id
+            || match &block.stmt {
+                Stmt::If {
+                    then, otherwise, ..
+                } => chain_contains(then, id) || chain_contains(otherwise, id),
+                Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                    chain_contains(body, id)
+                }
+                _ => false,
+            }
+    })
 }
 
 fn initial_id_map(project: &Project) -> BTreeMap<String, BlockId> {

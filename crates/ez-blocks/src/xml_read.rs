@@ -8,6 +8,7 @@ use ez_core::{
 };
 use rw_blocks::blocks_model::{Block as WorkspaceBlock, Workspace};
 
+use crate::BlockSection;
 use crate::definitions::{color_field_name, menu_field, param_input, time_field};
 use crate::schema::{
     OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_from_key, clock_from_key, color_bit, expr_key,
@@ -27,6 +28,24 @@ pub(crate) fn workspace_to_project(
     workspace: &Workspace,
     base: &Project,
     previous_ids: &BTreeMap<String, BlockId>,
+) -> WorkspaceConversion {
+    workspace_to_project_inner(workspace, base, previous_ids, None)
+}
+
+pub(crate) fn section_workspace_to_project(
+    workspace: &Workspace,
+    base: &Project,
+    previous_ids: &BTreeMap<String, BlockId>,
+    section: BlockSection,
+) -> WorkspaceConversion {
+    workspace_to_project_inner(workspace, base, previous_ids, Some(section))
+}
+
+fn workspace_to_project_inner(
+    workspace: &Workspace,
+    base: &Project,
+    previous_ids: &BTreeMap<String, BlockId>,
+    section: Option<BlockSection>,
 ) -> WorkspaceConversion {
     let mut project = Project {
         format: base.format,
@@ -50,6 +69,7 @@ pub(crate) fn workspace_to_project(
         .collect();
     let sentinels = function_sentinels(workspace, base);
     let mut replacements: BTreeMap<usize, Function> = BTreeMap::new();
+    let mut parsed_functions = BTreeSet::new();
     let mut renames = BTreeMap::new();
     for (index, _, function) in &sentinels {
         if let Some(old) = base.functions.get(*index)
@@ -59,12 +79,10 @@ pub(crate) fn workspace_to_project(
         }
     }
     for (index, root, mut function) in sentinels {
-        if let Some(block) = workspace.blocks.get(&root)
-            && let Some(next) = &block.next
-        {
-            function.body = parse_chain(workspace, next, &mut ids, &renames);
-            if let Some(original) = base.functions.get(index) {
-                merge_system_calls(&original.body, &mut function.body, &system_functions);
+        if let Some(block) = workspace.blocks.get(&root) {
+            parsed_functions.insert(index);
+            if let Some(next) = &block.next {
+                function.body = parse_chain(workspace, next, &mut ids, &renames);
             }
         }
         replacements.insert(index, function);
@@ -85,12 +103,9 @@ pub(crate) fn workspace_to_project(
     functions.extend(replacements.into_values());
     project.functions = functions;
 
-    project.init = section_chain(workspace, OP_INIT, &mut ids, &renames);
-    merge_system_calls(&base.init, &mut project.init, &system_functions);
-    project.frame = section_chain(workspace, OP_FRAME, &mut ids, &renames);
-
     // パレットから置いたばかりのブロックや、いったん外したブロックも消さない。
-    // 並べ替えの途中でも残るよう、孤立した文は frame の後ろへ移す。
+    // 孤立した文は、開いている場所の後ろへ移す。
+    let mut orphans = Vec::new();
     for root in &workspace.roots {
         let Some(block) = workspace.blocks.get(root) else {
             continue;
@@ -98,21 +113,89 @@ pub(crate) fn workspace_to_project(
         if matches!(block.opcode.as_str(), OP_INIT | OP_FRAME | OP_FUNCTION) {
             continue;
         }
-        if workspace
-            .blocks
-            .get(root)
-            .is_some_and(|block| is_statement_opcode(&block.opcode))
-        {
+        if is_statement_opcode(&block.opcode) {
             let mut chain = parse_chain(workspace, root, &mut ids, &renames);
             merge_nested_system_calls(base, &mut chain, &system_functions);
-            project.frame.extend(chain);
+            orphans.append(&mut chain);
         }
     }
-    merge_system_calls(&base.frame, &mut project.frame, &system_functions);
+
+    match section {
+        None => {
+            project.init = section_chain(workspace, OP_INIT, &mut ids, &renames);
+            project.frame = section_chain(workspace, OP_FRAME, &mut ids, &renames);
+            project.frame.extend(orphans);
+            merge_system_calls(&base.init, &mut project.init, &system_functions);
+            merge_system_calls(&base.frame, &mut project.frame, &system_functions);
+        }
+        Some(BlockSection::Init) => {
+            project.init = section_chain(workspace, OP_INIT, &mut ids, &renames);
+            project.init.extend(orphans);
+            project.frame = base.frame.clone();
+            merge_system_calls(&base.init, &mut project.init, &system_functions);
+        }
+        Some(BlockSection::Frame) => {
+            project.init = base.init.clone();
+            project.frame = section_chain(workspace, OP_FRAME, &mut ids, &renames);
+            project.frame.extend(orphans);
+            merge_system_calls(&base.frame, &mut project.frame, &system_functions);
+        }
+        Some(BlockSection::Function(active)) => {
+            project.init = base.init.clone();
+            project.frame = base.frame.clone();
+            if let Some(function) = project
+                .functions
+                .get_mut(active)
+                .filter(|function| function.role == FunctionRole::User)
+            {
+                function.body.extend(orphans);
+                if parsed_functions.contains(&active)
+                    && let Some(original) = base.functions.get(active)
+                {
+                    merge_system_calls(&original.body, &mut function.body, &system_functions);
+                }
+            }
+        }
+    }
+    if section.is_none_or(|section| !matches!(section, BlockSection::Function(_))) {
+        for index in parsed_functions {
+            if let (Some(original), Some(function)) =
+                (base.functions.get(index), project.functions.get_mut(index))
+            {
+                merge_system_calls(&original.body, &mut function.body, &system_functions);
+            }
+        }
+    }
+
+    for (old, new) in &renames {
+        rename_function_in_blocks(&mut project.init, old, new);
+        rename_function_in_blocks(&mut project.frame, old, new);
+        for function in &mut project.functions {
+            rename_function_in_blocks(&mut function.body, old, new);
+        }
+    }
 
     WorkspaceConversion {
         project,
         id_map: ids.map,
+    }
+}
+
+fn rename_function_in_blocks(blocks: &mut [ProjectBlock], old: &str, new: &str) {
+    for block in blocks {
+        match &mut block.stmt {
+            Stmt::Call { function, .. } if function == old => *function = new.to_owned(),
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                rename_function_in_blocks(then, old, new);
+                rename_function_in_blocks(otherwise, old, new);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                rename_function_in_blocks(body, old, new);
+            }
+            _ => {}
+        }
     }
 }
 

@@ -1355,13 +1355,15 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, ui: &egui::Ui, workspace: Rect, state: &AppState, rt: &mut dyn Runtime) {
+        let external_history = self.external_history;
         let (undo, redo, copy, cut, paste, delete) = ui.input_mut(|input| {
             let command = egui::Modifiers::COMMAND;
             let shift_command = command | egui::Modifiers::SHIFT;
-            let redo =
-                input.consume_key(shift_command, Key::Z) || input.consume_key(command, Key::Y);
+            let redo = !external_history
+                && (input.consume_key(shift_command, Key::Z)
+                    || input.consume_key(command, Key::Y));
             (
-                input.consume_key(command, Key::Z),
+                !external_history && input.consume_key(command, Key::Z),
                 redo,
                 input.consume_key(command, Key::C),
                 input.consume_key(command, Key::X),

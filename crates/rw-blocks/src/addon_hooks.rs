@@ -1178,6 +1178,13 @@ impl Editor {
     pub fn current_target(&self) -> Option<&str> {
         self.target.as_deref()
     }
+
+    /// 対象のワークスペースが、切り替えキャッシュに残っているか。
+    pub fn target_cached(&self, target: &str) -> bool {
+        self.target_cache.iter().any(|entry| {
+            entry.target == target && Some(entry.palette) == self.palette_signature
+        })
+    }
 }
 
 /// `Blockly.Block.getSurroundParent` (`scratch-blocks/core/block.js:468-480`): walk up the parent
