@@ -107,6 +107,8 @@ pub struct TimelineInput<'a> {
     pub playing: bool,
     /// 表示用の曲の速さ。拍と秒の換算はアプリ側で行う。
     pub bpm: f64,
+    /// 0拍の秒。目盛りの秒はこの値から数える。
+    pub offset: f64,
     /// 範囲を作成中の引数。`Some` の間は 2 回クリックで範囲を作る。
     pub pending: Option<TrackId>,
     /// このフレームだけ、行と範囲が見える位置まで移動する引数。
@@ -128,6 +130,7 @@ impl<'a> TimelineInput<'a> {
             playback_beat: 0.0,
             playing: false,
             bpm: 120.0,
+            offset: 0.0,
             pending: None,
             reveal: None,
         }
@@ -485,10 +488,10 @@ impl<'a> Timeline<'a> {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
-        // Escはeguiのドラッグ取り消しとして消費されることがある。そのときはドラッグIDの消失で気づく。
-        let drag_cancelled = state.drag.is_some()
-            && !released
-            && (!down || response.drag_stopped() || ui.ctx().dragged_id() != Some(response.id));
+        // Escはeguiのドラッグ取り消しとして消費されることがある。押下の消失やドラッグの停止で気づく。
+        // ドラッグIDの不一致は、eguiのドラッグ開始前にも起きるため取り消しにはしない。
+        let drag_cancelled =
+            state.drag.is_some() && !released && (!down || response.drag_stopped());
         if escape || drag_cancelled {
             cancel_interactions(state, &mut events);
         }
@@ -1019,7 +1022,15 @@ fn paint_timeline(
 
     paint_sections(&painter, section_rect, transform, input.sections, theme);
     paint_waveform(&painter, wave_rect, transform, input, state, theme);
-    paint_ruler(&painter, ruler_rect, transform, input.end, input.bpm, theme);
+    paint_ruler(
+        &painter,
+        ruler_rect,
+        transform,
+        input.end,
+        input.bpm,
+        input.offset,
+        theme,
+    );
     let header_font = FontId::proportional(10.0);
     painter.text(
         pos2(rect.left() + 6.0, ruler_rect.center().y),
@@ -1137,12 +1148,14 @@ fn paint_body_grid(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn paint_ruler(
     painter: &egui::Painter,
     rect: Rect,
     transform: BeatTransform,
     end: f64,
     bpm: f64,
+    offset: f64,
     theme: &Theme,
 ) {
     painter.rect_filled(rect, 0.0, theme.ui_secondary);
@@ -1182,7 +1195,7 @@ fn paint_ruler(
                 painter.text(
                     pos2(x + 3.0, rect.top() + 17.0),
                     Align2::LEFT_CENTER,
-                    format_seconds(beat * 60.0 / bpm),
+                    format_seconds(offset + beat * 60.0 / bpm),
                     FontId::proportional(9.0),
                     theme.text_primary_transparent,
                 );
@@ -1817,6 +1830,7 @@ mod tests {
                         playback_beat: timeline_input.playback_beat,
                         playing: timeline_input.playing,
                         bpm: timeline_input.bpm,
+                        offset: timeline_input.offset,
                         pending: timeline_input.pending,
                         reveal: timeline_input.reveal,
                     },

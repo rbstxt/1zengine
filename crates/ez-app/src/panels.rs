@@ -331,6 +331,7 @@ impl Panel for TimelinePanel {
             input.playback_beat = ctx.transport.beat(&project.timeline);
             input.playing = ctx.transport.is_playing();
             input.bpm = project.timeline.bpm;
+            input.offset = project.timeline.offset;
             input.pending = pending;
             input.reveal = ctx.timeline_reveal.take();
 
@@ -430,5 +431,108 @@ impl Panel for TimelinePanel {
                 Some(edit_group(id, RANGE_GROUP_SALT)),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Vec2};
+
+    use super::*;
+    use crate::{archive::Assets, document::empty_project};
+    use ez_core::{Assign, Block, Builtin, Expr, Output, Place, Stmt};
+
+    fn easing_length(document: &Document) -> f64 {
+        let id = TrackId {
+            block: BlockId(7),
+            param: 1,
+        };
+        easing_args(document.project(), id).unwrap().1.length
+    }
+
+    #[test]
+    fn dragging_the_band_end_updates_the_document() {
+        let mut project = empty_project();
+        project.frame.push(Block {
+            id: BlockId(7),
+            stmt: Stmt::Builtin {
+                builtin: Builtin::Easing,
+                args: vec![
+                    None,
+                    Some(Expr::Num { value: 0.0 }),
+                    Some(Expr::Num { value: 2.0 }),
+                ],
+                outputs: vec![Output {
+                    to: Place {
+                        var: "camera.x".into(),
+                        index: None,
+                    },
+                    how: Assign::Set,
+                }],
+            },
+        });
+        let mut document = Document::new(project, Assets::default(), None);
+        let mut panel = TimelinePanel::default();
+        let theme = Theme::default();
+        let egui_ctx = egui::Context::default();
+        theme.install(&egui_ctx);
+        let mut transport = Transport::default();
+        let mut selected_block = Some(BlockId(7));
+        let mut selected_time_arg = Some((BlockId(7), 1usize));
+        let mut reveal = None;
+        let mut drops = Vec::new();
+        let mut scrubbing = false;
+
+        let raw = |events: Vec<Event>| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 240.0))),
+            events,
+            ..Default::default()
+        };
+        let button = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // 既定の表示では帯の右端は128+2*48の位置、行の中心は目盛りの下。
+        let end = Pos2::new(224.0, 36.0);
+        let small_move = Pos2::new(236.0, 36.0);
+        let big_move = Pos2::new(284.0, 36.0);
+
+        let mut frame = |events: Vec<Event>| {
+            let mut output = egui_ctx.run_pass(raw(events), |ctx| {
+                ctx.root_ui(|ui| {
+                    ui.scope_builder(
+                        UiBuilder::new()
+                            .max_rect(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 240.0))),
+                        |ui| {
+                            let mut panel_ctx = PanelContext {
+                                document: &mut document,
+                                transport: &mut transport,
+                                selected_block: &mut selected_block,
+                                selected_time_arg: &mut selected_time_arg,
+                                timeline_reveal: &mut reveal,
+                                document_generation: 0,
+                                costume_drops: &mut drops,
+                                waveform: None,
+                                timeline_scrubbing: &mut scrubbing,
+                                theme: &theme,
+                            };
+                            panel.ui(ui, &mut panel_ctx);
+                        },
+                    );
+                });
+            });
+            output.textures_delta.clear();
+        };
+
+        frame(vec![]);
+        frame(vec![button(end, true)]);
+        // 小さな移動でも取り消されず、値がその場で進む。
+        frame(vec![Event::PointerMoved(small_move)]);
+        assert!((easing_length(&document) - 2.25).abs() < 1e-9);
+        frame(vec![Event::PointerMoved(big_move)]);
+        frame(vec![button(big_move, false)]);
+        assert!((easing_length(&document) - 3.25).abs() < 1e-9);
     }
 }
