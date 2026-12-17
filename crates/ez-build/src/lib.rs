@@ -233,7 +233,6 @@ fn wav_rate_and_count(bytes: &[u8]) -> Option<(u32, usize)> {
     Some((sample_rate?, data_size? / block_align))
 }
 
-/// 編集済みの音は16bitステレオWAVにする。モノラルの入力は左右同じ音でステレオへそろえる。
 fn decode_sound_for_render(bytes: &[u8], extension: &str) -> Result<ez_audio::AudioClip, String> {
     match ez_audio::decode_audio(bytes, Some(extension)) {
         Ok(clip) => Ok(clip),
@@ -256,13 +255,13 @@ fn decode_sound_for_render(bytes: &[u8], extension: &str) -> Result<ez_audio::Au
     }
 }
 
+/// 編集済みの音は16bitステレオWAVにする。モノラルの入力は左右同じ音でステレオへそろえる。
 fn render_edited_sound(
     bytes: &[u8],
     extension: &str,
     edits: &ez_core::EditList,
 ) -> Result<RenderedSound, String> {
-    let source =
-        ez_audio::decode_audio(bytes, Some(extension)).map_err(|error| error.to_string())?;
+    let source = decode_sound_for_render(bytes, extension)?;
     let rendered = ez_audio::render(&source, edits).map_err(|error| error.to_string())?;
     let stereo = if rendered.channel_count() == 1 {
         let channel = rendered.channel(0).unwrap_or(&[]).to_vec();

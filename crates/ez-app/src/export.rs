@@ -341,7 +341,7 @@ impl ExportExtract {
             return Ok(true);
         }
         let start = self.next_frame;
-        let len = (self.frames - start).min(16_384);
+        let len = (self.frames - start).min(1_048_576);
         for (index, channel) in self.planar.iter_mut().enumerate() {
             buffer
                 .copy_from_channel_with_start_in_channel(

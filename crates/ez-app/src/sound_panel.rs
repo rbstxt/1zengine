@@ -369,7 +369,11 @@ fn render_plan(source: &ReadySound, snapshots: &[RenderSnapshot], target: &EditL
 
 fn retain_base_snapshot(entry: &mut SoundEntry, base_edits: &EditList) {
     if base_edits.is_empty() {
-        entry.snapshots.clear();
+        // 履歴をさかのぼって別枝を作ったときも、直前の結果だけは undo 用に残す。
+        if entry.snapshots.len() > 1 {
+            let keep = entry.snapshots.len() - 1;
+            entry.snapshots.drain(..keep);
+        }
     } else {
         entry
             .snapshots
