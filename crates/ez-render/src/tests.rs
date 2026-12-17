@@ -600,6 +600,38 @@ fn svg_edges_and_eviction() {
 }
 
 #[test]
+fn costume_image_change_recreates_only_that_image() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let red = png(16, 16, |_, _| [200, 0, 0, 255]);
+    let blue = png(16, 16, |_, _| [0, 0, 200, 255]);
+    let source = |bytes: Arc<[u8]>| CostumeSource {
+        bytes,
+        format: CostumeFormat::Png,
+        center: [8.0, 8.0],
+        size: [16.0, 16.0],
+    };
+    renderer.set_costumes(vec![source(red.clone()), source(blue)]);
+    let commands = [
+        DrawCommand::costume(0, -20.0, 0.0, 100.0, 90.0),
+        DrawCommand::costume(1, 20.0, 0.0, 100.0, 90.0),
+    ];
+    renderer
+        .render_to_rgba(&device, &queue, [480, 360], &commands)
+        .unwrap();
+    let before = renderer.images_created();
+
+    let green = png(16, 16, |_, _| [0, 200, 0, 255]);
+    assert!(renderer.set_costumes(vec![source(red), source(green)]));
+    renderer
+        .render_to_rgba(&device, &queue, [480, 360], &commands)
+        .unwrap();
+
+    assert_eq!(renderer.images_created() - before, 1);
+}
+
+#[test]
 fn fill_preserves_order_and_strip_edges() {
     let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let (device, queue) = gpu();

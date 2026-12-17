@@ -484,9 +484,11 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
             if desired.is_some() && active_plan == desired {
                 if let Err(error) = renderer.prepare_frame(device, queue, &commands) {
                     plan_error = Some(error.to_owned());
+                    let _measure = perf::measure("1z:prepare");
                     renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
                 }
             } else {
+                let _measure = perf::measure("1z:prepare");
                 renderer.prepare(device, queue, egui_encoder, self.viewport, &commands);
             }
         }
