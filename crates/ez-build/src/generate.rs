@@ -43,6 +43,8 @@ pub struct BuiltProgram {
     pub costume_exact: HashSet<String>,
     pub costume_prefixes: Vec<String>,
     pub costume_unknown: bool,
+    pub function_block_counts: BTreeMap<String, usize>,
+    pub builtin_block_counts: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
 }
 
@@ -228,6 +230,9 @@ pub struct Gen<'a> {
     costume_exact: HashSet<String>,
     costume_prefixes: Vec<String>,
     costume_unknown: bool,
+    integer_vars: HashSet<String>,
+    function_block_counts: BTreeMap<String, usize>,
+    pub(crate) builtin_block_counts: BTreeMap<String, usize>,
     music_sound: Option<String>,
 }
 
@@ -377,6 +382,90 @@ fn collect_arg_calls(stmts: &[Block], func_name: &str, param_index: usize, out: 
     }
 }
 
+fn num_is_integer(n: f64) -> bool {
+    n.is_finite() && n.fract() == 0.0
+}
+
+fn expr_is_integer(expr: &Expr, integer_vars: &HashSet<String>) -> bool {
+    match expr {
+        Expr::Num { value } => num_is_integer(*value),
+        Expr::Bool { .. } => true,
+        Expr::Text { .. } => false,
+        Expr::Read { place } => integer_vars.contains(&place.var),
+        Expr::Arg { .. } => false,
+        Expr::Clock { clock } => matches!(clock, Clock::Section | Clock::Lyric),
+        Expr::Binary { kind, a, b } => match kind {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                expr_is_integer(a, integer_vars) && expr_is_integer(b, integer_vars)
+            }
+            BinaryOp::Mod => expr_is_integer(a, integer_vars) && expr_is_integer(b, integer_vars),
+            BinaryOp::Lt
+            | BinaryOp::Gt
+            | BinaryOp::Eq
+            | BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Contains => true,
+            BinaryOp::Div | BinaryOp::Join | BinaryOp::LetterOf => false,
+        },
+        Expr::Not { .. } => true,
+        Expr::Math { kind, a } => match kind {
+            MathOp::Floor | MathOp::Ceiling | MathOp::Round => true,
+            MathOp::Abs => expr_is_integer(a, integer_vars),
+            _ => false,
+        },
+        Expr::Length { .. } | Expr::ListLength { .. } => true,
+    }
+}
+
+/// 出力ブロック数の目安。定数と変数は短い入力になるので数えない。
+pub(crate) fn sexpr_block_count(expr: &SExpr) -> usize {
+    match expr {
+        SExpr::Num(_) | SExpr::Text(_) | SExpr::Bool(_) | SExpr::Var { .. } => 0,
+        SExpr::Arg { .. } | SExpr::Timer | SExpr::ListLen { .. } => 1,
+        SExpr::ListItem { index, .. } => 1 + sexpr_block_count(index),
+        SExpr::ListContains { item, .. } => 1 + sexpr_block_count(item),
+        SExpr::Binary { a, b, .. } => 1 + sexpr_block_count(a) + sexpr_block_count(b),
+        SExpr::Not(a) | SExpr::Math { a, .. } | SExpr::Length(a) => 1 + sexpr_block_count(a),
+    }
+}
+
+pub(crate) fn sstmt_block_count(stmt: &SStmt) -> usize {
+    let exprs = |items: &[&SExpr]| items.iter().map(|e| sexpr_block_count(e)).sum::<usize>();
+    match stmt {
+        SStmt::SetVar { value, .. }
+        | SStmt::SetEffect { value, .. }
+        | SStmt::PointDir { dir: value }
+        | SStmt::SetSize { size: value }
+        | SStmt::SwitchCostume { costume: value }
+        | SStmt::PlaySound { name: value }
+        | SStmt::AddToList { item: value, .. } => 1 + sexpr_block_count(value),
+        SStmt::Goto { x, y } => 1 + exprs(&[x, y]),
+        SStmt::If { cond, then, els } => {
+            1 + sexpr_block_count(cond)
+                + then.iter().map(sstmt_block_count).sum::<usize>()
+                + els.iter().map(sstmt_block_count).sum::<usize>()
+        }
+        SStmt::Repeat { times, body } => {
+            1 + sexpr_block_count(times) + body.iter().map(sstmt_block_count).sum::<usize>()
+        }
+        SStmt::RepeatUntil { cond, body } => {
+            1 + sexpr_block_count(cond) + body.iter().map(sstmt_block_count).sum::<usize>()
+        }
+        SStmt::Call { args, .. } => 1 + args.iter().map(sexpr_block_count).sum::<usize>(),
+        SStmt::DeleteList { index, .. } => 1 + sexpr_block_count(index),
+        SStmt::ReplaceList { index, item, .. } => {
+            1 + sexpr_block_count(index) + sexpr_block_count(item)
+        }
+        SStmt::Stamp
+        | SStmt::PenClear
+        | SStmt::Hide
+        | SStmt::ResetTimer
+        | SStmt::ClearGfx
+        | SStmt::Stop
+        | SStmt::ClearList { .. } => 1,
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Resolved {
     Var { id: String, name: String },
@@ -429,14 +518,26 @@ impl<'a> Gen<'a> {
             costume_exact: HashSet::new(),
             costume_prefixes: Vec::new(),
             costume_unknown: false,
+            integer_vars: HashSet::new(),
+            function_block_counts: BTreeMap::new(),
+            builtin_block_counts: BTreeMap::new(),
             music_sound: None,
         }
     }
 
     pub(crate) fn next_id(&mut self) -> String {
-        let id = self.next_id.to_string();
+        const DIGITS: &[u8; 64] =
+            b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-";
+        let mut n = self.next_id;
         self.next_id += 1;
-        id
+        let mut chars = vec![DIGITS[n % 64]];
+        n /= 64;
+        while n > 0 {
+            chars.push(DIGITS[n % 64]);
+            n /= 64;
+        }
+        chars.reverse();
+        String::from_utf8(chars).expect("IDの文字が不正です")
     }
 
     pub fn error(&mut self, message: impl Into<String>) {
@@ -1343,6 +1444,7 @@ impl<'a> Gen<'a> {
         }
 
         self.prepare_restore();
+        self.compute_integer_vars();
 
         // 定義を作る。
         let mut defs: Vec<DefInfo> = Vec::new();
@@ -1418,6 +1520,10 @@ impl<'a> Gen<'a> {
             stmts.extend(body);
             stmts
         };
+        self.function_block_counts.insert(
+            "init".to_owned(),
+            init_body.iter().map(sstmt_block_count).sum(),
+        );
         defs[0].body = init_body;
         let frame_body = {
             let mut stmts = self.frame_prologue();
@@ -1427,6 +1533,10 @@ impl<'a> Gen<'a> {
             stmts.extend(body);
             stmts
         };
+        self.function_block_counts.insert(
+            "frame".to_owned(),
+            frame_body.iter().map(sstmt_block_count).sum(),
+        );
         defs[1].body = frame_body;
         for &idx in &func_order {
             let body_blocks = project.functions[idx].body.clone();
@@ -1434,6 +1544,10 @@ impl<'a> Gen<'a> {
             let mut track = Track::unknown();
             let body = self.gen_stmts(&body_blocks, &ctx, &mut track);
             let def_idx = self.def_index_of_func[&idx];
+            self.function_block_counts.insert(
+                project.functions[idx].name.clone(),
+                body.iter().map(sstmt_block_count).sum(),
+            );
             defs[def_idx].body = body;
         }
 
@@ -1453,6 +1567,8 @@ impl<'a> Gen<'a> {
             costume_exact: std::mem::take(&mut self.costume_exact),
             costume_prefixes: std::mem::take(&mut self.costume_prefixes),
             costume_unknown: self.costume_unknown,
+            function_block_counts: std::mem::take(&mut self.function_block_counts),
+            builtin_block_counts: std::mem::take(&mut self.builtin_block_counts),
             warnings: std::mem::take(&mut self.warnings),
         })
     }
@@ -2751,6 +2867,100 @@ impl<'a> Gen<'a> {
         out
     }
 
+    fn compute_integer_vars(&mut self) {
+        let project = self.project().clone();
+        let mut integer_vars: HashSet<String> = project
+            .vars
+            .iter()
+            .filter(|var| !matches!(&var.kind, ez_core::VarKind::List))
+            .map(|var| var.name.clone())
+            .collect();
+        loop {
+            let before = integer_vars.len();
+            self.invalidate_integer_writes(&project.init, None, &mut integer_vars);
+            self.invalidate_integer_writes(&project.frame, None, &mut integer_vars);
+            for (index, function) in project.functions.iter().enumerate() {
+                self.invalidate_integer_writes(&function.body, Some(index), &mut integer_vars);
+            }
+            if integer_vars.len() == before {
+                break;
+            }
+        }
+        self.integer_vars = integer_vars;
+    }
+
+    fn invalidate_integer_writes(
+        &self,
+        stmts: &[Block],
+        func: Option<usize>,
+        integer_vars: &mut HashSet<String>,
+    ) {
+        for block in stmts {
+            match &block.stmt {
+                Stmt::Assign { to, how, value } => {
+                    if self.is_shadowed(func, &to.var) || !integer_vars.contains(&to.var) {
+                        continue;
+                    }
+                    let keeps_integer = match how {
+                        Assign::Set => expr_is_integer(value, integer_vars),
+                        Assign::Add | Assign::Mul => expr_is_integer(value, integer_vars),
+                        Assign::Join => false,
+                    };
+                    if !keeps_integer {
+                        integer_vars.remove(&to.var);
+                    }
+                }
+                Stmt::Call { outputs, .. } | Stmt::Builtin { outputs, .. } => {
+                    for output in outputs {
+                        if !self.is_shadowed(func, &output.to.var) {
+                            integer_vars.remove(&output.to.var);
+                        }
+                    }
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    self.invalidate_integer_writes(then, func, integer_vars);
+                    self.invalidate_integer_writes(otherwise, func, integer_vars);
+                }
+                Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                    self.invalidate_integer_writes(body, func, integer_vars);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 小さい整数の範囲に絞れるコスチューム名の末尾を数える。
+    fn small_costume_values(&self, expr: &Expr) -> Option<Vec<String>> {
+        if let Some(value) = const_eval(expr) {
+            return Some(vec![value.to_scratch_string()]);
+        }
+        let Expr::Binary {
+            kind: BinaryOp::Mod,
+            a,
+            b,
+        } = expr
+        else {
+            return None;
+        };
+        let ConstVal::Num(divisor) = const_eval(b)? else {
+            return None;
+        };
+        if !num_is_integer(divisor) || !(1.0..=240.0).contains(&divisor) {
+            return None;
+        }
+        if !expr_is_integer(a, &self.integer_vars) {
+            return None;
+        }
+        let count = divisor as usize;
+        Some(
+            (0..count)
+                .map(|n| crate::ir::format_num(n as f64))
+                .collect(),
+        )
+    }
+
     /// コスチューム名の使い方を記録する。
     pub fn record_costume(&mut self, expr: &Expr, ctx: &Ctx) {
         match expr {
@@ -2766,29 +2976,31 @@ impl<'a> Gen<'a> {
                 kind: BinaryOp::Join,
                 a,
                 b,
-            } => {
-                match const_eval(a) {
-                    Some(prefix) => {
-                        let prefix = prefix.to_scratch_string();
-                        self.costume_prefixes.push(prefix);
-                        // 右側が定数なら、その部分も接頭辞にできる場合がある。
-                        let _ = b;
-                    }
-                    None => {
-                        if matches!(
-                            **a,
-                            Expr::Binary {
-                                kind: BinaryOp::Join,
-                                ..
-                            }
-                        ) {
-                            self.record_costume(a, ctx);
-                        } else {
-                            self.costume_unknown = true;
+            } => match const_eval(a) {
+                Some(prefix) => {
+                    let prefix = prefix.to_scratch_string();
+                    if let Some(values) = self.small_costume_values(b) {
+                        for value in values {
+                            self.costume_exact.insert(format!("{prefix}{value}"));
                         }
+                    } else {
+                        self.costume_prefixes.push(prefix);
                     }
                 }
-            }
+                None => {
+                    if matches!(
+                        **a,
+                        Expr::Binary {
+                            kind: BinaryOp::Join,
+                            ..
+                        }
+                    ) {
+                        self.record_costume(a, ctx);
+                    } else {
+                        self.costume_unknown = true;
+                    }
+                }
+            },
             Expr::Arg { name } => {
                 if let Some(func_idx) = ctx.func {
                     let function_name = self.project().functions[func_idx].name.clone();

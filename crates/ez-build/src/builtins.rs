@@ -98,7 +98,7 @@ impl<'a> Gen<'a> {
             self.error(format!("{} の引数の数が合いません", builtin.label()));
         }
         let args = self.builtin_args(builtin, raw_args);
-        match builtin {
+        let out = match builtin {
             Builtin::Queue => self.gen_queue(&args, ctx, track),
             Builtin::HsvaQueue => self.gen_hsva_queue(&args, ctx, track),
             Builtin::Effect => {
@@ -175,7 +175,16 @@ impl<'a> Gen<'a> {
                 out
             }
             Builtin::Bezier => self.gen_bezier(&args, outputs, ctx),
-        }
+        };
+        let count = out
+            .iter()
+            .map(crate::generate::sstmt_block_count)
+            .sum::<usize>();
+        *self
+            .builtin_block_counts
+            .entry(builtin.label().to_owned())
+            .or_insert(0) += count;
+        out
     }
 
     fn set_temp_pub(&self, place: &SExpr, value: SExpr) -> SStmt {
