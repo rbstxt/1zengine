@@ -1327,7 +1327,7 @@ fn shapes_parity_case() -> Project {
                 Some(bin(
                     BinaryOp::Add,
                     num(80.0),
-                    bin(BinaryOp::Mul, clock_seconds.clone(), num(40.0)),
+                    bin(BinaryOp::Mul, clock_seconds, num(40.0)),
                 )),
                 Some(num(20.0)),
                 Some(num(10.0)),
