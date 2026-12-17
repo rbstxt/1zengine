@@ -1,39 +1,82 @@
 //! `ez-vm` をステージの `FrameSource` へつなぐ。
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ez_core::{BlockId, DrawCommand, Project};
-use ez_render::Renderer;
-use ez_vm::{Machine, Program};
+#[cfg(target_arch = "wasm32")]
+use ez_vm::WasmFrame;
+use ez_vm::{Machine, Program, RuntimeError};
 
-use crate::stage::{FrameSource, StageRenderState};
+use crate::stage::{FrameSource, StageRenderState, perf};
 
-const COMPILE_QUIET_SECONDS: f64 = 0.05;
-const COMPILE_INTERVAL_SECONDS: f64 = 0.1;
+const PLAN_QUIET_SECONDS: f64 = 0.4;
 const MAX_PLAN_FRAMES: usize = 100_000;
 
 /// 実行する VM と、描画側の準備状況。UI と描画コールバックで共有する。
 pub(crate) struct VmShared {
     pub(crate) machine: Option<Machine>,
+    pub(crate) program: Option<Arc<Program>>,
     pub(crate) machine_version: u64,
+    pub(crate) program_current: bool,
     pub(crate) end_seconds: f64,
     pub(crate) fps: f64,
     pub(crate) preparing: bool,
     pub(crate) plan_error: Option<String>,
+    pub(crate) plan_settled: bool,
+    pub(crate) last_frame_seconds: f64,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) wasm: Option<WasmFrame>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) wasm_version: u64,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) wasm_compiling: Option<u64>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) wasm_failed: Option<u64>,
 }
 
 impl Default for VmShared {
     fn default() -> Self {
         Self {
             machine: None,
+            program: None,
             machine_version: 0,
+            program_current: false,
             end_seconds: 0.0,
             fps: 60.0,
             preparing: false,
             plan_error: None,
+            plan_settled: false,
+            last_frame_seconds: 0.0,
+            #[cfg(target_arch = "wasm32")]
+            wasm: None,
+            #[cfg(target_arch = "wasm32")]
+            wasm_version: 0,
+            #[cfg(target_arch = "wasm32")]
+            wasm_compiling: None,
+            #[cfg(target_arch = "wasm32")]
+            wasm_failed: None,
         }
+    }
+}
+
+impl VmShared {
+    /// 生成した wasm があれば使い、なければ解釈実行する。
+    pub(crate) fn frame_at(
+        &mut self,
+        seconds: f64,
+        out: &mut Vec<DrawCommand>,
+    ) -> Result<(), RuntimeError> {
+        let Some(machine) = self.machine.as_mut() else {
+            out.clear();
+            return Ok(());
+        };
+        #[cfg(target_arch = "wasm32")]
+        if self.wasm_version == self.machine_version
+            && let Some(wasm) = self.wasm.as_mut()
+        {
+            return wasm.frame(machine, seconds, out);
+        }
+        machine.frame(seconds, out)
     }
 }
 
@@ -43,7 +86,7 @@ pub(crate) fn lock_vm(shared: &Mutex<VmShared>) -> MutexGuard<'_, VmShared> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn problem_text(block: Option<BlockId>, message: &str) -> String {
+pub(crate) fn problem_text(block: Option<BlockId>, message: &str) -> String {
     if let Some(BlockId(id)) = block {
         format!("ブロック{id}: {message}")
     } else {
@@ -51,14 +94,23 @@ fn problem_text(block: Option<BlockId>, message: &str) -> String {
     }
 }
 
+/// コスチュームの画像と配置は VM の結果へ入らないので、変換前に揃える。
+/// これで画像だけの変更では `init_key` が変わらず、init を使い回せる。
+fn program_input(project: &Project) -> Project {
+    let mut input = project.clone();
+    for costume in &mut input.costumes {
+        costume.file.clear();
+        costume.center = [0.0; 2];
+        costume.size = [0.0; 2];
+    }
+    input
+}
+
 /// VM の実行と再コンパイルの調整。描画命令のキャッシュだけを持ち、Project は持たない。
 pub struct VmFrameSource {
     shared: Arc<Mutex<VmShared>>,
     document_key: Option<(u64, u64)>,
-    pending_compile: bool,
-    pending_since: f64,
     last_change: f64,
-    last_compile: Option<f64>,
     version: u64,
     wakeups: u8,
     cache: Vec<DrawCommand>,
@@ -66,6 +118,7 @@ pub struct VmFrameSource {
     compile_error: Option<String>,
     runtime_error: Option<String>,
     plan_error: Option<String>,
+    program_input: Option<Project>,
 }
 
 impl VmFrameSource {
@@ -79,10 +132,7 @@ impl VmFrameSource {
         Self {
             shared,
             document_key: None,
-            pending_compile: false,
-            pending_since: 0.0,
             last_change: 0.0,
-            last_compile: None,
             version: 0,
             wakeups: 0,
             cache: Vec::new(),
@@ -90,52 +140,125 @@ impl VmFrameSource {
             compile_error: None,
             runtime_error: None,
             plan_error: None,
+            program_input: None,
         }
     }
 
-    fn compile_due(&self, now: f64) -> bool {
-        if self.last_compile.is_none() {
-            return true;
-        }
-        now - self.last_change >= COMPILE_QUIET_SECONDS
-            || now - self.pending_since >= COMPILE_INTERVAL_SECONDS
-    }
+    fn compile(&mut self, input: &Project) -> bool {
+        let compile_measure = perf::measure("1z:vm-compile");
+        let program = Program::compile(input).map_err(|errors| {
+            errors
+                .first()
+                .map(|error| problem_text(error.block, &error.message))
+                .unwrap_or_else(|| "プロジェクトを変換できません".to_owned())
+        });
+        drop(compile_measure);
+        let program = match program {
+            Ok(program) => Arc::new(program),
+            Err(error) => {
+                self.compile_error = Some(error);
+                self.version = self.version.wrapping_add(1);
+                self.wakeups = 2;
+                return false;
+            }
+        };
 
-    fn compile(&mut self, project: &Project) {
-        let result = Program::compile(project)
-            .map_err(|errors| {
-                errors
-                    .first()
-                    .map(|error| problem_text(error.block, &error.message))
-                    .unwrap_or_else(|| "プロジェクトを変換できません".to_owned())
-            })
-            .and_then(|program| {
-                Machine::new(Arc::new(program))
-                    .map_err(|error| problem_text(error.block, &error.message))
-            });
-        match result {
+        let previous = {
+            let mut shared = lock_vm(&self.shared);
+            shared.machine.take()
+        };
+        let init_measure = perf::measure("1z:vm-init");
+        let machine = match previous {
+            Some(previous) => Machine::with_program(previous, Arc::clone(&program)),
+            None => Machine::new(Arc::clone(&program)),
+        };
+        drop(init_measure);
+        match machine {
             Ok(machine) => {
-                let mut end_seconds = project.timeline.beat_to_seconds(project.timeline.end);
+                let mut end_seconds = input.timeline.beat_to_seconds(input.timeline.end);
                 if !end_seconds.is_finite() {
                     end_seconds = 0.0;
                 }
                 let mut shared = lock_vm(&self.shared);
                 shared.machine = Some(machine);
+                shared.program = Some(program);
                 shared.machine_version = shared.machine_version.wrapping_add(1);
+                shared.program_current = true;
                 shared.end_seconds = end_seconds.max(0.0);
-                shared.fps = project.stage.fps;
+                shared.fps = input.stage.fps;
                 shared.plan_error = None;
+                #[cfg(target_arch = "wasm32")]
+                {
+                    shared.wasm = None;
+                    shared.wasm_version = 0;
+                    shared.wasm_compiling = None;
+                    shared.wasm_failed = None;
+                }
                 drop(shared);
                 self.compile_error = None;
                 self.runtime_error = None;
             }
             Err(error) => {
-                self.compile_error = Some(error);
+                self.compile_error = Some(problem_text(error.block, &error.message));
+                let mut shared = lock_vm(&self.shared);
+                shared.program_current = false;
             }
         }
         self.version = self.version.wrapping_add(1);
         self.wakeups = 2;
+        self.compile_error.is_none()
     }
+
+    #[cfg(target_arch = "wasm32")]
+    fn schedule_wasm_compile(&mut self, now: f64) {
+        if now - self.last_change < PLAN_QUIET_SECONDS || self.compile_error.is_some() {
+            return;
+        }
+        let Some((version, program)) = ({
+            let mut shared = lock_vm(&self.shared);
+            let version = shared.machine_version;
+            let ready = shared.wasm_version == version;
+            let compiling = shared.wasm_compiling == Some(version);
+            let failed = shared.wasm_failed == Some(version);
+            if ready || compiling || failed {
+                None
+            } else {
+                let program = shared.program.clone();
+                if program.is_some() {
+                    shared.wasm_compiling = Some(version);
+                }
+                program.map(|program| (version, program))
+            }
+        }) else {
+            return;
+        };
+        let shared = Arc::clone(&self.shared);
+        wasm_bindgen_futures::spawn_local(async move {
+            let _measure = perf::measure("1z:wasm-compile");
+            let compiled = WasmFrame::compile(program).await;
+            drop(_measure);
+            let mut shared = lock_vm(&shared);
+            if shared.wasm_compiling != Some(version) {
+                return;
+            }
+            shared.wasm_compiling = None;
+            if shared.machine_version != version {
+                return;
+            }
+            match compiled {
+                Some(wasm) => {
+                    shared.wasm = Some(wasm);
+                    shared.wasm_version = version;
+                }
+                None => {
+                    shared.wasm_failed = Some(version);
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn schedule_wasm_compile(&mut self, _now: f64) {}
 }
 
 impl FrameSource for VmFrameSource {
@@ -146,18 +269,18 @@ impl FrameSource for VmFrameSource {
         } else {
             seconds
         };
+        shared.last_frame_seconds = seconds;
         let key = (shared.machine_version, seconds.to_bits());
         if self.cache_key == Some(key) {
             out.clone_from(&self.cache);
             return Ok(());
         }
-        let Some(machine) = shared.machine.as_mut() else {
-            out.clear();
-            self.cache.clear();
-            self.cache_key = None;
+        if shared.machine.is_none() {
+            out.clone_from(&self.cache);
             return Ok(());
-        };
-        match machine.frame(seconds, out) {
+        }
+        let _measure = perf::measure("1z:frame");
+        match shared.frame_at(seconds, out) {
             Ok(()) => {
                 self.cache.clone_from(out);
                 self.cache_key = Some(key);
@@ -181,26 +304,33 @@ impl FrameSource for VmFrameSource {
         let key = (generation, revision);
         if self.document_key != Some(key) {
             self.document_key = Some(key);
-            if !self.pending_compile {
-                self.pending_since = now;
-            }
-            self.pending_compile = true;
             self.last_change = now;
+            let input = program_input(project);
+            if self.program_input.as_ref() == Some(&input) {
+                self.compile_error = None;
+                let mut shared = lock_vm(&self.shared);
+                shared.program_current = shared.machine.is_some();
+            } else {
+                {
+                    let mut shared = lock_vm(&self.shared);
+                    shared.program_current = false;
+                }
+                if self.compile(&input) {
+                    self.program_input = Some(input);
+                }
+            }
         }
-        if self.pending_compile && self.compile_due(now) {
-            self.pending_compile = false;
-            self.last_compile = Some(now);
-            self.compile(project);
-        }
+        self.schedule_wasm_compile(now);
         let wake = if self.wakeups == 0 {
             false
         } else {
             self.wakeups -= 1;
             true
         };
-        let shared = lock_vm(&self.shared);
+        let mut shared = lock_vm(&self.shared);
+        shared.plan_settled = now - self.last_change >= PLAN_QUIET_SECONDS;
         self.plan_error = shared.plan_error.clone();
-        wake || self.pending_compile || shared.preparing
+        wake || !shared.plan_settled || shared.preparing
     }
 
     fn error(&self) -> Option<&str> {
@@ -215,73 +345,90 @@ impl FrameSource for VmFrameSource {
     }
 }
 
-/// 計画へ流すフレームをその場で計算する。命令列は 1 フレーム分だけ持つ。
-struct PlanFrames<'a> {
-    machine: &'a mut Machine,
-    frames: usize,
-    next: usize,
-    fps: f64,
-    commands: Vec<DrawCommand>,
-    error: Rc<RefCell<Option<String>>>,
-}
-
-impl Iterator for PlanFrames<'_> {
-    type Item = Vec<DrawCommand>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.next >= self.frames || self.error.borrow().is_some() {
-            return None;
-        }
-        let seconds = self.next as f64 / self.fps;
-        self.next += 1;
-        match self.machine.frame(seconds, &mut self.commands) {
-            Ok(()) => Some(std::mem::take(&mut self.commands)),
-            Err(error) => {
-                *self.error.borrow_mut() = Some(problem_text(error.block, &error.message));
-                None
-            }
-        }
-    }
-}
-
-/// 再生区間全体を VM で走らせ、`renderer` の計画を作る。
-pub(crate) fn plan_machine_frames(
-    renderer: &mut Renderer,
-    device: &wgpu::Device,
-    viewport: [u32; 2],
-    machine: &mut Machine,
-    end_seconds: f64,
-    fps: f64,
-) -> Result<(), String> {
+/// 計画対象のフレーム数。両端を含める。
+pub(crate) fn plan_frame_count(end_seconds: f64, fps: f64) -> Result<usize, String> {
     if !end_seconds.is_finite() || end_seconds < 0.0 {
         return Err("再生区間を決められません".into());
     }
     if !fps.is_finite() || fps <= 0.0 {
         return Err("フレームレートを決められません".into());
     }
-    let frames = if end_seconds == 0.0 {
-        1
-    } else {
-        let frames = (end_seconds * fps).ceil() + 1.0;
-        if frames > MAX_PLAN_FRAMES as f64 {
-            return Err("再生区間が長すぎます".into());
-        }
-        frames as usize
-    };
-    let error = Rc::new(RefCell::new(None));
-    let plan_frames = PlanFrames {
-        machine,
-        frames,
-        next: 0,
-        fps,
-        commands: Vec::new(),
-        error: Rc::clone(&error),
-    };
-    renderer
-        .plan(device, viewport, plan_frames)
-        .map_err(str::to_owned)?;
-    if let Some(error) = error.borrow_mut().take() {
-        return Err(error);
+    if end_seconds == 0.0 {
+        return Ok(1);
     }
-    Ok(())
+    let frames = (end_seconds * fps).ceil() + 1.0;
+    if frames > MAX_PLAN_FRAMES as f64 {
+        return Err("再生区間が長すぎます".into());
+    }
+    Ok(frames as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::empty_project;
+    use ez_core::Costume;
+
+    fn costume(name: &str, file: &str) -> Costume {
+        Costume {
+            name: name.to_owned(),
+            file: file.to_owned(),
+            center: [4.0, 5.0],
+            size: [10.0, 20.0],
+        }
+    }
+
+    fn source() -> (VmFrameSource, Arc<Mutex<StageRenderState>>) {
+        let render_state = Arc::new(Mutex::new(StageRenderState::new(None)));
+        let source = VmFrameSource::new(&render_state);
+        (source, render_state)
+    }
+
+    fn machine_version(source: &VmFrameSource) -> u64 {
+        lock_vm(&source.shared).machine_version
+    }
+
+    #[test]
+    fn continuous_changes_leave_the_latest_program() {
+        let (mut source, _) = source();
+        let mut project = empty_project();
+        assert!(source.update_document(&project, 0, 0, 0.0));
+        project.timeline.bpm = 60.0;
+        source.update_document(&project, 0, 1, 0.01);
+        project.timeline.bpm = 30.0;
+        source.update_document(&project, 0, 2, 0.02);
+
+        let shared = lock_vm(&source.shared);
+        assert!(shared.program_current);
+        assert!((shared.end_seconds - 128.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn program_change_advances_the_plan_epoch() {
+        let (mut source, _) = source();
+        let mut project = empty_project();
+        source.update_document(&project, 0, 0, 0.0);
+        let first = machine_version(&source);
+        project.timeline.bpm = 90.0;
+        source.update_document(&project, 0, 1, 0.01);
+        let second = machine_version(&source);
+        assert_ne!(first, second, "計画は古い番号のまま使えない");
+    }
+
+    #[test]
+    fn costume_image_change_does_not_rebuild_the_vm() {
+        let (mut source, _) = source();
+        let mut project = empty_project();
+        project.costumes.push(costume("one", "one.svg"));
+        source.update_document(&project, 0, 0, 0.0);
+        let version = machine_version(&source);
+
+        project.costumes[0].file = "edited.svg".to_owned();
+        project.costumes[0].center = [5.0, 6.0];
+        project.costumes[0].size = [11.0, 21.0];
+        source.update_document(&project, 0, 1, 0.01);
+
+        assert_eq!(machine_version(&source), version);
+        assert!(lock_vm(&source.shared).program_current);
+    }
 }

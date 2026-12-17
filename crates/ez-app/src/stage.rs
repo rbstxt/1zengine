@@ -6,9 +6,44 @@ use std::{
 };
 
 use ez_core::{DrawCommand, Project};
-use ez_render::{CostumeFormat, CostumeSource, Renderer};
+use ez_render::{CostumeFormat, CostumeSource, PlanSession, Renderer};
 
 use crate::archive::Assets;
+
+/// ブラウザーの performance へ入れる計測。ネイティブでは何もしない。
+pub(crate) mod perf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    pub(crate) struct Measure {
+        label: &'static str,
+        id: u64,
+    }
+
+    pub(crate) fn measure(label: &'static str) -> Measure {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(performance) = web_sys::window().and_then(|window| window.performance()) {
+            let _ = performance.mark(&format!("{label}-start-{id}"));
+        }
+        Measure { label, id }
+    }
+
+    impl Drop for Measure {
+        fn drop(&mut self) {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(performance) = web_sys::window().and_then(|window| window.performance()) {
+                let start = format!("{}-start-{}", self.label, self.id);
+                let end = format!("{}-end-{}", self.label, self.id);
+                let _ = performance.mark(&end);
+                let _ = performance.measure_with_start_mark_and_end_mark(self.label, &start, &end);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = (self.label, self.id);
+        }
+    }
+}
 
 /// 時刻から描画命令を作る境界。`ez-vm` へつなぐときは、この trait を実装した側だけ差し替える。
 pub trait FrameSource {
@@ -57,6 +92,11 @@ struct PlanKey {
 struct RenderPlanner {
     renderer: Renderer,
     key: PlanKey,
+    session: Option<PlanSession>,
+    next_frame: usize,
+    start_frame: usize,
+    frames: usize,
+    scanning: bool,
 }
 
 /// egui のコールバックとエディター本体で共有する描画状態。
@@ -85,6 +125,32 @@ fn renderer_with_paint_fonts(
     renderer
 }
 
+fn same_costume_source(a: &CostumeSource, b: &CostumeSource) -> bool {
+    a.format == b.format
+        && a.center == b.center
+        && a.size == b.size
+        && Arc::ptr_eq(&a.bytes, &b.bytes)
+}
+
+/// コスチュームの見え方の基準（添字、中心、大きさ）が変わる変更か。
+/// 画像の中身だけが1枚変わったときは、計画を作り直さずにその絵だけ入れ直す。
+fn structural_costume_change(old: &[CostumeSource], new: &[CostumeSource]) -> bool {
+    if old.len() != new.len() {
+        return true;
+    }
+    let changed = old
+        .iter()
+        .zip(new)
+        .enumerate()
+        .filter_map(|(index, (old, new))| (!same_costume_source(old, new)).then_some(index))
+        .collect::<Vec<_>>();
+    if changed.len() != 1 {
+        return !changed.is_empty();
+    }
+    let index = changed[0];
+    old[index].center != new[index].center || old[index].size != new[index].size
+}
+
 impl StageRenderState {
     pub fn new(target_format: Option<wgpu::TextureFormat>) -> Self {
         Self {
@@ -108,8 +174,10 @@ impl StageRenderState {
     }
 
     pub fn set_costumes(&mut self, costumes: Vec<CostumeSource>) {
+        if structural_costume_change(&self.costume_sources, &costumes) {
+            self.costumes_generation = self.costumes_generation.wrapping_add(1);
+        }
         self.costumes = Some(costumes);
-        self.costumes_generation = self.costumes_generation.wrapping_add(1);
     }
 
     pub(crate) fn set_vm(&mut self, vm: Arc<Mutex<crate::stage_vm::VmShared>>) {
@@ -119,12 +187,21 @@ impl StageRenderState {
     fn desired_plan_key(&self, viewport: [u32; 2]) -> Option<PlanKey> {
         let vm = self.vm.as_ref()?;
         let shared = crate::stage_vm::lock_vm(vm);
+        if !shared.program_current {
+            return None;
+        }
         shared.machine.as_ref()?;
         Some(PlanKey {
             machine: shared.machine_version,
             costumes: self.costumes_generation,
             viewport,
         })
+    }
+
+    fn vm_plan_settled(&self) -> bool {
+        self.vm
+            .as_ref()
+            .is_some_and(|vm| crate::stage_vm::lock_vm(vm).plan_settled)
     }
 
     fn set_vm_preparing(&self, preparing: bool) {
@@ -145,42 +222,155 @@ impl StageRenderState {
         let (Some(vm), Some(format)) = (self.vm.clone(), self.target_format) else {
             return;
         };
-        let outcome = {
-            let mut shared = crate::stage_vm::lock_vm(&vm);
-            let end_seconds = shared.end_seconds;
-            let fps = shared.fps;
-            if shared.machine_version != key.machine {
-                None
-            } else if let Some(machine) = shared.machine.as_mut() {
-                let mut renderer = renderer_with_paint_fonts(device, queue, format);
-                renderer.set_costumes(self.costume_sources.clone());
-                let result = crate::stage_vm::plan_machine_frames(
-                    &mut renderer,
-                    device,
-                    key.viewport,
-                    machine,
-                    end_seconds,
-                    fps,
-                );
-                Some((result, renderer))
-            } else {
-                None
+        let outcome = (|| {
+            let shared = crate::stage_vm::lock_vm(&vm);
+            if shared.machine_version != key.machine || !shared.plan_settled {
+                return None;
             }
-        };
+            shared.machine.as_ref()?;
+            let frames = match crate::stage_vm::plan_frame_count(shared.end_seconds, shared.fps) {
+                Ok(frames) => frames,
+                Err(error) => return Some(Err(error)),
+            };
+            let mut renderer = renderer_with_paint_fonts(device, queue, format);
+            renderer.set_costumes(self.costume_sources.clone());
+            let session = renderer.begin_plan(key.viewport);
+            let start_frame = if frames <= 1 {
+                0
+            } else {
+                ((shared.last_frame_seconds.max(0.0) * shared.fps).floor() as usize).min(frames - 1)
+            };
+            Some(Ok(RenderPlanner {
+                renderer,
+                key,
+                session: Some(session),
+                next_frame: 0,
+                start_frame,
+                frames,
+                scanning: true,
+            }))
+        })();
         match outcome {
-            Some((Ok(()), renderer)) => {
-                self.planner = Some(RenderPlanner { renderer, key });
+            Some(Ok(planner)) => {
+                self.planner = Some(planner);
                 if let Some(vm) = &self.vm {
                     let mut shared = crate::stage_vm::lock_vm(vm);
                     shared.preparing = true;
                     shared.plan_error = None;
                 }
             }
-            Some((Err(error), _)) => {
+            Some(Err(error)) => {
                 self.failed_plan = Some(key);
                 self.set_vm_plan_error(Some(error));
             }
             None => {}
+        }
+    }
+
+    fn advance_active_plan(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, deadline: f64) {
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        if !renderer.plan_needs_preparation() {
+            return;
+        }
+        let _measure = perf::measure("1z:plan-prepare");
+        if let Err(error) = renderer.prepare_pending(device, queue, || clock_seconds() < deadline) {
+            let key = self.active_plan.take();
+            self.failed_plan = key;
+            self.set_vm_plan_error(Some(error.to_owned()));
+        }
+    }
+
+    fn step_planner(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, deadline: f64) {
+        enum Step {
+            Working,
+            Ready,
+            Failed(String),
+            Discard,
+        }
+        let Some(mut planner) = self.planner.take() else {
+            return;
+        };
+        let step = if planner.scanning {
+            let mut stale = false;
+            let mut frame_error = None;
+            {
+                let _measure = perf::measure("1z:plan-scan");
+                if let Some(vm) = &self.vm {
+                    let mut shared = crate::stage_vm::lock_vm(vm);
+                    if shared.machine_version != planner.key.machine || shared.machine.is_none() {
+                        stale = true;
+                    } else {
+                        let mut commands = Vec::new();
+                        while clock_seconds() < deadline {
+                            if planner.next_frame >= planner.frames {
+                                break;
+                            }
+                            let frame = (planner.start_frame + planner.next_frame) % planner.frames;
+                            let seconds = frame as f64 / shared.fps;
+                            if let Err(error) = shared.frame_at(seconds, &mut commands) {
+                                frame_error = Some(crate::stage_vm::problem_text(
+                                    error.block,
+                                    &error.message,
+                                ));
+                                break;
+                            }
+                            planner.renderer.plan_frame(
+                                planner.session.as_mut().expect("scan session"),
+                                &commands,
+                            );
+                            planner.next_frame += 1;
+                        }
+                    }
+                } else {
+                    stale = true;
+                }
+            }
+            if stale {
+                Step::Discard
+            } else if let Some(error) = frame_error {
+                Step::Failed(error)
+            } else if planner.next_frame >= planner.frames {
+                let session = planner.session.take().expect("scan session");
+                let _measure = perf::measure("1z:plan-finish");
+                match planner.renderer.finish_plan(device, session) {
+                    Ok(()) => {
+                        planner.scanning = false;
+                        Step::Working
+                    }
+                    Err(error) => Step::Failed(error.to_owned()),
+                }
+            } else {
+                Step::Working
+            }
+        } else {
+            let _measure = perf::measure("1z:plan-prepare");
+            match planner
+                .renderer
+                .prepare_pending(device, queue, || clock_seconds() < deadline)
+            {
+                Ok(true) => Step::Ready,
+                Ok(false) => Step::Working,
+                Err(error) => Step::Failed(error.to_owned()),
+            }
+        };
+        match step {
+            Step::Working => {
+                self.planner = Some(planner);
+            }
+            Step::Ready => {
+                self.renderer = Some(planner.renderer);
+                self.active_plan = Some(planner.key);
+                self.set_vm_preparing(false);
+            }
+            Step::Failed(error) => {
+                self.failed_plan = Some(planner.key);
+                self.set_vm_plan_error(Some(error));
+            }
+            Step::Discard => {
+                self.set_vm_preparing(false);
+            }
         }
     }
 
@@ -201,54 +391,26 @@ impl StageRenderState {
             .is_some_and(|planner| Some(planner.key) != desired)
         {
             self.planner = None;
-            self.set_vm_preparing(false);
         }
         let needs_plan =
             desired.is_some() && self.active_plan != desired && self.failed_plan != desired;
-        self.set_vm_preparing(needs_plan);
         if self.planner.is_none()
             && viewport_stable
             && needs_plan
+            && self.vm_plan_settled()
             && let Some(key) = desired
         {
             self.start_planner(device, queue, key);
         }
 
-        enum Step {
-            Working,
-            Ready,
-            Failed(String),
-        }
-        let step = match self.planner.as_mut() {
-            Some(planner) => {
-                let deadline = clock_seconds() + 0.004;
-                match planner
-                    .renderer
-                    .prepare_pending(device, queue, || clock_seconds() < deadline)
-                {
-                    Ok(true) => Step::Ready,
-                    Ok(false) => Step::Working,
-                    Err(error) => Step::Failed(error.to_owned()),
-                }
-            }
-            None => Step::Working,
-        };
-        match step {
-            Step::Ready => {
-                if let Some(planner) = self.planner.take() {
-                    self.renderer = Some(planner.renderer);
-                    self.active_plan = Some(planner.key);
-                }
-                self.set_vm_preparing(false);
-            }
-            Step::Failed(error) => {
-                if let Some(planner) = self.planner.take() {
-                    self.failed_plan = Some(planner.key);
-                }
-                self.set_vm_plan_error(Some(error));
-            }
-            Step::Working => {}
-        }
+        let deadline = clock_seconds() + 0.0035;
+        self.advance_active_plan(device, queue, deadline);
+        self.step_planner(device, queue, deadline);
+        let active_needs = self
+            .renderer
+            .as_ref()
+            .is_some_and(Renderer::plan_needs_preparation);
+        self.set_vm_preparing(needs_plan || active_needs || self.planner.is_some());
     }
 }
 
@@ -293,12 +455,19 @@ impl eframe::egui_wgpu::CallbackTrait for StageCallback {
         }
         if let Some(costumes) = state.costumes.take() {
             state.costume_sources = costumes.clone();
+            let mut geometry_kept = true;
             if let Some(renderer) = state.renderer.as_mut() {
-                renderer.set_costumes(costumes);
+                geometry_kept &= renderer.set_costumes(costumes.clone());
             }
-            state.planner = None;
-            state.active_plan = None;
-            state.set_vm_preparing(false);
+            if let Some(planner) = state.planner.as_mut() {
+                geometry_kept &= planner.renderer.set_costumes(costumes);
+            }
+            if !geometry_kept {
+                state.planner = None;
+                state.active_plan = None;
+                state.costumes_generation = state.costumes_generation.wrapping_add(1);
+                state.set_vm_preparing(false);
+            }
         }
 
         state.advance_planner(device, queue, self.viewport);
@@ -394,20 +563,24 @@ fn costume_format(file: &str, bytes: &[u8]) -> CostumeFormat {
     }
 }
 
-/// 素材は不変なので、内容ではなく参照先と長さを見る。
-pub fn costumes_key(project: &Project, assets: &Assets) -> u64 {
+fn costume_signature(project: &Project, assets: &Assets, index: usize) -> u64 {
+    let costume = &project.costumes[index];
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for costume in &project.costumes {
-        costume.name.hash(&mut hasher);
-        costume.file.hash(&mut hasher);
-        costume.center[0].to_bits().hash(&mut hasher);
-        costume.center[1].to_bits().hash(&mut hasher);
-        costume.size[0].to_bits().hash(&mut hasher);
-        costume.size[1].to_bits().hash(&mut hasher);
-        if let Some(bytes) = assets.get(&costume.file) {
-            Arc::as_ptr(bytes).hash(&mut hasher);
-            bytes.len().hash(&mut hasher);
-        }
+    costume.file.hash(&mut hasher);
+    costume.center[0].to_bits().hash(&mut hasher);
+    costume.center[1].to_bits().hash(&mut hasher);
+    costume.size[0].to_bits().hash(&mut hasher);
+    costume.size[1].to_bits().hash(&mut hasher);
+    if let Some(bytes) = assets.get(&costume.file) {
+        Arc::as_ptr(bytes).hash(&mut hasher);
+        bytes.len().hash(&mut hasher);
     }
     hasher.finish()
+}
+
+/// 描画に効くコスチュームの状態。名前は VM だけが使うので入れない。
+pub fn costume_signatures(project: &Project, assets: &Assets) -> Vec<u64> {
+    (0..project.costumes.len())
+        .map(|index| costume_signature(project, assets, index))
+        .collect()
 }

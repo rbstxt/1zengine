@@ -8,6 +8,7 @@ mod fill;
 pub use fill::FillMode;
 mod geom;
 mod plan;
+pub use plan::PlanSession;
 mod raster;
 
 use std::sync::Arc;
@@ -333,19 +334,55 @@ impl Renderer {
         self.mode = mode;
     }
 
-    pub fn set_costumes(&mut self, costumes: Vec<CostumeSource>) {
-        self.costumes = costumes
-            .into_iter()
-            .map(|source| Costume {
-                bounds: [0., 0., source.size[0], source.size[1]],
-                radius: geom::costume_radius(source.center, source.size),
-                source,
-                image: None,
-            })
-            .collect();
+    /// 返り値は、今ある計画の座標系を保てるか。false なら計画を作り直す。
+    pub fn set_costumes(&mut self, costumes: Vec<CostumeSource>) -> bool {
+        let make = |source: CostumeSource| Costume {
+            bounds: [0., 0., source.size[0], source.size[1]],
+            radius: geom::costume_radius(source.center, source.size),
+            source,
+            image: None,
+        };
+        let changed = (self.costumes.len() == costumes.len()).then(|| {
+            self.costumes
+                .iter()
+                .zip(&costumes)
+                .enumerate()
+                .filter_map(|(index, (old, new))| {
+                    (!same_costume_source(&old.source, new)).then_some(index)
+                })
+                .collect::<Vec<_>>()
+        });
+        let replace_one = changed.as_ref().is_some_and(|changed| {
+            changed.len() == 1
+                && self.costumes[changed[0]].source.center == costumes[changed[0]].center
+                && self.costumes[changed[0]].source.size == costumes[changed[0]].size
+        });
+        if changed.as_ref().is_some_and(|changed| changed.is_empty()) {
+            return true;
+        }
+        if replace_one {
+            let index = changed.as_ref().expect("checked")[0];
+            let mut costume = make(costumes[index].clone());
+            costume.open(&self.svg_options);
+            self.costumes[index].open(&self.svg_options);
+            let same_bounds = self.costumes[index].bounds == costume.bounds;
+            self.costumes[index] = costume;
+            self.atlas.reset_costume(index as u32);
+            if same_bounds {
+                if let Some(plan) = self.plan.as_mut() {
+                    plan.refresh_costume(index as u32);
+                }
+            } else {
+                self.plan = None;
+            }
+            self.preload.retain(|&item| item != index as u32);
+            return same_bounds;
+        }
+        self.costumes = costumes.into_iter().map(make).collect();
         self.preload.clear();
         self.plan = None;
         self.atlas.reset(self.costumes.len());
+        false
     }
 
     /// SVG の文字に使う書体。書体の選び方は今の `svg_options` を保つ。
@@ -914,6 +951,13 @@ pub fn costume_preview(
         height: decoded.height,
         pixels: decoded.premul,
     })
+}
+
+fn same_costume_source(a: &CostumeSource, b: &CostumeSource) -> bool {
+    a.format == b.format
+        && a.center == b.center
+        && a.size == b.size
+        && Arc::ptr_eq(&a.bytes, &b.bytes)
 }
 
 impl Costume {

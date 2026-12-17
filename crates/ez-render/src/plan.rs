@@ -32,6 +32,28 @@ pub(super) struct Plan {
     next: usize,
     ready: bool,
     rebind: bool,
+    refresh: std::collections::VecDeque<usize>,
+}
+
+impl Plan {
+    pub(super) fn refresh_costume(&mut self, costume: u32) {
+        for (index, picture) in self.pictures.iter().enumerate() {
+            if picture.costume == costume && index < self.next && !self.refresh.contains(&index) {
+                self.refresh.push_back(index);
+            }
+        }
+    }
+
+    fn ready_to_use(&self) -> bool {
+        self.ready && self.refresh.is_empty()
+    }
+}
+
+/// 全区間の計画を、フレームごとに分けて作る途中状態。
+pub struct PlanSession {
+    viewport: [u32; 2],
+    pictures: Vec<Picture>,
+    ids: HashMap<(u32, i16, bool), usize>,
 }
 
 fn selection(
@@ -70,6 +92,86 @@ fn visible(cmd: &DrawCommand, center: [f32; 2], bounds: [f32; 4]) -> Option<[f32
 }
 
 impl Renderer {
+    /// 計画の途中状態を作る。1フレームずつ `plan_frame` に渡し、最後に `finish_plan` を呼ぶ。
+    pub fn begin_plan(&self, viewport: [u32; 2]) -> PlanSession {
+        PlanSession {
+            viewport,
+            pictures: Vec::new(),
+            ids: HashMap::new(),
+        }
+    }
+
+    /// 計画へ 1 フレーム分の命令を足す。命令列は保持しない。
+    pub fn plan_frame(&mut self, session: &mut PlanSession, commands: &[DrawCommand]) {
+        let pixel = geom::pixel_stage(session.viewport);
+        for &cmd in commands {
+            if !textured(&cmd) {
+                continue;
+            }
+            let Some(c) = self.costumes.get_mut(cmd.costume as usize) else {
+                continue;
+            };
+            if cmd.is_transparent() || cmd.a[2] == 0. {
+                continue;
+            }
+            c.open(&self.svg_options);
+            let Some((mut rect, scale, level)) = selection(c, &cmd, pixel) else {
+                continue;
+            };
+            let [x, y, w, h] = c.bounds;
+            let screen_scale = cmd.a[2].abs() / 100. / pixel[0].min(pixel[1]);
+            let area = (rect[2] - rect[0]) * (rect[3] - rect[1]) * screen_scale * screen_scale;
+            let opacity = if cmd.kind == DrawKind::Tint as u32 {
+                cmd.c[3]
+            } else {
+                1. - cmd.c[2] / 100.
+            };
+            let warp = warped(&cmd);
+            if matches!(c.image, Some(raster::Image::Bitmap(..))) {
+                rect = [x, y, x + w, y + h];
+            } else if warp {
+                let [l, t, r, b] = rect;
+                let [mx, my, dx, dy] = geom::warped_bounds(
+                    &cmd,
+                    c.bounds,
+                    [(l + r) * 0.5, (t + b) * 0.5, (r - l) * 0.5, (b - t) * 0.5],
+                    c.source.size,
+                );
+                rect = [
+                    (mx - dx).max(x),
+                    (my - dy).max(y),
+                    (mx + dx).min(x + w),
+                    (my + dy).min(y + h),
+                ];
+            }
+            let key = (cmd.costume, level, warp);
+            let id = if let Some(&id) = session.ids.get(&key) {
+                id
+            } else {
+                let id = session.pictures.len();
+                session.pictures.push(Picture {
+                    costume: cmd.costume,
+                    level,
+                    rect,
+                    scale,
+                    // 小さい絵を何枚も縮めても棚はほとんど空かない。
+                    weight: 256. * 256.,
+                    size: [0; 2],
+                    warp,
+                });
+                session.ids.insert(key, id);
+                id
+            };
+            let pic = &mut session.pictures[id];
+            pic.scale = pic.scale.max(scale);
+            pic.weight += f64::from(area * opacity.clamp(0., 1.));
+            for i in 0..2 {
+                pic.rect[i] = pic.rect[i].min(rect[i]);
+                pic.rect[i + 2] = pic.rect[i + 2].max(rect[i + 2]);
+            }
+        }
+    }
+
     /// 同じ画面寸法で再生するフレームを順に調べる。命令列は保持しない。
     /// prepare_pending が完了したら、描くたびに同じ命令を prepare_frame に渡す。
     /// 通常の prepare に戻ると計画を破棄する。
@@ -79,79 +181,29 @@ impl Renderer {
         viewport: [u32; 2],
         frames: impl IntoIterator<Item = impl AsRef<[DrawCommand]>>,
     ) -> Result<(), &'static str> {
-        let pixel = geom::pixel_stage(viewport);
+        let mut session = self.begin_plan(viewport);
+        for commands in frames {
+            self.plan_frame(&mut session, commands.as_ref());
+        }
+        self.finish_plan(device, session)
+    }
+
+    /// 分けて集めたフレームから、アトラスへ置く絵の一覧を確定する。
+    pub fn finish_plan(
+        &mut self,
+        device: &wgpu::Device,
+        session: PlanSession,
+    ) -> Result<(), &'static str> {
+        let viewport = session.viewport;
         let mut plan = Plan {
             viewport,
             slots: HashMap::new(),
-            pictures: Vec::new(),
+            pictures: session.pictures,
             next: 0,
             ready: false,
             rebind: false,
+            refresh: std::collections::VecDeque::new(),
         };
-        let mut ids = HashMap::new();
-        for commands in frames {
-            for &cmd in commands.as_ref() {
-                if !textured(&cmd) {
-                    continue;
-                }
-                let Some(c) = self.costumes.get_mut(cmd.costume as usize) else {
-                    continue;
-                };
-                if cmd.is_transparent() || cmd.a[2] == 0. {
-                    continue;
-                }
-                c.open(&self.svg_options);
-                let Some((mut rect, scale, level)) = selection(c, &cmd, pixel) else {
-                    continue;
-                };
-                let [x, y, w, h] = c.bounds;
-                let screen_scale = cmd.a[2].abs() / 100. / pixel[0].min(pixel[1]);
-                let area = (rect[2] - rect[0]) * (rect[3] - rect[1]) * screen_scale * screen_scale;
-                let opacity = if cmd.kind == DrawKind::Tint as u32 {
-                    cmd.c[3]
-                } else {
-                    1. - cmd.c[2] / 100.
-                };
-                let warp = warped(&cmd);
-                if matches!(c.image, Some(raster::Image::Bitmap(..))) {
-                    rect = [x, y, x + w, y + h];
-                } else if warp {
-                    let [l, t, r, b] = rect;
-                    let [mx, my, dx, dy] = geom::warped_bounds(
-                        &cmd,
-                        c.bounds,
-                        [(l + r) * 0.5, (t + b) * 0.5, (r - l) * 0.5, (b - t) * 0.5],
-                        c.source.size,
-                    );
-                    rect = [
-                        (mx - dx).max(x),
-                        (my - dy).max(y),
-                        (mx + dx).min(x + w),
-                        (my + dy).min(y + h),
-                    ];
-                }
-                let id = *ids.entry((cmd.costume, level, warp)).or_insert_with(|| {
-                    plan.pictures.push(Picture {
-                        costume: cmd.costume,
-                        level,
-                        rect,
-                        scale,
-                        // 小さい絵を何枚も縮めても棚はほとんど空かない。
-                        weight: 256. * 256.,
-                        size: [0; 2],
-                        warp,
-                    });
-                    plan.pictures.len() - 1
-                });
-                let pic = &mut plan.pictures[id];
-                pic.scale = pic.scale.max(scale);
-                pic.weight += f64::from(area * opacity.clamp(0., 1.));
-                for i in 0..2 {
-                    pic.rect[i] = pic.rect[i].min(rect[i]);
-                    pic.rect[i + 2] = pic.rect[i + 2].max(rect[i + 2]);
-                }
-            }
-        }
         for pic in &mut plan.pictures {
             let c = &self.costumes[pic.costume as usize];
             let [x, y, w, h] = c.bounds;
@@ -227,6 +279,16 @@ impl Renderer {
         Ok(())
     }
 
+    /// 計画があって、入れ直しを待つ絵がないか。
+    pub fn plan_needs_preparation(&self) -> bool {
+        self.plan.as_ref().is_some_and(|plan| !plan.ready_to_use())
+    }
+
+    /// 計画どおりに描ける状態か。コスチュームの入れ直し中は false。
+    pub fn plan_ready(&self) -> bool {
+        self.plan.as_ref().is_some_and(|plan| plan.ready_to_use())
+    }
+
     /// 1 枚ごとに残り時間を呼び出し側で判定する。全フレームを描けるときだけ true。
     pub fn prepare_pending(
         &mut self,
@@ -234,65 +296,121 @@ impl Renderer {
         queue: &wgpu::Queue,
         mut remaining: impl FnMut() -> bool,
     ) -> Result<bool, &'static str> {
-        let p = self.plan.as_mut().ok_or("計画がありません")?;
-        if p.ready {
-            return Ok(true);
-        }
-        while let Some(pic) = p.pictures.get(p.next) {
-            if !remaining() {
-                return Ok(false);
-            }
-            let c = &self.costumes[pic.costume as usize];
-            let [x, y, w, h] = pic.rect;
-            let [cx, cy] = c.source.center;
-            let image = raster::rasterize(
-                &c.source,
-                c.image.as_ref().ok_or("素材がありません")?,
-                pic.size[0],
-                pic.size[1],
-                pic.rect,
-            )
-            .ok_or("素材を描けません")?;
-            let texture = self.atlas.texture().clone();
-            let slot = self
-                .atlas
-                .insert(
-                    device,
-                    queue,
-                    pic.costume,
-                    (pic.level, None),
-                    [cx - x, cy - y, w, h],
-                    &image,
-                )
-                .ok_or("絵が入りません")?;
-            p.rebind |= *self.atlas.texture() != texture;
-            debug_assert_eq!(slot as usize, p.next);
-            if pic.warp {
-                // 効果の座標系は切り抜く前のままにし、最後に参照位置だけを変換する。
-                let item = self.atlas.item_mut(slot);
-                let [l, t, bw, bh] = c.bounds;
-                item.center_size = [cx - l, cy - t, bw, bh];
-                item.crop = [(l - x) / w, (t - y) / h, bw / w, bh / h];
-                item.place[3] = 0x8000_0000;
-                if self.mode == super::FillMode::Full {
-                    self.atlas.find_core(slot, &image);
+        let mut sync = None;
+        let mut worked = false;
+        let mut complete = false;
+        {
+            let p = self.plan.as_mut().ok_or("計画がありません")?;
+            while !p.ready
+                && let Some(pic) = p.pictures.get(p.next)
+            {
+                if !remaining() {
+                    break;
                 }
+                let c = &self.costumes[pic.costume as usize];
+                let [x, y, w, h] = pic.rect;
+                let [cx, cy] = c.source.center;
+                let image = raster::rasterize(
+                    &c.source,
+                    c.image.as_ref().ok_or("素材がありません")?,
+                    pic.size[0],
+                    pic.size[1],
+                    pic.rect,
+                )
+                .ok_or("素材を描けません")?;
+                let texture = self.atlas.texture().clone();
+                let slot = self
+                    .atlas
+                    .insert(
+                        device,
+                        queue,
+                        pic.costume,
+                        (pic.level, None),
+                        [cx - x, cy - y, w, h],
+                        &image,
+                    )
+                    .ok_or("絵が入りません")?;
+                p.rebind |= *self.atlas.texture() != texture;
+                debug_assert_eq!(slot as usize, p.next);
+                if pic.warp {
+                    // 効果の座標系は切り抜く前のままにし、最後に参照位置だけを変換する。
+                    let item = self.atlas.item_mut(slot);
+                    let [l, t, bw, bh] = c.bounds;
+                    item.center_size = [cx - l, cy - t, bw, bh];
+                    item.crop = [(l - x) / w, (t - y) / h, bw / w, bh / h];
+                    item.place[3] = 0x8000_0000;
+                    if self.mode == super::FillMode::Full {
+                        self.atlas.find_core(slot, &image);
+                    }
+                }
+                self.created += 1;
+                worked = true;
+                p.next += 1;
             }
-            self.created += 1;
-            p.next += 1;
+            if !p.ready && p.next == p.pictures.len() {
+                p.ready = true;
+                sync = Some((p.viewport, p.rebind));
+            }
+            while p.ready
+                && let Some(&index) = p.refresh.front()
+            {
+                if !remaining() {
+                    break;
+                }
+                let Some(pic) = p.pictures.get(index) else {
+                    p.refresh.pop_front();
+                    continue;
+                };
+                let (costume, level, rect, size, warp) =
+                    (pic.costume, pic.level, pic.rect, pic.size, pic.warp);
+                let c = &self.costumes[costume as usize];
+                let [x, y, w, h] = rect;
+                let [cx, cy] = c.source.center;
+                let image = raster::rasterize(
+                    &c.source,
+                    c.image.as_ref().ok_or("素材がありません")?,
+                    size[0],
+                    size[1],
+                    rect,
+                )
+                .ok_or("素材を描けません")?;
+                let slot = *p
+                    .slots
+                    .get(&(costume, level, warp))
+                    .ok_or("計画にない絵です")?;
+                if !self
+                    .atlas
+                    .replace(queue, slot, costume, [cx - x, cy - y, w, h], &image)
+                {
+                    return Err("変わった絵を入れ直せません");
+                }
+                if warp {
+                    let item = self.atlas.item_mut(slot);
+                    let [l, t, bw, bh] = c.bounds;
+                    item.center_size = [cx - l, cy - t, bw, bh];
+                    item.crop = [(l - x) / w, (t - y) / h, bw / w, bh / h];
+                    item.place[3] = 0x8000_0000;
+                    if self.mode == super::FillMode::Full {
+                        self.atlas.find_core(slot, &image);
+                    }
+                }
+                self.created += 1;
+                worked = true;
+                p.refresh.pop_front();
+            }
+            complete = p.ready_to_use();
         }
-        p.pictures = Vec::new();
-        p.ready = true;
-        let viewport = p.viewport;
-        let rebind = p.rebind;
-        self.sync_items(device, queue, viewport, rebind);
-        let (used, capacity) = self.atlas.texels();
-        self.stats = super::RenderStats {
-            atlas_texels: used,
-            atlas_capacity: capacity,
-            ..Default::default()
-        };
-        Ok(true)
+        if sync.is_some() || worked {
+            let (viewport, rebind) = sync.unwrap_or((self.viewport, false));
+            self.sync_items(device, queue, viewport, rebind);
+            let (used, capacity) = self.atlas.texels();
+            self.stats = super::RenderStats {
+                atlas_texels: used,
+                atlas_capacity: capacity,
+                ..Default::default()
+            };
+        }
+        Ok(complete)
     }
 
     /// 計画に渡したフレームの命令を再び受け取り、次の paint 用に転送する。
