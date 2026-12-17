@@ -273,10 +273,15 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let items = items_buffer(device, 256);
-        // 最初の4頂点は通常の四角形。帯はその後に内外の組を17組置く。
+        // 最初の4頂点は通常の四角形。帯の境界は両側で同じ座標を使い、濃さの印だけ変える。
         let mut vertices = vec![[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
-        for i in 0..=16 {
-            vertices.extend([[i as f32, 0.], [i as f32, 1.]]);
+        for strip in 0..3 {
+            for i in 0..=16 {
+                vertices.extend([
+                    [i as f32, (2 * strip) as f32],
+                    [i as f32, (2 * strip + 1) as f32],
+                ]);
+            }
         }
         let quad = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ez-render/quad"),
@@ -284,8 +289,10 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX,
         });
         let mut indices = vec![0u16, 1, 2, 2, 1, 3];
-        for i in (4..36).step_by(2) {
-            indices.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+        for start in [4, 38, 72] {
+            for i in (start..start + 32).step_by(2) {
+                indices.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+            }
         }
         let index_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ez-render/indices"),
@@ -626,7 +633,7 @@ impl Renderer {
             };
             pass.set_pipeline(pipeline);
             let indices = if batch.shader == fill::Shader::Band {
-                6..102
+                6..294
             } else {
                 0..6
             };

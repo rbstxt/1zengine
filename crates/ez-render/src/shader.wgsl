@@ -214,12 +214,13 @@ fn vs_main(input_data: VsIn) -> VsOut {
     } else if (kind == KIND_ARC) {
         let outer = max(max(input_data.a.z, 0.0), max(input_data.a.w, 0.0)) + margin;
         let angles = radians(vec2<f32>(wrap360(input_data.b.x), wrap360(input_data.b.y)));
-        result_data.info = vec4<u32>(input_data.info.xy,bitcast<vec2<u32>>(vec2<f32>(cos(angles.x), -sin(angles.x))));
+        result_data.info = vec4<u32>(kind, 0u, bitcast<vec2<u32>>(vec2<f32>(cos(angles.x), -sin(angles.x))));
         result_data.uv = vec2<f32>(cos(angles.y), -sin(angles.y));
         let mn = input_data.a.xy - vec2<f32>(outer);
         let mx = input_data.a.xy + vec2<f32>(outer);
         stage = mix(mn, mx, input_data.corner);
     } else if (kind == KIND_SHAPE) {
+        result_data.info.y = 0u;
         stage = shape_corner(input_data.corner, input_data.a, input_data.b, margin);
     }
     result_data.stage = stage;
@@ -285,7 +286,11 @@ fn span_of(start: f32, end: f32) -> f32 {
 fn vs_band(v: VsIn) -> VsOut {
     let inner = max(min(v.a.z, v.a.w), 0.0);
     let outer = max(v.a.z, v.a.w);
-    let outside = v.corner.y > 0.0;
+    let band = u32(v.corner.y) / 2u;
+    let edge = band + u32(v.corner.y) % 2u;
+    let outside = edge == 3u;
+    var info = v.info;
+    info.y = 0u;
     let pixel = px();
     var stage: vec2<f32>;
     if (v.info.x == KIND_ARC) {
@@ -293,7 +298,13 @@ fn vs_band(v: VsIn) -> VsOut {
         let hole = max(inner - pixel, 0.0);
         let step = PI / 8.0;
         let angle = step * f32(u32(v.corner.x) % 16u);
-        let radius = select(hole, (outer + pixel) / cos(step * 0.5), outside);
+        var radius = select(hole, (outer + pixel) / cos(step * 0.5), outside);
+        let core = (inner + pixel) / cos(step * 0.5);
+        if (v.b.z <= 0.0 && core < outer - pixel) {
+            if (edge == 1u) { radius = core; }
+            if (edge == 2u) { radius = outer - pixel; }
+            info.y = u32(band == 1u);
+        }
         stage = v.a.xy + vec2<f32>(sin(angle), cos(angle)) * radius;
     } else {
         let kind = u32(round(v.b.y));
@@ -304,11 +315,16 @@ fn vs_band(v: VsIn) -> VsOut {
         let pad = select(2.0, 3.0, kind == 4u) * pixel;
         let hole = select(inner, 0.0, v.b.w != 0.0);
         let scale = select(hole, outer, outside);
-        let extent = select(max(hole - pad, 0.0), outer + pad, outside);
+        var extent = select(max(hole - pad, 0.0), outer + pad, outside);
+        if (kind < 4u && v.b.z <= 0.0 && v.b.w == 0.0 && hole + pad < outer - pad) {
+            if (edge == 1u) { extent = hole + pad; }
+            if (edge == 2u) { extent = outer - pad; }
+            info.y = u32(band == 1u);
+        }
         stage = shape_world(center * scale + (p - center) * extent, v.a.xy, v.b.x, 1.0);
     }
     let clip = vec4<f32>(stage.x / STAGE_HALF_W, stage.y / STAGE_HALF_H, 0.0, 1.0);
-    return VsOut(clip, stage, v.corner, v.a, v.b, v.c, v.info);
+    return VsOut(clip, stage, v.corner, v.a, v.b, v.c, info);
 }
 
 fn sd_arc(p: vec2<f32>, inner: f32, outer: f32, start: f32, end: f32, inside: bool) -> f32 {
@@ -531,6 +547,9 @@ fn apply_color(color_in: vec4<f32>, raw_color: f32, raw_brightness: f32) -> vec4
 @fragment
 fn fs_main(input_data: VsOut) -> @location(0) vec4<f32> {
     let kind = input_data.info.x;
+    if ((kind == KIND_SHAPE || kind == KIND_ARC) && input_data.info.y == 1u) {
+        return premul(input_data.c.rgb, input_data.c.a);
+    }
     if (kind == 6u) {
         let uv = clamp(input_data.uv, input_data.b.xy, input_data.b.zw);
         let tex = textureSampleLevel(atlas_tex, atlas_samp, uv, i32(input_data.info.y), 0.0);
