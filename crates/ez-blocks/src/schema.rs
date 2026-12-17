@@ -346,8 +346,11 @@ pub(crate) fn builtin_features(builtin: Builtin, args: &[Option<Expr>]) -> u8 {
     bits
 }
 
+/// 足し算の誤差（5.15 + 2.2 が 7.3500000000000005 になるなど）を欄に出さない。
+/// 元の値は別に控えてあるので、書き換えない限り値は変わらない。
 pub fn format_time_range(start: f64, length: f64) -> String {
-    format!("{} – {}", number_text(start), number_text(start + length))
+    let tidy = |value: f64| number_text((value * 1.0e9).round() / 1.0e9);
+    format!("{} – {}", tidy(start), tidy(start + length))
 }
 
 pub fn parse_time_range(text: &str) -> Option<(f64, f64)> {
