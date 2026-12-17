@@ -653,7 +653,11 @@ fn pasted_builtin_form_gets_a_definition() {
         donor_builtin,
         builtin_args(
             donor_builtin,
-            &[("shape", text("Circle")), ("grid", read("score"))],
+            &[
+                ("shape", text("Circle")),
+                ("grid", read("score")),
+                ("h", read("score")),
+            ],
         ),
     );
     let (_, _, donor_workspace) = roundtrip(&donor);
