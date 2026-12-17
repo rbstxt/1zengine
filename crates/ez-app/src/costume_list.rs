@@ -7,8 +7,8 @@ use std::{
 
 use egui::load::SizedTexture;
 use egui::{
-    CursorIcon, ImageSource, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, Ui, Vec2, pos2, vec2,
+    CursorIcon, ImageSource, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions,
+    Ui, Vec2, pos2, vec2,
 };
 use ez_core::Costume;
 use ez_render::CostumeFormat;
