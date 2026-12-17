@@ -166,6 +166,24 @@ impl<'a> Oracle<'a> {
         Ok(())
     }
 
+    /// 直前のフレーム（まだ無ければ `init` の直後）の値。添字は 1 から。
+    pub fn value(&self, name: &str, index: Option<usize>) -> Option<crate::Value> {
+        let index_in_state = *self.global_names.get(name)?;
+        match &self.globals[index_in_state] {
+            VarState::Scalar(cell) => {
+                if index.is_some() {
+                    None
+                } else {
+                    Some(cell.to_value())
+                }
+            }
+            VarState::Array(items) | VarState::List(items) => {
+                let index = index?;
+                items.get(index.checked_sub(1)?).map(Cell::to_value)
+            }
+        }
+    }
+
     fn error(&self, block: Option<BlockId>) -> RuntimeError {
         RuntimeError {
             block,
@@ -656,11 +674,13 @@ impl<'a> Oracle<'a> {
         let base_offset = self.num_arg(Builtin::BatchEasing, args, "offset", frame)?;
         let step = self.num_arg(Builtin::BatchEasing, args, "offset_step", frame)?;
         let offset_power = self.num_arg(Builtin::BatchEasing, args, "offset_power", frame)?;
+        let base_curve = self.curve(Builtin::BatchEasing, args, base_offset, frame)?;
         let mut n = 0.0;
         while n < count {
             self.step(BlockId(0))?;
             let offset = batch_offset(order, n, count, base_offset, step, offset_power);
-            let mut curve = self.curve(Builtin::BatchEasing, args, offset, frame)?;
+            let mut curve = base_curve;
+            curve.offset = offset;
             curve.kind = kind;
             let (value, inn, outn) = if kind == CurveKind::InOut {
                 let (inn, outn) = curve.in_out_parts(self.clock.beat);

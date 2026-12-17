@@ -62,13 +62,90 @@ fn compare_frames(project: &Project, times: &[f64]) -> Result<(), String> {
                 .map_err(|err| format!("frame oracle {seconds}: {err:?}"))?;
             if let Some(diff) = first_diff(&got, &want) {
                 let fresh = fresh_compare(&program, project, seconds);
+                let state = first_state_diff(&machine, &oracle, project)
+                    .map(|diff| format!("、{diff}"))
+                    .unwrap_or_default();
+                let prefix = (project.name == "compute")
+                    .then(|| prefix_state_diff(project, seconds))
+                    .flatten()
+                    .map(|diff| format!("。{diff}"))
+                    .unwrap_or_default();
                 return Err(format!(
-                    "時刻 {seconds}、{repeat} 回目の繰り返しで差: {diff}。新規初期化では{fresh}"
+                    "時刻 {seconds}、{repeat} 回目の繰り返しで差: {diff}{state}。新規初期化では{fresh}{prefix}"
                 ));
             }
         }
     }
     Ok(())
+}
+
+fn same_value(got: &ez_vm::Value, want: &ez_vm::Value) -> bool {
+    use ez_vm::Value;
+    match (got, want) {
+        (Value::Num(a), Value::Num(b)) => a.to_bits() == b.to_bits(),
+        (Value::Text(a), Value::Text(b)) => a == b,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn values_differ(got: Option<ez_vm::Value>, want: Option<ez_vm::Value>) -> bool {
+    match (got, want) {
+        (Some(got), Some(want)) => !same_value(&got, &want),
+        (None, None) => false,
+        _ => true,
+    }
+}
+
+fn first_state_diff(machine: &Machine, oracle: &Oracle, project: &Project) -> Option<String> {
+    for var in &project.vars {
+        match var.kind {
+            VarKind::Scalar => {
+                let got = machine.value(&var.name, None);
+                let want = oracle.value(&var.name, None);
+                if values_differ(got.clone(), want.clone()) {
+                    return Some(format!("変数 {} got={got:?} want={want:?}", var.name));
+                }
+            }
+            VarKind::Array { len } => {
+                for index in 1..=len as usize {
+                    let got = machine.value(&var.name, Some(index));
+                    let want = oracle.value(&var.name, Some(index));
+                    if values_differ(got.clone(), want.clone()) {
+                        return Some(format!(
+                            "変数 {}[{index}] got={got:?} want={want:?}",
+                            var.name
+                        ));
+                    }
+                }
+            }
+            VarKind::List => {}
+        }
+    }
+    None
+}
+
+fn prefix_state_diff(project: &Project, seconds: f64) -> Option<String> {
+    for len in 0..=project.frame.len() {
+        let mut cut = project.clone();
+        cut.frame.truncate(len);
+        let program = Arc::new(Program::compile(&cut).ok()?);
+        let mut machine = Machine::new(program).ok()?;
+        let mut oracle = Oracle::new(&cut).ok()?;
+        machine.frame(seconds, &mut Vec::new()).ok()?;
+        oracle.frame(seconds, &mut Vec::new()).ok()?;
+        if let Some(diff) = first_state_diff(&machine, &oracle, &cut) {
+            let block = len
+                .checked_sub(1)
+                .and_then(|index| project.frame.get(index))
+                .map(|block| format!("id {}", block.id.0))
+                .unwrap_or_else(|| "なし".to_owned());
+            return Some(format!(
+                "frame 先頭 {len} 件目までで差、直前ブロック {block}: {diff}"
+            ));
+        }
+    }
+    None
 }
 
 fn fresh_compare(program: &Arc<Program>, project: &Project, seconds: f64) -> String {
@@ -444,9 +521,13 @@ fn costume_expr(_rng: &mut Rng) -> Expr {
 
 fn gen_draw(rng: &mut Rng, id: u32) -> Block {
     if rng.below(2) == 0 {
-        let shape = *rng.pick(&["Rect", "Hex", "StarA", "StarB", "Arrow", "bad"]);
+        let shape = if rng.below(5) == 0 {
+            binary(BinaryOp::Join, text_expr("ba"), text_expr("d"))
+        } else {
+            text_expr(rng.pick(&["Rect", "Hex", "StarA", "StarB", "Arrow"]))
+        };
         let args = vec![
-            Some(text_expr(shape)),
+            Some(shape),
             Some(gen_expr(rng, 1)),
             Some(gen_expr(rng, 1)),
             Some(gen_expr(rng, 1)),
