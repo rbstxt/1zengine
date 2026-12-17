@@ -1092,10 +1092,7 @@ impl<'a> Emit<'a> {
             });
             return dst;
         }
-        let a_slot = self.direct_num_slot(a);
-        let b_slot = self.direct_num_slot(b);
-        let a_val = self.direct_val_reg(a);
-        let b_val = self.direct_val_reg(b);
+        let (a_slot, b_slot, a_val, b_val) = self.direct_num_operands(a, b);
         let a_reg = if a_slot.is_none() && a_val.is_none() {
             Some(self.emit_num(a))
         } else {
@@ -1148,6 +1145,22 @@ impl<'a> Emit<'a> {
         dst
     }
 
+    fn direct_num_operands(
+        &self,
+        a: &Expr,
+        b: &Expr,
+    ) -> (Option<u16>, Option<u16>, Option<u16>, Option<u16>) {
+        let a_slot = self.direct_num_slot(a);
+        let b_slot = self.direct_num_slot(b);
+        let a_val = self.direct_val_reg(a);
+        let b_val = self.direct_val_reg(b);
+        if (a_slot.is_some() || b_slot.is_some()) && (a_val.is_some() || b_val.is_some()) {
+            (None, None, None, None)
+        } else {
+            (a_slot, b_slot, a_val, b_val)
+        }
+    }
+
     fn direct_num_slot(&self, expr: &Expr) -> Option<u16> {
         match expr {
             Expr::Read { place } if place.index.is_none() => {
@@ -1189,10 +1202,7 @@ impl<'a> Emit<'a> {
     fn emit_cmp(&mut self, kind: u8, a: &Expr, b: &Expr) -> u16 {
         let dst = self.alloc_n();
         if self.numish(a) && self.numish(b) {
-            let a_slot = self.direct_num_slot(a);
-            let b_slot = self.direct_num_slot(b);
-            let a_val = self.direct_val_reg(a);
-            let b_val = self.direct_val_reg(b);
+            let (a_slot, b_slot, a_val, b_val) = self.direct_num_operands(a, b);
             let a_reg = if a_slot.is_none() && a_val.is_none() {
                 Some(self.emit_num(a))
             } else {
