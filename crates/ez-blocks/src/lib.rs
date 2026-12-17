@@ -95,7 +95,9 @@ impl BlocksEditor {
         let mut editor = Editor::new(format);
         editor.set_hooks(Some(Arc::new(EzHooks)));
         editor.set_external_history(true);
-        let section = BlockSection::Init;
+        editor.set_extension_button_visible(false);
+        editor.set_category_click_collapses_flyout(true);
+        let section = BlockSection::Frame;
         let mut this = Self {
             editor,
             state: target_state(&project, section),
@@ -126,6 +128,7 @@ impl BlocksEditor {
     /// 外側で読み直した `Project` に差し替える。エディター内の undo 履歴は捨てる。
     pub fn replace_project(&mut self, project: Project) {
         self.project = project;
+        self.section = BlockSection::Frame;
         self.reload_needed = true;
         self.reset_viewport = true;
         self.positions_override = None;
@@ -332,7 +335,7 @@ impl BlocksEditor {
                 .find(|(_, project_id)| **project_id == reveal)
                 .map(|(internal, _)| internal.clone())
                 .unwrap_or_else(|| block_ref(reveal));
-            if self.editor.focus_block(&internal) {
+            if self.editor.focus_block_start(&internal) {
                 self.reveal_pending = None;
             }
         }

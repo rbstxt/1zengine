@@ -63,6 +63,10 @@ pub struct RenderOptions {
     pub show_grid: bool,
     pub show_zoom_controls: bool,
     pub show_flyout: bool,
+    /// カテゴリ列の下の拡張機能ボタンを出す。
+    pub show_extension_button: bool,
+    /// 選択中のカテゴリをもう一度押すとパレットを畳む。
+    pub category_click_collapses_flyout: bool,
     pub high_contrast_blocks: bool,
     pub dark_blocks: bool,
     pub min_zoom: f32,
@@ -77,6 +81,8 @@ impl Default for RenderOptions {
             show_grid: true,
             show_zoom_controls: true,
             show_flyout: true,
+            show_extension_button: true,
+            category_click_collapses_flyout: false,
             high_contrast_blocks: false,
             dark_blocks: false,
             min_zoom: DEFAULT_MIN_ZOOM,
@@ -385,6 +391,8 @@ pub struct Editor {
     flyout_scroll: f32,
     flyout_scroll_target: Option<f32>,
     flyout_scroll_start: Option<(f64, f32)>,
+    /// アプリ固有のカテゴリクリック操作で畳んだ状態。
+    palette_collapsed: bool,
     category_scroll: f32,
     category_row_heights: Vec<f32>,
     last_added_category: Option<String>,
@@ -555,6 +563,7 @@ impl Editor {
             flyout_scroll: 0.0,
             flyout_scroll_target: None,
             flyout_scroll_start: None,
+            palette_collapsed: false,
             category_scroll: 0.0,
             category_row_heights: Vec::new(),
             last_added_category: None,
@@ -610,6 +619,21 @@ impl Editor {
         self.base_options.clone_from(&options);
         self.options = options;
         self.zoom = self.zoom.clamp(self.min_zoom(), self.max_zoom());
+    }
+
+    /// 拡張機能を持たないアプリが、カテゴリ列の下のボタンを隠す。
+    pub fn set_extension_button_visible(&mut self, visible: bool) {
+        self.base_options.show_extension_button = visible;
+        self.options.show_extension_button = visible;
+    }
+
+    /// 選択中のカテゴリをもう一度押したときに、パレットを畳めるようにする。
+    pub fn set_category_click_collapses_flyout(&mut self, enabled: bool) {
+        self.base_options.category_click_collapses_flyout = enabled;
+        self.options.category_click_collapses_flyout = enabled;
+        if !enabled {
+            self.palette_collapsed = false;
+        }
     }
 
     /// 組み込みの Scratch パレットの代わりに、指定した XML 全体をパレットにする。

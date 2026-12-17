@@ -7,6 +7,7 @@ pub mod document;
 pub mod files;
 pub mod layout;
 pub mod panels;
+pub mod shortcuts;
 pub mod stage;
 pub mod stage_vm;
 pub mod text;

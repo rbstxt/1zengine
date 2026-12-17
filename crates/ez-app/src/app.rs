@@ -1,8 +1,8 @@
 //! エディターの外枠。配置、ファイル操作、ショートカット、再生時計をつなぐ。
 
 use egui::{
-    Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Modifiers, Rect, Sense, Stroke, Ui,
-    UiBuilder, pos2, vec2,
+    Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Rect, Sense, Stroke, Ui, UiBuilder,
+    pos2, vec2,
 };
 use rw_theme::{Mode, Theme};
 
@@ -12,7 +12,7 @@ use crate::{
     files::{FileEvent, Files, Loaded, Saved, is_project_name},
     layout::{self, Layout},
     panels::{BlocksPanel, CurvePanel, Panel, PanelContext, StagePanel, TimelinePanel},
-    text,
+    shortcuts, text,
     transport::{Clock, Transport},
 };
 
@@ -202,39 +202,44 @@ impl EditorApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
-            return;
-        }
+        let actions = shortcuts::consume(ctx);
         let end_seconds = self.end_seconds();
-        let (space, undo, redo, save, save_as, open) = ctx.input_mut(|input| {
-            let redo = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-                || input.consume_key(Modifiers::SHIFT, Key::Z);
-            let undo = input.consume_key(Modifiers::COMMAND, Key::Z);
-            let save_as = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
-            let save = input.consume_key(Modifiers::COMMAND, Key::S);
-            (
-                input.consume_key(Modifiers::NONE, Key::Space),
-                undo,
-                redo,
-                save,
-                save_as,
-                input.consume_key(Modifiers::COMMAND, Key::O),
-            )
-        });
-        if space {
+        if actions.toggle_play {
             self.transport.toggle(end_seconds);
         }
-        if undo {
+        if actions.undo {
             self.document.undo();
         }
-        if redo {
+        if actions.redo {
             self.document.redo();
         }
-        if save || save_as {
-            self.save_document(save_as);
+        if actions.save || actions.save_as {
+            self.save_document(actions.save_as);
         }
-        if open {
+        if actions.open {
             self.request_open(ctx);
+        }
+        if actions.home {
+            self.transport.stop();
+        }
+        if actions.frame_steps != 0 || actions.beat_steps != 0 {
+            let project = self.document.project();
+            let fps = project.stage.fps;
+            let frame_seconds = if fps.is_finite() && fps > 0.0 {
+                1.0 / fps
+            } else {
+                1.0 / 60.0
+            };
+            let bpm = project.timeline.bpm;
+            let beat_seconds = if bpm.is_finite() && bpm > 0.0 {
+                60.0 / bpm
+            } else {
+                0.5
+            };
+            let delta = f64::from(actions.frame_steps) * frame_seconds
+                + f64::from(actions.beat_steps) * beat_seconds;
+            let next = (self.transport.seconds() + delta).clamp(0.0, end_seconds);
+            self.transport.seek(next);
         }
     }
 
@@ -285,6 +290,20 @@ impl EditorApp {
         );
     }
 
+    fn menu_time_label(ui: &mut Ui, value: &str, theme: &Theme) {
+        let (rect, _) = ui.allocate_exact_size(vec2(124.0, 20.0), Sense::hover());
+        let painter = ui.painter().with_clip_rect(rect);
+        text::paint(
+            &painter,
+            rect.center(),
+            Align2::CENTER_CENTER,
+            value,
+            text::NORMAL,
+            false,
+            theme.menu_bar_foreground,
+        );
+    }
+
     fn menu_ui(&mut self, ui: &mut Ui, rect: Rect) {
         let theme = &self.theme;
         ui.painter()
@@ -300,6 +319,12 @@ impl EditorApp {
         let can_undo = self.document.can_undo();
         let can_redo = self.document.can_redo();
         let playing = self.transport.is_playing();
+        let timeline = &self.document.project().timeline;
+        let time_label = format!(
+            "{:.2}拍 {:.2}秒",
+            self.transport.beat(timeline),
+            self.transport.seconds()
+        );
         let mut open = false;
         let mut save = false;
         let mut undo = false;
@@ -335,6 +360,8 @@ impl EditorApp {
                 if Self::menu_button(ui, "先頭", true, theme).clicked() {
                     stop = true;
                 }
+                ui.add_space(4.0);
+                Self::menu_time_label(ui, &time_label, theme);
                 ui.add_space(8.0);
                 let mut title = self.document.display_name().to_owned();
                 if self.document.is_dirty() {
