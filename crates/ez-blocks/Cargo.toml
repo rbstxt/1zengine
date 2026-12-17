@@ -10,7 +10,9 @@ wgpu.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ez-core.workspace = true
+ez-vm = { path = "../ez-vm" }
 rw-blocks.workspace = true
 rw-bridge.workspace = true
 rw-core.workspace = true
+rw-gui.workspace = true
 rw-theme.workspace = true

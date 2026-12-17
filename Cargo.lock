@@ -1013,9 +1013,11 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "ez-core",
+ "ez-vm",
  "rw-blocks",
  "rw-bridge",
  "rw-core",
+ "rw-gui",
  "rw-theme",
  "serde",
  "serde_json",

@@ -732,6 +732,7 @@ fn funcs_case() -> Project {
     project.functions = vec![Function {
         name: "stamp".to_owned(),
         params: vec!["xx".to_owned(), "yy".to_owned(), "costume".to_owned()],
+        template: None,
         outputs: vec!["result".to_owned()],
         locals: vec!["tmp".to_owned()],
         body: vec![
@@ -988,6 +989,7 @@ fn reset_case() -> Project {
     project.functions = vec![Function {
         name: "empty_output".to_owned(),
         params: Vec::new(),
+        template: None,
         outputs: vec!["result".to_owned()],
         locals: Vec::new(),
         body: Vec::new(),
@@ -1443,6 +1445,7 @@ fn shared_effect_case() -> Project {
     project.functions = vec![Function {
         name: "dirty fish".to_owned(),
         params: Vec::new(),
+        template: None,
         outputs: Vec::new(),
         locals: Vec::new(),
         body: vec![builtin(
@@ -1791,6 +1794,7 @@ fn flag_line_function(name: &str, y: f64, first_id: u32) -> Function {
             "no_cam".to_owned(),
             "x".to_owned(),
         ],
+        template: None,
         outputs: Vec::new(),
         locals: Vec::new(),
         body: vec![
