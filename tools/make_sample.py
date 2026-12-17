@@ -823,7 +823,7 @@ def build():
 
     project = {
         "format": 1,
-        "name": "サンプル",
+        "name": "Sample",
         "stage": {"width": 480, "height": 360, "fps": 60.0},
         "timeline": {
             "bpm": 120.0,
@@ -832,13 +832,13 @@ def build():
             "music": None,
             "sync": [],
             "sections": [
-                {"name": "線", "start": 0.0, "end": 2.0, "fps": None},
-                {"name": "幕", "start": 2.0, "end": 4.0, "fps": None},
-                {"name": "題", "start": 4.0, "end": 8.0, "fps": None},
-                {"name": "帯", "start": 8.0, "end": 10.0, "fps": None},
-                {"name": "題字", "start": 10.0, "end": 14.0, "fps": None},
-                {"name": "札", "start": 14.0, "end": 18.0, "fps": None},
-                {"name": "終わり", "start": 18.0, "end": 20.0, "fps": None},
+                {"name": "Lines", "start": 0.0, "end": 2.0, "fps": None},
+                {"name": "Curtain", "start": 2.0, "end": 4.0, "fps": None},
+                {"name": "Title", "start": 4.0, "end": 8.0, "fps": None},
+                {"name": "Band", "start": 8.0, "end": 10.0, "fps": None},
+                {"name": "Logo", "start": 10.0, "end": 14.0, "fps": None},
+                {"name": "Tags", "start": 14.0, "end": 18.0, "fps": None},
+                {"name": "End", "start": 18.0, "end": 20.0, "fps": None},
             ],
             "lyrics": [],
         },
