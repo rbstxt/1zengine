@@ -33,9 +33,25 @@ const RULER_H: f32 = 22.0;
 const BEAT_RULER_H: f32 = 16.0;
 const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
 #[cfg(target_arch = "wasm32")]
-const PEAK_CHUNK_FRAMES: usize = 1_048_576;
+const PEAK_CHUNK_FRAMES: usize = 131_072;
 #[cfg(target_arch = "wasm32")]
-const RENDER_CHUNK_FRAMES: usize = 1_048_576;
+const RENDER_CHUNK_FRAMES: usize = 131_072;
+#[cfg(target_arch = "wasm32")]
+const WEB_WORK_BUDGET_MS: f64 = 4.0;
+#[cfg(target_arch = "wasm32")]
+const WEB_WORK_MAX_CHUNKS: usize = 32;
+
+#[cfg(target_arch = "wasm32")]
+fn web_performance_now() -> f64 {
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map_or(0.0, |performance| performance.now())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_work_done(started_ms: f64, chunks: usize) -> bool {
+    chunks >= WEB_WORK_MAX_CHUNKS || web_performance_now() - started_ms >= WEB_WORK_BUDGET_MS
+}
 
 fn blend_over(background: Color32, foreground: Color32, opacity: f32) -> Color32 {
     let blend = |a, b| (f32::from(a) * (1.0 - opacity) + f32::from(b) * opacity).round() as u8;
@@ -470,7 +486,15 @@ impl DisplaySound {
 
     fn waveform_window(&self, start: usize, end: usize, columns: usize) -> Option<WaveformWindow> {
         match self {
-            Self::Ready(ready) => ready.peaks.min_max(&ready.clip, start, end, columns),
+            Self::Ready(ready) => {
+                let span = end.saturating_sub(start);
+                if span <= columns.saturating_mul(ez_audio::BASE_FRAMES_PER_COLUMN) {
+                    ready.peaks.min_max(&ready.clip, start, end, columns)
+                } else {
+                    // 1列が段階表の幅以上なら、端の誤差は1px未満に収まる。
+                    ready.peaks.min_max_approx(start, end, columns)
+                }
+            }
             Self::Peaks(peaks) => peaks.min_max_approx(start, end, columns),
         }
     }
@@ -533,20 +557,27 @@ impl PeakBuild {
     }
 
     fn poll(&mut self, clip: &AudioClip) -> bool {
-        let start = self.next_frame;
-        let len = (clip.frame_count() - start).min(PEAK_CHUNK_FRAMES);
-        if len == 0 {
-            return self.inner.is_complete();
-        }
-        let end = start + len;
-        for channel in 0..clip.channel_count() {
-            if let Some(samples) = clip.channel(channel) {
-                self.inner.push_frames(channel, &samples[start..end]);
+        let started_ms = web_performance_now();
+        let mut chunks = 0;
+        loop {
+            let start = self.next_frame;
+            let len = (clip.frame_count() - start).min(PEAK_CHUNK_FRAMES);
+            if len == 0 {
+                return self.inner.is_complete();
+            }
+            let end = start + len;
+            for channel in 0..clip.channel_count() {
+                if let Some(samples) = clip.channel(channel) {
+                    self.inner.push_frames(channel, &samples[start..end]);
+                }
+            }
+            self.inner.advance_frames(len);
+            self.next_frame = end;
+            chunks += 1;
+            if self.inner.is_complete() || web_work_done(started_ms, chunks) {
+                return self.inner.is_complete();
             }
         }
-        self.inner.advance_frames(len);
-        self.next_frame = end;
-        self.inner.is_complete()
     }
 
     fn finish(self) -> WaveformPeaks {
@@ -576,24 +607,31 @@ impl WebExtract {
     }
 
     fn poll(&mut self, buffer: &web_sys::AudioBuffer) -> Result<bool, wasm_bindgen::JsValue> {
-        let start = self.next_frame;
-        let len = (self.frames - start).min(PEAK_CHUNK_FRAMES);
-        if len == 0 {
-            return Ok(true);
-        }
-        let end = start + len;
-        for (index, channel) in self.channels.iter_mut().enumerate() {
-            if channel.len() < end {
-                channel.resize(end, 0.0);
+        let started_ms = web_performance_now();
+        let mut chunks = 0;
+        loop {
+            let start = self.next_frame;
+            let len = (self.frames - start).min(PEAK_CHUNK_FRAMES);
+            if len == 0 {
+                return Ok(true);
             }
-            buffer.copy_from_channel_with_start_in_channel(
-                &mut channel[start..end],
-                index as i32,
-                start as u32,
-            )?;
+            let end = start + len;
+            for (index, channel) in self.channels.iter_mut().enumerate() {
+                if channel.len() < end {
+                    channel.resize(end, 0.0);
+                }
+                buffer.copy_from_channel_with_start_in_channel(
+                    &mut channel[start..end],
+                    index as i32,
+                    start as u32,
+                )?;
+            }
+            self.next_frame += len;
+            chunks += 1;
+            if self.next_frame >= self.frames || web_work_done(started_ms, chunks) {
+                return Ok(self.next_frame >= self.frames);
+            }
         }
-        self.next_frame += len;
-        Ok(self.next_frame >= self.frames)
     }
 
     fn finish(self) -> Result<AudioClip, String> {
@@ -650,27 +688,49 @@ impl ClipCopy {
     }
 
     fn poll(&mut self) -> bool {
-        let start = self.next_frame;
-        let len = (self.frames - start).min(RENDER_CHUNK_FRAMES);
-        if len == 0 {
-            return true;
+        let started_ms = web_performance_now();
+        let mut chunks = 0;
+        loop {
+            let start = self.next_frame;
+            let len = (self.frames - start).min(RENDER_CHUNK_FRAMES);
+            if len == 0 {
+                return true;
+            }
+            let end = start + len;
+            for (target, source) in self.channels.iter_mut().zip(
+                self.source
+                    .channels()
+                    .iter()
+                    .map(|channel| channel.as_slice()),
+            ) {
+                target.extend_from_slice(&source[start..end]);
+            }
+            self.next_frame = end;
+            chunks += 1;
+            if self.next_frame >= self.frames || web_work_done(started_ms, chunks) {
+                return self.next_frame >= self.frames;
+            }
         }
-        let end = start + len;
-        for (target, source) in self.channels.iter_mut().zip(
-            self.source
-                .channels()
-                .iter()
-                .map(|channel| channel.as_slice()),
-        ) {
-            target.extend_from_slice(&source[start..end]);
-        }
-        self.next_frame = end;
-        self.next_frame >= self.frames
     }
 
     fn finish(self) -> Result<AudioClip, String> {
         AudioClip::new_presuming_finite(self.sample_rate, self.channels)
             .map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn poll_render_job(job: &mut RenderJob) -> Result<bool, ez_audio::AudioError> {
+    let started_ms = web_performance_now();
+    let mut chunks = 0;
+    loop {
+        if job.step(RENDER_CHUNK_FRAMES)? {
+            return Ok(true);
+        }
+        chunks += 1;
+        if web_work_done(started_ms, chunks) {
+            return Ok(false);
+        }
     }
 }
 
@@ -978,11 +1038,7 @@ fn web_render_progress(render: &WebRender) -> Option<usize> {
         WebRender::Copying { copy, .. } => {
             Some((copy.next_frame * 30 / copy.frames.max(1)).min(29))
         }
-        WebRender::Rendering { job, plan } => {
-            let steps = plan.ops.ops.len().max(1);
-            let done = job.operation_index().min(steps);
-            Some(30 + done * 45 / steps)
-        }
+        WebRender::Rendering { job, .. } => Some(30 + (job.progress_ratio() * 45.0) as usize),
         WebRender::PeakUpdate { .. } => Some(85),
         WebRender::Peaks { build, .. } => {
             let frames = build.inner.frames().max(1);
@@ -1226,7 +1282,7 @@ impl SoundPanel {
                     WebRender::Copying { copy, plan }
                 }
             }
-            WebRender::Rendering { mut job, plan } => match job.step(RENDER_CHUNK_FRAMES) {
+            WebRender::Rendering { mut job, plan } => match poll_render_job(&mut job) {
                 Ok(false) => {
                     working = true;
                     WebRender::Rendering { job, plan }
@@ -1251,7 +1307,17 @@ impl SoundPanel {
                 Err(error) => WebRender::Failed(error.to_string()),
             },
             WebRender::PeakUpdate { clip, mut update } => {
-                if update.poll(&clip, PEAK_CHUNK_FRAMES) {
+                let started_ms = web_performance_now();
+                let mut chunks = 0;
+                let mut complete = update.poll(&clip, PEAK_CHUNK_FRAMES);
+                while !complete {
+                    chunks += 1;
+                    if web_work_done(started_ms, chunks) {
+                        break;
+                    }
+                    complete = update.poll(&clip, PEAK_CHUNK_FRAMES);
+                }
+                if complete {
                     let ready = ReadySound {
                         clip: Arc::new(clip),
                         peaks: Arc::new(update.finish()),
@@ -3508,12 +3574,6 @@ impl SoundPanel {
             });
         });
 
-        let info_rect = Rect::from_min_size(
-            pos2(rect.left(), toolbar.bottom()),
-            vec2(rect.width(), INFO_H),
-        );
-        ui.painter()
-            .rect_filled(info_rect, 0.0, ctx.theme.assets_background);
         let info = ready.as_ref().map_or_else(
             || message.clone().unwrap_or_default(),
             |ready| {
@@ -3529,20 +3589,8 @@ impl SoundPanel {
                 )
             },
         );
-        if !info.is_empty() {
-            text::paint(
-                &ui.painter()
-                    .with_clip_rect(info_rect.shrink2(vec2(10.0, 0.0))),
-                pos2(info_rect.left() + 10.0, info_rect.center().y),
-                Align2::LEFT_CENTER,
-                &info,
-                text::SMALL,
-                false,
-                ctx.theme.text_primary_transparent,
-            );
-        }
 
-        let mut top = info_rect.bottom();
+        let mut top = toolbar.bottom();
         let time_ruler = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), RULER_H));
         if let Some(ready) = &ready {
             self.paint_time_ruler(
@@ -3574,7 +3622,7 @@ impl SoundPanel {
             }
             top = beat_ruler.bottom();
         }
-        let bottom_reserved = CONTROL_H + NUMERIC_H + 18.0;
+        let bottom_reserved = CONTROL_H + NUMERIC_H + INFO_H + 18.0;
         let controls_top = (rect.bottom() - bottom_reserved).max(top + 48.0);
         let controls_rect = Rect::from_min_max(
             pos2(rect.left(), controls_top),
@@ -3730,6 +3778,25 @@ impl SoundPanel {
                 }
             });
         });
+
+        let info_rect = Rect::from_min_size(
+            pos2(rect.left(), numeric_rect.bottom()),
+            vec2(rect.width(), INFO_H),
+        );
+        ui.painter()
+            .rect_filled(info_rect, 0.0, ctx.theme.assets_background);
+        if !info.is_empty() {
+            text::paint(
+                &ui.painter()
+                    .with_clip_rect(info_rect.shrink2(vec2(10.0, 0.0))),
+                pos2(info_rect.left() + 10.0, info_rect.center().y),
+                Align2::LEFT_CENTER,
+                &info,
+                text::SMALL,
+                false,
+                ctx.theme.text_primary_transparent,
+            );
+        }
 
         let wave_rect = Rect::from_min_max(
             pos2(rect.left() + 6.0, top + 4.0),

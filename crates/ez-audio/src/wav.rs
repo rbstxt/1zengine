@@ -9,7 +9,7 @@ pub fn resample_channel(
 ) -> Result<Vec<f32>, AudioError> {
     if source_rate == 0 || target_rate == 0 {
         return Err(AudioError::InvalidOperation(
-            "サンプルレートが0です".to_owned(),
+            "Sample rate is zero".to_owned(),
         ));
     }
     if samples.is_empty() {
@@ -56,7 +56,7 @@ impl WavEncoder {
         let source_rate = clip.sample_rate();
         let sample_rate = target_sample_rate.unwrap_or(source_rate);
         if sample_rate == 0 {
-            return Err(AudioError::EncodeFailed("サンプルレートが0です".to_owned()));
+            return Err(AudioError::EncodeFailed("Sample rate is zero".to_owned()));
         }
         let source_frames = clip.frame_count();
         let frames = if sample_rate == source_rate {
@@ -69,9 +69,9 @@ impl WavEncoder {
         let data_len = frames
             .checked_mul(channels)
             .and_then(|len| len.checked_mul(2))
-            .ok_or_else(|| AudioError::EncodeFailed("WAVが大きすぎます".to_owned()))?;
+            .ok_or_else(|| AudioError::EncodeFailed("The WAV is too large".to_owned()))?;
         if data_len > u32::MAX as usize - 36 || data_len > usize::MAX - 44 {
-            return Err(AudioError::EncodeFailed("WAVが大きすぎます".to_owned()));
+            return Err(AudioError::EncodeFailed("The WAV is too large".to_owned()));
         }
 
         let mut out = Vec::with_capacity(44 + data_len);
@@ -84,7 +84,7 @@ impl WavEncoder {
         out.extend_from_slice(&(channels as u16).to_le_bytes());
         let byte_rate = sample_rate
             .checked_mul(channels as u32 * 2)
-            .ok_or_else(|| AudioError::EncodeFailed("サンプルレートが大きすぎます".to_owned()))?;
+            .ok_or_else(|| AudioError::EncodeFailed("The sample rate is too high".to_owned()))?;
         out.extend_from_slice(&sample_rate.to_le_bytes());
         out.extend_from_slice(&byte_rate.to_le_bytes());
         out.extend_from_slice(&(channels as u16 * 2).to_le_bytes());
@@ -133,7 +133,7 @@ impl WavEncoder {
         if let Some(mut resample) = self.resample.take() {
             let Some(clip) = &self.clip else {
                 return Err(AudioError::EncodeFailed(
-                    "音声データがありません".to_owned(),
+                    "There is no audio data".to_owned(),
                 ));
             };
             let input = clip.channel(resample.channel).unwrap_or(&[]);
@@ -194,7 +194,7 @@ impl WavEncoder {
             Ok(self.out)
         } else {
             Err(AudioError::EncodeFailed(
-                "WAVの書き出しが終わっていません".to_owned(),
+                "The WAV export is unfinished".to_owned(),
             ))
         }
     }
@@ -294,7 +294,7 @@ mod tests {
         assert!(aliased < 0.001, "折り返しの振幅が{aliased}あります");
         assert!(
             central_rms(&output) < 0.001,
-            "折り返しを含む出力が大きすぎます"
+            "Output containing aliasing is too loud"
         );
     }
 

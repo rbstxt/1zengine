@@ -37,12 +37,12 @@ fn decode_project_sound(
     edits: &EditList,
 ) -> Result<DecodedSound, String> {
     let clip = crate::audio_fallback::decode_clip(bytes, extension)
-        .map_err(|error| format!("曲を復号できませんでした: {error}"))?;
+        .map_err(|error| format!("Could not decode the music: {error}"))?;
     let clip = if edits.is_empty() {
         clip
     } else {
         ez_audio::render(&clip, edits)
-            .map_err(|error| format!("曲の編集を適用できませんでした: {error}"))?
+            .map_err(|error| format!("Could not apply the music edits: {error}"))?
     };
     let channels = clip.channel_count();
     let frames = clip.frame_count();
@@ -128,11 +128,11 @@ impl AppAudio {
         self.clear_project();
         self.key = Some(key);
         let Some(sound) = project.sounds.get(index) else {
-            self.error = Some("タイムラインの曲の番号が範囲外です".into());
+            self.error = Some("The timeline music index is out of range".into());
             return;
         };
         let Some(bytes) = assets.get(&sound.file).cloned() else {
-            self.error = Some(format!("曲の素材がありません: {}", sound.file));
+            self.error = Some(format!("Missing music asset: {}", sound.file));
             return;
         };
         let extension = sound
@@ -180,7 +180,7 @@ impl AppAudio {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.decode_rx = None;
-                self.error = Some("曲の復号が途中で止まりました".into());
+                self.error = Some("Music decoding stopped partway through".into());
                 return;
             }
         };
@@ -295,7 +295,7 @@ impl AppAudio {
             }
             Err(error) => {
                 self.start_blocked = true;
-                self.error = Some(format!("曲を再生できませんでした: {error}"));
+                self.error = Some(format!("Could not play the music: {error}"));
             }
         }
     }

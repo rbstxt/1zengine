@@ -229,7 +229,7 @@ impl EditWork {
             } => {
                 let complete = extract
                     .poll(&source, performance_now())
-                    .map_err(|error| format!("曲の音声を読めませんでした: {error:?}"))?;
+                    .map_err(|error| format!("Could not read the music audio: {error:?}"))?;
                 if complete {
                     let clip = ez_audio::AudioClip::new_presuming_finite(
                         source.sample_rate().max(1.0) as u32,
@@ -251,13 +251,13 @@ impl EditWork {
             Self::Rendering { mut job, context } => {
                 if !job
                     .step(EDIT_RENDER_FRAMES)
-                    .map_err(|error| format!("曲の編集を適用できませんでした: {error}"))?
+                    .map_err(|error| format!("Could not apply the music edits: {error}"))?
                 {
                     return Ok(EditProgress::Working(Self::Rendering { job, context }));
                 }
                 let clip = job
                     .finish()
-                    .map_err(|error| format!("曲の編集を適用できませんでした: {error}"))?;
+                    .map_err(|error| format!("Could not apply the music edits: {error}"))?;
                 let output_frames = clip.frame_count().max(1).min(u32::MAX as usize) as u32;
                 let buffer = context
                     .create_buffer(
@@ -265,7 +265,7 @@ impl EditWork {
                         output_frames,
                         clip.sample_rate().max(1) as f32,
                     )
-                    .map_err(|error| format!("編集した曲を用意できませんでした: {error:?}"))?;
+                    .map_err(|error| format!("Could not prepare the edited music: {error:?}"))?;
                 let waveform_builder = WebWaveformBuilder::new(
                     clip.sample_rate(),
                     clip.channel_count(),
@@ -281,7 +281,7 @@ impl EditWork {
             Self::Writing(mut write) => {
                 let complete = write
                     .poll(performance_now())
-                    .map_err(|error| format!("編集した曲を写せませんでした: {error:?}"))?;
+                    .map_err(|error| format!("Could not copy the edited music: {error:?}"))?;
                 if !complete {
                     return Ok(EditProgress::Working(Self::Writing(write)));
                 }
@@ -388,7 +388,7 @@ impl DecodeSuccess {
         };
         let complete = builder
             .poll(&self.source_buffer, performance_now())
-            .map_err(|error| format!("波形を読めませんでした: {error:?}"))?;
+            .map_err(|error| format!("Could not read the waveform: {error:?}"))?;
         if complete {
             let waveform = builder.inner.finish();
             self.source_waveform = Some(waveform.clone());
@@ -520,7 +520,7 @@ impl AppAudio {
         self.clear_project();
         self.key = Some(key);
         let Some(sound) = project.sounds.get(index) else {
-            self.error = Some("タイムラインの曲の番号が範囲外です".into());
+            self.error = Some("The timeline music index is out of range".into());
             return;
         };
         let extension = sound
@@ -530,7 +530,7 @@ impl AppAudio {
             .filter(|extension| *extension != sound.file)
             .map(str::to_owned);
         let Some(bytes) = assets.get(&sound.file).cloned() else {
-            self.error = Some(format!("曲の素材がありません: {}", sound.file));
+            self.error = Some(format!("Missing music asset: {}", sound.file));
             return;
         };
         let Some(context) = self.context() else {
@@ -541,7 +541,7 @@ impl AppAudio {
         let promise = match context.decode_audio_data(&array.buffer()) {
             Ok(promise) => promise,
             Err(error) => {
-                self.error = Some(format!("曲の復号を始められませんでした: {error:?}"));
+                self.error = Some(format!("Could not start decoding the music: {error:?}"));
                 return;
             }
         };
@@ -554,7 +554,7 @@ impl AppAudio {
             let decoded = match JsFuture::from(promise).await {
                 Ok(value) => match value.dyn_into::<web_sys::AudioBuffer>() {
                     Ok(buffer) => make_decoded(buffer),
-                    Err(value) => Err(format!("曲の復号結果が不正です: {value:?}")),
+                    Err(value) => Err(format!("The decoded music is invalid: {value:?}")),
                 },
                 Err(error) => match crate::audio_fallback::decode_legacy_buffer(
                     &fallback_context,
@@ -563,7 +563,7 @@ impl AppAudio {
                 ) {
                     Ok(buffer) => make_decoded(buffer),
                     Err(fallback) => {
-                        Err(format!("曲を復号できませんでした: {error:?}。{fallback}"))
+                        Err(format!("Could not decode the music: {error:?}. {fallback}"))
                     }
                 },
             };
@@ -580,19 +580,19 @@ impl AppAudio {
         let context = match web_sys::AudioContext::new() {
             Ok(context) => context,
             Err(error) => {
-                self.error = Some(format!("音を出す環境を作れませんでした: {error:?}"));
+                self.error = Some(format!("Could not create audio output: {error:?}"));
                 return None;
             }
         };
         let gain = match context.create_gain() {
             Ok(gain) => gain,
             Err(error) => {
-                self.error = Some(format!("音量の調整を作れませんでした: {error:?}"));
+                self.error = Some(format!("Could not create volume control: {error:?}"));
                 return None;
             }
         };
         if let Err(error) = gain.connect_with_audio_node(&context.destination()) {
-            self.error = Some(format!("音の出力へつなげませんでした: {error:?}"));
+            self.error = Some(format!("Could not connect audio output: {error:?}"));
             return None;
         }
         let interrupted = Rc::clone(&self.context_interrupted);
@@ -827,7 +827,7 @@ impl AppAudio {
             }
             Err(error) => {
                 self.start_blocked = true;
-                self.error = Some(format!("曲を再生できませんでした: {error:?}"));
+                self.error = Some(format!("Could not play the music: {error:?}"));
             }
         }
     }

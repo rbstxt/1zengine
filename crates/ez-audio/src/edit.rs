@@ -90,6 +90,19 @@ impl RenderJob {
         self.next_op
     }
 
+    /// 進んだ割合。構造の入れ替えは1回で終わるものとして数える。
+    pub fn progress_ratio(&self) -> f32 {
+        let total = self.edits.ops.len().max(1) as f32;
+        let (done, active) = if self.state.is_some() {
+            (self.next_op.saturating_sub(1), self.state.as_ref())
+        } else {
+            (self.next_op, None)
+        };
+        let active_ratio =
+            active.map_or(0.0, |state| state.progress_ratio(self.clip.channel_count()));
+        ((done as f32 + active_ratio) / total).clamp(0.0, 1.0)
+    }
+
     /// `budget_frames` を目安に進める。構造の入れ替えは複製を避けるため、その場で行う。
     pub fn step(&mut self, budget_frames: usize) -> Result<bool, AudioError> {
         if self.is_complete() {
@@ -159,7 +172,7 @@ fn clamp_range(start: usize, end: usize, len: usize) -> (usize, usize) {
 fn checked_len(len: usize) -> Result<usize, AudioError> {
     if len > MAX_RENDER_FRAMES {
         Err(AudioError::InvalidOperation(
-            "編集後の音声が長すぎます".to_owned(),
+            "The edited sound is too long".to_owned(),
         ))
     } else {
         Ok(len)
@@ -169,7 +182,7 @@ fn checked_len(len: usize) -> Result<usize, AudioError> {
 fn db_factor(db: f32) -> Result<f32, AudioError> {
     if !db.is_finite() {
         return Err(AudioError::InvalidOperation(
-            "音量が数値ではありません".to_owned(),
+            "Volume is not a number".to_owned(),
         ));
     }
     Ok(10.0f32.powf(db.clamp(-120.0, 60.0) / 20.0))
@@ -235,7 +248,7 @@ fn apply_fast_structural(
             }
             let at = at.min(*len);
             let new_len = checked_len((*len).checked_add(count).ok_or_else(|| {
-                AudioError::InvalidOperation("編集後の音声が長すぎます".to_owned())
+                AudioError::InvalidOperation("The edited sound is too long".to_owned())
             })?)?;
             let moved = *len - at + count;
             for channel in clip.channels_mut() {
@@ -259,7 +272,7 @@ fn apply_fast_structural(
             }
             let at = at.min(*len);
             let new_len = checked_len((*len).checked_add(count).ok_or_else(|| {
-                AudioError::InvalidOperation("編集後の音声が長すぎます".to_owned())
+                AudioError::InvalidOperation("The edited sound is too long".to_owned())
             })?)?;
             let moved = count + (*len - at);
             for channel in clip.channels_mut() {
@@ -285,7 +298,7 @@ fn apply_fast_structural(
             }
             let at = at.min(*len);
             let new_len = checked_len((*len).checked_add(count).ok_or_else(|| {
-                AudioError::InvalidOperation("編集後の音声が長すぎます".to_owned())
+                AudioError::InvalidOperation("The edited sound is too long".to_owned())
             })?)?;
             let moved = count + (*len - at);
             for (channel, copied) in clip.channels_mut().iter_mut().zip(clipboard.iter()) {
@@ -374,14 +387,14 @@ impl OpState {
                 }
                 if !factor.is_finite() || factor <= 0.0 {
                     return Err(AudioError::InvalidOperation(
-                        "速度は0より大きい数値です".to_owned(),
+                        "Speed must be greater than zero".to_owned(),
                     ));
                 }
                 let range_len = end - start;
                 let scaled = range_len as f64 / f64::from(factor);
                 if !scaled.is_finite() || scaled > MAX_RENDER_FRAMES as f64 {
                     return Err(AudioError::InvalidOperation(
-                        "速度変更後の音声が長すぎます".to_owned(),
+                        "The sound is too long after changing speed".to_owned(),
                     ));
                 }
                 let new_len = (scaled.round() as usize).max(1);
@@ -404,6 +417,15 @@ impl OpState {
             | EditOp::Copy { .. }
             | EditOp::Paste { .. }
             | EditOp::SwapChannels => unreachable!(),
+        }
+    }
+
+    fn progress_ratio(&self, channels: usize) -> f32 {
+        match self {
+            Self::Process(state) => state.progress_ratio(channels),
+            Self::Normalize(state) => state.progress_ratio(channels),
+            Self::Reverse(state) => state.progress_ratio(channels),
+            Self::Speed(state) => state.progress_ratio(channels),
         }
     }
 
@@ -441,6 +463,16 @@ struct ProcessState {
 }
 
 impl ProcessState {
+    fn progress_ratio(&self, channels: usize) -> f32 {
+        let frames = self.end.saturating_sub(self.start);
+        let total = frames.saturating_mul(channels.max(1)).max(1);
+        let done = self
+            .channel
+            .saturating_mul(frames)
+            .saturating_add(self.pos.saturating_sub(self.start));
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    }
+
     fn new(kind: ProcessKind, start: usize, end: usize) -> Self {
         Self {
             kind,
@@ -536,6 +568,22 @@ struct NormalizeState {
 }
 
 impl NormalizeState {
+    fn progress_ratio(&self, channels: usize) -> f32 {
+        let frames = self.scan.end.saturating_sub(self.scan.start);
+        let total = frames.saturating_mul(channels.max(1)).max(1);
+        let scanned = self
+            .scan
+            .channel
+            .saturating_mul(frames)
+            .saturating_add(self.scan.pos.saturating_sub(self.scan.start));
+        let scan_ratio = scanned as f32 / total as f32;
+        let apply_ratio = self
+            .apply
+            .as_ref()
+            .map_or(0.0, |apply| apply.progress_ratio(channels));
+        ((scan_ratio + apply_ratio) * 0.5).clamp(0.0, 1.0)
+    }
+
     fn new(start: usize, end: usize) -> Self {
         Self {
             scan: NormalizeScanState {
@@ -618,6 +666,16 @@ struct ReverseState {
 }
 
 impl ReverseState {
+    fn progress_ratio(&self, channels: usize) -> f32 {
+        let pairs = (self.end - self.start) / 2;
+        let total = pairs.saturating_mul(channels.max(1)).max(1);
+        let done = self
+            .channel
+            .saturating_mul(pairs)
+            .saturating_add(self.offset);
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    }
+
     fn process(&mut self, clip: &mut AudioClip, budget: usize) -> Progress {
         let mut used = 0usize;
         let channels = clip.channel_count();
@@ -656,6 +714,15 @@ struct SpeedState {
 }
 
 impl SpeedState {
+    fn progress_ratio(&self, channels: usize) -> f32 {
+        let total = self.new_len.saturating_mul(channels.max(1)).max(1);
+        let done = self
+            .channel
+            .saturating_mul(self.new_len)
+            .saturating_add(self.written);
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    }
+
     fn process(&mut self, clip: &mut AudioClip, len: &mut usize, budget: usize) -> Progress {
         let mut used = 0usize;
         while used < budget {

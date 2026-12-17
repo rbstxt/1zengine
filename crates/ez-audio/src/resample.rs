@@ -18,12 +18,12 @@ impl SincResampler {
     pub(crate) fn new(step: f64, output_len: usize) -> Result<Self, AudioError> {
         if !step.is_finite() || step <= 0.0 {
             return Err(AudioError::InvalidOperation(
-                "リサンプルの比が不正です".to_owned(),
+                "The resampling ratio is invalid".to_owned(),
             ));
         }
         if output_len > MAX_AUDIO_FRAMES {
             return Err(AudioError::InvalidOperation(
-                "変換後の音声が長すぎます".to_owned(),
+                "The converted sound is too long".to_owned(),
             ));
         }
 
@@ -32,17 +32,17 @@ impl SincResampler {
         let max_support = MAX_SINC_COEFFICIENTS / (SINC_PHASES + 1) / 2 - 2;
         if support > max_support as f64 {
             return Err(AudioError::InvalidOperation(
-                "リサンプルの比が大きすぎます".to_owned(),
+                "The resampling ratio is too high".to_owned(),
             ));
         }
         let tap_radius = support.ceil() as usize + 1;
         let taps = tap_radius * 2 + 1;
         let coefficients = (SINC_PHASES + 1).checked_mul(taps).ok_or_else(|| {
-            AudioError::InvalidOperation("リサンプルの比が大きすぎます".to_owned())
+            AudioError::InvalidOperation("The resampling ratio is too high".to_owned())
         })?;
         if coefficients > MAX_SINC_COEFFICIENTS {
             return Err(AudioError::InvalidOperation(
-                "リサンプルの比が大きすぎます".to_owned(),
+                "The resampling ratio is too high".to_owned(),
             ));
         }
 
@@ -59,7 +59,7 @@ impl SincResampler {
             }
             if !sum.is_finite() || sum.abs() < f64::EPSILON {
                 return Err(AudioError::InvalidOperation(
-                    "リサンプルの係数を作れませんでした".to_owned(),
+                    "Could not create resampling coefficients".to_owned(),
                 ));
             }
             for coefficient in &mut table[row_start..] {
@@ -160,7 +160,7 @@ pub(crate) fn resampled_len(
 ) -> Result<usize, AudioError> {
     if source_rate == 0 || target_rate == 0 {
         return Err(AudioError::InvalidOperation(
-            "サンプルレートが0です".to_owned(),
+            "Sample rate is zero".to_owned(),
         ));
     }
     if input_len == 0 || source_rate == target_rate {
@@ -169,7 +169,7 @@ pub(crate) fn resampled_len(
     let len = input_len as f64 * f64::from(target_rate) / f64::from(source_rate);
     if !len.is_finite() || len > MAX_AUDIO_FRAMES as f64 {
         return Err(AudioError::InvalidOperation(
-            "変換後の音声が長すぎます".to_owned(),
+            "The converted sound is too long".to_owned(),
         ));
     }
     Ok((len.round() as usize).max(1))

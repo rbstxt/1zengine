@@ -22,7 +22,7 @@ pub fn clip_from_interleaved(
 /// Scratchの古いIMA ADPCMなどを rw-native-audio の復号器で読む。
 pub fn decode_legacy_clip(bytes: &[u8], extension: Option<&str>) -> Result<AudioClip, String> {
     let decoded = rw_native_audio::decode_audio(bytes, extension)
-        .map_err(|error| format!("Scratch形式の音を復号できませんでした: {error}"))?;
+        .map_err(|error| format!("Could not decode the Scratch sound: {error}"))?;
     clip_from_interleaved(
         decoded.sample_rate,
         decoded.channels,
@@ -53,12 +53,12 @@ pub fn buffer_from_clip(
             frames,
             clip.sample_rate().max(1) as f32,
         )
-        .map_err(|error| format!("復号した音を用意できませんでした: {error:?}"))?;
+        .map_err(|error| format!("Could not prepare the decoded sound: {error:?}"))?;
     for channel in 0..clip.channel_count() {
         if let Some(samples) = clip.channel(channel) {
             buffer
                 .copy_to_channel(samples, channel as i32)
-                .map_err(|error| format!("復号した音を写せませんでした: {error:?}"))?;
+                .map_err(|error| format!("Could not copy the decoded sound: {error:?}"))?;
         }
     }
     Ok(buffer)

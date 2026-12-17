@@ -17,6 +17,6 @@ pub use error::AudioError;
 pub use ez_core::{EditList, EditOp};
 pub use wav::{WavEncoder, encode_wav16, resample_channel};
 pub use waveform::{
-    MAX_WAVEFORM_COLUMNS, MinMax, WaveformPeaks, WaveformPeaksBuilder, WaveformRangeUpdate,
-    WaveformWindow,
+    BASE_FRAMES_PER_COLUMN, MAX_WAVEFORM_COLUMNS, MinMax, WaveformPeaks, WaveformPeaksBuilder,
+    WaveformRangeUpdate, WaveformWindow,
 };
