@@ -58,14 +58,6 @@ struct JoinKey {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct EaseKey {
-    kind: u8,
-    values: [u64; 8],
-}
-
-type EaseCacheEntry = (EaseKey, (f64, f64, f64));
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 struct EaseShapeKey {
     kind: u8,
     values: [u64; 6],
@@ -105,8 +97,6 @@ pub struct Machine {
     trig_cache: [(u64, f64, f64); 8],
     trig_cache_len: usize,
     trig_cache_next: usize,
-    ease_cache: [Option<EaseCacheEntry>; 4],
-    ease_cache_next: usize,
     ease_shape_cache: [Option<EaseShapeCacheEntry>; 64],
     direction_cache: [Option<DirectionCacheEntry>; 64],
     cam_cache: Option<Cam>,
@@ -318,8 +308,6 @@ impl Machine {
             trig_cache: [(0.0f64.to_bits(), 1.0, 0.0); 8],
             trig_cache_len: 1,
             trig_cache_next: 1,
-            ease_cache: [None; 4],
-            ease_cache_next: 0,
             ease_shape_cache: [None; 64],
             direction_cache: [None; 64],
             cam_cache: None,
@@ -1093,34 +1081,11 @@ impl Machine {
     }
 
     fn eval_ease(&mut self, kind: CurveKind, input: EaseIn) -> (f64, f64, f64) {
-        let key = EaseKey {
-            kind: kind as u8,
-            values: [
-                num(input.beat).to_bits(),
-                num(input.start).to_bits(),
-                num(input.length).to_bits(),
-                num(input.from).to_bits(),
-                num(input.to).to_bits(),
-                num(input.offset).to_bits(),
-                num(input.power).to_bits(),
-                num(input.speed).to_bits(),
-            ],
-        };
-        for entry in self.ease_cache.iter().flatten() {
-            if entry.0 == key {
-                return entry.1;
-            }
+        if let Some(value) = end_value(kind, input) {
+            return value;
         }
-        let value = if let Some(value) = end_value(kind, input) {
-            value
-        } else {
-            let shape = self.ease_shape(kind, input);
-            eval_with_shape(kind, input, shape)
-        };
-        let at = self.ease_cache_next;
-        self.ease_cache_next = (self.ease_cache_next + 1) % self.ease_cache.len();
-        self.ease_cache[at] = Some((key, value));
-        value
+        let shape = self.ease_shape(kind, input);
+        eval_with_shape(kind, input, shape)
     }
 
     fn ease_shape(&mut self, kind: CurveKind, input: EaseIn) -> EaseShape {
