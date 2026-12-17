@@ -312,6 +312,7 @@ impl EditorApp {
                     }
                 }
                 FileEvent::Failed(error) => self.status = Some(Status::failure(error)),
+                FileEvent::Rejected(notice) => self.status = Some(notice.into()),
             }
         }
     }
