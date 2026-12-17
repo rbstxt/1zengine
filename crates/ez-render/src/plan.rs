@@ -25,10 +25,31 @@ impl Picture {
     }
 }
 
+const LEVEL_MIN: i16 = -6;
+const LEVEL_COUNT: usize = 27;
+const SLOTS_PER_COSTUME: usize = LEVEL_COUNT * 2;
+const EMPTY_SLOT: u32 = u32::MAX;
+
+#[inline]
+fn slot_index(costume: u32, level: i16, warp: bool) -> usize {
+    (costume as usize) * SLOTS_PER_COSTUME + ((level - LEVEL_MIN) as usize) * 2 + usize::from(warp)
+}
+
+#[derive(Clone, Copy)]
+struct CostumeFast {
+    radius: f32,
+    max_scale: f32,
+    ready: bool,
+    center_inside: bool,
+    skin_bits: [u32; 2],
+}
+
 pub(super) struct Plan {
     viewport: [u32; 2],
-    slots: HashMap<(u32, i16, bool), u32>,
+    slots: Vec<u32>,
+    costumes: Vec<CostumeFast>,
     pictures: Vec<Picture>,
+    scratch_batches: Vec<super::fill::Batch>,
     next: usize,
     ready: bool,
     rebind: bool,
@@ -39,24 +60,49 @@ fn selection(
     cmd: &DrawCommand,
     pixel: [f32; 2],
 ) -> Option<([f32; 4], f32, i16)> {
-    if geom::discard(cmd, c.radius, pixel) || cmd.a[2] == 0. {
+    if !c.ready || cmd.a[2] == 0. || geom::discard(cmd, c.radius, pixel) {
         return None;
     }
     let rect = visible(cmd, c.source.center, c.bounds)?;
-    let [_, _, w, h] = c.bounds;
-    let mut scale = cmd.a[2].abs() / 100. / pixel[0].min(pixel[1]);
-    match c.image.as_ref()? {
-        raster::Image::Bitmap(bw, bh) => scale = scale.min((*bw as f32 / w).max(*bh as f32 / h)),
-        raster::Image::Svg(_) => (),
-        raster::Image::Broken => return None,
+    let scale = (cmd.a[2].abs() / (100. * pixel[0].min(pixel[1]))).min(c.max_scale);
+    Some((rect, scale, geom::mip_bucket_scale(scale)))
+}
+
+#[inline]
+fn is_visible(cmd: &DrawCommand, c: &super::Costume) -> bool {
+    let [px, py, size, _] = cmd.a;
+    let size_abs = size.abs();
+    if c.center_inside && px.abs() <= 239. && py.abs() <= 179. && (1e-3..=1e5).contains(&size_abs) {
+        return true;
     }
-    Some((rect, scale, geom::mip_bucket(scale * 100., [1., 1.])))
+    visible(cmd, c.source.center, c.bounds).is_some()
+}
+
+#[inline]
+fn selection_level(
+    c: &super::Costume,
+    cmd: &DrawCommand,
+    pixel: [f32; 2],
+    scale_div: f32,
+) -> Option<i16> {
+    if !c.ready || cmd.a[2] == 0. || geom::discard(cmd, c.radius, pixel) {
+        return None;
+    }
+    if !is_visible(cmd, c) {
+        return None;
+    }
+    let scale = (cmd.a[2].abs() / scale_div).min(c.max_scale);
+    Some(geom::mip_bucket_scale(scale))
 }
 
 fn visible(cmd: &DrawCommand, center: [f32; 2], bounds: [f32; 4]) -> Option<[f32; 4]> {
     let [x, y, w, h] = bounds;
     let [px, py, size, dir] = cmd.a;
-    let (sn, cs) = (dir - 90.).to_radians().sin_cos();
+    let (sn, cs) = if dir == 90. {
+        (0., 1.)
+    } else {
+        (dir - 90.).to_radians().sin_cos()
+    };
     let inv = 100. / size;
     let mx = center[0] - (cs * px - sn * py) * inv;
     let my = center[1] + (sn * px + cs * py) * inv;
@@ -82,8 +128,10 @@ impl Renderer {
         let pixel = geom::pixel_stage(viewport);
         let mut plan = Plan {
             viewport,
-            slots: HashMap::new(),
+            slots: vec![EMPTY_SLOT; self.costumes.len() * SLOTS_PER_COSTUME],
+            costumes: Vec::new(),
             pictures: Vec::new(),
+            scratch_batches: Vec::new(),
             next: 0,
             ready: false,
             rebind: false,
@@ -201,8 +249,7 @@ impl Renderer {
         };
         for (slot, &id) in order.iter().enumerate() {
             let pic = &plan.pictures[id];
-            plan.slots
-                .insert((pic.costume, pic.level, pic.warp), slot as u32);
+            plan.slots[slot_index(pic.costume, pic.level, pic.warp)] = slot as u32;
         }
         let mut pictures = plan.pictures.into_iter().map(Some).collect::<Vec<_>>();
         plan.pictures = order
@@ -223,6 +270,17 @@ impl Renderer {
         self.drawn.clear();
         self.batches.clear();
         self.pages.clear();
+        plan.costumes = self
+            .costumes
+            .iter()
+            .map(|c| CostumeFast {
+                radius: c.radius,
+                max_scale: c.max_scale,
+                ready: c.ready,
+                center_inside: c.center_inside,
+                skin_bits: c.source.size.map(f32::to_bits),
+            })
+            .collect();
         self.plan = Some(plan);
         Ok(())
     }
@@ -304,39 +362,258 @@ impl Renderer {
     ) -> Result<(), &'static str> {
         let p = self
             .plan
+            .as_mut()
+            .filter(|p| p.ready)
+            .ok_or("準備が終わっていません")?;
+        let pixel = geom::pixel_stage(p.viewport);
+        let px_max = pixel[0].max(pixel[1]);
+        let min_reach_mul = 6.0 * px_max;
+        let scale_div = 100. * pixel[0].min(pixel[1]);
+        let slots = &p.slots;
+        let fast = &p.costumes;
+        let batches = &mut p.scratch_batches;
+        let costumes = &self.costumes;
+        let atlas = &self.atlas;
+        let items = atlas.items();
+        let bordered = atlas.bordered;
+        let mode = self.mode;
+
+        self.compiled.clear();
+        self.compiled.reserve(commands.len());
+        batches.clear();
+
+        let mut accepted = 0usize;
+        let mut skipped = 0usize;
+        let mut fallback = false;
+        let mut cur_shader: Option<super::fill::Shader> = None;
+        let mut cur_start = 0u32;
+        let mut prev_img_start: Option<u32> = None;
+
+        const COSTUME: u32 = DrawKind::Costume as u32;
+        const SHAPE: u32 = DrawKind::Shape as u32;
+        const ARC: u32 = DrawKind::Arc as u32;
+
+        for cmd in commands {
+            let mut out_cmd = if !textured(cmd) {
+                if geom::discard(cmd, 0., pixel) {
+                    continue;
+                }
+                *cmd
+            } else {
+                let idx = cmd.costume as usize;
+                let Some(&cf) = fast.get(idx) else {
+                    continue;
+                };
+                if !cf.ready || cmd.is_transparent() || !geom::finite(cmd) {
+                    continue;
+                }
+                let size_abs = cmd.a[2].abs();
+                let level = if cf.center_inside
+                    && cmd.a[0].abs() <= 239.
+                    && cmd.a[1].abs() <= 179.
+                    && (1e-3..=1e5).contains(&size_abs)
+                    && size_abs * cf.radius >= min_reach_mul
+                {
+                    geom::mip_bucket_scale((size_abs / scale_div).min(cf.max_scale))
+                } else {
+                    let Some(level) = selection_level(&costumes[idx], cmd, pixel, scale_div) else {
+                        continue;
+                    };
+                    level
+                };
+                let slot = *slots
+                    .get(slot_index(cmd.costume, level, warped(cmd)))
+                    .filter(|&&s| s != EMPTY_SLOT)
+                    .ok_or("計画にない絵です")?;
+                let mut out = DrawCommand {
+                    costume: slot,
+                    ..*cmd
+                };
+                if out.kind == COSTUME && out.b[3] != 0. {
+                    [out.block, out.reserved] = cf.skin_bits;
+                }
+                out
+            };
+
+            accepted += 1;
+            if mode == super::FillMode::Original {
+                self.compiled.push(out_cmd);
+                continue;
+            }
+
+            let mut index = self.compiled.len() as u32;
+            let mut shader = super::fill::Shader::General;
+            let mut next_is_bright = false;
+            match out_cmd.kind {
+                COSTUME => {
+                    if out_cmd.b == [0.; 4] && out_cmd.c[0] == 0. {
+                        let coverage = atlas.coverage(out_cmd.costume);
+                        let item = &items[out_cmd.costume as usize];
+                        if let Some(opaque) = coverage.opaque
+                            && super::fill::covers_opaque(&out_cmd, item.center_size, opaque)
+                        {
+                            skipped = accepted - 1;
+                            self.compiled.clear();
+                            batches.clear();
+                            cur_shader = None;
+                            cur_start = 0;
+                            prev_img_start = None;
+                            index = 0;
+                        }
+                        if out_cmd.c[1] == 0. {
+                            out_cmd.b = item.crop;
+                            if let Some(color) = coverage.solid {
+                                shader = super::fill::Shader::Solid;
+                                let alpha = 1. - (out_cmd.c[2] * 0.01).clamp(0., 1.);
+                                out_cmd.c = color.map(|v| f32::from(v) / 255. * alpha);
+                            } else if out_cmd.a[3] == 90. && coverage.strips.len() > 1 {
+                                fallback = true;
+                                break;
+                            } else {
+                                shader = super::fill::Shader::Image;
+                            }
+                        } else {
+                            shader = super::fill::Shader::Bright;
+                            next_is_bright = true;
+                            out_cmd.b = item.crop;
+                        }
+                    } else if super::fill::fish(&out_cmd) {
+                        fallback = true;
+                        break;
+                    }
+                }
+                SHAPE => shader = super::fill::Shader::Band,
+                ARC if (out_cmd.b[1] - out_cmd.b[0]).abs() >= 360. => {
+                    shader = super::fill::Shader::Band;
+                }
+                _ => {}
+            }
+
+            // bordered 時に直前の Image の次が Bright なら、直前の Image を Bright へ昇格する。
+            if bordered
+                && next_is_bright
+                && let Some(img_start) = prev_img_start.take()
+            {
+                if cur_start < img_start {
+                    batches.push(super::fill::Batch {
+                        shader: super::fill::Shader::Image,
+                        instances: cur_start..img_start,
+                    });
+                    cur_start = img_start;
+                } else if let Some(prev_batch) =
+                    batches.pop_if(|b| b.shader == super::fill::Shader::Bright)
+                {
+                    cur_start = prev_batch.instances.start;
+                }
+                cur_shader = Some(super::fill::Shader::Bright);
+            }
+
+            prev_img_start = if bordered && shader == super::fill::Shader::Image {
+                Some(index)
+            } else {
+                None
+            };
+
+            self.compiled.push(out_cmd);
+            if let Some(prev) = cur_shader {
+                if prev != shader {
+                    batches.push(super::fill::Batch {
+                        shader: prev,
+                        instances: cur_start..index,
+                    });
+                    cur_shader = Some(shader);
+                    cur_start = index;
+                }
+            } else {
+                cur_shader = Some(shader);
+                cur_start = index;
+            }
+        }
+
+        if fallback {
+            return self.prepare_frame_fallback(device, queue, commands);
+        }
+
+        if (accepted * size_of::<DrawCommand>()) as u64 > self.max_buffer_size {
+            return Err("1フレームの命令がバッファーの上限を超えました");
+        }
+        if mode == super::FillMode::Original {
+            if !self.compiled.is_empty() {
+                batches.push(super::fill::Batch {
+                    shader: super::fill::Shader::General,
+                    instances: 0..self.compiled.len() as u32,
+                });
+            }
+        } else if let Some(shader) = cur_shader {
+            batches.push(super::fill::Batch {
+                shader,
+                instances: cur_start..self.compiled.len() as u32,
+            });
+        }
+
+        let discarded = commands.len() - accepted;
+        std::mem::swap(&mut self.batches, batches);
+        std::mem::swap(&mut self.drawn, &mut self.compiled);
+        self.range = 0..self.batches.len() as u32;
+        let bytes: &[u8] = bytemuck::cast_slice(&self.drawn);
+        let resized = bytes.len() as u64 > self.instances.size();
+        if resized {
+            self.instances = super::instance_buffer(device, self.drawn.len().next_power_of_two());
+        }
+        let prev_bytes: &[u8] = bytemuck::cast_slice(&self.compiled);
+        if !bytes.is_empty() && (resized || prev_bytes != bytes) {
+            queue.write_buffer(&self.instances, 0, bytes);
+        }
+        self.stats.received = commands.len() as u32;
+        self.stats.discarded = (discarded + skipped) as u32;
+        self.stats.draw_calls = self.range.len() as u32;
+        Ok(())
+    }
+
+    pub(super) fn prepare_frame_fallback(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        commands: &[DrawCommand],
+    ) -> Result<(), &'static str> {
+        let p = self
+            .plan
             .as_ref()
             .filter(|p| p.ready)
             .ok_or("準備が終わっていません")?;
         let pixel = geom::pixel_stage(p.viewport);
+        let scale_div = 100. * pixel[0].min(pixel[1]);
         self.previous.clear();
-        for &cmd in commands {
-            if !textured(&cmd) {
-                if !geom::discard(&cmd, 0., pixel) {
-                    self.previous.push(cmd);
+        self.previous.reserve(commands.len());
+        let slots = &p.slots;
+        let costumes = &self.costumes;
+        for cmd in commands {
+            if !textured(cmd) {
+                if !geom::discard(cmd, 0., pixel) {
+                    self.previous.push(*cmd);
                 }
                 continue;
             }
-            let Some(c) = self.costumes.get(cmd.costume as usize) else {
+            let Some(c) = costumes.get(cmd.costume as usize) else {
                 continue;
             };
-            let Some((_, _, level)) = selection(c, &cmd, pixel) else {
+            let Some(level) = selection_level(c, cmd, pixel, scale_div) else {
                 continue;
             };
-            let slot = *p
-                .slots
-                .get(&(cmd.costume, level, warped(&cmd)))
+            let slot = *slots
+                .get(slot_index(cmd.costume, level, warped(cmd)))
+                .filter(|&&s| s != EMPTY_SLOT)
                 .ok_or("計画にない絵です")?;
             self.previous.push(super::with_skin(
                 DrawCommand {
                     costume: slot,
-                    ..cmd
+                    ..*cmd
                 },
                 c.source.size,
             ));
         }
         let discarded = commands.len() - self.previous.len();
-        if std::mem::size_of_val(self.previous.as_slice()) as u64 > device.limits().max_buffer_size
-        {
+        if std::mem::size_of_val(self.previous.as_slice()) as u64 > self.max_buffer_size {
             return Err("1フレームの命令がバッファーの上限を超えました");
         }
         std::mem::swap(&mut self.previous, &mut self.drawn);
