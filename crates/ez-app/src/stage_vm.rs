@@ -394,6 +394,10 @@ impl VmFrameSource {
 }
 
 impl FrameSource for VmFrameSource {
+    fn vm_shared(&self) -> Option<Arc<Mutex<VmShared>>> {
+        Some(self.shared.clone())
+    }
+
     fn frame(&mut self, seconds: f64, out: &mut Vec<DrawCommand>) -> Result<(), String> {
         let mut shared = lock_vm(&self.shared);
         let seconds = if shared.fps.is_finite() && shared.fps > 0.0 {
