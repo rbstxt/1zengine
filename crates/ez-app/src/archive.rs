@@ -50,26 +50,9 @@ pub trait ArchiveFormat {
 /// `ez-file` のZIP実装。
 pub struct EzFileFormat;
 
-fn file_error_text(error: ez_file::FileError) -> String {
-    match error {
-        ez_file::FileError::BrokenZip(error) => format!("Could not read the ZIP file: {error}"),
-        ez_file::FileError::MissingProjectJson => "project.json is missing".to_owned(),
-        ez_file::FileError::InvalidProject(error) => {
-            format!("Could not read project.json: {error}")
-        }
-        ez_file::FileError::UnsupportedFormat(format) => {
-            format!("Unsupported format: format {format}")
-        }
-        ez_file::FileError::MissingAsset(name) => format!("Missing asset: {name}"),
-        ez_file::FileError::InvalidName(name) => format!("Invalid asset name: {name}"),
-        ez_file::FileError::TooLarge => "The uncompressed size exceeds the 1 GiB limit".to_owned(),
-        ez_file::FileError::WriteZip(error) => format!("Could not write the ZIP file: {error}"),
-    }
-}
-
 impl ArchiveFormat for EzFileFormat {
     fn read(&self, bytes: &[u8]) -> Result<Archive, String> {
-        let file = ez_file::EzFile::read(bytes).map_err(file_error_text)?;
+        let file = ez_file::EzFile::read(bytes).map_err(|error| error.to_string())?;
         let mut assets = Assets::default();
         for (name, data) in file.assets {
             assets.insert(name, data);
@@ -90,6 +73,6 @@ impl ArchiveFormat for EzFileFormat {
             assets,
         }
         .write()
-        .map_err(file_error_text)
+        .map_err(|error| error.to_string())
     }
 }

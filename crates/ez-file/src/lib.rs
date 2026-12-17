@@ -46,16 +46,16 @@ pub enum FileError {
 impl std::fmt::Display for FileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::BrokenZip(error) => write!(f, "ZIPとして読めません: {error}"),
-            Self::MissingProjectJson => write!(f, "project.json がありません"),
-            Self::InvalidProject(error) => write!(f, "project.json を読めません: {error}"),
+            Self::BrokenZip(error) => write!(f, "Could not read the ZIP file: {error}"),
+            Self::MissingProjectJson => write!(f, "project.json is missing"),
+            Self::InvalidProject(error) => write!(f, "Could not read project.json: {error}"),
             Self::UnsupportedFormat(format) => {
-                write!(f, "この形式には対応していません: format {format}")
+                write!(f, "Unsupported project format: {format}")
             }
-            Self::MissingAsset(name) => write!(f, "素材がありません: {name}"),
-            Self::InvalidName(name) => write!(f, "素材名が不正です: {name}"),
-            Self::TooLarge => write!(f, "展開後のサイズが上限（1GiB）を超えています"),
-            Self::WriteZip(error) => write!(f, "ZIPを書き出せません: {error}"),
+            Self::MissingAsset(name) => write!(f, "Missing asset: {name}"),
+            Self::InvalidName(name) => write!(f, "Invalid asset name: {name}"),
+            Self::TooLarge => write!(f, "The uncompressed size exceeds the 1 GiB limit"),
+            Self::WriteZip(error) => write!(f, "Could not write the ZIP file: {error}"),
         }
     }
 }
