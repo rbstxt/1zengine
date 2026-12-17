@@ -105,10 +105,10 @@ fn point(x: f64, y: f64) -> String {
 
 fn line_costume(n: i32) -> GeneratedCostume {
     let (rect_w, rect_h, view_w, view_h) = if n <= 5 {
-        let w = 100.0 * 2f64.powi(n as i32);
+        let w = 100.0 * 2f64.powi(n);
         (w, 100.0, w + 20.0, 120.0)
     } else {
-        let h = 100.0 / 2f64.powi((n - 5) as i32);
+        let h = 100.0 / 2f64.powi(n - 5);
         (3200.0, h, 3220.0, h + 20.0)
     };
     let svg = format!(

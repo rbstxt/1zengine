@@ -1567,8 +1567,7 @@ impl<'a> Gen<'a> {
             els: Vec::new(),
         });
         let mut out_body = std::mem::take(&mut body);
-        let mut body: Vec<SStmt> = Vec::new();
-        body.push(self.set_temp_pub(
+        let mut body: Vec<SStmt> = vec![self.set_temp_pub(
             &tn,
             s_math(
                 MathOp::Ceiling,
@@ -1580,7 +1579,7 @@ impl<'a> Gen<'a> {
                     SExpr::Num(LOG2_10),
                 ),
             ),
-        ));
+        )];
         body.push(SStmt::If {
             cond: s_lt(tn.clone(), SExpr::Num(0.0)),
             then: vec![self.set_temp_pub(&tn, SExpr::Num(0.0))],

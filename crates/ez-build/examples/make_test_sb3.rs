@@ -441,10 +441,6 @@ fn math_case() -> Project {
                 name: "lst".to_owned(),
                 kind: VarKind::List,
             },
-            Var {
-                name: "cls".to_owned(),
-                kind: VarKind::List,
-            },
         ],
     );
     project.init = vec![blk(
@@ -941,6 +937,10 @@ fn reset_case() -> Project {
             scalar("z"),
             Var {
                 name: "lst".to_owned(),
+                kind: VarKind::List,
+            },
+            Var {
+                name: "cls".to_owned(),
                 kind: VarKind::List,
             },
         ],

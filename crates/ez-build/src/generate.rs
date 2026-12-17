@@ -1598,10 +1598,10 @@ impl<'a> Gen<'a> {
             Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
                 self.need_scan_expr(a, func, flow);
             }
-            Expr::ListLength { list } => {
-                if !self.is_shadowed(func, list) && !flow.written.contains(list) {
-                    flow.need.insert(list.clone());
-                }
+            Expr::ListLength { list }
+                if !self.is_shadowed(func, list) && !flow.written.contains(list) =>
+            {
+                flow.need.insert(list.clone());
             }
             _ => {}
         }
@@ -2705,7 +2705,7 @@ impl<'a> Gen<'a> {
                 None => {}
             }
         }
-        for (i, output_name) in project_function.outputs.iter().enumerate() {
+        for output_name in project_function.outputs.iter() {
             let Some((id, name)) = plan.outputs.get(output_name) else {
                 continue;
             };
