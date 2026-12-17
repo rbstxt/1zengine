@@ -178,11 +178,31 @@ pub fn header_ui(ui: &mut Ui, area: Rect, theme: &Theme) {
 
     let mut chosen = None;
     egui::Popup::menu(&response).show(|ui| {
+        let width = Quality::ALL
+            .iter()
+            .map(|quality| text::width(ui.ctx(), quality.label(), text::NORMAL, true))
+            .fold(0.0, f32::max)
+            + 16.0;
         for quality in Quality::ALL {
-            if ui
-                .selectable_label(current == quality, quality.label())
-                .clicked()
-            {
+            let bold = current == quality;
+            let (row, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+            if response.hovered() {
+                ui.painter().rect_filled(row, 3.0, theme.looks_transparent);
+            }
+            text::paint(
+                ui.painter(),
+                pos2(row.left() + 8.0, row.center().y),
+                Align2::LEFT_CENTER,
+                quality.label(),
+                text::NORMAL,
+                bold,
+                if bold {
+                    theme.looks_secondary
+                } else {
+                    theme.text_primary
+                },
+            );
+            if response.clicked() {
                 chosen = Some(quality);
             }
         }

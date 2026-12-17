@@ -3,9 +3,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use egui::{
-    Align2, Color32, FontId, Key, Mesh, PointerButton, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, Key, Mesh, PointerButton, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
 use ez_core::project::{BlockId, Lyric, Section};
 use rw_theme::{Theme, text as rw_text};
 
@@ -1041,16 +1039,18 @@ fn paint_timeline(
         input.offset,
         theme,
     );
-    let header_font = FontId::proportional(10.0);
-    painter.text(
+    let header_font = rw_text::TextStyle::gui(10.0);
+    rw_text::paint_aligned(
+        &painter,
         pos2(rect.left() + 6.0, ruler_rect.center().y),
         Align2::LEFT_CENTER,
         "beats",
-        header_font.clone(),
+        header_font,
         theme.text_primary_transparent,
     );
     if show_section_strip(input) {
-        painter.text(
+        rw_text::paint_aligned(
+            &painter,
             pos2(rect.left() + 6.0, section_rect.center().y),
             Align2::LEFT_CENTER,
             "Section",
@@ -1078,11 +1078,12 @@ fn paint_timeline(
         [bpm_rect.left_top(), bpm_rect.left_bottom()],
         Stroke::new(1.0, theme.ui_black_transparent),
     );
-    painter.text(
+    rw_text::paint_aligned(
+        &painter,
         pos2(ruler_rect.right() - 5.0, ruler_rect.center().y),
         Align2::RIGHT_CENTER,
         bpm_label,
-        FontId::proportional(10.0),
+        rw_text::TextStyle::gui(10.0),
         theme.text_primary_transparent,
     );
     paint_marks(&painter, section_rect, wave_rect, transform, input, theme);
@@ -1173,7 +1174,7 @@ fn paint_ruler(
     let visible_beats = f64::from(rect.width()) / transform.pixels_per_beat;
     let last = ((transform.view_start + visible_beats) / step).ceil() as i64 + 1;
     let label_step = label_step(transform.pixels_per_beat);
-    let font = FontId::proportional(10.0);
+    let font = rw_text::TextStyle::gui(10.0);
     for index in first..=last {
         let beat = index as f64 * step;
         if beat < -step || beat > end + step * 2.0 {
@@ -1193,19 +1194,21 @@ fn paint_ruler(
         );
         let label_measure = (beat / label_step).round() * label_step;
         if (label_measure - beat).abs() < step * 0.49 {
-            painter.text(
+            rw_text::paint_aligned(
+                painter,
                 pos2(x + 3.0, rect.top() + 6.0),
                 Align2::LEFT_CENTER,
                 format_beat(beat),
-                font.clone(),
+                font,
                 theme.text_primary,
             );
             if bpm.is_finite() && bpm > 0.0 {
-                painter.text(
+                rw_text::paint_aligned(
+                    painter,
                     pos2(x + 3.0, rect.top() + 17.0),
                     Align2::LEFT_CENTER,
                     format_seconds(offset + beat * 60.0 / bpm),
-                    FontId::proportional(9.0),
+                    rw_text::TextStyle::gui(9.0),
                     theme.text_primary_transparent,
                 );
             }
@@ -1276,11 +1279,12 @@ fn paint_sections(
         } else {
             format!("{}: {}", index + 1, section.name)
         };
-        section_painter.text(
+        rw_text::paint_aligned(
+            &section_painter,
             pos2(band.left() + 4.0, band.center().y),
             Align2::LEFT_CENTER,
             label,
-            FontId::proportional(10.0),
+            rw_text::TextStyle::gui(10.0),
             theme.text_primary,
         );
     }
@@ -1486,7 +1490,7 @@ fn paint_rows(
         .ceil()
         .max(0.0) as usize;
     let row_painter = painter.with_clip_rect(body_rect);
-    let font = FontId::proportional(10.0);
+    let font = rw_text::TextStyle::gui(10.0);
     for (row_index, entry) in rows
         .iter()
         .enumerate()
@@ -1586,11 +1590,12 @@ fn paint_rows(
                 }
                 if !track.has_range {
                     if track.expression_range {
-                        row_painter.text(
+                        rw_text::paint_aligned(
+                            &row_painter,
                             pos2(time_right - 6.0, row.center().y),
                             Align2::RIGHT_CENTER,
                             "Expression range",
-                            font.clone(),
+                            font,
                             theme.text_primary_transparent,
                         );
                     }

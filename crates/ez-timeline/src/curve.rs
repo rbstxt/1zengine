@@ -1,5 +1,5 @@
-use egui::{Align2, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use rw_theme::Theme;
+use egui::{Align2, Key, PointerButton, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use rw_theme::{Theme, text as rw_text};
 
 const CONTROL_HEIGHT: f32 = 24.0;
 const INPUT_HEIGHT: f32 = 22.0;
@@ -425,6 +425,7 @@ impl<'a> CurveEditor<'a> {
                     disable_snap,
                     &displayed,
                     &mut events,
+                    self.theme,
                 );
             }
         });
@@ -472,11 +473,12 @@ fn kind_button(
     }
     ui.painter()
         .line(points, Stroke::new(1.4, theme.looks_secondary));
-    ui.painter().text(
+    rw_text::paint_aligned(
+        ui.painter(),
         pos2(rect.center().x, rect.bottom() - 5.0),
         Align2::CENTER_CENTER,
         kind.as_str(),
-        FontId::proportional(8.0),
+        rw_text::TextStyle::gui(8.0),
         theme.text_primary,
     );
     response.clicked()
@@ -506,11 +508,12 @@ fn mode_button(ui: &mut Ui, label: &str, selected: bool, theme: &Theme) -> bool 
         ),
         egui::StrokeKind::Inside,
     );
-    ui.painter().text(
+    rw_text::paint_aligned(
+        ui.painter(),
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(10.0),
+        rw_text::TextStyle::gui(10.0),
         theme.text_primary,
     );
     response.clicked()
@@ -581,15 +584,62 @@ fn number_input(
     disable_snap: bool,
     args: &EasingArgs,
     events: &mut Vec<CurveEvent>,
+    theme: &Theme,
 ) {
     let mut edited = value;
-    let response = ui.add_sized(
-        vec2(width, INPUT_HEIGHT),
-        egui::DragValue::new(&mut edited)
-            .speed(speed)
-            .max_decimals(field_decimals(field))
-            .prefix(format!("{label} ")),
+    // `DragValue` の文字はWebで別のフォントになる。入力中のほかは透明にし、上から描く。
+    let editing_id = egui::Id::unique(("curve-number", label));
+    let editing = ui.data(|data| data.get_temp::<bool>(editing_id) == Some(true));
+    let frame = ui.painter().add(egui::Shape::Noop);
+    let response = ui
+        .scope(|ui| {
+            if !editing {
+                ui.visuals_mut().override_text_color = Some(egui::Color32::TRANSPARENT);
+            }
+            ui.add_sized(
+                vec2(width, INPUT_HEIGHT),
+                egui::DragValue::new(&mut edited)
+                    .speed(speed)
+                    .max_decimals(field_decimals(field)),
+            )
+        })
+        .inner;
+    let focused = response.has_focus();
+    ui.data_mut(|data| data.insert_temp(editing_id, focused));
+    let rect = response.rect;
+    ui.painter().set(
+        frame,
+        egui::Shape::Rect(egui::epaint::RectShape::new(
+            rect,
+            4.0,
+            theme.input_background,
+            Stroke::new(
+                1.0,
+                if focused || response.hovered() {
+                    theme.looks_secondary
+                } else {
+                    theme.ui_black_transparent
+                },
+            ),
+            egui::StrokeKind::Inside,
+        )),
     );
+    if !editing {
+        let shown = format!("{:.*}", field_decimals(field), edited);
+        let shown = if shown.contains('.') {
+            shown.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            &shown
+        };
+        rw_text::paint_aligned(
+            ui.painter(),
+            rect.center(),
+            Align2::CENTER_CENTER,
+            format!("{label} {shown}"),
+            rw_text::TextStyle::gui(10.0),
+            theme.text_primary,
+        );
+    }
     let edited = numeric_value(field, edited, args, disable_snap);
     if response.changed() {
         if response.dragged() {
@@ -958,14 +1008,15 @@ fn paint_curve_graph(
                 Stroke::new(1.0, theme.motion_primary.gamma_multiply(0.55)),
             );
             painter.circle_filled(pos2(x, y), 4.0, theme.motion_primary);
-            painter.text(
+            rw_text::paint_aligned(
+                &painter,
                 pos2(
                     (x + 6.0).min(rect.right() - 34.0),
                     (y - 8.0).max(rect.top() + 8.0),
                 ),
                 Align2::LEFT_CENTER,
                 format!("{value:.3}"),
-                FontId::proportional(10.0),
+                rw_text::TextStyle::gui(10.0),
                 theme.text_primary,
             );
         }
@@ -980,7 +1031,7 @@ fn paint_small_ticks(
     theme: &Theme,
 ) {
     let rect = scale.rect;
-    let font = FontId::proportional(8.0);
+    let font = rw_text::TextStyle::gui(8.0);
     let color = theme.text_primary_transparent;
     let velocity = mode == GraphMode::Velocity;
     for (value, label) in [(0.0, "0"), (1.0, "1")] {
@@ -992,11 +1043,12 @@ fn paint_small_ticks(
             [pos2(rect.left(), y), pos2(rect.left() + 5.0, y)],
             Stroke::new(1.0, color),
         );
-        painter.text(
+        rw_text::paint_aligned(
+            painter,
             pos2(rect.left() + 7.0, y),
             Align2::LEFT_CENTER,
             label,
-            font.clone(),
+            font,
             color,
         );
     }
@@ -1014,14 +1066,15 @@ fn paint_small_ticks(
             ],
             Stroke::new(1.0, color),
         );
-        painter.text(
+        rw_text::paint_aligned(
+            painter,
             pos2(
                 x.clamp(rect.left() + 3.0, rect.right() - 3.0),
                 rect.bottom() - 2.0,
             ),
             align,
             compact_number(beat),
-            font.clone(),
+            font,
             color,
         );
     }

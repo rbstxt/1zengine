@@ -155,27 +155,11 @@ pub fn paint_bar_item(
     );
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TabIcon {
-    Code,
-    Costumes,
-    Sounds,
-}
-
-pub fn paint_tab_icon(ui: &Ui, icon: TabIcon, rect: Rect, tint: Option<Color32>) {
-    let mut image = match icon {
-        TabIcon::Code => egui::Image::new(rw_theme::gui_asset!("components/gui/icon--code.svg")),
-        TabIcon::Costumes => {
-            egui::Image::new(rw_theme::gui_asset!("components/gui/icon--costumes.svg"))
-        }
-        TabIcon::Sounds => {
-            egui::Image::new(rw_theme::gui_asset!("components/gui/icon--sounds.svg"))
-        }
-    };
-    if let Some(tint) = tint {
-        image = image.tint(tint);
-    }
-    image.paint_at(ui, rect);
+/// ブラウザーの `title` にあたる説明。eguiの `on_hover_text` はWebで別のフォントになる。
+pub fn tooltip(response: egui::Response, label: &str) -> egui::Response {
+    response.on_hover_ui(|ui| {
+        ui.add(rw_theme::text::Label::new(label));
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
