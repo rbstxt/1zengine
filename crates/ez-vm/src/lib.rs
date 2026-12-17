@@ -7,6 +7,7 @@ mod easing;
 mod emit;
 mod error;
 mod geom;
+mod init_reuse;
 mod machine;
 mod op;
 #[cfg(feature = "oracle")]
