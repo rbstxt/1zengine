@@ -14,12 +14,13 @@ const CLOCK: u8 = 4;
 const STEPS: u8 = 5;
 const FIRST: u8 = 6;
 const ITMP: u8 = 7;
-const ITMP2: u8 = 8;
-const TEMP: u8 = 9;
-const TEMP2: u8 = 10;
-const REG_LOCAL_START: u32 = 11;
-const IMPORTS: u32 = 5;
+const TEMP: u8 = 8;
+const TEMP2: u8 = 9;
+const REG_LOCAL_START: u32 = 10;
+const IMPORTS: u32 = 7;
 const EXEC_MANY: u8 = 4;
+const EASE: u8 = 5;
+const DRAW: u8 = 6;
 const STRAIGHT_LINE_MIN: usize = 64;
 
 #[derive(Default)]
@@ -202,81 +203,6 @@ impl Bytes {
         self.local_get(TEMP2);
         self.put(&[0x10, 3, END]);
     }
-
-    // 正の32ビット整数同士なら、剰余をホストへ呼ばずに計算する。
-    fn mod_fast(&mut self, a: u16, b: u16, ac: Option<f64>, bc: Option<f64>) {
-        let positive = |value: f64| {
-            (value > 0.0 && value <= f64::from(u32::MAX) && value.fract() == 0.0)
-                .then_some(value as u32)
-        };
-        let ai = ac.and_then(positive);
-        let bi = bc.and_then(positive);
-        if ac.is_some() && ai.is_none() || bc.is_some() && bi.is_none() {
-            self.int(BIN_MOD.into());
-            self.raw_operand(a, ac);
-            self.raw_operand(b, bc);
-            self.put(&[0x10, 1]);
-            return;
-        }
-        if let (Some(x), Some(y)) = (ai, bi) {
-            self.float(f64::from(x % y));
-            return;
-        }
-        if ai.is_none() {
-            self.reg(a);
-            self.put(&[0xfc, 0x03]);
-            self.local_set(ITMP);
-        }
-        if bi.is_none() {
-            self.reg(b);
-            self.put(&[0xfc, 0x03]);
-            self.local_set(ITMP2);
-        }
-        let mut checks = 0;
-        for (r, local, missing) in [(a, ITMP, ai.is_none()), (b, ITMP2, bi.is_none())] {
-            if !missing {
-                continue;
-            }
-            // 丸めて戻った値が等しく、整数が0でなければ正の整数。
-            self.local_get(local);
-            self.local_get(local);
-            self.put(&[0xb8]);
-            self.reg(r);
-            self.put(&[0x61, 0x71]);
-            checks += 1;
-        }
-        if checks == 2 {
-            self.put(&[0x71]);
-        }
-        self.put(&[0x04, F64]);
-        match ai {
-            Some(x) => self.u32_const(x),
-            None => self.local_get(ITMP),
-        }
-        match bi {
-            Some(y) => self.u32_const(y),
-            None => self.local_get(ITMP2),
-        }
-        self.put(&[0x70, 0xb8, 0x05]);
-        self.int(BIN_MOD.into());
-        self.raw_operand(a, ac);
-        self.raw_operand(b, bc);
-        self.put(&[0x10, 1, END]);
-    }
-
-    fn u32_const(&mut self, value: u32) {
-        self.put(&[0x41]);
-        let mut n = value as i32;
-        loop {
-            let byte = (n as u8) & 0x7f;
-            n >>= 7;
-            let done = (n == 0 && byte & 0x40 == 0) || (n == -1 && byte & 0x40 != 0);
-            self.put(&[if done { byte } else { byte | 0x80 }]);
-            if done {
-                break;
-            }
-        }
-    }
 }
 
 /// 繰り返しがない短い作品では、モジュールを呼ぶ手間が計算の短縮を上回る。
@@ -347,19 +273,22 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
     bytes.put(b"\0asm\x01\0\0\0");
     let mut types = Bytes::default();
     types.put(&[
-        5, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
-        F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0, 0x60, 4, I32, I32, I32, I32, 1, I32,
+        6, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
+        F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0, 0x60, 4, I32, I32, I32, I32, 1, I32, 0x60,
+        2, I32, I32, 1, I32,
     ]);
     bytes.section(1, &types);
 
     let mut imports = Bytes::default();
-    imports.put(&[6]);
+    imports.put(&[8]);
     for (name, ty) in [
         ("exec", 0),
         ("binary", 1),
         ("unary", 2),
         ("compare", 1),
         ("exec_many", 4),
+        ("ease", 5),
+        ("draw", 0),
         ("memory", 3),
     ] {
         imports.blob(b"vm");
@@ -397,7 +326,7 @@ pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec
         let ops = code.ops.get(range.start as usize..range.end as usize)?;
         let locals = super::locals::registers(code, ops);
         let mut instructions = Bytes {
-            data: vec![2, 3, I32],
+            data: vec![2, 2, I32],
             locals,
         };
         instructions.uint(instructions.locals.len() as u32 + 2);
@@ -819,6 +748,18 @@ impl Body<'_> {
                 w.put(&[if add { 0xa0 } else { 0xa2 }]);
                 w.local_set(TEMP2);
                 w.put(&[0x20, ITMP, 0x20, TEMP2, 0x39, 3, 0, END]);
+            }
+            Op::Ease(index) => {
+                w.put(&[0x20, 0]);
+                w.int(index);
+                w.put(&[0x10, EASE]);
+                w.trap_if();
+            }
+            Op::Draw(index) => {
+                w.put(&[0x20, 0, 0x20, 1]);
+                w.int(index);
+                w.put(&[0x10, DRAW]);
+                w.trap_if();
             }
             Op::NImm { dst, .. }
             | Op::NCopy { dst, .. }

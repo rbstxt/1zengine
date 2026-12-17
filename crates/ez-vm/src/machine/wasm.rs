@@ -53,6 +53,8 @@ impl WasmFrame {
             ("unary", unary as *const () as u32),
             ("compare", compare as *const () as u32),
             ("exec_many", exec_many as *const () as u32),
+            ("ease", ease as *const () as u32),
+            ("draw", draw as *const () as u32),
         ] {
             let function = table.get(index).ok()?;
             Reflect::set(&env, &name.into(), &function).ok()?;
@@ -240,6 +242,28 @@ extern "C" fn exec_many(
         }
     }
     machine.steps = steps;
+    0
+}
+
+extern "C" fn ease(machine: &mut Machine, index: u32) -> u32 {
+    if fail_exec() {
+        return 1;
+    }
+    let Some(inst) = machine.exec_code().eases.get(index as usize).copied() else {
+        return 1;
+    };
+    machine.exec_ease::<true>(inst);
+    0
+}
+
+extern "C" fn draw(machine: &mut Machine, out: &mut Vec<DrawCommand>, index: u32) -> u32 {
+    if fail_exec() {
+        return 1;
+    }
+    let Some(inst) = machine.exec_code().draws.get(index as usize).copied() else {
+        return 1;
+    };
+    machine.exec_draw(inst, out);
     0
 }
 
