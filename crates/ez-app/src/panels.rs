@@ -112,7 +112,7 @@ impl Panel for StagePanel {
         if self.frame_key != Some(key) {
             frame_error = self.frame_source.frame(seconds, &mut self.commands).err();
             if let Ok(mut state) = self.render_state.lock() {
-                state.set_commands(&self.commands);
+                state.set_commands(&self.commands, seconds);
             }
             self.frame_key = Some(key);
         }
@@ -146,10 +146,18 @@ impl Panel for StagePanel {
             (stage.width() * pixels_per_point).round().max(1.0) as u32,
             (stage.height() * pixels_per_point).round().max(1.0) as u32,
         ];
+        let quality = crate::stage_quality::selected_quality(ui.ctx());
+        let resizing = ui.input(|input| input.pointer.any_down());
         ui.painter().add(stage_paint_callback(
             stage,
             Arc::clone(&self.render_state),
             viewport,
+            [
+                ctx.document.project().stage.width,
+                ctx.document.project().stage.height,
+            ],
+            quality,
+            resizing,
         ));
         ui.painter().rect_stroke(
             stage,

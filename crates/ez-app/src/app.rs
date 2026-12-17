@@ -568,6 +568,7 @@ impl EditorApp {
                     if Self::menu_button(ui, label, true, theme).clicked() {
                         toggle_theme = true;
                     }
+                    crate::stage_quality::menu_ui(ui, theme);
                     if Self::mute_button(ui, self.muted, theme).clicked() {
                         toggle_mute = true;
                     }
