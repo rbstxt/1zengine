@@ -139,11 +139,11 @@ mod tests {
         let mut cc = 0.0f64;
         let mut ys = 0.0f64;
         let mut yc = 0.0f64;
-        for frame in start..end {
+        for (frame, &sample) in samples.iter().enumerate().take(end).skip(start) {
             let phase = 2.0 * std::f64::consts::PI * cycles_per_frame * frame as f64;
             let s = phase.sin();
             let c = phase.cos();
-            let y = f64::from(samples[frame]);
+            let y = f64::from(sample);
             ss += s * s;
             sc += s * c;
             cc += c * c;
