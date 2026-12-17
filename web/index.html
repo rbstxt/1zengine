@@ -3,33 +3,127 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>1zengine</title>
+<title>1zengine v1.0 BETA</title>
 <style>
-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#e9f1fc}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#ff4c4c}
 canvas{display:block;width:100vw;height:100vh;touch-action:none;user-select:none;-webkit-user-select:none}
-#error{position:fixed;inset:0;margin:0;display:grid;place-items:center;padding:2rem;box-sizing:border-box;background:#e9f1fc;color:#4a5565;font:14px/1.6 "Helvetica Neue",Arial,sans-serif;white-space:pre-wrap}
+#loading{position:fixed;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;box-sizing:border-box;padding:2rem;background:#ff4c4c;color:#fff;font:16px/1.5 "Helvetica Neue",Arial,sans-serif;text-align:center}
+#loading[hidden]{display:none}
+.loader-blocks{position:relative;width:125px;height:150px;margin-bottom:12px}
+.loader-block{position:absolute;left:0;opacity:0;animation:loader-block 1.5s ease infinite}
+.loader-block svg{display:block;height:45px;width:auto}
+.loader-block:nth-child(1){top:0}
+.loader-block:nth-child(2){top:41px;animation-delay:.15s}
+.loader-block:nth-child(3){top:82px;animation-delay:.3s}
+@keyframes loader-block{0%{opacity:0;transform:translateY(50px)}100%{opacity:1;transform:translateY(0)}}
+#loading h1{margin:0 0 24px;font-size:32px;line-height:1.2}
+#progress{min-height:1.5em;margin:0 0 12px}
+.bar{width:250px;max-width:70vw;height:8px;border-radius:8px;overflow:hidden;background:rgba(255,255,255,.25)}
+#bar{width:0;height:100%;border-radius:8px;background:#fff}
+#bar.indeterminate{width:30%;animation:indeterminate 1.2s ease-in-out infinite alternate}
+@keyframes indeterminate{from{transform:translateX(-20%)}to{transform:translateX(260%)}}
+#error{position:fixed;inset:0;z-index:3;margin:0;display:grid;place-items:center;padding:2rem;box-sizing:border-box;background:#e9f1fc;color:#4a5565;font:14px/1.6 "Helvetica Neue",Arial,sans-serif;white-space:pre-wrap}
 #error[hidden]{display:none}
 </style>
 </head>
 <body>
 <canvas id="ez-canvas"></canvas>
+<div id="loading" role="status" aria-live="polite">
+  <div class="loader-blocks" aria-hidden="true">
+    <div class="loader-block"><svg width="96px" height="35px" viewBox="0 0 96 35" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><path d="M0,2.46063462 C0,1.10162722 1.1,0 2.457,0 L8.81,0 C9.462,0 10.087,0.259383136 10.548,0.721065089 L14.022,4.20020414 C14.483,4.66188609 15.108,4.92126923 15.76,4.92126923 L23.552,4.92126923 C24.204,4.92126923 24.829,4.66188609 25.29,4.20020414 L28.764,0.721065089 C29.225,0.259383136 29.85,0 30.502,0 L93.364,0 C94.721,0 95.821,1.10162722 95.821,2.46063462 L95.821,27.0669808 C95.821,28.4259882 94.721,29.5276154 93.364,29.5276154 L30.502,29.5276154 C29.85,29.5276154 29.225,29.7869985 28.764,30.2486805 L25.29,33.7278195 C24.829,34.1895015 24.204,34.4488846 23.552,34.4488846 L15.76,34.4488846 C15.108,34.4488846 14.483,34.1895015 14.022,33.7278195 L10.548,30.2486805 C10.087,29.7869985 9.462,29.5276154 8.81,29.5276154 L2.457,29.5276154 C1.1,29.5276154 0,28.4259882 0,27.0669808 L0,2.46063462 Z" id="path-1"></path></defs><g id="Loading-State" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd" transform="translate(-589.000000, -192.000000)"><g id="Animation" transform="translate(589.000000, 192.000000)"><g id="top-block"><use fill-opacity="0.2" fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-1"></use><path stroke-opacity="0.1" stroke="#FFFFFF" stroke-width="1" d="M0.5,2.46063462 L0.5,27.0669808 C0.5,28.1500111 1.37630796,29.0276154 2.457,29.0276154 L8.81,29.0276154 C9.59470527,29.0276154 10.3470032,29.3397564 10.9018146,29.8953885 L14.3758146,33.3745275 C14.7431058,33.7423621 15.2408503,33.9488846 15.76,33.9488846 L23.552,33.9488846 C24.0711497,33.9488846 24.5688942,33.7423621 24.9361854,33.3745275 L28.4101854,29.8953885 C28.9649968,29.3397564 29.7172947,29.0276154 30.502,29.0276154 L93.364,29.0276154 C94.444692,29.0276154 95.321,28.1500111 95.321,27.0669808 L95.321,2.46063462 C95.321,1.37760428 94.444692,0.5 93.364,0.5 L30.502,0.5 C29.9828503,0.5 29.4851058,0.706522508 29.1178146,1.07435707 L25.6438146,4.55349613 C25.0890032,5.10912822 24.3367053,5.42126923 23.552,5.42126923 L15.76,5.42126923 C14.9752947,5.42126923 14.2229968,5.10912822 13.6681854,4.55349613 L10.1941854,1.07435707 C9.82689416,0.706522508 9.32914969,0.5 8.81,0.5 L2.457,0.5 C1.37630796,0.5 0.5,1.37760428 0.5,2.46063462 Z"></path></g></g></g></svg></div>
+    <div class="loader-block"><svg width="68px" height="35px" viewBox="0 0 68 35" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><path d="M0,34.4606346 C0,33.1016272 1.1,32 2.457,32 L8.81,32 C9.462,32 10.087,32.2593831 10.548,32.7210651 L14.022,36.2002041 C14.483,36.6618861 15.108,36.9212692 15.76,36.9212692 L23.552,36.9212692 C24.204,36.9212692 24.829,36.6618861 25.29,36.2002041 L28.764,32.7210651 C29.225,32.2593831 29.85,32 30.502,32 L65.364,32 C66.721,32 67.821,33.1016272 67.821,34.4606346 L67.821,59.0669808 C67.821,60.4259882 66.721,61.5276154 65.364,61.5276154 L30.502,61.5276154 C29.85,61.5276154 29.225,61.7869985 28.764,62.2486805 L25.29,65.7278195 C24.829,66.1895015 24.204,66.4488846 23.552,66.4488846 L15.76,66.4488846 C15.108,66.4488846 14.483,66.1895015 14.022,65.7278195 L10.548,62.2486805 C10.087,61.7869985 9.462,61.5276154 8.81,61.5276154 L2.457,61.5276154 C1.1,61.5276154 0,60.4259882 0,59.0669808 L0,34.4606346 Z" id="path-1"></path></defs><g id="Loading-State" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd" transform="translate(-589.000000, -224.000000)"><g id="Animation" transform="translate(589.000000, 192.000000)"><g id="middle-block"><use fill-opacity="0.2" fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-1"></use><path stroke-opacity="0.1" stroke="#FFFFFF" stroke-width="1" d="M0.5,34.4606346 L0.5,59.0669808 C0.5,60.1500111 1.37630796,61.0276154 2.457,61.0276154 L8.81,61.0276154 C9.59470527,61.0276154 10.3470032,61.3397564 10.9018146,61.8953885 L14.3758146,65.3745275 C14.7431058,65.7423621 15.2408503,65.9488846 15.76,65.9488846 L23.552,65.9488846 C24.0711497,65.9488846 24.5688942,65.7423621 24.9361854,65.3745275 L28.4101854,61.8953885 C28.9649968,61.3397564 29.7172947,61.0276154 30.502,61.0276154 L65.364,61.0276154 C66.444692,61.0276154 67.321,60.1500111 67.321,59.0669808 L67.321,34.4606346 C67.321,33.3776043 66.444692,32.5 65.364,32.5 L30.502,32.5 C29.9828503,32.5 29.4851058,32.7065225 29.1178146,33.0743571 L25.6438146,36.5534961 C25.0890032,37.1091282 24.3367053,37.4212692 23.552,37.4212692 L15.76,37.4212692 C14.9752947,37.4212692 14.2229968,37.1091282 13.6681854,36.5534961 L10.1941854,33.0743571 C9.82689416,32.7065225 9.32914969,32.5 8.81,32.5 L2.457,32.5 C1.37630796,32.5 0.5,33.3776043 0.5,34.4606346 Z"></path></g></g></g></svg></div>
+    <div class="loader-block"><svg width="85px" height="35px" viewBox="0 0 85 35" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><path d="M0,66.4606346 C0,65.1016272 1.1,64 2.457,64 L8.81,64 C9.462,64 10.087,64.2593831 10.548,64.7210651 L14.022,68.2002041 C14.483,68.6618861 15.108,68.9212692 15.76,68.9212692 L23.552,68.9212692 C24.204,68.9212692 24.829,68.6618861 25.29,68.2002041 L28.764,64.7210651 C29.225,64.2593831 29.85,64 30.502,64 L82.364,64 C83.721,64 84.821,65.1016272 84.821,66.4606346 L84.821,91.0669808 C84.821,92.4259882 83.721,93.5276154 82.364,93.5276154 L30.502,93.5276154 C29.85,93.5276154 29.225,93.7869985 28.764,94.2486805 L25.29,97.7278195 C24.829,98.1895015 24.204,98.4488846 23.552,98.4488846 L15.76,98.4488846 C15.108,98.4488846 14.483,98.1895015 14.022,97.7278195 L10.548,94.2486805 C10.087,93.7869985 9.462,93.5276154 8.81,93.5276154 L2.457,93.5276154 C1.1,93.5276154 0,92.4259882 0,91.0669808 L0,66.4606346 Z" id="path-1"></path></defs><g id="Loading-State" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd" transform="translate(-589.000000, -256.000000)"><g id="Animation" transform="translate(589.000000, 192.000000)"><g id="bottom-block"><use fill-opacity="0.2" fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-1"></use><path stroke-opacity="0.1" stroke="#FFFFFF" stroke-width="1" d="M0.5,66.4606346 L0.5,91.0669808 C0.5,92.1500111 1.37630796,93.0276154 2.457,93.0276154 L8.81,93.0276154 C9.59470527,93.0276154 10.3470032,93.3397564 10.9018146,93.8953885 L14.3758146,97.3745275 C14.7431058,97.7423621 15.2408503,97.9488846 15.76,97.9488846 L23.552,97.9488846 C24.0711497,97.9488846 24.5688942,97.7423621 24.9361854,97.3745275 L28.4101854,93.8953885 C28.9649968,93.3397564 29.7172947,93.0276154 30.502,93.0276154 L82.364,93.0276154 C83.444692,93.0276154 84.321,92.1500111 84.321,91.0669808 L84.321,66.4606346 C84.321,65.3776043 83.444692,64.5 82.364,64.5 L30.502,64.5 C29.9828503,64.5 29.4851058,64.7065225 29.1178146,65.0743571 L25.6438146,68.5534961 C25.0890032,69.1091282 24.3367053,69.4212692 23.552,69.4212692 L15.76,69.4212692 C14.9752947,69.4212692 14.2229968,69.1091282 13.6681854,68.5534961 L10.1941854,65.0743571 C9.82689416,64.7065225 9.32914969,64.5 8.81,64.5 L2.457,64.5 C1.37630796,64.5 0.5,65.3776043 0.5,66.4606346 Z"></path></g></g></g></svg></div>
+  </div>
+  <h1>読み込んでいます</h1>
+  <p id="progress">読み込んでいます</p>
+  <div class="bar" aria-hidden="true"><div id="bar" class="indeterminate"></div></div>
+</div>
 <p id="error" role="alert" hidden></p>
 <script type="module">
+const loading = document.getElementById('loading');
+const progress = document.getElementById('progress');
+const bar = document.getElementById('bar');
 const show = (message) => {
+  loading.hidden = true;
   const error = document.getElementById('error');
   error.textContent = message;
   error.hidden = false;
 };
-if (!navigator.gpu) {
-  show('このブラウザーではWebGPUを使えません。WebGPUに対応したブラウザーで、安全な接続（HTTPSまたはlocalhost）から開いてください。');
+const setProgress = (loaded, total) => {
+  const ratio = Math.min(1, loaded / total);
+  const percent = Math.floor(ratio * 100);
+  progress.textContent = `読み込んでいます ${percent}%`;
+  bar.classList.remove('indeterminate');
+  bar.style.width = `${percent}%`;
+};
+const readWasm = async (url) => {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`wasmを読み込めません: ${response.status}`);
+  }
+  const total = Number(response.headers.get('content-length')) || 0;
+  const accurate = total > 0 && !response.headers.get('content-encoding');
+  if (!response.body) {
+    const bytes = await response.arrayBuffer();
+    if (accurate) setProgress(total, total);
+    return new Uint8Array(bytes);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    if (accurate && loaded <= total) setProgress(loaded, total);
+  }
+  const bytes = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  if (accurate) setProgress(total, total);
+  return bytes;
+};
+if (innerWidth < 760 || innerHeight < 480) {
+  show('画面が狭いため、この環境では使えません。PCのブラウザーで開いてください。');
+} else if (!navigator.gpu) {
+  show('このブラウザーはWebGPUに対応していません。最新のChrome、Edge、Safariなどで、安全な接続（HTTPS）から開いてください。');
 } else {
   try {
-    const wasm = await import('./pkg/ez_app.js');
-    await wasm.default();
-    await wasm.start('ez-canvas');
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) {
+      show('WebGPUのアダプターを取得できませんでした。ブラウザーとOSを更新し、GPUを使える環境で開いてください。');
+    } else {
+      const wasm = await import('./pkg/ez_app.js');
+      const compressed = 'DecompressionStream' in window;
+      const wasmUrl = new URL('./pkg/ez_app_bg.wasm', import.meta.url);
+      let bytes;
+      if (compressed) {
+        try {
+          bytes = await readWasm(new URL('./pkg/ez_app_bg.wasm.gz', import.meta.url));
+        } catch (error) {
+          console.warn('圧縮したwasmを読めなかったため、通常のwasmを読み直します', error);
+          bytes = await readWasm(wasmUrl);
+        }
+      } else {
+        bytes = await readWasm(wasmUrl);
+      }
+      if (compressed && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+        progress.textContent = '展開しています';
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+        bytes = await new Response(stream).arrayBuffer();
+      }
+      progress.textContent = '起動しています';
+      await wasm.default(bytes);
+      await wasm.start('ez-canvas');
+      loading.hidden = true;
+    }
   } catch (error) {
     console.error(error);
-    show('1zengineを起動できませんでした。WebGPUが使える環境か確かめてください。');
+    show('1zengineを起動できませんでした。ページを再読み込みしてください。直らないときは、WebGPUに対応した最新のブラウザーで開いてください。');
   }
 }
 </script>

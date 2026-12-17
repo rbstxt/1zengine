@@ -82,6 +82,8 @@ const SHADER: &str = include_str!("shader.wgsl");
 /// ステージの命令を wgpu で描く。`device` と `queue` は呼び出しのたびに受け取る。
 pub struct Renderer {
     pipelines: [wgpu::RenderPipeline; 6],
+    tint: wgpu::RenderPipeline,
+    line_arc: wgpu::RenderPipeline,
     direct: wgpu::RenderPipeline,
     direct_bright: wgpu::RenderPipeline,
     batches: Vec<fill::Batch>,
@@ -271,10 +273,15 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let items = items_buffer(device, 256);
-        // 最初の4頂点は通常の四角形。帯はその後に内外の組を17組置く。
+        // 最初の4頂点は通常の四角形。帯の境界は両側で同じ座標を使い、濃さの印だけ変える。
         let mut vertices = vec![[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
-        for i in 0..=16 {
-            vertices.extend([[i as f32, 0.], [i as f32, 1.]]);
+        for strip in 0..3 {
+            for i in 0..=16 {
+                vertices.extend([
+                    [i as f32, (2 * strip) as f32],
+                    [i as f32, (2 * strip + 1) as f32],
+                ]);
+            }
         }
         let quad = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ez-render/quad"),
@@ -282,8 +289,10 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX,
         });
         let mut indices = vec![0u16, 1, 2, 2, 1, 3];
-        for i in (4..36).step_by(2) {
-            indices.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+        for start in [4, 38, 72] {
+            for i in (start..start + 32).step_by(2) {
+                indices.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+            }
         }
         let index_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ez-render/indices"),
@@ -294,6 +303,8 @@ impl Renderer {
         let atlas = Atlas::new(device);
         let bind = bind_group(device, &layout, &uniform, atlas.texture(), &sampler, &items);
         Self {
+            tint: pipeline("vs_main", "fs_tint"),
+            line_arc: pipeline("vs_main", "fs_line_arc"),
             direct: pipeline("vs_image", "fs_direct"),
             direct_bright: pipeline("vs_image", "fs_direct_bright"),
             pipelines: [
@@ -589,6 +600,22 @@ impl Renderer {
         }
     }
 
+    // 命令が交互に並ぶときも描画回数を増やさず、混在する範囲は従来どおり描く。
+    fn general_pipeline(&self, batch: &fill::Batch) -> &wgpu::RenderPipeline {
+        let commands = &self.drawn[batch.instances.start as usize..batch.instances.end as usize];
+        if self.atlas.bordered && commands.iter().all(|c| c.kind == DrawKind::Tint as u32) {
+            return &self.tint;
+        }
+        if commands.iter().all(|c| {
+            c.kind == DrawKind::Line as u32
+                || c.kind == DrawKind::SoftLine as u32
+                || c.kind == DrawKind::Arc as u32
+        }) {
+            return &self.line_arc;
+        }
+        &self.pipelines[fill::Shader::General as usize]
+    }
+
     pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.range.is_empty() {
             return;
@@ -599,13 +626,14 @@ impl Renderer {
         pass.set_bind_group(0, &self.bind, &[]);
         for batch in &self.batches[self.range.start as usize..self.range.end as usize] {
             let pipeline = match (self.atlas.bordered, batch.shader) {
+                (_, fill::Shader::General) => self.general_pipeline(batch),
                 (true, fill::Shader::Image) => &self.direct,
                 (true, fill::Shader::Bright) => &self.direct_bright,
                 _ => &self.pipelines[batch.shader as usize],
             };
             pass.set_pipeline(pipeline);
             let indices = if batch.shader == fill::Shader::Band {
-                6..102
+                6..294
             } else {
                 0..6
             };
