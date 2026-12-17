@@ -724,7 +724,7 @@ struct EzHooks;
 
 impl Hooks for EzHooks {
     fn context_menu(&self, block: Option<BlockView<'_>>, items: &mut Vec<MenuItem>) {
-        if let Some(block) = block
+        if let Some(block) = &block
             && let Some((builtin, bits)) = parse_builtin_opcode(block.opcode)
         {
             let params = builtin.params();

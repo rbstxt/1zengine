@@ -877,7 +877,7 @@ fn append_outputs(
                 ("=".to_owned(), "set".to_owned()),
                 ("+=".to_owned(), "add".to_owned()),
                 ("*=".to_owned(), "mul".to_owned()),
-                ("join".to_owned(), "join".to_owned()),
+                ("append".to_owned(), "join".to_owned()),
             ],
         ));
         args.push(input(format!("OUTINDEX{index}")));
