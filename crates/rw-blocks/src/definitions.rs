@@ -409,6 +409,11 @@ impl Palette {
             .unwrap_or(Color32::TRANSPARENT)
     }
 
+    /// 本家と比べるときに、同じ色を渡すための元データ。
+    pub(crate) fn json(self) -> &'static Value {
+        self.0
+    }
+
     /// 配置の作り置き可否を分けるためのパレットの指紋。
     pub(crate) fn palette_key(self) -> u64 {
         use std::hash::{Hash, Hasher};

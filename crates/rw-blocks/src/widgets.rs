@@ -4982,33 +4982,6 @@ impl Editor {
         });
     }
 
-    fn activate_edited_optional_shadow(&mut self, id: &str, shadow: Block) {
-        let replacement = self.new_id();
-        self.workspace.blocks.insert(replacement.clone(), shadow);
-        let parent = self.workspace.blocks.iter().find_map(|(parent, block)| {
-            block
-                .inputs
-                .values()
-                .any(|input| input.shadow.as_deref() == Some(id))
-                .then(|| parent.clone())
-        });
-        if let Some(parent) = parent
-            && let Some(block) = self.workspace.blocks.get_mut(&parent)
-        {
-            for input in block.inputs.values_mut() {
-                if input.shadow.as_deref() == Some(id) {
-                    input.shadow = Some(replacement.clone());
-                    input.active = Some(id.to_owned());
-                }
-            }
-        }
-        if let Some(active) = self.workspace.blocks.get_mut(id) {
-            active.shadow = false;
-            active.attrs.remove("ez_none");
-            active.attrs.remove("ez_default");
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn commit_field(
         &mut self,
@@ -5045,12 +5018,6 @@ impl Editor {
             return;
         }
         let previous = (!local).then(|| self.workspace.clone());
-        let optional_shadow = self
-            .workspace
-            .blocks
-            .get(&edit.block)
-            .filter(|block| block.shadow && block.attrs.contains_key("ez_none"))
-            .cloned();
         let previous_text = self
             .workspace
             .blocks
@@ -5095,10 +5062,12 @@ impl Editor {
                 .fields
                 .insert(name, field);
         }
-        if let Some(shadow) = optional_shadow
-            && previous_text.as_deref() != Some(committed_text.as_str())
+        if previous_text.as_deref() != Some(committed_text.as_str())
+            && let Some(block) = self.workspace.blocks.get_mut(&edit.block)
+            && block.attrs.remove("ez_none").is_some()
         {
-            self.activate_edited_optional_shadow(&edit.block, shadow);
+            // 省略していた引数に値を入れた。入力欄のまま、明示した値として扱う。
+            block.attrs.remove("ez_default");
         }
         let mut layout = self.layout_after_edit(ctx, state, palette, [Some(&edit.block), None]);
         if !self.addon_settings.as_deref().is_some_and(|s| s.enabled("no-script-bumping"))

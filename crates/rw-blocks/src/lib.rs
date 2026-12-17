@@ -10,6 +10,7 @@ mod geometry;
 mod input;
 mod layout;
 mod model;
+mod parity;
 mod render;
 mod special_fields;
 mod stack_glow;
@@ -26,6 +27,9 @@ mod widgets;
 pub mod blocks_model {
     pub use crate::model::{Block, Field, IngestReport, Input, Socket, Workspace};
 }
+
+#[doc(hidden)]
+pub use parity::layout_report;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
