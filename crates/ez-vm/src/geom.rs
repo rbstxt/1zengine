@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn geometry_and_color() {
-        let (x, y) = rotate(1.0, 0.0, 90.0, 2.0);
+        let (x, y) = rotate_trig(1.0, 0.0, 0.0, 1.0, 2.0);
         assert_eq!(x, 0.0);
         assert_eq!(y, -2.0);
         assert_eq!(distance(0.0, 0.0, 3.0, 4.0), 5.0);
