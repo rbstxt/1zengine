@@ -175,9 +175,9 @@ impl Lowerer {
 
     fn lower_stmt(&mut self, stmt: &SStmt) -> String {
         match stmt {
-            SStmt::SetVar { id, name, value } => {
+            SStmt::SetVar { id, name: _, value } => {
                 let block = self.add_block("data_setvariableto", None, false);
-                self.set_field(&block, "VARIABLE", json!([name, id]));
+                self.set_field(&block, "VARIABLE", json!(["", id]));
                 let input = self.input_str(value, &block);
                 self.set_input(&block, "VALUE", input);
                 block
@@ -292,33 +292,33 @@ impl Lowerer {
                 );
                 block
             }
-            SStmt::AddToList { id, name, item } => {
+            SStmt::AddToList { id, name: _, item } => {
                 let block = self.add_block("data_addtolist", None, false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
                 let input = self.input_str(item, &block);
                 self.set_input(&block, "ITEM", input);
                 block
             }
-            SStmt::ClearList { id, name } => {
+            SStmt::ClearList { id, name: _ } => {
                 let block = self.add_block("data_deletealloflist", None, false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
                 block
             }
-            SStmt::DeleteList { id, name, index } => {
+            SStmt::DeleteList { id, name: _, index } => {
                 let block = self.add_block("data_deleteoflist", None, false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
                 let index_input = self.input_index(index, &block);
                 self.set_input(&block, "INDEX", index_input);
                 block
             }
             SStmt::ReplaceList {
                 id,
-                name,
+                name: _,
                 index,
                 item,
             } => {
                 let block = self.add_block("data_replaceitemoflist", None, false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
                 let index_input = self.input_index(index, &block);
                 let item_input = self.input_str(item, &block);
                 self.set_input(&block, "INDEX", index_input);
@@ -328,13 +328,13 @@ impl Lowerer {
         }
     }
 
-    fn var_primitive(id: &str, name: &str) -> Value {
-        json!([12, name, id])
+    fn var_primitive(id: &str, _name: &str) -> Value {
+        json!([12, "", id])
     }
 
-    fn var_block(&mut self, id: &str, name: &str, parent: &str) -> String {
+    fn var_block(&mut self, id: &str, _name: &str, parent: &str) -> String {
         let block = self.add_block("data_variable", Some(parent), false);
-        self.set_field(&block, "VARIABLE", json!([name, id]));
+        self.set_field(&block, "VARIABLE", json!(["", id]));
         block
     }
 
@@ -536,21 +536,21 @@ impl Lowerer {
                 self.set_field(&block, "VALUE", json!([name, null]));
                 ExprVal::Block(block)
             }
-            SExpr::ListItem { id, name, index } => {
+            SExpr::ListItem { id, name: _, index } => {
                 let block = self.add_block("data_itemoflist", Some(parent), false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
                 let input = self.input_index(index, &block);
                 self.set_input(&block, "INDEX", input);
                 ExprVal::Block(block)
             }
-            SExpr::ListLen { id, name } => {
+            SExpr::ListLen { id, name: _ } => {
                 let block = self.add_block("data_lengthoflist", Some(parent), false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
                 ExprVal::Block(block)
             }
-            SExpr::ListContains { id, name, item } => {
+            SExpr::ListContains { id, name: _, item } => {
                 let block = self.add_block("data_listcontainsitem", Some(parent), false);
-                self.set_field(&block, "LIST", json!([name, id]));
+                self.set_field(&block, "LIST", json!(["", id]));
                 let input = self.input_str(item, &block);
                 self.set_input(&block, "ITEM", input);
                 ExprVal::Block(block)
