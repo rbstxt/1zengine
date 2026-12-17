@@ -68,6 +68,8 @@ fn measure_costume_frames(assert_partial: bool) {
                     (false, Mode::Reshape) => vec2(8.0, -40.0),
                     _ => vec2(20.0, 20.0),
                 };
+            let mut previous_layers = Vec::new();
+            let mut reused_layers = 0;
             let mut frame = |events| {
                 let mut input = egui::RawInput {
                     screen_rect: Some(outer),
@@ -91,6 +93,16 @@ fn measure_costume_frames(assert_partial: bool) {
                             full += usize::from(delta.image.size() == texture.pixel_size);
                         }
                     }
+                }
+                if !bitmap && mode == Mode::Select && drag
+                    && let Some(scene) = &editor.drag_scene
+                {
+                    let layers: Vec<_> = scene.textures.iter().flatten().map(|tex| tex.handle.id()).collect();
+                    if !layers.is_empty() && previous_layers == layers {
+                        assert!(layers.iter().all(|id| !output.textures_delta.set.contains_key(id)));
+                        reused_layers += 1;
+                    }
+                    previous_layers = layers;
                 }
                 output.drop_without_applying_deltas();
                 let gesture = editor.gesture.as_ref().map(|gesture| &gesture.kind);
@@ -134,6 +146,9 @@ fn measure_costume_frames(assert_partial: bool) {
                 pixels += area;
             }
             if assert_partial {
+                if !bitmap && mode == Mode::Select && drag {
+                    assert!(reused_layers > 0);
+                }
                 continue;
             }
             timings.sort_by(f64::total_cmp);
