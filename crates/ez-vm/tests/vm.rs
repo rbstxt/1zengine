@@ -283,7 +283,8 @@ fn reuse_init(before: &Project, after: &Project) -> bool {
         .reused_init()
 }
 
-fn paint_function(y: f64) -> Function {
+fn paint_function(y: f64, extra: Option<f64>) -> Function {
+    let y = extra.map_or_else(|| num(y), |extra| bin(BinaryOp::Add, num(y), num(extra)));
     func(
         "paint",
         &[],
@@ -298,7 +299,7 @@ fn paint_function(y: f64) -> Function {
                     read("x"),
                     Expr::Clock { clock: Clock::Beat },
                 )),
-                some(num(y)),
+                some(y),
                 some(num(90.0)),
                 some(num(100.0)),
                 some(text("a")),
@@ -308,10 +309,10 @@ fn paint_function(y: f64) -> Function {
     )
 }
 
-fn paint_project(y: f64) -> Project {
+fn paint_project_with_extra(y: f64, extra: Option<f64>) -> Project {
     bare(
         vec![var("x", VarKind::Scalar)],
-        vec![paint_function(y)],
+        vec![paint_function(y, extra)],
         vec![block(1, set("x", num(5.0)))],
         vec![block(
             2,
@@ -326,10 +327,11 @@ fn paint_project(y: f64) -> Project {
     )
 }
 
-#[test]
-fn frame_side_function_edit_reuses_init_and_matches_fresh_frames() {
-    let before = paint_project(23.25);
-    let after = paint_project(24.5);
+fn paint_project(y: f64) -> Project {
+    paint_project_with_extra(y, None)
+}
+
+fn assert_reused_matches_fresh(before: Project, after: Project) {
     let first = Machine::new(Arc::new(Program::compile(&before).unwrap())).unwrap();
     let program = Arc::new(Program::compile(&after).unwrap());
     let mut reused = Machine::with_program(first, Arc::clone(&program)).unwrap();
@@ -344,6 +346,23 @@ fn frame_side_function_edit_reuses_init_and_matches_fresh_frames() {
         assert_eq!(reused_out, fresh_out);
         assert!(!reused_out.is_empty());
     }
+}
+
+#[test]
+fn frame_side_function_edit_reuses_init_and_matches_fresh_frames() {
+    assert_reused_matches_fresh(paint_project(23.25), paint_project(24.5));
+}
+
+#[test]
+fn frame_constant_count_increase_and_decrease_reuse_init() {
+    assert_reused_matches_fresh(
+        paint_project_with_extra(2.0, None),
+        paint_project_with_extra(2.0, Some(0.5)),
+    );
+    assert_reused_matches_fresh(
+        paint_project_with_extra(3.0, Some(0.5)),
+        paint_project_with_extra(3.0, None),
+    );
 }
 
 #[test]
