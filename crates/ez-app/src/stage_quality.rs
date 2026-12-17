@@ -153,7 +153,7 @@ pub fn header_ui(ui: &mut Ui, area: Rect, theme: &Theme) {
         pos2(area.right() - 8.0 - width, area.center().y - height * 0.5),
         vec2(width, height),
     );
-    let response = ui.interact(rect, egui::Id::new("stage-quality"), Sense::click());
+    let response = ui.interact(rect, egui::Id::unique("stage-quality"), Sense::click());
     if response.hovered() {
         ui.painter().rect_filled(rect, 3.0, theme.looks_transparent);
     }
