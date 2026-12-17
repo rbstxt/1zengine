@@ -167,6 +167,7 @@ fn func(
     Function {
         name: name.into(),
         params: params.iter().map(|item| (*item).into()).collect(),
+        template: None,
         outputs: outputs.iter().map(|item| (*item).into()).collect(),
         locals: locals.iter().map(|item| (*item).into()).collect(),
         body,

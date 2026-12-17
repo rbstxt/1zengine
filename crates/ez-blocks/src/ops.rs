@@ -118,6 +118,7 @@ pub fn create_function(
     project.functions.push(Function {
         name,
         params,
+        template: None,
         outputs: Vec::new(),
         locals: Vec::new(),
         body: Vec::new(),
@@ -411,7 +412,7 @@ fn rename_function_in_stmt(stmt: &mut Stmt, old: &str, new: &str) {
     }
 }
 
-fn function_used_in_blocks(blocks: &[Block], name: &str) -> bool {
+pub(crate) fn function_used_in_blocks(blocks: &[Block], name: &str) -> bool {
     blocks
         .iter()
         .any(|block| function_used_in_stmt(&block.stmt, name))
@@ -478,6 +479,7 @@ mod tests {
                 Function {
                     name: "use score".to_owned(),
                     params: Vec::new(),
+                    template: None,
                     outputs: Vec::new(),
                     locals: Vec::new(),
                     body: vec![assign_score(2)],
@@ -486,6 +488,7 @@ mod tests {
                 Function {
                     name: "shadow score".to_owned(),
                     params: Vec::new(),
+                    template: None,
                     outputs: Vec::new(),
                     locals: vec!["score".to_owned()],
                     body: vec![assign_score(3)],

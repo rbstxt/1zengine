@@ -151,6 +151,9 @@ pub(super) struct Procedure {
     warp: bool,
     pub(super) editing: Option<String>,
     return_kind: Option<String>,
+    output_text: String,
+    outputs_enabled: bool,
+    extra_attrs: BTreeMap<String, String>,
     focus_part: Option<usize>,
     /// Persists the focused/selected part across mousedown -> mouseup on `<`/`>` arrows and Add cards.
     selected_part: Option<usize>,
@@ -169,6 +172,9 @@ impl Default for Procedure {
             warp: false,
             editing: None,
             return_kind: None,
+            output_text: String::new(),
+            outputs_enabled: false,
+            extra_attrs: BTreeMap::new(),
             focus_part: Some(0),
             selected_part: Some(0),
             pan: Vec2::ZERO,
@@ -206,6 +212,19 @@ impl Procedure {
             }
         }
         let focus_part = parts.len().checked_sub(1);
+        let outputs: Vec<String> = mutation
+            .attr("ezoutputs")
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default();
+        let extra_attrs = mutation
+            .attrs
+            .iter()
+            .filter(|(key, _)| {
+                key.starts_with("ez")
+                    && !matches!(key.as_str(), "ezoutputs" | "ezgenerated" | "ezname")
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
         Self {
             parts,
             focus_part,
@@ -214,6 +233,9 @@ impl Procedure {
             warp: mutation.attr("warp") == Some("true"),
             editing: Some(code.to_owned()),
             return_kind: mutation.attr("return").map(str::to_owned),
+            output_text: outputs.join(", "),
+            outputs_enabled: false,
+            extra_attrs,
         }
     }
 
@@ -246,6 +268,21 @@ impl Procedure {
         ]);
         if let Some(value) = &self.return_kind {
             mutation.attrs.insert("return".into(), value.clone());
+        }
+        for (key, value) in &self.extra_attrs {
+            mutation.attrs.insert(key.clone(), value.clone());
+        }
+        if self.outputs_enabled {
+            let outputs: Vec<String> = self
+                .output_text
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect();
+            mutation
+                .attrs
+                .insert("ezoutputs".into(), json!(outputs).to_string());
         }
         mutation
     }
@@ -4867,6 +4904,7 @@ impl Editor {
         // variable monitors behind the dialog (`popup-over-stage`).
         rw_theme::register_foreground_popup(ui.ctx(), ui.ctx().content_rect());
         if let Dialog::Procedure(procedure) = &mut dialog {
+            procedure.outputs_enabled |= self.procedure_outputs_enabled;
             let (accepted, cancelled) = self.show_procedure_dialog(ui, theme, procedure);
             if !cancelled && (!accepted || !self.submit_dialog(&dialog, state, rt)) {
                 self.dialog = Some(dialog);

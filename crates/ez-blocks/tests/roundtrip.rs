@@ -440,6 +440,7 @@ fn sample_project() -> Project {
             Function {
                 name: "system fn".to_owned(),
                 params: Vec::new(),
+                template: None,
                 outputs: Vec::new(),
                 locals: Vec::new(),
                 body: vec![Block {
@@ -451,6 +452,7 @@ fn sample_project() -> Project {
             Function {
                 name: "user fn".to_owned(),
                 params: vec!["amount".to_owned(), "word".to_owned()],
+                template: None,
                 outputs: vec!["out".to_owned(), "out2".to_owned()],
                 locals: vec!["local".to_owned()],
                 body: user_body,
@@ -459,6 +461,7 @@ fn sample_project() -> Project {
             Function {
                 name: "library fn".to_owned(),
                 params: Vec::new(),
+                template: None,
                 outputs: Vec::new(),
                 locals: Vec::new(),
                 body: vec![Block {
@@ -683,24 +686,22 @@ fn renaming_a_function_hat_updates_calls() {
     let project = sample_project();
     let document = document_for_project(&project, &BTreeMap::new());
     let xml = document.workspace_xml.replace(
-        r#"<field name="NAME">user fn</field>"#,
-        r#"<field name="NAME">renamed fn</field>"#,
+        r#"proccode="user fn %s %s""#,
+        r#"proccode="renamed fn %s %s""#,
     );
     assert_ne!(xml, document.workspace_xml);
     let workspace = Workspace::parse(&xml).expect("XML が読める");
     let (changed, _) = project_from_workspace(&workspace, &project, &BTreeMap::new());
-    assert!(
-        changed.functions.iter().any(|function| {
-            function.role == FunctionRole::User && function.name == "renamed fn"
-        })
-    );
+    assert!(changed.functions.iter().any(|function| {
+        function.role == FunctionRole::User && function.name == "renamed fn amount word"
+    }));
     let calls_renamed = changed.init.iter().any(|block| {
         let Stmt::If { then, .. } = &block.stmt else {
             return false;
         };
-        then.iter().any(
-            |block| matches!(&block.stmt, Stmt::Call { function, .. } if function == "renamed fn"),
-        )
+        then.iter().any(|block| {
+            matches!(&block.stmt, Stmt::Call { function, .. } if function == "renamed fn amount word")
+        })
     });
     assert!(calls_renamed);
 }
@@ -780,8 +781,8 @@ fn renaming_a_function_in_its_section_updates_calls_elsewhere() {
     let section = BlockSection::Function(1);
     let document = document_for_section(&project, section, &BTreeMap::new());
     let xml = document.workspace_xml.replace(
-        r#"<field name="NAME">user fn</field>"#,
-        r#"<field name="NAME">section rename</field>"#,
+        r#"proccode="user fn %s %s""#,
+        r#"proccode="section rename %s %s""#,
     );
     assert_ne!(xml, document.workspace_xml);
     let workspace = Workspace::parse(&xml).expect("XML が読める");
@@ -791,15 +792,40 @@ fn renaming_a_function_in_its_section_updates_calls_elsewhere() {
         changed
             .functions
             .iter()
-            .any(|function| function.name == "section rename")
+            .any(|function| function.name == "section rename amount word")
     );
     let calls_renamed = changed.init.iter().any(|block| {
         let Stmt::If { then, .. } = &block.stmt else {
             return false;
         };
-        then.iter().any(
-            |block| matches!(&block.stmt, Stmt::Call { function, .. } if function == "section rename"),
-        )
+        then.iter().any(|block| {
+            matches!(&block.stmt, Stmt::Call { function, .. } if function == "section rename amount word")
+        })
     });
     assert!(calls_renamed);
+}
+
+#[test]
+fn template_survives_a_section_roundtrip() {
+    let mut project = sample_project();
+    let function = project
+        .functions
+        .iter_mut()
+        .find(|function| function.name == "user fn")
+        .expect("user fn");
+    function.template = Some("Line ( %s , %s )".to_owned());
+    function.name = "Line ( amount , word )".to_owned();
+    let section = BlockSection::Function(1);
+    let document = document_for_section(&project, section, &BTreeMap::new());
+    assert!(document.workspace_xml.contains("Line ( %s , %s )"));
+    assert!(!document.workspace_xml.contains("ezgenerated"));
+    let workspace = Workspace::parse(&document.workspace_xml).expect("XML が読める");
+    let (roundtrip, _) =
+        project_from_section_workspace(&workspace, &project, &BTreeMap::new(), section);
+    assert_eq!(
+        roundtrip.functions[1].template,
+        project.functions[1].template
+    );
+    assert_eq!(roundtrip.functions[1].name, project.functions[1].name);
+    assert_eq!(roundtrip.functions[1].params, project.functions[1].params);
 }

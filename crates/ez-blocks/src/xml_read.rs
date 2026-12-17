@@ -10,11 +10,12 @@ use rw_blocks::blocks_model::{Block as WorkspaceBlock, Workspace};
 
 use crate::BlockSection;
 use crate::definitions::{color_field_name, menu_field, param_input, time_field};
+use crate::ops::function_used_in_blocks;
 use crate::schema::{
     OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_from_key, clock_from_key, color_bit, expr_key,
-    hex_to_hsva, is_color_start, is_time_pair, math_from_key, menu_bit, parse_assign_opcode,
-    parse_binary_opcode, parse_block_ref, parse_builtin_opcode, parse_call_opcode,
-    parse_time_range,
+    fallback_proccode, function_name_from_proccode, hex_to_hsva, is_color_start, is_time_pair,
+    math_from_key, menu_bit, parse_assign_opcode, parse_binary_opcode, parse_block_ref,
+    parse_builtin_opcode, parse_call_opcode, parse_time_range,
 };
 
 #[derive(Clone, Debug)]
@@ -91,11 +92,20 @@ fn workspace_to_project_inner(
     let mut functions = Vec::new();
     for (index, original) in base.functions.iter().enumerate() {
         if original.role == FunctionRole::User {
-            functions.push(
-                replacements
-                    .remove(&index)
-                    .unwrap_or_else(|| original.clone()),
-            );
+            if let Some(replacement) = replacements.remove(&index) {
+                functions.push(replacement);
+                continue;
+            }
+            let deleted_here = section == Some(BlockSection::Function(index));
+            let used = function_used_in_blocks(&base.init, &original.name)
+                || function_used_in_blocks(&base.frame, &original.name)
+                || base
+                    .functions
+                    .iter()
+                    .any(|function| function_used_in_blocks(&function.body, &original.name));
+            if !deleted_here || used {
+                functions.push(original.clone());
+            }
         } else {
             functions.push(original.clone());
         }
@@ -110,7 +120,10 @@ fn workspace_to_project_inner(
         let Some(block) = workspace.blocks.get(root) else {
             continue;
         };
-        if matches!(block.opcode.as_str(), OP_INIT | OP_FRAME | OP_FUNCTION) {
+        if matches!(
+            block.opcode.as_str(),
+            OP_INIT | OP_FRAME | OP_FUNCTION | "procedures_definition"
+        ) {
             continue;
         }
         if is_statement_opcode(&block.opcode) {
@@ -360,34 +373,77 @@ fn function_sentinels(workspace: &Workspace, base: &Project) -> Vec<(usize, Stri
         let Some(block) = workspace.blocks.get(root) else {
             continue;
         };
-        if block.opcode != OP_FUNCTION {
+        if block.opcode == OP_FUNCTION {
+            // 移行前のワークスペースだけを読む保険。新しく書く帽子は procedures_definition。
+            let index = attr(block, "ez_index")
+                .and_then(|index| index.parse::<usize>().ok())
+                .unwrap_or(base.functions.len() + result.len());
+            let name = field(block, "NAME")
+                .filter(|name| !name.is_empty())
+                .or_else(|| attr(block, "ez_name").map(str::to_owned))
+                .unwrap_or_default();
+            result.push((
+                index,
+                root.clone(),
+                Function {
+                    name,
+                    params: json_list(block, "ez_params"),
+                    template: None,
+                    outputs: json_list(block, "ez_outputs"),
+                    locals: json_list(block, "ez_locals"),
+                    body: Vec::new(),
+                    role: FunctionRole::User,
+                },
+            ));
             continue;
         }
-        let index = attr(block, "ez_index")
+        if block.opcode != "procedures_definition" {
+            continue;
+        }
+        let Some(prototype_id) = block
+            .inputs
+            .get("custom_block")
+            .and_then(|input| input.visible())
+        else {
+            continue;
+        };
+        let Some(prototype) = workspace.blocks.get(prototype_id) else {
+            continue;
+        };
+        let mutation = prototype.mutation.as_ref();
+        let mutation_attr = |key: &str| mutation.and_then(|mutation| mutation.attr(key));
+        let index = mutation_attr("ezindex")
+            .or_else(|| attr(block, "ez_index"))
             .and_then(|index| index.parse::<usize>().ok())
             .unwrap_or(base.functions.len() + result.len());
-        let mut name = field(block, "NAME")
-            .filter(|name| !name.is_empty())
-            .or_else(|| attr(block, "ez_name").map(str::to_owned))
+        let proccode = mutation_attr("proccode").unwrap_or("block name");
+        let params: Vec<String> = mutation_attr("argumentnames")
+            .and_then(|json| serde_json::from_str::<Vec<String>>(json).ok())
             .unwrap_or_default();
-        let duplicate = base
-            .functions
-            .iter()
-            .enumerate()
-            .any(|(other, function)| other != index && function.name == name);
-        if (name.is_empty() || duplicate)
-            && let Some(original) = base.functions.get(index)
-        {
-            name.clone_from(&original.name);
-        }
+        let stored_name = mutation_attr("ezname");
+        // 帽子の proccode が保存した名前から作った形のときだけ、元の名前と template なしを保つ。
+        // proccode を編集したらそちらが正になる。
+        let generated = mutation_attr("ezgenerated") == Some("1")
+            && stored_name.is_some_and(|name| fallback_proccode(name, &params) == proccode);
+        let name = if generated {
+            stored_name.map(str::to_owned).unwrap_or_default()
+        } else {
+            function_name_from_proccode(proccode, &params)
+        };
+        let mutation_list = |key: &str| {
+            mutation_attr(key)
+                .and_then(|json| serde_json::from_str::<Vec<String>>(json).ok())
+                .unwrap_or_default()
+        };
         result.push((
             index,
             root.clone(),
             Function {
                 name,
-                params: json_list(block, "ez_params"),
-                outputs: json_list(block, "ez_outputs"),
-                locals: json_list(block, "ez_locals"),
+                params,
+                template: (!generated).then(|| proccode.to_owned()),
+                outputs: mutation_list("ezoutputs"),
+                locals: mutation_list("ezlocals"),
                 body: Vec::new(),
                 role: FunctionRole::User,
             },
@@ -838,6 +894,11 @@ fn parse_expr(workspace: &Workspace, block: &WorkspaceBlock) -> Expr {
                     Expr::Num { value: 1.0 },
                 ))),
             },
+        },
+        "argument_reporter_string_number" | "argument_reporter_boolean" => Expr::Arg {
+            name: field(block, "VALUE")
+                .or_else(|| field(block, "NAME"))
+                .unwrap_or_default(),
         },
         "ez_arg" => Expr::Arg {
             name: field(block, "NAME").unwrap_or_default(),

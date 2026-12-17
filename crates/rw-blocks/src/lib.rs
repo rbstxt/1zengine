@@ -447,6 +447,8 @@ pub struct Editor {
     /// out around the removed stack's origin; `lib.rs` paints it shrinking and sliding down for
     /// 150 ms, exactly like the SVG clone the reference appends to the parent SVG.
     disposing: Vec<Disposing>,
+    /// 1z の関数出力名を手続きダイアログで編集する。
+    procedure_outputs_enabled: bool,
     /// `input.time` of the last `show`, so an interaction handler can stamp an animation start
     /// the way `new Date` does inside `BlockAnimations.disposeUiEffect`
     /// (scratch-blocks/core/block_animations.js:49).
@@ -607,6 +609,7 @@ impl Editor {
             ingest_notice_generation: None,
             bubble_raster: widgets::BubbleRaster::default(),
             disposing: Vec::new(),
+            procedure_outputs_enabled: false,
             last_time: 0.0,
         }
     }
@@ -703,6 +706,32 @@ impl Editor {
     /// undo/redo を埋め込み側に任せる。キーは消費せず、右クリックの履歴項目も出さない。
     pub fn set_external_history(&mut self, external: bool) {
         self.external_history = external;
+    }
+
+    /// 手続きダイアログに 1z 固有の出力名欄を足す。
+    pub fn set_procedure_outputs_enabled(&mut self, enabled: bool) {
+        self.procedure_outputs_enabled = enabled;
+    }
+
+    /// 今のワークスペースにある定義の編集ダイアログを開く。
+    pub fn edit_procedure_definition(&mut self, id: &str) -> bool {
+        let mutation = self
+            .workspace
+            .blocks
+            .get(id)
+            .filter(|block| block.opcode == "procedures_definition")
+            .and_then(|block| block.inputs.get("custom_block"))
+            .and_then(|input| input.visible())
+            .and_then(|prototype| self.workspace.blocks.get(prototype))
+            .and_then(|prototype| prototype.mutation.clone());
+        if let Some(mutation) = mutation {
+            self.dialog = Some(widgets::Dialog::Procedure(
+                widgets::Procedure::from_mutation(&mutation),
+            ));
+            true
+        } else {
+            false
+        }
     }
 
     pub fn take_addon_actions(&mut self) -> Vec<AddonAction> {

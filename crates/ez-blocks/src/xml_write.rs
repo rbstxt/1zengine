@@ -10,10 +10,11 @@ use ez_core::{
 use crate::BlockSection;
 use crate::definitions::{color_field_name, menu_field, param_input, time_field};
 use crate::schema::{
-    OP_FRAME, OP_FUNCTION, OP_INIT, ROOT_FRAME, ROOT_INIT, TIME_BIT, assign_key, assign_opcode,
+    OP_FRAME, OP_INIT, ProcPart, ROOT_FRAME, ROOT_INIT, TIME_BIT, assign_key, assign_opcode,
     binary_opcode, block_ref, builtin_features, builtin_opcode, call_opcode, clock_key, color_bit,
-    default_expr, effective_num, effective_text, expr_key, format_time_range, hsva_to_hex,
-    is_color_start, is_time_pair, math_key, menu_bit, number_text, root_function,
+    default_expr, effective_num, effective_text, expr_key, format_time_range, function_proccode,
+    hsva_to_hex, is_color_start, is_time_pair, math_key, menu_bit, number_text, parse_proccode,
+    root_function,
 };
 
 pub(crate) type Positions = BTreeMap<String, (f32, f32)>;
@@ -140,28 +141,87 @@ fn write_function_section(
     else {
         return;
     };
-    let params = serde_json::to_string(&function.params).unwrap_or_else(|_| "[]".to_owned());
+    let root = root_function(index);
+    let prototype = format!("{root}_prototype");
+    let proccode = function_proccode(function);
+    let parts = parse_proccode(&proccode);
+    let kinds: Vec<char> = parts
+        .iter()
+        .filter_map(|part| match part {
+            ProcPart::Arg(kind) => Some(*kind),
+            ProcPart::Label(_) => None,
+        })
+        .collect();
+    let ids: Vec<String> = (0..function.params.len())
+        .map(|index| format!("arg{index}"))
+        .collect();
+    let defaults: Vec<&str> = (0..function.params.len())
+        .map(|index| {
+            if kinds.get(index) == Some(&'b') {
+                "false"
+            } else {
+                ""
+            }
+        })
+        .collect();
+    let argument_ids = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_owned());
+    let argument_names =
+        serde_json::to_string(&function.params).unwrap_or_else(|_| "[]".to_owned());
+    let argument_defaults = serde_json::to_string(&defaults).unwrap_or_else(|_| "[]".to_owned());
     let outputs = serde_json::to_string(&function.outputs).unwrap_or_else(|_| "[]".to_owned());
     let locals = serde_json::to_string(&function.locals).unwrap_or_else(|_| "[]".to_owned());
-    let attrs = [
-        ("ez_index".to_owned(), index.to_string()),
-        ("ez_name".to_owned(), function.name.clone()),
-        ("ez_params".to_owned(), params),
-        ("ez_outputs".to_owned(), outputs),
-        ("ez_locals".to_owned(), locals),
-    ];
-    let fields = [
-        ("NAME".to_owned(), function.name.clone()),
-        ("PARAMS".to_owned(), function_signature(function)),
-    ];
-    writer.write_section(
-        &root_function(index),
-        OP_FUNCTION,
-        position,
-        &attrs,
-        &fields,
-        &function.body,
-    );
+
+    writer.out.push_str("<block");
+    push_attr(&mut writer.out, "id", &root);
+    push_attr(&mut writer.out, "type", "procedures_definition");
+    push_attr(&mut writer.out, "x", &number_text(f64::from(position.0)));
+    push_attr(&mut writer.out, "y", &number_text(f64::from(position.1)));
+    writer.out.push('>');
+    writer.out.push_str("<statement");
+    push_attr(&mut writer.out, "name", "custom_block");
+    writer.out.push('>');
+    writer.out.push_str("<shadow");
+    push_attr(&mut writer.out, "id", &prototype);
+    push_attr(&mut writer.out, "type", "procedures_prototype");
+    writer.out.push('>');
+    writer.out.push_str("<mutation");
+    push_attr(&mut writer.out, "proccode", &proccode);
+    push_attr(&mut writer.out, "argumentids", &argument_ids);
+    push_attr(&mut writer.out, "argumentnames", &argument_names);
+    push_attr(&mut writer.out, "argumentdefaults", &argument_defaults);
+    push_attr(&mut writer.out, "warp", "false");
+    push_attr(&mut writer.out, "ezindex", &index.to_string());
+    push_attr(&mut writer.out, "ezoutputs", &outputs);
+    push_attr(&mut writer.out, "ezlocals", &locals);
+    if function.template.is_none() {
+        push_attr(&mut writer.out, "ezgenerated", "1");
+        push_attr(&mut writer.out, "ezname", &function.name);
+    }
+    writer.out.push_str("/>");
+    for (index, (id, name)) in ids.iter().zip(&function.params).enumerate() {
+        let boolean = kinds.get(index) == Some(&'b');
+        let reporter = if boolean {
+            "argument_reporter_boolean"
+        } else {
+            "argument_reporter_string_number"
+        };
+        writer.out.push_str("<value");
+        push_attr(&mut writer.out, "name", id);
+        writer.out.push('>');
+        writer.out.push_str("<shadow");
+        push_attr(&mut writer.out, "id", &format!("{prototype}_{id}"));
+        push_attr(&mut writer.out, "type", reporter);
+        writer.out.push('>');
+        writer.write_field("VALUE", name);
+        writer.out.push_str("</shadow></value>");
+    }
+    writer.out.push_str("</shadow></statement>");
+    if !function.body.is_empty() {
+        writer.out.push_str("<next>");
+        writer.write_chain(&function.body);
+        writer.out.push_str("</next>");
+    }
+    writer.out.push_str("</block>");
 }
 
 fn script_height(body: &[ProjectBlock]) -> f32 {
@@ -182,20 +242,6 @@ fn chain_height(blocks: &[ProjectBlock]) -> f32 {
             48.0 + nested
         })
         .sum()
-}
-
-fn function_signature(function: &ez_core::Function) -> String {
-    let mut parts = Vec::new();
-    if !function.params.is_empty() {
-        parts.push(format!("引数 {}", function.params.join(", ")));
-    }
-    if !function.outputs.is_empty() {
-        parts.push(format!("出力 {}", function.outputs.join(", ")));
-    }
-    if !function.locals.is_empty() {
-        parts.push(format!("ローカル {}", function.locals.join(", ")));
-    }
-    parts.join(" / ")
 }
 
 fn position(positions: &Positions, id: &str, fallback: (f32, f32)) -> (f32, f32) {
@@ -445,7 +491,7 @@ impl Writer<'_> {
                     self.write_required_input(id, "INDEX", index);
                 }
             }
-            Expr::Arg { name } => self.write_field("NAME", name),
+            Expr::Arg { name } => self.write_field("VALUE", name),
             Expr::Clock { clock } => self.write_field("CLOCK", clock_key(*clock)),
             Expr::Binary { a, b, .. } => {
                 self.write_required_input(id, "A", a);
@@ -626,7 +672,7 @@ fn expr_opcode(project: Option<&Project>, expr: &Expr) -> String {
                 "data_variable".to_owned()
             }
         }
-        Expr::Arg { .. } => "ez_arg".to_owned(),
+        Expr::Arg { .. } => "argument_reporter_string_number".to_owned(),
         Expr::Clock { .. } => "ez_clock".to_owned(),
         Expr::Binary { kind, .. } => binary_opcode(*kind),
         Expr::Not { .. } => "ez_not".to_owned(),
@@ -995,19 +1041,6 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
             outputs,
         }));
     }
-    let mut seen_params = std::collections::BTreeSet::new();
-    for name in project
-        .functions
-        .iter()
-        .filter(|function| function.role == FunctionRole::User)
-        .flat_map(|function| &function.params)
-        .filter(|name| seen_params.insert((**name).clone()))
-    {
-        functions.push(sampler.expr(Expr::Arg {
-            name: (*name).clone(),
-        }));
-    }
-
     let mut xml = String::from("<xml>");
     push_category(&mut xml, "looks", "イージング", &easing, &[]);
     push_category(&mut xml, "pen", "描画", &drawing, &[]);
@@ -1020,7 +1053,7 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
         "more",
         "My Blocks",
         &functions,
-        &[("Manage functions", "EZ_MANAGE_FUNCTIONS")],
+        &[("Make a Block", "MAKE_A_PROCEDURE")],
     );
     xml.push_str("</xml>");
     xml

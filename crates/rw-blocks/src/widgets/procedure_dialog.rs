@@ -158,12 +158,18 @@ impl Editor {
                 // the host font has a shorter strut. The individual buttons use CSS box heights.
                 let default_button = layout("Cancel", style, Overflow::Visible);
                 let button_height = 42.0 + button_ascent + button_descent - default_button.size.y;
+                let outputs_row_height = if procedure.outputs_enabled {
+                    28.0 + ROW_GAP
+                } else {
+                    0.0
+                };
                 let height = 50.0
                     + 200.0
                     + 2.0 * BODY_PADDING
                     + card_height
                     + ROW_GAP
                     + checkbox_height
+                    + outputs_row_height
                     + ROW_GAP
                     + button_height;
                 let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -406,7 +412,43 @@ impl Editor {
                 // The borderless OK button sits 1px inside the Cancel box on their
                 // shared baseline (custom-procedures.css and modal-make-a-block/layout.json).
                 // Use the CSS box heights so the border adds one pixel on either side.
-                let button_top = content.top() + card_height + ROW_GAP + checkbox_height + ROW_GAP;
+                let mut button_top =
+                    content.top() + card_height + ROW_GAP + checkbox_height + ROW_GAP;
+                if procedure.outputs_enabled {
+                    let row = Rect::from_min_size(
+                        pos2(content.left(), button_top),
+                        vec2(content.width(), 28.0),
+                    );
+                    let label = "Outputs (comma-separated)";
+                    render::paint_text(
+                        ui.painter(),
+                        row.left_center(),
+                        Align2::LEFT_CENTER,
+                        label,
+                        label_style,
+                        theme.ui_modal_foreground,
+                    );
+                    let label_width = rw_theme::text::measure(ui.ctx(), label, label_style).x;
+                    let edit_rect = Rect::from_min_size(
+                        pos2(row.left() + label_width + 12.0, row.top() + 2.0),
+                        vec2((row.width() - label_width - 12.0).max(80.0), 24.0),
+                    );
+                    ui.painter().rect(
+                        edit_rect,
+                        4.0,
+                        Color32::WHITE,
+                        Stroke::new(1.0, theme.ui_black_transparent),
+                        StrokeKind::Inside,
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut procedure.output_text)
+                                .desired_width(edit_rect.width() - 8.0)
+                                .margin(Margin::symmetric(4, 2)),
+                        );
+                    });
+                    button_top += outputs_row_height;
+                }
                 let baseline = button_top + 14.0 + button_ascent;
                 let ok_rect = Rect::from_min_size(
                     pos2(

@@ -735,6 +735,7 @@ fn random_function(rng: &mut Rng) -> Function {
     Function {
         name: "f0".to_owned(),
         params: vec!["p0".to_owned(), "p1".to_owned()],
+        template: None,
         outputs: vec!["o0".to_owned()],
         locals: vec!["lc".to_owned()],
         body,

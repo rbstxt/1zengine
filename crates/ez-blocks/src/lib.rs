@@ -33,7 +33,7 @@ use convert::root_positions;
 use definitions::{param_input, time_field};
 use schema::{
     TIME_BIT, block_ref, builtin_features, is_time_pair, number_text, parse_block_ref,
-    parse_builtin_opcode,
+    parse_builtin_opcode, parse_call_opcode,
 };
 use xml_write::toolbox_xml_with_tmp;
 
@@ -88,8 +88,9 @@ pub struct BlocksEditor {
     reveal_pending: Option<BlockId>,
     section_switch_pending: bool,
     pending_events: Vec<BlocksEvent>,
-    manage: Option<ManageDialog>,
     show_tmp_variables: bool,
+    pending_function_focus: Option<usize>,
+    pending_function_edit: Option<usize>,
 }
 
 impl BlocksEditor {
@@ -97,6 +98,7 @@ impl BlocksEditor {
         let mut editor = Editor::new(format);
         editor.set_hooks(Some(Arc::new(EzHooks)));
         editor.set_external_history(true);
+        editor.set_procedure_outputs_enabled(true);
         editor.set_extension_button_visible(false);
         editor.set_category_click_collapses_flyout(true);
         let section = BlockSection::Frame;
@@ -117,8 +119,9 @@ impl BlocksEditor {
             reveal_pending: None,
             section_switch_pending: false,
             pending_events: Vec::new(),
-            manage: None,
             show_tmp_variables: false,
+            pending_function_focus: None,
+            pending_function_edit: None,
         };
         this.reload();
         this
@@ -257,6 +260,7 @@ impl BlocksEditor {
     pub fn show_with_theme(&mut self, ui: &mut egui::Ui, theme: &Theme) -> Vec<BlocksEvent> {
         self.sync_targets();
         self.ensure_loaded();
+        self.finish_pending_function_action();
         self.runtime.begin();
         self.editor
             .show(ui, &mut self.state, &mut self.runtime, theme);
@@ -305,8 +309,6 @@ impl BlocksEditor {
 
         for action in extension_actions {
             match action.as_str() {
-                "EZ_MANAGE_VARIABLES" => self.open_manage(ManageKind::Variables),
-                "EZ_MANAGE_FUNCTIONS" => self.open_manage(ManageKind::Functions),
                 "EZ_TOGGLE_TMP_VARIABLES" => {
                     self.show_tmp_variables = !self.show_tmp_variables;
                     self.editor.set_toolbox_xml(Some(toolbox_xml_with_tmp(
@@ -319,11 +321,25 @@ impl BlocksEditor {
         }
         for AddonAction { id, block_id, .. } in self.editor.take_addon_actions() {
             match id.as_str() {
-                "ez_manage_variables" => self.open_manage(ManageKind::Variables),
-                "ez_manage_functions" => self.open_manage(ManageKind::Functions),
                 "ez_expand_inputs" => {
                     if let Some(block_id) = block_id {
                         self.expand_inputs(&block_id);
+                    }
+                }
+                "ez_edit_function" => {
+                    if let Some(index) = block_id
+                        .as_deref()
+                        .and_then(|block| self.call_function_index(block))
+                    {
+                        self.open_function(index, true);
+                    }
+                }
+                "ez_go_to_function_definition" => {
+                    if let Some(index) = block_id
+                        .as_deref()
+                        .and_then(|block| self.call_function_index(block))
+                    {
+                        self.open_function(index, false);
                     }
                 }
                 _ => {}
@@ -371,12 +387,51 @@ impl BlocksEditor {
             }
         }
 
-        if self.show_manage_window(ui) {
-            self.workspace_to_block = initial_id_map(&self.project);
-            self.reload_needed = true;
-            events.push(BlocksEvent::Edited);
-        }
         events
+    }
+
+    fn call_function_index(&self, internal: &str) -> Option<usize> {
+        let block = self.editor.workspace().blocks.get(internal)?;
+        let index = parse_call_opcode(&block.opcode)?;
+        self.project
+            .functions
+            .get(index)
+            .filter(|function| function.role == FunctionRole::User)
+            .map(|_| index)
+    }
+
+    fn open_function(&mut self, index: usize, edit: bool) {
+        if !self.set_section(BlockSection::Function(index)) {
+            return;
+        }
+        if edit {
+            self.pending_function_edit = Some(index);
+        } else {
+            self.pending_function_focus = Some(index);
+        }
+    }
+
+    fn finish_pending_function_action(&mut self) {
+        for (edit, pending) in [
+            (false, self.pending_function_focus),
+            (true, self.pending_function_edit),
+        ] {
+            let Some(index) = pending else {
+                continue;
+            };
+            if self.section != BlockSection::Function(index) {
+                continue;
+            }
+            let root = schema::root_function(index);
+            if self.editor.focus_block_start(&root) {
+                if edit {
+                    self.editor.edit_procedure_definition(&root);
+                    self.pending_function_edit = None;
+                } else {
+                    self.pending_function_focus = None;
+                }
+            }
+        }
     }
 
     fn expand_inputs(&mut self, internal: &str) {
@@ -410,10 +465,6 @@ impl BlocksEditor {
             .get(internal)
             .copied()
             .or_else(|| parse_block_ref(internal))
-    }
-
-    fn open_manage(&mut self, kind: ManageKind) {
-        self.manage = Some(ManageDialog::new(kind));
     }
 
     fn ensure_loaded(&mut self) {
@@ -499,29 +550,6 @@ impl BlocksEditor {
             self.state.editing_target = Some(target);
         }
         self.send_section_if_needed();
-    }
-
-    fn show_manage_window(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(mut dialog) = self.manage.take() else {
-            return false;
-        };
-        let mut open = true;
-        let mut changed = false;
-        let title = match dialog.kind {
-            ManageKind::Variables => "変数の管理",
-            ManageKind::Functions => "関数の管理",
-        };
-        egui::Window::new(title)
-            .collapsible(false)
-            .resizable(true)
-            .open(&mut open)
-            .show(ui.ctx(), |window| {
-                changed = dialog.show(window, &mut self.project);
-            });
-        if open {
-            self.manage = Some(dialog);
-        }
-        changed
     }
 }
 
@@ -661,230 +689,32 @@ impl Hooks for EzHooks {
         }) {
             items.push(MenuItem {
                 id: "ez_expand_inputs".to_owned(),
-                label: "時間・色・選択肢を式の入力にする".to_owned(),
+                label: "Expand inputs".to_owned(),
                 enabled: true,
             });
         }
-        items.push(MenuItem {
-            id: "ez_manage_variables".to_owned(),
-            label: "変数の管理".to_owned(),
-            enabled: true,
-        });
-        items.push(MenuItem {
-            id: "ez_manage_functions".to_owned(),
-            label: "関数の管理".to_owned(),
-            enabled: true,
-        });
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ManageKind {
-    Variables,
-    Functions,
-}
-
-struct ManageDialog {
-    kind: ManageKind,
-    selected: Option<String>,
-    name: String,
-    variable_kind: usize,
-    array_len: usize,
-    error: Option<String>,
-}
-
-impl ManageDialog {
-    fn new(kind: ManageKind) -> Self {
-        Self {
-            kind,
-            selected: None,
-            name: String::new(),
-            variable_kind: 0,
-            array_len: 4,
-            error: None,
-        }
-    }
-
-    fn show(&mut self, ui: &mut egui::Ui, project: &mut Project) -> bool {
-        match self.kind {
-            ManageKind::Variables => self.show_variables(ui, project),
-            ManageKind::Functions => self.show_functions(ui, project),
-        }
-    }
-
-    fn show_variables(&mut self, ui: &mut egui::Ui, project: &mut Project) -> bool {
-        let mut changed = false;
-        ui.label("変数");
-        for var in &project.vars {
-            let kind = match var.kind {
-                VarKind::Scalar => "値".to_owned(),
-                VarKind::Array { len } => format!("配列 {len}"),
-                VarKind::List => "リスト".to_owned(),
-            };
-            let selected = self.selected.as_deref() == Some(var.name.as_str());
-            if ui
-                .selectable_label(selected, format!("{}（{kind}）", var.name))
-                .clicked()
-            {
-                self.selected = Some(var.name.clone());
-                self.name = var.name.clone();
-                self.error = None;
-            }
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("名前");
-            ui.text_edit_singleline(&mut self.name);
-        });
-        egui::ComboBox::from_id_salt("ez-new-variable-kind")
-            .selected_text(match self.variable_kind {
-                1 => "配列",
-                2 => "リスト",
-                _ => "値",
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.variable_kind, 0, "値");
-                ui.selectable_value(&mut self.variable_kind, 1, "配列");
-                ui.selectable_value(&mut self.variable_kind, 2, "リスト");
+        if block.is_some_and(|block| parse_call_opcode(block.opcode).is_some()) {
+            items.push(MenuItem {
+                id: "ez_edit_function".to_owned(),
+                label: "Edit".to_owned(),
+                enabled: true,
             });
-        if self.variable_kind == 1 {
-            ui.add(
-                egui::DragValue::new(&mut self.array_len)
-                    .range(1..=1024)
-                    .prefix("長さ "),
-            );
-        }
-        ui.horizontal(|ui| {
-            if ui.button("作る").clicked() {
-                let kind = match self.variable_kind {
-                    1 => VarKind::Array {
-                        len: self.array_len,
-                    },
-                    2 => VarKind::List,
-                    _ => VarKind::Scalar,
-                };
-                match create_variable(project, self.name.clone(), kind) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = Some(self.name.clone());
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-            let camera = self.selected.as_deref().is_some_and(|name| {
-                ez_core::builtin::CAMERA_VARS
-                    .iter()
-                    .any(|(camera, _)| *camera == name)
+            items.push(MenuItem {
+                id: "ez_go_to_function_definition".to_owned(),
+                label: "Go to definition".to_owned(),
+                enabled: true,
             });
-            if ui
-                .add_enabled(
-                    self.selected.is_some() && !camera,
-                    egui::Button::new("名前を変える"),
-                )
-                .clicked()
-                && let Some(old) = self.selected.clone()
-            {
-                match rename_variable(project, &old, self.name.clone()) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = Some(self.name.clone());
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-            if ui
-                .add_enabled(
-                    self.selected.is_some() && !camera,
-                    egui::Button::new("削除"),
-                )
-                .clicked()
-                && let Some(old) = self.selected.clone()
-            {
-                match delete_variable(project, &old) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = None;
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-        });
-        if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
-        changed
-    }
-
-    fn show_functions(&mut self, ui: &mut egui::Ui, project: &mut Project) -> bool {
-        let mut changed = false;
-        ui.label("関数");
-        for function in &project.functions {
-            if function.role != FunctionRole::User {
-                continue;
-            }
-            let selected = self.selected.as_deref() == Some(function.name.as_str());
-            if ui.selectable_label(selected, &function.name).clicked() {
-                self.selected = Some(function.name.clone());
-                self.name = function.name.clone();
-                self.error = None;
-            }
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("名前");
-            ui.text_edit_singleline(&mut self.name);
-        });
-        ui.horizontal(|ui| {
-            if ui.button("作る").clicked() {
-                match create_function(project, self.name.clone(), Vec::new()) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = Some(self.name.clone());
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-            if ui
-                .add_enabled(self.selected.is_some(), egui::Button::new("名前を変える"))
-                .clicked()
-                && let Some(old) = self.selected.clone()
-            {
-                match rename_function(project, &old, self.name.clone()) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = Some(self.name.clone());
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-            if ui
-                .add_enabled(self.selected.is_some(), egui::Button::new("削除"))
-                .clicked()
-                && let Some(old) = self.selected.clone()
-            {
-                match delete_function(project, &old) {
-                    Ok(()) => {
-                        changed = true;
-                        self.error = None;
-                        self.selected = None;
-                    }
-                    Err(error) => self.error = Some(error.to_string()),
-                }
-            }
-        });
-        if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
-        }
-        changed
     }
 }
 
-type FunctionSignature = (String, Vec<String>, Vec<String>, Vec<String>);
+type FunctionSignature = (
+    String,
+    Vec<String>,
+    Option<String>,
+    Vec<String>,
+    Vec<String>,
+);
 
 fn delete_variable_references(project: &mut Project, name: &str) {
     delete_variable_in_blocks(&mut project.init, name, false);
@@ -933,7 +763,7 @@ fn delete_variable_in_blocks(blocks: &mut Vec<ProjectBlock>, name: &str, shadowe
                 for arg in args {
                     scrub_deleted_variable(arg, name, shadowed);
                 }
-                for output in outputs {
+                for output in &mut *outputs {
                     scrub_place_index(&mut output.to.index, name, shadowed);
                 }
                 shadowed || outputs.iter().all(|output| output.to.var.as_str() != name)
@@ -942,7 +772,7 @@ fn delete_variable_in_blocks(blocks: &mut Vec<ProjectBlock>, name: &str, shadowe
                 for arg in args.iter_mut().flatten() {
                     scrub_deleted_variable(arg, name, shadowed);
                 }
-                for output in outputs {
+                for output in &mut *outputs {
                     scrub_place_index(&mut output.to.index, name, shadowed);
                 }
                 shadowed || outputs.iter().all(|output| output.to.var.as_str() != name)
@@ -1005,6 +835,7 @@ fn user_function_signatures(project: &Project) -> Vec<FunctionSignature> {
             (
                 function.name.clone(),
                 function.params.clone(),
+                function.template.clone(),
                 function.outputs.clone(),
                 function.locals.clone(),
             )
@@ -1290,6 +1121,7 @@ mod tests {
             functions: vec![Function {
                 name: "Camera".to_owned(),
                 params: Vec::new(),
+                template: None,
                 outputs: Vec::new(),
                 locals: Vec::new(),
                 body: vec![ProjectBlock {

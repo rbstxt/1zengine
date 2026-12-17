@@ -997,6 +997,7 @@ mod tests {
         project.functions.push(Function {
             name: "move".into(),
             params: vec!["at".into()],
+            template: None,
             outputs: Vec::new(),
             locals: Vec::new(),
             body: vec![builtin_block(
@@ -1031,6 +1032,7 @@ mod tests {
         project.functions.push(Function {
             name: "move".into(),
             params: vec!["at".into()],
+            template: None,
             outputs: Vec::new(),
             locals: Vec::new(),
             body: vec![builtin_block(

@@ -4,8 +4,9 @@ use ez_core::{BinaryOp, Builtin, Function, Param, ParamKind, Project};
 use serde_json::{Map, Value, json};
 
 use crate::schema::{
-    OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_opcode, binary_opcode, builtin_opcode,
-    call_opcode, color_bit, escape_message, is_color_start, is_time_pair, menu_bit,
+    OP_FRAME, OP_FUNCTION, OP_INIT, ProcPart, TIME_BIT, assign_opcode, binary_opcode,
+    builtin_opcode, call_opcode, color_bit, escape_message, is_color_start, is_time_pair, menu_bit,
+    parse_proccode,
 };
 
 #[derive(Clone, Copy)]
@@ -423,13 +424,38 @@ fn call_rows(
     function: &Function,
     variable_options: &[(String, String)],
 ) -> Vec<(String, Vec<Value>)> {
-    let mut message = escape_message(&function.name);
+    let mut message = String::new();
     let mut args = Vec::new();
-    for (index, param) in function.params.iter().enumerate() {
-        message.push(' ');
-        message.push_str(&escape_message(param));
-        message.push_str(&format!(" %{}", index + 1));
-        args.push(input(format!("ARG{index}")));
+    if let Some(template) = &function.template {
+        let mut input_index = 0;
+        for part in parse_proccode(template) {
+            if !message.is_empty() {
+                message.push(' ');
+            }
+            match part {
+                ProcPart::Label(label) => message.push_str(&escape_message(&label)),
+                ProcPart::Arg(_) => {
+                    message.push_str(&format!("%{}", input_index + 1));
+                    args.push(input(format!("ARG{input_index}")));
+                    input_index += 1;
+                }
+            }
+        }
+        // 古いデータや不正な template で足りない引数は、これまでどおり後ろへ並べる。
+        for index in input_index..function.params.len() {
+            message.push(' ');
+            message.push_str(&escape_message(&function.params[index]));
+            message.push_str(&format!(" %{}", index + 1));
+            args.push(input(format!("ARG{index}")));
+        }
+    } else {
+        message = escape_message(&function.name);
+        for (index, param) in function.params.iter().enumerate() {
+            message.push(' ');
+            message.push_str(&escape_message(param));
+            message.push_str(&format!(" %{}", index + 1));
+            args.push(input(format!("ARG{index}")));
+        }
     }
     append_outputs(&mut message, &mut args, &function.outputs, variable_options);
     vec![(message, args)]
