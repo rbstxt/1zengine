@@ -704,18 +704,27 @@ impl Machine {
                     match *mv {
                         crate::op::CallMove::Num { slot, src } => {
                             let value = self.nr(src);
-                            self.set_num(slot, value);
+                            if self.get_num(slot).to_bits() != value.to_bits() {
+                                self.set_num(slot, value);
+                            }
                         }
                         crate::op::CallMove::NumVal { slot, src } => {
                             let value = to_number(self.vref(src));
-                            self.set_num(slot, value);
+                            if self.get_num(slot).to_bits() != value.to_bits() {
+                                self.set_num(slot, value);
+                            }
                         }
                         crate::op::CallMove::Val { slot, src } => {
-                            let value = self.vr(src);
-                            self.set_val(slot, value);
+                            if !same_cell(self.vref(src), self.val_ref(slot)) {
+                                let value = self.vr(src);
+                                self.set_val(slot, value);
+                            }
                         }
                         crate::op::CallMove::ValNum { slot, src } => {
-                            self.set_val(slot, Cell::Num(self.nr(src)));
+                            let value = Cell::Num(self.nr(src));
+                            if !same_cell(&value, self.val_ref(slot)) {
+                                self.set_val(slot, value);
+                            }
                         }
                     }
                 }
@@ -2005,6 +2014,15 @@ impl Machine {
 }
 
 static ZERO_CELL: Cell = Cell::Num(0.0);
+
+fn same_cell(a: &Cell, b: &Cell) -> bool {
+    match (a, b) {
+        (Cell::Num(a), Cell::Num(b)) => a.to_bits() == b.to_bits(),
+        (Cell::Text(a), Cell::Text(b)) => Arc::ptr_eq(a, b) || a == b,
+        (Cell::Bool(a), Cell::Bool(b)) => a == b,
+        _ => false,
+    }
+}
 
 fn with_cell_str<R>(cell: &Cell, f: impl FnOnce(&str) -> R) -> R {
     match cell {
