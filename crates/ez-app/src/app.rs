@@ -319,15 +319,14 @@ impl EditorApp {
 
     fn mute_button(ui: &mut Ui, muted: bool, theme: &Theme) -> egui::Response {
         let label = if muted { "消音解除" } else { "消音" };
-        let width = text::width(ui.ctx(), label, text::NORMAL, true) + 38.0;
-        let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(vec2(34.0, 24.0), Sense::click());
         if response.hovered() {
             ui.painter()
                 .rect_filled(rect, 3.0, theme.ui_black_transparent);
         }
         let color = theme.menu_bar_foreground;
         let stroke = Stroke::new(1.3, color);
-        let x = rect.left() + 13.0;
+        let x = rect.left() + 14.0;
         let y = rect.center().y;
         ui.painter().add(Shape::line(
             vec![
@@ -364,16 +363,7 @@ impl EditorApp {
                 stroke,
             ));
         }
-        text::paint(
-            ui.painter(),
-            pos2(rect.left() + 27.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            text::NORMAL,
-            true,
-            color,
-        );
-        response
+        response.on_hover_text(label)
     }
 
     fn volume_slider(ui: &mut Ui, volume: &mut f32, theme: &Theme) -> bool {
