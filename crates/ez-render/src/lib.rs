@@ -376,10 +376,10 @@ impl Renderer {
             let mut costume = make(costumes[index].clone());
             costume.open(&self.svg_options);
             self.costumes[index].open(&self.svg_options);
-            let same_bounds = self.costumes[index].bounds == costume.bounds;
+            let same_geometry = same_plan_geometry(&self.costumes[index], &costume);
             self.costumes[index] = costume;
             self.atlas.reset_costume(index as u32);
-            if same_bounds {
+            if same_geometry {
                 if let Some(plan) = self.plan.as_mut() {
                     let costume = &self.costumes[index];
                     plan.update_costume(index, costume);
@@ -388,7 +388,7 @@ impl Renderer {
                 self.plan = None;
             }
             self.preload.retain(|&item| item != index as u32);
-            return same_bounds;
+            return same_geometry;
         }
         self.costumes = costumes.into_iter().map(make).collect();
         self.preload.clear();
@@ -986,6 +986,15 @@ fn same_costume_source(a: &CostumeSource, b: &CostumeSource) -> bool {
         && a.center == b.center
         && a.size == b.size
         && Arc::ptr_eq(&a.bytes, &b.bytes)
+}
+
+/// 計画済みの切り抜きと倍率を保てるか。絵の中身だけの違いなら true。
+fn same_plan_geometry(old: &Costume, new: &Costume) -> bool {
+    old.bounds == new.bounds
+        && old.radius == new.radius
+        && old.ready == new.ready
+        && old.max_scale == new.max_scale
+        && old.center_inside == new.center_inside
 }
 
 impl Costume {
