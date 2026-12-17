@@ -568,19 +568,20 @@ impl<'a> Emit<'a> {
             }
             Stmt::Repeat { times, body } => self.emit_repeat(times, body),
             Stmt::RepeatUntil { cond, body } => {
+                let writes = self.write_set(body);
+                let hoisted = self.prepare_hoisted_nums(body, &writes);
+                self.hoisted_nums.push(hoisted);
                 if self.basic {
                     let loop_ip = self.code.ops.len() as u32;
                     self.mark_block(id.0);
                     let cond = self.emit_cond(cond);
                     let end_at = self.jump_if(cond);
                     self.emit_blocks(body);
+                    self.hoisted_nums.pop();
                     self.op(Op::Jump(loop_ip));
                     self.patch(end_at);
                     return;
                 }
-                let writes = self.write_set(body);
-                let hoisted = self.prepare_hoisted_nums(body, &writes);
-                self.hoisted_nums.push(hoisted);
                 let loop_ip = self.code.ops.len() as u32;
                 self.mark_block(id.0);
                 let end_jumps = self.emit_true_jumps(cond);
@@ -725,9 +726,6 @@ impl<'a> Emit<'a> {
     }
 
     fn prepare_hoisted_nums(&mut self, body: &[Block], writes: &WriteSet) -> Vec<(String, u16)> {
-        if self.basic {
-            return Vec::new();
-        }
         let mut candidates: HashMap<String, Expr> = HashMap::new();
         for block in body {
             self.hoist_stmt_candidates(&block.stmt, writes, &mut candidates);
