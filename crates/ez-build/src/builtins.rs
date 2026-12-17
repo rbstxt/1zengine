@@ -960,7 +960,7 @@ impl<'a> Gen<'a> {
         for (i, effect) in EFF_NAMES.iter().enumerate() {
             if track.emitted[i] != Some(0.0) {
                 out.push(SStmt::SetEffect {
-                    effect: *effect,
+                    effect,
                     value: SExpr::Num(0.0),
                 });
             }
@@ -1130,6 +1130,7 @@ impl<'a> Gen<'a> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn hsva_stamp_inline(
         &mut self,
         ctx: &Ctx,

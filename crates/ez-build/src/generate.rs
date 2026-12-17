@@ -1442,7 +1442,6 @@ impl<'a> Gen<'a> {
         if !self.errors.is_empty() {
             return Err(std::mem::take(&mut self.errors));
         }
-        let mut defs = defs;
         defs.extend(std::mem::take(&mut self.extra_defs));
         Ok(BuiltProgram {
             defs,
