@@ -1076,7 +1076,7 @@ impl Default for SoundPanel {
             clipboard: None,
             name_buffer: String::new(),
             name_input_active: false,
-            name_input_id: Id::new("sound-panel-name-input"),
+            name_input_id: Id::unique("sound-panel-name-input"),
             pending_delete: None,
             insert_silence_seconds: 1.0,
             gain_db: 0.0,
@@ -3752,14 +3752,14 @@ fn parse_number(text: &str) -> Option<f64> {
 
 fn release_advanced_focus(ctx: &egui::Context) {
     let advanced = [
-        Id::new("sound-adv-start"),
-        Id::new("sound-adv-end"),
-        Id::new("sound-adv-length"),
-        Id::new("sound-adv-gain"),
-        Id::new("sound-adv-left-gain"),
-        Id::new("sound-adv-right-gain"),
-        Id::new("sound-adv-speed"),
-        Id::new("sound-adv-silence"),
+        Id::unique("sound-adv-start"),
+        Id::unique("sound-adv-end"),
+        Id::unique("sound-adv-length"),
+        Id::unique("sound-adv-gain"),
+        Id::unique("sound-adv-left-gain"),
+        Id::unique("sound-adv-right-gain"),
+        Id::unique("sound-adv-speed"),
+        Id::unique("sound-adv-silence"),
     ];
     if let Some(focused) = ctx.memory(|memory| memory.focused())
         && advanced.contains(&focused)
@@ -5395,7 +5395,7 @@ impl SoundPanel {
                         "sound-adv-snap" => self.snap_beat,
                         _ => self.loop_preview,
                     };
-                    if draw_checkbox_row(ui, row, label, value, theme, Id::new(id)) {
+                    if draw_checkbox_row(ui, row, label, value, theme, Id::unique(id)) {
                         match id {
                             "sound-adv-beat-ruler" => self.show_beat_ruler = !self.show_beat_ruler,
                             "sound-adv-snap" => self.snap_beat = !self.snap_beat,
@@ -5427,7 +5427,7 @@ impl SoundPanel {
                     ),
                 ] {
                     let row = Rect::from_min_size(pos2(left_x, y), vec2(left_w, 28.0));
-                    if draw_action_row(ui, row, label, enabled, theme, Id::new(id)) {
+                    if draw_action_row(ui, row, label, enabled, theme, Id::unique(id)) {
                         actions.push(action);
                         close = true;
                     }
@@ -5445,7 +5445,7 @@ impl SoundPanel {
                 ] {
                     let row = Rect::from_min_size(pos2(left_x, y), vec2(left_w, 28.0));
                     let enabled = ready_info.is_some() && (!is_fit_selection || has_selection);
-                    if draw_action_row(ui, row, label, enabled, theme, Id::new(id)) {
+                    if draw_action_row(ui, row, label, enabled, theme, Id::unique(id)) {
                         if let Some((len, _)) = ready_info {
                             if is_fit_selection {
                                 self.fit_selection(len, wave_width);
@@ -5490,7 +5490,8 @@ impl SoundPanel {
                         RangeField::End => &mut self.range_end_text,
                         RangeField::Length => &mut self.range_length_text,
                     };
-                    let (submitted, _) = draw_text_input(ui, theme, Id::new(id), text, input_rect);
+                    let (submitted, _) =
+                        draw_text_input(ui, theme, Id::unique(id), text, input_rect);
                     if submitted && let Some((len, rate)) = ready_info {
                         self.apply_range_field(field, len, rate, &timeline);
                     }
@@ -5511,9 +5512,9 @@ impl SoundPanel {
                     "Gain (dB)",
                     72.0,
                     &mut self.gain_text,
-                    Id::new("sound-adv-gain"),
+                    Id::unique("sound-adv-gain"),
                     "Apply",
-                    Id::new("sound-adv-gain-apply"),
+                    Id::unique("sound-adv-gain-apply"),
                     ready_info.is_some(),
                 );
                 if submitted {
@@ -5555,14 +5556,14 @@ impl SoundPanel {
                 let (left_submit, _) = draw_text_input(
                     ui,
                     theme,
-                    Id::new("sound-adv-left-gain"),
+                    Id::unique("sound-adv-left-gain"),
                     &mut self.left_gain_text,
                     left_input,
                 );
                 let (right_submit, _) = draw_text_input(
                     ui,
                     theme,
-                    Id::new("sound-adv-right-gain"),
+                    Id::unique("sound-adv-right-gain"),
                     &mut self.right_gain_text,
                     right_input,
                 );
@@ -5587,7 +5588,7 @@ impl SoundPanel {
                     ready_info.is_some(),
                     true,
                     theme,
-                    Id::new("sound-adv-channel-apply"),
+                    Id::unique("sound-adv-channel-apply"),
                 ) {
                     if let Some(value) = parse_number(&self.left_gain_text) {
                         self.left_gain_db = value.clamp(-120.0, 60.0);
@@ -5610,9 +5611,9 @@ impl SoundPanel {
                     "Speed",
                     72.0,
                     &mut self.speed_text,
-                    Id::new("sound-adv-speed"),
+                    Id::unique("sound-adv-speed"),
                     "Apply",
-                    Id::new("sound-adv-speed-apply"),
+                    Id::unique("sound-adv-speed-apply"),
                     ready_info.is_some(),
                 );
                 if submitted {
@@ -5639,9 +5640,9 @@ impl SoundPanel {
                     "Silence (s)",
                     72.0,
                     &mut self.silence_text,
-                    Id::new("sound-adv-silence"),
+                    Id::unique("sound-adv-silence"),
                     "Insert",
-                    Id::new("sound-adv-silence-apply"),
+                    Id::unique("sound-adv-silence-apply"),
                     ready_info.is_some(),
                 );
                 if submitted {
@@ -5759,7 +5760,7 @@ impl SoundPanel {
                     true,
                     false,
                     theme,
-                    Id::new("sound-delete-cancel"),
+                    Id::unique("sound-delete-cancel"),
                 ) {
                     cancel = true;
                 }
@@ -5770,7 +5771,7 @@ impl SoundPanel {
                     true,
                     true,
                     theme,
-                    Id::new("sound-delete-confirm"),
+                    Id::unique("sound-delete-confirm"),
                 ) {
                     confirm = true;
                 }
