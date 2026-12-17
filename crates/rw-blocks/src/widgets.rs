@@ -183,7 +183,7 @@ impl Default for Procedure {
 }
 
 impl Procedure {
-    fn from_mutation(mutation: &Xml) -> Self {
+    pub(super) fn from_mutation(mutation: &Xml) -> Self {
         let code = mutation.attr("proccode").unwrap_or_default();
         let mut ids = mutation
             .attr("argumentids")
