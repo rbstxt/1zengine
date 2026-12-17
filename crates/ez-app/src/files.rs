@@ -14,7 +14,10 @@ pub struct Loaded {
 
 pub enum FileEvent {
     Loaded(Loaded),
+    /// 読めなかった。次に読み込みか保存が成功するまで知らせておく。
     Failed(String),
+    /// `.1z` ではないので開かなかった。少しのあいだ知らせるだけでよい。
+    Rejected(String),
 }
 
 /// ダイアログやブラウザーの結果を、次のフレームで受け取るための入れ物。
@@ -73,7 +76,7 @@ impl Files {
             platform::drop_open(&self.inbox, file, ctx);
         } else if had_files {
             self.inbox
-                .push(FileEvent::Failed("Only .1z files can be opened".into()));
+                .push(FileEvent::Rejected("Only .1z files can be opened".into()));
         }
     }
 

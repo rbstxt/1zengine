@@ -56,6 +56,44 @@ enum PendingOpen {
     Sample,
 }
 
+/// お知らせを出しておく秒数。
+const STATUS_SECONDS: f64 = 6.0;
+
+/// 下の帯に出すお知らせ。
+struct Status {
+    text: String,
+    /// 保存や読み込みの失敗は、時間では消さず、次に成功するまで残す。
+    sticky: bool,
+    /// 最初に描いた時刻。設定する所では時刻を持っていないので、描くときに決める。
+    shown_at: Option<f64>,
+}
+
+impl Status {
+    fn failure(text: String) -> Self {
+        Self {
+            text,
+            sticky: true,
+            shown_at: None,
+        }
+    }
+}
+
+impl From<String> for Status {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            sticky: false,
+            shown_at: None,
+        }
+    }
+}
+
+impl From<&str> for Status {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
 pub struct EditorApp {
     document: Document,
     transport: Transport,
@@ -79,7 +117,7 @@ pub struct EditorApp {
     selected_time_arg: Option<(ez_core::BlockId, usize)>,
     timeline_reveal: Option<ez_timeline::TrackId>,
     document_generation: u64,
-    status: Option<String>,
+    status: Option<Status>,
     pending_open: Option<PendingOpen>,
     volume: f32,
     muted: bool,
@@ -229,7 +267,7 @@ impl EditorApp {
                 self.document_generation = self.document_generation.wrapping_add(1);
                 self.status = None;
             }
-            Err(error) => self.status = Some(error),
+            Err(error) => self.status = Some(Status::failure(error)),
         }
     }
 
@@ -260,6 +298,7 @@ impl EditorApp {
         for event in self.files.take_events() {
             match event {
                 FileEvent::Loaded(loaded) => {
+                    self.clear_notice();
                     if !is_project_name(&loaded.name) {
                         self.status = Some("Only .1z files can be opened".into());
                         continue;
@@ -272,7 +311,8 @@ impl EditorApp {
                         self.load_project(loaded);
                     }
                 }
-                FileEvent::Failed(error) => self.status = Some(error),
+                FileEvent::Failed(error) => self.status = Some(Status::failure(error)),
+                FileEvent::Rejected(notice) => self.status = Some(notice.into()),
             }
         }
     }
@@ -282,6 +322,8 @@ impl EditorApp {
         if dropped.is_empty() {
             return;
         }
+        // 新しく落とした時点で、前のお知らせは役目を終える。受け付けられなければ下で出し直す。
+        self.clear_notice();
         let project = dropped.iter().position(|file| {
             file.path()
                 .file_name()
@@ -347,7 +389,7 @@ impl EditorApp {
         {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.status = Some(error);
+                self.status = Some(Status::failure(error));
                 return;
             }
         };
@@ -363,7 +405,7 @@ impl EditorApp {
                 self.status = None;
             }
             Ok(Saved::Cancelled) => {}
-            Err(error) => self.status = Some(error),
+            Err(error) => self.status = Some(Status::failure(error)),
         }
     }
 
@@ -1386,7 +1428,28 @@ impl EditorApp {
         });
     }
 
-    fn status_ui(&self, ui: &mut Ui, rect: Rect) {
+    /// 時間で消えるお知らせだけを消す。失敗の知らせは次に成功するまで残す。
+    fn clear_notice(&mut self) {
+        if self.status.as_ref().is_some_and(|status| !status.sticky) {
+            self.status = None;
+        }
+    }
+
+    fn status_ui(&mut self, ui: &mut Ui, rect: Rect, now: f64) {
+        let Some(status) = &mut self.status else {
+            return;
+        };
+        if !status.sticky {
+            let shown_at = *status.shown_at.get_or_insert(now);
+            let remaining = STATUS_SECONDS - (now - shown_at);
+            if remaining <= 0.0 {
+                self.status = None;
+                return;
+            }
+            // 毎フレーム描き直さず、消す時刻に1回だけ起こす。
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        }
         let Some(status) = &self.status else {
             return;
         };
@@ -1400,7 +1463,7 @@ impl EditorApp {
             ui.painter(),
             pos2(strip.left() + 8.0, strip.center().y),
             Align2::LEFT_CENTER,
-            status,
+            &status.text,
             text::SMALL,
             false,
             self.theme.error_primary,
@@ -1535,10 +1598,10 @@ impl eframe::App for EditorApp {
                 scrubbing,
             );
             if let Some(error) = self.audio.take_error() {
-                self.status = Some(error);
+                self.status = Some(error.into());
             }
             self.splitter_ui(ui, &areas);
-            self.status_ui(ui, areas.blocks);
+            self.status_ui(ui, areas.blocks, now);
         });
         self.open_confirm_ui(ui, full);
         self.export_notice_ui(ui, full);
