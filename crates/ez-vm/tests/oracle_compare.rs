@@ -892,6 +892,7 @@ fn random_project(seed: u64) -> Project {
         frame,
         costumes: (0..5)
             .map(|index| Costume {
+                group: None,
                 name: format!("c{index}"),
                 file: format!("c{index}.svg"),
                 center: [0.0, 0.0],

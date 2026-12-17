@@ -146,6 +146,7 @@ pub(crate) fn ezfile(project: Project, costumes: Vec<CostumeArt>) -> EzFile {
             file: file_name,
             center: art.center,
             size: art.size,
+            group: None,
         });
     }
     file
