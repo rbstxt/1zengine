@@ -2219,7 +2219,7 @@ fn receive_dropped_sound(
     ctx: &egui::Context,
 ) {
     let repaint = ctx.clone();
-    if let Some(path) = file.path().cloned() {
+    if let Some(path) = file.path().map(|path| path.to_path_buf()) {
         std::thread::spawn(move || {
             match std::fs::read(&path) {
                 Ok(bytes) => inbox.push(LoadedSoundAsset {
@@ -3104,13 +3104,7 @@ impl SoundPanel {
     }
 
     /// rw-themeの書体で描く小さなボタン。本家の小さなボタンに寄せる。
-    fn themed_button(
-        &self,
-        ui: &mut Ui,
-        theme: &Theme,
-        label: &str,
-        enabled: bool,
-    ) -> (bool, Rect) {
+    fn themed_button(ui: &mut Ui, theme: &Theme, label: &str, enabled: bool) -> (bool, Rect) {
         let width = themed_button_width(ui.ctx(), label);
         let (rect, response) = ui.allocate_exact_size(
             vec2(width, 26.0),
@@ -3150,7 +3144,7 @@ impl SoundPanel {
     }
 
     /// rw-themeの書体で描くラベル。
-    fn themed_label(&self, ui: &mut Ui, theme: &Theme, label: &str) {
+    fn themed_label(ui: &mut Ui, theme: &Theme, label: &str) {
         let width = text::width(ui.ctx(), label, text::NORMAL, false);
         let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
         text::paint(
@@ -3165,7 +3159,7 @@ impl SoundPanel {
     }
 
     /// rw-themeの書体で描くチェック箱。
-    fn themed_checkbox(&self, ui: &mut Ui, theme: &Theme, value: &mut bool, label: &str) -> bool {
+    fn themed_checkbox(ui: &mut Ui, theme: &Theme, value: &mut bool, label: &str) -> bool {
         let width = themed_checkbox_width(ui.ctx(), label);
         let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
         let mut changed = false;
@@ -3991,7 +3985,7 @@ impl SoundPanel {
             ui.add_space(7.0);
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(12.0);
-                self.themed_label(ui, ctx.theme, "Sound");
+                Self::themed_label(ui, ctx.theme, "Sound");
                 let (name_rect, name_response) =
                     ui.allocate_exact_size(vec2(name_width, 32.0), Sense::click());
                 ui.painter().rect(
@@ -4081,13 +4075,13 @@ impl SoundPanel {
                 if self.icon_button(ui, ctx.theme, SoundIcon::Delete, "Delete", has_selection) {
                     actions.push(SoundAction::DeleteRange);
                 }
-                let (more_clicked, more_rect) = self.themed_button(ui, ctx.theme, "More", true);
+                let (more_clicked, more_rect) = Self::themed_button(ui, ctx.theme, "More", true);
                 if more_clicked {
                     self.more_open = !self.more_open;
                 }
                 if self.more_open {
                     let mut close_more = false;
-                    let area = egui::Area::new(egui::Id::new("sound-more-menu"))
+                    let area = egui::Area::new(egui::Id::unique("sound-more-menu"))
                         .fixed_pos(pos2(more_rect.left(), more_rect.bottom() + 4.0))
                         .constrain(true)
                         .order(egui::Order::Foreground)
@@ -4096,27 +4090,27 @@ impl SoundPanel {
                                 ui.set_min_width(190.0);
                                 ui.vertical(|ui| {
                                     ui.horizontal(|ui| {
-                                        self.themed_label(ui, ctx.theme, "Silence length");
+                                        Self::themed_label(ui, ctx.theme, "Silence length");
                                         ui.add(
                                             egui::DragValue::new(&mut self.insert_silence_seconds)
                                                 .speed(0.05)
                                                 .range(0.0..=600.0)
                                                 .suffix("s"),
                                         );
-                                        if self.themed_button(ui, ctx.theme, "Insert", true).0 {
+                                        if Self::themed_button(ui, ctx.theme, "Insert", true).0 {
                                             actions.push(SoundAction::InsertSilence);
                                             close_more = true;
                                         }
                                     });
                                     ui.horizontal(|ui| {
-                                        self.themed_label(ui, ctx.theme, "Volume");
+                                        Self::themed_label(ui, ctx.theme, "Volume");
                                         ui.add(
                                             egui::DragValue::new(&mut self.gain_db)
                                                 .speed(0.1)
                                                 .range(-120.0..=60.0)
                                                 .suffix("dB"),
                                         );
-                                        if self.themed_button(ui, ctx.theme, "Apply", true).0 {
+                                        if Self::themed_button(ui, ctx.theme, "Apply", true).0 {
                                             actions.push(SoundAction::Gain);
                                             close_more = true;
                                         }
@@ -4129,21 +4123,21 @@ impl SoundPanel {
                                         ("Swap channels", SoundAction::SwapChannels),
                                     ] {
                                         ui.horizontal(|ui| {
-                                            if self.themed_button(ui, ctx.theme, label, true).0 {
+                                            if Self::themed_button(ui, ctx.theme, label, true).0 {
                                                 actions.push(act);
                                                 close_more = true;
                                             }
                                         });
                                     }
                                     ui.horizontal(|ui| {
-                                        self.themed_label(ui, ctx.theme, "Left");
+                                        Self::themed_label(ui, ctx.theme, "Left");
                                         ui.add(
                                             egui::DragValue::new(&mut self.left_gain_db)
                                                 .speed(0.1)
                                                 .range(-120.0..=60.0)
                                                 .suffix("dB"),
                                         );
-                                        self.themed_label(ui, ctx.theme, "Right");
+                                        Self::themed_label(ui, ctx.theme, "Right");
                                         ui.add(
                                             egui::DragValue::new(&mut self.right_gain_db)
                                                 .speed(0.1)
@@ -4164,14 +4158,14 @@ impl SoundPanel {
                                         }
                                     });
                                     ui.horizontal(|ui| {
-                                        self.themed_label(ui, ctx.theme, "Speed");
+                                        Self::themed_label(ui, ctx.theme, "Speed");
                                         ui.add(
                                             egui::DragValue::new(&mut self.speed_factor)
                                                 .speed(0.01)
                                                 .range(0.05..=20.0)
                                                 .suffix("\u{00d7}"),
                                         );
-                                        if self.themed_button(ui, ctx.theme, "Apply", true).0 {
+                                        if Self::themed_button(ui, ctx.theme, "Apply", true).0 {
                                             actions.push(SoundAction::Speed);
                                             close_more = true;
                                         }
@@ -4347,7 +4341,7 @@ impl SoundPanel {
                     }
                 }
                 ui.add_space(4.0);
-                self.themed_checkbox(ui, ctx.theme, &mut self.loop_preview, "Loop");
+                Self::themed_checkbox(ui, ctx.theme, &mut self.loop_preview, "Loop");
             });
         });
 
@@ -4369,7 +4363,7 @@ impl SoundPanel {
                         let mut start_seconds = frame_seconds(start, rate);
                         let mut end_seconds = frame_seconds(end, rate);
                         let mut length_seconds = frame_seconds(end - start, rate);
-                        self.themed_label(ui, ctx.theme, "Start");
+                        Self::themed_label(ui, ctx.theme, "Start");
                         let start_changed = ui
                             .add(
                                 egui::DragValue::new(&mut start_seconds)
@@ -4378,7 +4372,7 @@ impl SoundPanel {
                                     .suffix("s"),
                             )
                             .changed();
-                        self.themed_label(ui, ctx.theme, "End");
+                        Self::themed_label(ui, ctx.theme, "End");
                         let end_changed = ui
                             .add(
                                 egui::DragValue::new(&mut end_seconds)
@@ -4387,7 +4381,7 @@ impl SoundPanel {
                                     .suffix("s"),
                             )
                             .changed();
-                        self.themed_label(ui, ctx.theme, "Length");
+                        Self::themed_label(ui, ctx.theme, "Length");
                         let length_changed = ui
                             .add(
                                 egui::DragValue::new(&mut length_seconds)
@@ -4422,9 +4416,9 @@ impl SoundPanel {
                             self.cursor = next_start;
                         }
                     } else {
-                        self.themed_label(ui, ctx.theme, "No selection");
+                        Self::themed_label(ui, ctx.theme, "No selection");
                     }
-                    if self.themed_button(ui, ctx.theme, "All", true).0 {
+                    if Self::themed_button(ui, ctx.theme, "All", true).0 {
                         self.view.fit(len, rect.width() - 12.0);
                     }
                     if self
@@ -4440,8 +4434,8 @@ impl SoundPanel {
                         self.view.start = start as f64 - (visible - span) / 2.0;
                         self.view.clamp(len, width);
                     }
-                    self.themed_checkbox(ui, ctx.theme, &mut self.snap_beat, "Snap to beats");
-                    self.themed_checkbox(ui, ctx.theme, &mut self.show_beat_ruler, "Beat ruler");
+                    Self::themed_checkbox(ui, ctx.theme, &mut self.snap_beat, "Snap to beats");
+                    Self::themed_checkbox(ui, ctx.theme, &mut self.show_beat_ruler, "Beat ruler");
                 }
             });
         });
@@ -4540,12 +4534,12 @@ impl SoundPanel {
                         "This sound is used as the project music. Deleting it will unset the music.",
                     );
                 }
-                self.themed_label(ui, ctx.theme, &format!("Delete {name}?"));
+                Self::themed_label(ui, ctx.theme, &format!("Delete {name}?"));
                 ui.horizontal(|ui| {
-                    if self.themed_button(ui, ctx.theme, "Cancel", true).0 {
+                    if Self::themed_button(ui, ctx.theme, "Cancel", true).0 {
                         cancel = true;
                     }
-                    if self.themed_button(ui, ctx.theme, "Delete", true).0 {
+                    if Self::themed_button(ui, ctx.theme, "Delete", true).0 {
                         confirm = true;
                     }
                 });
