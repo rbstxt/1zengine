@@ -74,11 +74,11 @@ impl<'a> Gen<'a> {
         let name = crate::generate::const_eval(expr).map(|v| v.to_scratch_string());
         if let Some(name) = name {
             if name.is_empty() {
-                self.warn("コスチューム名が空のため、スタンプを飛ばしました");
+                self.warn("Skipped the stamp because the costume name is empty");
                 return Some(());
             }
             if !self.known_costume(&name) {
-                self.warn(format!("コスチュームが見つかりません: {name}"));
+                self.warn(format!("Costume not found: {name}"));
                 return Some(());
             }
         }
@@ -179,7 +179,7 @@ impl<'a> Gen<'a> {
         if depth == flag_positions.len() {
             let key = self
                 .shared_builtin_key(builtin, args)
-                .expect("共有する標準ブロックの鍵がありません");
+                .expect("missing key for shared builtin block");
             let def = self.shared_builtin_def(builtin, &key, args, zero_effects);
             let mut call_args = Vec::new();
             for (pos, arg) in args.iter().enumerate().take(builtin.params().len()) {
@@ -373,7 +373,10 @@ impl<'a> Gen<'a> {
         block_id: u32,
     ) -> Vec<SStmt> {
         if raw_args.len() > builtin.params().len() {
-            self.error(format!("{} の引数の数が合いません", builtin.label()));
+            self.error(format!(
+                "{} has the wrong number of arguments",
+                builtin.label()
+            ));
         }
         let args = self.builtin_args(builtin, raw_args);
         if let Some(shared) = self.try_shared_builtin(builtin, &args, ctx, track) {
@@ -810,7 +813,7 @@ impl<'a> Gen<'a> {
                 self.easing_named(name, target, how, params, ctx)
             }
             Some(other) => {
-                self.warn(format!("Easing の種類が分かりません: {other}"));
+                self.warn(format!("Unknown Easing kind: {other}"));
                 self.easing_named("Out", target, how, params, ctx)
             }
             None => self.easing_named("Out", target, how, params, ctx),
@@ -939,7 +942,7 @@ impl<'a> Gen<'a> {
         let orders: Vec<&str> = match order_const.as_deref() {
             Some(o) if ["forward", "backward", "curve_in", "curve_out"].contains(&o) => vec![],
             Some(other) => {
-                self.warn(format!("Batch Easing の順番が分かりません: {other}"));
+                self.warn(format!("Unknown Batch Easing order: {other}"));
                 vec![]
             }
             None => vec!["forward", "backward", "curve_in", "curve_out"],
@@ -951,7 +954,7 @@ impl<'a> Gen<'a> {
                 Some(v) => v.to_number(),
                 None => {
                     self.error(
-                        "配列が要素ごとの変数のとき、Batch Easing の個数は定数でなければなりません",
+                        "When an array uses per-element variables, the Batch Easing count must be constant",
                     );
                     return Vec::new();
                 }
@@ -1092,7 +1095,7 @@ impl<'a> Gen<'a> {
                     make_loop(self, order, ctx, track)
                 }
                 Some(other) => {
-                    self.warn(format!("Batch Easing の順番が分かりません: {other}"));
+                    self.warn(format!("Unknown Batch Easing order: {other}"));
                     make_loop(self, "forward", ctx, track)
                 }
                 None => {
@@ -1153,7 +1156,7 @@ impl<'a> Gen<'a> {
             let kind_s = self.lower_ez(&args[1], ctx);
             return self.easing_dynamic(&target, how, &kind_s, &params, ctx, track);
         }
-        self.error("Batch Easing の出力先は配列かリストでなければなりません");
+        self.error("The Batch Easing output must be an array or a list");
         Vec::new()
     }
 
@@ -1410,7 +1413,7 @@ impl<'a> Gen<'a> {
             hp.a.clone(),
         ];
         if fisheye_input {
-            args.push(fisheye_override.expect("fisheye がありません"));
+            args.push(fisheye_override.expect("fisheye is missing"));
         }
         if no_hue.konst.is_none() {
             args.push(no_hue.expr.clone());
@@ -2294,7 +2297,7 @@ impl<'a> Gen<'a> {
                 track,
             ),
             _ => {
-                self.warn(format!("Shockwave の形が分かりません: {kind}"));
+                self.warn(format!("Unknown Shockwave shape: {kind}"));
                 Vec::new()
             }
         }
@@ -2515,16 +2518,16 @@ impl<'a> Gen<'a> {
     ) -> Result<(String, f64, u32, f64, f64), String> {
         let shape_const = crate::generate::const_eval(&args[0]).map(|v| v.to_scratch_string());
         let Some(kind) = shape_const else {
-            return Err("形".to_owned());
+            return Err("shape".to_owned());
         };
         let Some(grid) = crate::generate::const_eval(&args[7]).map(|v| v.to_number()) else {
-            return Err("格子の幅".to_owned());
+            return Err("grid width".to_owned());
         };
         let Some(start) = crate::generate::const_eval(&args[1]).map(|v| v.to_number()) else {
-            return Err("開始時刻".to_owned());
+            return Err("start time".to_owned());
         };
         let Some(length) = crate::generate::const_eval(&args[2]).map(|v| v.to_number()) else {
-            return Err("長さ".to_owned());
+            return Err("length".to_owned());
         };
         if length <= 0.0 {
             return Ok((kind, grid, 1, 0.0, self.project().stage.fps));
@@ -2544,12 +2547,12 @@ impl<'a> Gen<'a> {
         let bpm = self.project().timeline.bpm;
         let frame_value = length * 60.0 / bpm * fps;
         if !frame_value.is_finite() || frame_value <= 0.0 || fps <= 0.0 || bpm <= 0.0 {
-            return Err("長さ".to_owned());
+            return Err("length".to_owned());
         }
         let frames = frame_value.ceil().max(1.0) as u32;
         if frames > 240 {
             self.warn(format!(
-                "Shockwave の連番が {frames} 枚必要なため、240枚へ間引きました"
+                "Shockwave needs {frames} sequence frames, so it was reduced to 240"
             ));
         }
         let frames = frames.min(240);
@@ -2565,7 +2568,7 @@ impl<'a> Gen<'a> {
                 0.0
             }
         } else {
-            return Err("縁の太さと大きさ".to_owned());
+            return Err("stroke width and size".to_owned());
         };
         Ok((kind, grid, frames, ratio, fps))
     }
@@ -2585,7 +2588,7 @@ impl<'a> Gen<'a> {
         if let Some(name) = shape_const.as_deref()
             && !KINDS.contains(&name)
         {
-            self.warn(format!("Shockwave の形が分かりません: {name}"));
+            self.warn(format!("Unknown Shockwave shape: {name}"));
             return Vec::new();
         }
 
@@ -2605,7 +2608,7 @@ impl<'a> Gen<'a> {
         if grid_const != Some(0.0) {
             let what = sequence_result.unwrap_err();
             self.error(format!(
-                "格子付き Shockwave の{what}をビルド時に決められません"
+                "Could not determine the {what} of a gridded Shockwave at build time"
             ));
             return Vec::new();
         }
@@ -2899,7 +2902,7 @@ impl<'a> Gen<'a> {
         if let Some(name) = shape_const.as_deref()
             && !["Rect", "Hex", "StarA", "StarB", "Arrow"].contains(&name)
         {
-            self.warn(format!("Shape の形が分かりません: {name}"));
+            self.warn(format!("Unknown shape for Shape: {name}"));
             return Vec::new();
         }
         self.needs.shape = true;
@@ -3351,7 +3354,7 @@ impl<'a> Gen<'a> {
             out.extend(branch_stmts);
         } else {
             let mut iter = conditions.into_iter();
-            let mut cond = iter.next().expect("条件があります");
+            let mut cond = iter.next().expect("condition is missing");
             for part in iter {
                 cond = s_and(cond, part);
             }
