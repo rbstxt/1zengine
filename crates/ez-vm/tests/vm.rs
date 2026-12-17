@@ -276,6 +276,139 @@ fn with_program_reuses_init_only_when_input_is_same() {
     assert_eq!(num_of(&fresh, "x"), 9.0);
 }
 
+fn reuse_init(before: &Project, after: &Project) -> bool {
+    let first = Machine::new(Arc::new(Program::compile(before).unwrap())).unwrap();
+    Machine::with_program(first, Arc::new(Program::compile(after).unwrap()))
+        .unwrap()
+        .reused_init()
+}
+
+fn paint_function(y: f64) -> Function {
+    func(
+        "paint",
+        &[],
+        &[],
+        &[],
+        vec![builtin(
+            20,
+            Builtin::Queue,
+            vec![
+                some(bin(
+                    BinaryOp::Add,
+                    read("x"),
+                    Expr::Clock { clock: Clock::Beat },
+                )),
+                some(num(y)),
+                some(num(90.0)),
+                some(num(100.0)),
+                some(text("a")),
+            ],
+            vec![],
+        )],
+    )
+}
+
+fn paint_project(y: f64) -> Project {
+    bare(
+        vec![var("x", VarKind::Scalar)],
+        vec![paint_function(y)],
+        vec![block(1, set("x", num(5.0)))],
+        vec![block(
+            2,
+            Stmt::Call {
+                function: "paint".into(),
+                args: vec![],
+                outputs: vec![],
+            },
+        )],
+        vec![costume("a")],
+        Timeline::default_for_test(),
+    )
+}
+
+#[test]
+fn frame_side_function_edit_reuses_init_and_matches_fresh_frames() {
+    let before = paint_project(23.25);
+    let after = paint_project(24.5);
+    let first = Machine::new(Arc::new(Program::compile(&before).unwrap())).unwrap();
+    let program = Arc::new(Program::compile(&after).unwrap());
+    let mut reused = Machine::with_program(first, Arc::clone(&program)).unwrap();
+    assert!(reused.reused_init());
+    let mut fresh = Machine::new(program).unwrap();
+
+    for seconds in [0.0, 0.5, 1.25] {
+        let mut reused_out = Vec::new();
+        let mut fresh_out = Vec::new();
+        reused.frame(seconds, &mut reused_out).unwrap();
+        fresh.frame(seconds, &mut fresh_out).unwrap();
+        assert_eq!(reused_out, fresh_out);
+        assert!(!reused_out.is_empty());
+    }
+}
+
+#[test]
+fn init_function_layout_and_costume_inputs_stop_init_reuse() {
+    let setup_project = |value: f64| {
+        bare(
+            vec![var("x", VarKind::Scalar)],
+            vec![func(
+                "setup",
+                &[],
+                &["out"],
+                &[],
+                vec![block(1, set("out", num(value)))],
+            )],
+            vec![block(
+                2,
+                Stmt::Call {
+                    function: "setup".into(),
+                    args: vec![],
+                    outputs: vec![out("x")],
+                },
+            )],
+            vec![],
+            vec![],
+            Timeline::default_for_test(),
+        )
+    };
+    assert!(!reuse_init(&setup_project(1.0), &setup_project(2.0)));
+
+    let typed_project = |value: Expr| {
+        project(
+            vec![var("x", VarKind::Scalar)],
+            vec![],
+            vec![block(3, set("x", value))],
+        )
+    };
+    assert!(!reuse_init(
+        &typed_project(num(1.0)),
+        &typed_project(text("1"))
+    ));
+
+    let mut costumed = bare(
+        vec![],
+        vec![],
+        vec![builtin(
+            4,
+            Builtin::Queue,
+            vec![
+                some(num(0.0)),
+                some(num(0.0)),
+                some(num(90.0)),
+                some(num(100.0)),
+                some(text("a")),
+            ],
+            vec![],
+        )],
+        vec![],
+        vec![costume("a")],
+        Timeline::default_for_test(),
+    );
+    let before = costumed.clone();
+    costumed.costumes[0].size = [11.0, 10.0];
+    assert!(!reuse_init(&before, &costumed));
+}
+
 #[test]
 fn casts_compare_and_math() {
     let frame = vec![
