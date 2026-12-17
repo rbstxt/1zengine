@@ -260,16 +260,20 @@ fn paint_hint(ui: &Ui, rect: Rect, label: &str, theme: &Theme) {
 
 fn track_color(theme: &Theme, builtin: Builtin) -> Color32 {
     match builtin {
-        Builtin::Easing | Builtin::BatchEasing => theme.motion_primary,
-        Builtin::Queue | Builtin::HsvaQueue | Builtin::Effect => theme.control_primary,
-        Builtin::Cbg | Builtin::Line | Builtin::Arc | Builtin::Shape | Builtin::Shockwave => {
-            theme.looks_secondary
-        }
+        Builtin::Easing | Builtin::BatchEasing => theme.looks_secondary,
+        Builtin::Queue
+        | Builtin::HsvaQueue
+        | Builtin::Effect
+        | Builtin::Cbg
+        | Builtin::Line
+        | Builtin::Arc
+        | Builtin::Shape
+        | Builtin::Shockwave => theme.pen_primary,
         Builtin::Rotate
         | Builtin::Distance
         | Builtin::Direction
         | Builtin::Clamp
-        | Builtin::Bezier => theme.sound_primary,
+        | Builtin::Bezier => theme.motion_primary,
     }
 }
 
