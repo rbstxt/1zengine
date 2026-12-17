@@ -23,6 +23,10 @@ impl Assets {
         self.files.get(name)
     }
 
+    pub fn remove(&mut self, name: &str) -> Option<Arc<[u8]>> {
+        self.files.remove(name)
+    }
+
     pub fn len(&self) -> usize {
         self.files.len()
     }

@@ -12,7 +12,7 @@ use rw_theme::Theme;
 use crate::{bitmap, editor::Editor};
 
 const TARGET: &str = "1zengine-costumes";
-const TEXT_GROUP_BASE: u64 = 0x1a70_a170;
+const TEXT_GROUP_BASE: u64 = 0x1a70_a170_0000_0000;
 const DRAG_GROUP_BASE: u64 = 0x1a70_b000;
 
 /// 編集器へ渡す 1 枚。`center` と `bitmap_resolution` は scratch-vm と同じ単位。
@@ -184,6 +184,7 @@ pub struct PaintEditor {
     release_group: Option<u64>,
     drag_was_down: bool,
     next_drag_group: u64,
+    sync_key: Option<(u64, Option<usize>, [u32; 2])>,
 }
 
 impl Default for PaintEditor {
@@ -201,6 +202,7 @@ impl Default for PaintEditor {
             release_group: None,
             drag_was_down: false,
             next_drag_group: DRAG_GROUP_BASE,
+            sync_key: None,
         }
     }
 }
@@ -211,7 +213,17 @@ impl PaintEditor {
         costumes: &[PaintCostume],
         stage_size: [f32; 2],
         selected: Option<usize>,
-    ) {
+        revision: u64,
+    ) -> bool {
+        let key = (
+            revision,
+            selected,
+            [stage_size[0].to_bits(), stage_size[1].to_bits()],
+        );
+        if self.sync_key == Some(key) {
+            return false;
+        }
+        self.sync_key = Some(key);
         self.runtime.costumes = costumes.to_vec();
         self.state.custom_stage_size.width = stage_size[0];
         self.state.custom_stage_size.height = stage_size[1];
@@ -236,8 +248,10 @@ impl PaintEditor {
         };
         self.state.targets = vec![target];
         self.state.editing_target = Some(self.target.clone());
+        true
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -247,6 +261,7 @@ impl PaintEditor {
         theme: &Theme,
         can_undo: bool,
         can_redo: bool,
+        revision: u64,
     ) {
         if ui.input(|input| input.pointer.primary_down()) {
             if self.drag_group.is_none() {
@@ -261,14 +276,16 @@ impl PaintEditor {
             self.drag_was_down = false;
             self.drag_group = None;
         }
-        self.sync_state(costumes, stage_size, selected);
+        let synced = self.sync_state(costumes, stage_size, selected, revision);
         self.editor.set_external_history(can_undo, can_redo);
-        // 直前の編集が文書へ反映されたことを、rw-paint の pending_updates へ知らせる。
-        let update = Event::TargetsUpdate {
-            targets: self.state.targets.clone(),
-            editing_target: Some(self.target.clone()),
-        };
-        self.editor.on_event(&update);
+        if synced {
+            // 直前の編集が文書へ反映されたことを、rw-paint の pending_updates へ知らせる。
+            let update = Event::TargetsUpdate {
+                targets: self.state.targets.clone(),
+                editing_target: Some(self.target.clone()),
+            };
+            self.editor.on_event(&update);
+        }
         for event in self.runtime.poll() {
             self.editor.on_event(&event);
         }
@@ -284,9 +301,9 @@ impl PaintEditor {
         let mut edits = std::mem::take(&mut self.runtime.edits);
         let release_group = self.release_group.take();
         for edit in &mut edits {
-            if let PaintEdit::Replace { index, group, .. } = edit {
-                *group = if self.editor.text.is_some() {
-                    Some(TEXT_GROUP_BASE.wrapping_add(*index as u64))
+            if let PaintEdit::Replace { group, .. } = edit {
+                *group = if let Some(text) = &self.editor.text {
+                    Some(TEXT_GROUP_BASE.wrapping_add(text.serial))
                 } else {
                     self.drag_group.or(release_group)
                 };
@@ -321,6 +338,7 @@ impl PaintEditor {
         self.editor.on_event(&Event::ProjectLoaded);
         self.runtime.events.clear();
         self.runtime.edits.clear();
+        self.sync_key = None;
     }
 
     pub fn error(&self) -> Option<&str> {

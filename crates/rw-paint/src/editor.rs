@@ -369,6 +369,7 @@ pub(crate) struct Gesture {
 }
 
 pub(crate) struct TextEntry {
+    pub serial: u64,
     pub point: Point,
     pub text: String,
     pub focus: bool,
@@ -460,6 +461,7 @@ pub struct Editor {
     pub(crate) reshape_target: Option<NodePath>,
     pub(crate) anchors: Vec<AnchorRef>,
     pub(crate) text: Option<TextEntry>,
+    next_text_serial: u64,
     pub(crate) fill: Paint,
     pub(crate) fill_mixed: bool,
     pub(crate) stroke: Paint,
@@ -550,6 +552,7 @@ impl Default for Editor {
             reshape_target: None,
             anchors: Vec::new(),
             text: None,
+            next_text_serial: 0,
             fill: Paint::solid(Some(SCRATCH_PURPLE)), // scratch-paint reducers/fill-style.js:7
             fill_mixed: false,
             stroke: Paint::solid(Some(Color32::BLACK)), // scratch-paint reducers/stroke-style.js:7 (DEFAULT_COLOR = '#000000')
@@ -1554,12 +1557,12 @@ impl Editor {
     }
 
     fn record(&mut self, before: Document) {
+        if before == self.document {
+            return;
+        }
         // アプリ側の履歴に出すときは、ここに画像の複製を残さない。
         if self.external_history {
             self.dirty = true;
-            return;
-        }
-        if before == self.document {
             return;
         }
         if let Some(entry) = &mut self.text {
@@ -3898,7 +3901,10 @@ impl Editor {
         let previous = std::mem::replace(&mut self.selection, Selection::Vector(vec![index]));
         self.refresh_styles(&previous);
         self.font.clone_from(&family);
+        let serial = self.next_text_serial;
+        self.next_text_serial = self.next_text_serial.wrapping_add(1);
         self.text = Some(TextEntry {
+            serial,
             point,
             text,
             focus: true,
@@ -3950,7 +3956,10 @@ impl Editor {
             self.open_text_item(index);
         } else if !was_editing {
             self.clear_selection();
+            let serial = self.next_text_serial;
+            self.next_text_serial = self.next_text_serial.wrapping_add(1);
             self.text = Some(TextEntry {
+                serial,
                 point,
                 text: String::new(),
                 focus: true,
@@ -5124,6 +5133,15 @@ mod tests {
         editor.sync(Some(("sprite", 2, &meta)), &mut runtime);
         assert_eq!(runtime.0.len(), 2);
         assert!(editor.can(Action::Undo));
+    }
+
+    #[test]
+    fn external_history_record_ignores_unchanged_document() {
+        let mut editor = Editor::default();
+        editor.external_history = true;
+        let before = editor.document.clone();
+        editor.record(before);
+        assert!(!editor.dirty);
     }
 
     #[test]

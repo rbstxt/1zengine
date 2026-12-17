@@ -2131,7 +2131,7 @@ impl Vector {
             return (
                 Self::default().svg(
                     Point::ORIGIN,
-                    [0.0, 0.0],
+                    [1.0, 1.0],
                     Affine::IDENTITY,
                     false,
                     false,
@@ -3794,6 +3794,18 @@ pub(crate) type Scene = Arc<usvg::Tree>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_vector_exports_a_one_pixel_transparent_document() {
+        let (svg, center) = Vector::default().export(None);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let root = document.root_element();
+        assert_eq!(root.attribute("width"), Some("1"));
+        assert_eq!(root.attribute("height"), Some("1"));
+        assert_eq!(root.attribute("viewBox"), Some("0,0,1,1"));
+        assert_eq!(center, Point::ORIGIN);
+        assert!(usvg::Tree::from_data(svg.as_bytes(), &usvg::Options::default()).is_ok());
+    }
 
     #[test]
     fn moving_dangos_yellow_piece_exports_tight_bounds_and_keeps_the_pivot() {

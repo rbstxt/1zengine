@@ -2,7 +2,10 @@
 //!
 //! 履歴はProject全体のコピーではなく、変更ごとの差分（[`Edit`]）で持つ。
 
-use std::path::{Path, PathBuf};
+use std::{
+    any::Any,
+    path::{Path, PathBuf},
+};
 
 use ez_core::{FORMAT, Project, Stage, Timeline};
 
@@ -18,6 +21,13 @@ pub trait Edit {
     /// 素材も変える変更だけ実装する。原本は `Arc` なので、履歴が増えても画素は複製されない。
     fn apply_assets(&mut self, _assets: &mut Assets) {}
     fn revert_assets(&mut self, _assets: &mut Assets) {}
+
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+
+    /// 同じまとまりの続きを1つへ畳めるときは true。`next` はすでに現在の文書へ適用済み。
+    fn merge_grouped(&mut self, _next: &mut dyn Edit) -> bool {
+        false
+    }
 }
 
 /// `Project` の1か所を、別の値と入れ替える差分。入れ替えは `apply` でも `revert` でも同じ操作になる。
@@ -33,13 +43,17 @@ impl<T> Swap<T> {
     }
 }
 
-impl<T> Edit for Swap<T> {
+impl<T: 'static> Edit for Swap<T> {
     fn apply(&mut self, project: &mut Project) {
         std::mem::swap((self.field)(project), &mut self.value);
     }
 
     fn revert(&mut self, project: &mut Project) {
         std::mem::swap((self.field)(project), &mut self.value);
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
     }
 }
 
@@ -122,6 +136,11 @@ impl Document {
         !self.redo.is_empty()
     }
 
+    #[cfg(test)]
+    pub(crate) fn undo_entry_len(&self, index: usize) -> usize {
+        self.undo.get(index).map_or(0, |entry| entry.len())
+    }
+
     /// 変更を1つの履歴として積む。
     pub fn edit(&mut self, edit: impl Edit + 'static) {
         self.push(None, Box::new(edit));
@@ -172,7 +191,12 @@ impl Document {
                 self.saved_at = None;
             }
             if let Some(last) = self.undo.last_mut() {
-                last.push(edit);
+                let merged = last
+                    .last_mut()
+                    .is_some_and(|previous| previous.merge_grouped(edit.as_mut()));
+                if !merged {
+                    last.push(edit);
+                }
             }
             return;
         }
