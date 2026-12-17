@@ -751,13 +751,13 @@ impl Body<'_> {
             }
             Op::Ease(index) => {
                 w.put(&[0x20, 0]);
-                w.int(index);
+                w.int(index.into());
                 w.put(&[0x10, EASE]);
                 w.trap_if();
             }
             Op::Draw(index) => {
                 w.put(&[0x20, 0, 0x20, 1]);
-                w.int(index);
+                w.int(index.into());
                 w.put(&[0x10, DRAW]);
                 w.trap_if();
             }
