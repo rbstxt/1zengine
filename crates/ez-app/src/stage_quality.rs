@@ -54,13 +54,13 @@ impl Quality {
 
 /// egui の永続化したメモリに置いた選択を読む。
 pub fn selected_quality(ctx: &egui::Context) -> Quality {
-    ctx.data_mut(|data| data.get_persisted(egui::Id::new(QUALITY_ID)))
+    ctx.data_mut(|data| data.get_persisted(egui::Id::unique(QUALITY_ID)))
         .unwrap_or_default()
 }
 
 fn set_selected_quality(ctx: &egui::Context, quality: Quality) {
     ctx.data_mut(|data| {
-        data.insert_persisted(egui::Id::new(QUALITY_ID), quality);
+        data.insert_persisted(egui::Id::unique(QUALITY_ID), quality);
     });
 }
 
