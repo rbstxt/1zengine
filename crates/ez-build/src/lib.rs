@@ -1145,6 +1145,17 @@ mod tests {
                     value: Expr::Num { value: 1.0 },
                 },
             ),
+            block(
+                4,
+                Stmt::Assign {
+                    to: Place {
+                        var: "l".to_owned(),
+                        index: Some(Box::new(Expr::Num { value: 1.0 })),
+                    },
+                    how: Assign::Set,
+                    value: Expr::Num { value: 2.0 },
+                },
+            ),
             queue_at(
                 3,
                 Place {
