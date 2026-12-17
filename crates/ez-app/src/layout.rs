@@ -65,8 +65,17 @@ impl Layout {
     }
 
     pub fn drag_timeline(&mut self, areas: &Areas, y: f32) {
+        let stage_height = areas.stage_slot.height();
         self.timeline_h = (areas.body.bottom() - y - GAP / 2.0) / areas.body.height().max(1.0);
         *self = self.sanitized();
+
+        // 上の段の高さが変わっても、ステージと曲線の境は動かさない。
+        // 増えた分または減った分は曲線側が受け持つ。
+        let full = Rect::from_min_max(areas.menu.min, areas.body.max);
+        let next = compute(full, self);
+        if next.right.height() > 0.0 {
+            self.stage_h = (stage_height / next.right.height()).clamp(0.05, 0.95);
+        }
     }
 }
 
@@ -160,4 +169,27 @@ pub fn compute(full: Rect, layout: &Layout) -> Areas {
 pub fn fit_4_3(slot: Rect) -> Rect {
     let width = slot.width().min(slot.height() * 4.0 / 3.0).max(0.0);
     Rect::from_center_size(slot.center(), vec2(width, width * 3.0 / 4.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeline_drag_keeps_the_stage_split_in_place() {
+        let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0));
+        let mut layout = Layout::default();
+        let before = compute(full, &layout);
+        let stage_height = before.stage_slot.height();
+        let y = before.split_timeline.center().y - 60.0;
+
+        layout.drag_timeline(&before, y);
+        let after = compute(full, &layout);
+
+        assert!(
+            (after.stage_slot.height() - stage_height).abs() < 0.01,
+            "stage height changed: {stage_height} -> {}",
+            after.stage_slot.height()
+        );
+    }
 }
