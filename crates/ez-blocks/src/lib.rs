@@ -13,7 +13,7 @@ mod xml_write;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ez_core::{Block as ProjectBlock, BlockId, Expr, FunctionRole, Project, Stmt, VarKind};
+use ez_core::{Block as ProjectBlock, BlockId, Expr, FunctionRole, Project, Stmt};
 use rw_blocks::{AddonAction, BlockView, Editor, Hooks, MenuItem};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, Event, Target};
@@ -1247,9 +1247,10 @@ fn set_time_range_in_blocks(
 mod tests {
     include!("edit_bench.rs");
     use super::*;
+    use crate::schema::builtin_opcode;
     use egui::{Context, Pos2, Rect, vec2};
     use ez_core::{
-        Assign, BinaryOp, Builtin, FORMAT, Function, Output, Place, Stage, Timeline, Var,
+        Assign, BinaryOp, Builtin, FORMAT, Function, Output, Place, Stage, Timeline, Var, VarKind,
     };
 
     fn frame(ctx: &Context, editor: &mut BlocksEditor, theme: &Theme, screen: Rect) {
