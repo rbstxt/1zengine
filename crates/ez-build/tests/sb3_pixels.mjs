@@ -48,6 +48,7 @@ const frames = await page.evaluate(async ({sb3, labels, limits}) => {
   renderer.resize(480, 360);
   rt.audioEngine?.audioContext?.suspend?.();
   // SVG の絵は画像の読み込みを待ってから描けるようになる。待たずにスタンプすると何も描かれない。
+  await new Promise(r => setTimeout(r, 500));
   for (let i = 0; i < 200; i++) {
     if (renderer._allSkins.every(skin => !skin || skin._svgImageLoaded !== false)) break;
     await new Promise(r => setTimeout(r, 50));
