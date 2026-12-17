@@ -1081,8 +1081,6 @@ impl eframe::App for EditorApp {
         );
         self.handle_dropped_files(&ctx);
         self.handle_file_events();
-        #[cfg(target_arch = "wasm32")]
-        crate::web_runner::set_unsaved_changes(self.document.is_dirty());
         self.exporter.poll();
         self.handle_shortcuts(&ctx);
 
@@ -1159,6 +1157,8 @@ impl eframe::App for EditorApp {
         self.status_ui(ui, areas.blocks);
         self.open_confirm_ui(ui, full);
         self.export_notice_ui(ui, full);
+        #[cfg(target_arch = "wasm32")]
+        crate::web_runner::set_unsaved_changes(self.document.is_dirty());
 
         if self.transport.is_playing() || self.exporter.is_busy() {
             ctx.request_repaint();
