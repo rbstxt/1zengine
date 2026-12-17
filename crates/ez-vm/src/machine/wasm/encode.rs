@@ -1,5 +1,4 @@
 //! 基本命令から、関数ごとに wasm のブロックとループを組み立てる。
-use crate::easing::DYN;
 use crate::op::{Compiled, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, Op};
 use crate::value::{BIN_ADD, BIN_DIV, BIN_MOD, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT, num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -400,7 +399,7 @@ fn unsupported_branch(op: Op) -> bool {
 }
 
 fn direct_ease(inst: crate::op::EaseInst) -> bool {
-    inst.kind != DYN && matches!(inst.dest, Dest::Num(_) | Dest::Val(_))
+    matches!(inst.dest, Dest::Num(_) | Dest::Val(_))
 }
 
 fn draw_len(op: u8) -> usize {
