@@ -1021,7 +1021,7 @@ impl EditorApp {
             pos2(x + icon_side * 0.5, rect.center().y),
             vec2(icon_side, icon_side),
         );
-        let tint = (!selected).then(|| theme.text_primary_transparent);
+        let tint = (!selected).then_some(theme.text_primary_transparent);
         chrome::paint_tab_icon(ui, icon, icon_rect, tint);
         x += icon_side + gap;
         text::paint(
