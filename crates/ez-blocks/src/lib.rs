@@ -634,15 +634,10 @@ impl BlocksEditor {
         let xml = toolbox_xml_with_tmp(&self.project, self.show_tmp_variables);
         let workspace = rw_blocks::blocks_model::Workspace::parse(&xml).ok()?;
         let block = workspace
-            .roots
+            .blocks
             .iter()
-            .filter_map(|id| {
-                workspace
-                    .blocks
-                    .get(id)
-                    .filter(|block| id == vm_id || flyout_template_matches(block, vm_id))
-            })
-            .next()?;
+            .find(|(id, block)| id.as_str() == vm_id || flyout_template_matches(block, vm_id))
+            .map(|(_, block)| block)?;
         if !is_reporter_opcode(&block.opcode) {
             return None;
         }
