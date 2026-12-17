@@ -142,7 +142,7 @@ fn preload_num(code: &Compiled, pc: u32) -> Option<u16> {
         return None;
     }
     match code.ops.get(pc as usize) {
-        Some(Op::NImm { dst, c }) if usize::from(*dst) == at && usize::from(*c) == at => Some(*dst),
+        Some(Op::NImm { dst, c }) if usize::from(*dst) == at && *c as usize == at => Some(*dst),
         _ => None,
     }
 }
@@ -155,9 +155,7 @@ fn preload_val(code: &Compiled, pc: u32) -> Option<u16> {
     }
     let text = at - count;
     match code.ops.get(pc as usize) {
-        Some(Op::VImm { dst, s }) if usize::from(*dst) == text && usize::from(*s) == text => {
-            Some(*dst)
-        }
+        Some(Op::VImm { dst, s }) if usize::from(*dst) == text && *s as usize == text => Some(*dst),
         _ => None,
     }
 }
