@@ -328,9 +328,6 @@ impl StackGlow {
             };
             result
         };
-            *cached = None;
-            return None;
-        };
         let image = Arc::new(image);
         let texture = painter.ctx().load_texture(
             "block stack filter",
