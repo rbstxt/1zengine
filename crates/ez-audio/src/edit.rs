@@ -90,7 +90,7 @@ impl RenderJob {
         self.next_op
     }
 
-    /// 進んだ割合。構造の入れ替えは1回で終わるものとして数える。
+    /// 進んだ割合。実行中の操作では、その操作内の進み具合も入れる。
     pub fn progress_ratio(&self) -> f32 {
         let total = self.edits.ops.len().max(1) as f32;
         let (done, active) = if self.state.is_some() {

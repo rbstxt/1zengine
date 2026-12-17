@@ -3356,7 +3356,10 @@ impl SoundPanel {
             self.apply_drag_position(rect, len, rate, timeline, pos);
         }
         if response.drag_stopped() {
-            if let Some(pos) = response.interact_pointer_pos() {
+            let pos = response
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|input| input.pointer.latest_pos()));
+            if let Some(pos) = pos {
                 self.apply_drag_position(rect, len, rate, timeline, pos);
             }
             if let Some((start, end)) = self.selection

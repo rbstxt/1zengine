@@ -49,7 +49,7 @@ fn edit_prefix_len(prefix: &EditList, target: &EditList) -> Option<usize> {
 
 const WAVEFORM_COPY_FRAMES: usize = 8192;
 const EDIT_COPY_FRAMES: usize = 1_048_576;
-const EDIT_RENDER_FRAMES: usize = 1_048_576;
+const EDIT_RENDER_FRAMES: usize = 131_072;
 const WAVEFORM_MAX_CHUNKS_PER_FRAME: usize = 8;
 const WAVEFORM_BUDGET_MS: f64 = 3.0;
 
@@ -249,10 +249,19 @@ impl EditWork {
                 }))
             }
             Self::Rendering { mut job, context } => {
-                if !job
-                    .step(EDIT_RENDER_FRAMES)
-                    .map_err(|error| format!("Could not apply the music edits: {error}"))?
-                {
+                let started_ms = performance_now();
+                let complete = loop {
+                    if job
+                        .step(EDIT_RENDER_FRAMES)
+                        .map_err(|error| format!("Could not apply the music edits: {error}"))?
+                    {
+                        break true;
+                    }
+                    if performance_now() - started_ms >= 3.0 {
+                        break false;
+                    }
+                };
+                if !complete {
                     return Ok(EditProgress::Working(Self::Rendering { job, context }));
                 }
                 let clip = job
