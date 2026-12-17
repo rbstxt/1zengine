@@ -21,6 +21,7 @@ pub enum SoundIcon {
     Faster,
     Louder,
     Mute,
+    AddSound,
 }
 
 impl SoundIcon {
@@ -40,6 +41,7 @@ impl SoundIcon {
             Self::Faster => "components/sound-editor/icon--faster.svg",
             Self::Louder => "components/sound-editor/icon--louder.svg",
             Self::Mute => "components/sound-editor/icon--mute.svg",
+            Self::AddSound => "components/asset-panel/icon--add-sound-lib.svg",
         }
     }
 
@@ -75,6 +77,7 @@ impl SoundIcon {
             Self::Faster => asset!("components/sound-editor/icon--faster.svg"),
             Self::Louder => asset!("components/sound-editor/icon--louder.svg"),
             Self::Mute => asset!("components/sound-editor/icon--mute.svg"),
+            Self::AddSound => asset!("components/asset-panel/icon--add-sound-lib.svg"),
         }
     }
 

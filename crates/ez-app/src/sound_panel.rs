@@ -2175,9 +2175,6 @@ impl SoundPanel {
         ui.scope_builder(UiBuilder::new().max_rect(header), |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("追加").clicked() {
-                    actions.push(SoundAction::Add);
-                }
                 let selected = self.selected;
                 ui.add_enabled_ui(selected.is_some(), |ui| {
                     if ui.button("複製").clicked()
@@ -2215,17 +2212,36 @@ impl SoundPanel {
                     let (row_rect, response) =
                         ui.allocate_exact_size(vec2(width, LIST_ROW_H), Sense::click());
                     let selected = self.selected == Some(index);
-                    if selected || response.hovered() {
+                    if selected {
                         ui.painter().rect_filled(
-                            row_rect,
-                            4.0,
-                            if selected {
-                                ctx.theme.sound_tertiary
+                            row_rect.expand(3.0),
+                            10.0,
+                            ctx.theme.looks_transparent,
+                        );
+                    }
+                    let card_fill = if selected || response.hovered() {
+                        ctx.theme.ui_white
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter().rect(
+                        row_rect,
+                        8.0,
+                        card_fill,
+                        Stroke::new(
+                            if selected || response.hovered() {
+                                2.0
+                            } else {
+                                1.0
+                            },
+                            if selected || response.hovered() {
+                                ctx.theme.looks_secondary
                             } else {
                                 ctx.theme.ui_black_transparent
                             },
-                        );
-                    }
+                        ),
+                        StrokeKind::Inside,
+                    );
                     if response.clicked() {
                         actions.push(SoundAction::Select(index));
                     }
@@ -2331,6 +2347,38 @@ impl SoundPanel {
                 }
             });
         });
+
+        let button_rect = Rect::from_center_size(
+            pos2(rect.right() - 34.0, rect.bottom() - 34.0),
+            vec2(46.0, 46.0),
+        );
+        let add = ui.interact(
+            button_rect,
+            egui::Id::unique("sound_add_button"),
+            Sense::click(),
+        );
+        if add.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        ui.painter().circle_filled(
+            button_rect.center(),
+            23.0,
+            if add.is_pointer_button_down_on() {
+                ctx.theme.looks_secondary_dark
+            } else {
+                ctx.theme.looks_secondary
+            },
+        );
+        self.icons.paint(
+            ui,
+            SoundIcon::AddSound,
+            Rect::from_center_size(button_rect.center(), vec2(20.0, 20.0)),
+            ctx.theme.looks_secondary,
+            1.0,
+        );
+        if add.clicked() {
+            actions.push(SoundAction::Add);
+        }
     }
 
     fn paint_time_ruler(
