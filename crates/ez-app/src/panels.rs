@@ -16,7 +16,9 @@ use crate::{
     audio::{WaveformPeaks, sound_start_beat},
     document::Document,
     layout,
-    stage::{FrameSource, StageRenderState, costume_sources, costumes_key, stage_paint_callback},
+    stage::{
+        FrameSource, StageRenderState, costume_signatures, costume_sources, stage_paint_callback,
+    },
     stage_vm::VmFrameSource,
     text,
     time_ranges::{
@@ -55,7 +57,8 @@ pub struct StagePanel {
     frame_source: Box<dyn FrameSource>,
     commands: Vec<DrawCommand>,
     frame_key: Option<(u64, u64)>,
-    costumes_key: Option<u64>,
+    costume_signatures: Vec<u64>,
+    quality_viewport: Option<[u32; 2]>,
     error: Option<String>,
 }
 
@@ -82,7 +85,8 @@ impl StagePanel {
             frame_source: Box::new(frame_source),
             commands: Vec::new(),
             frame_key: None,
-            costumes_key: None,
+            costume_signatures: Vec::new(),
+            quality_viewport: None,
             error: None,
         }
     }
@@ -110,7 +114,7 @@ impl Panel for StagePanel {
         if self.frame_key != Some(key) {
             frame_error = self.frame_source.frame(seconds, &mut self.commands).err();
             if let Ok(mut state) = self.render_state.lock() {
-                state.set_commands(&self.commands);
+                state.set_commands(&self.commands, seconds);
             }
             self.frame_key = Some(key);
         }
@@ -121,15 +125,21 @@ impl Panel for StagePanel {
             let bottom = (stage_area.bottom() - 20.0).max(stage_area.top() + 1.0);
             stage_area = Rect::from_min_max(stage_area.min, pos2(stage_area.right(), bottom));
         }
-        let stage = layout::fit_4_3(stage_area);
+        let stage = layout::fit_stage(
+            stage_area,
+            ctx.document.project().stage.width,
+            ctx.document.project().stage.height,
+        );
 
-        let costume_key = costumes_key(ctx.document.project(), ctx.document.assets());
-        if self.costumes_key != Some(costume_key) {
+        let signatures = costume_signatures(ctx.document.project(), ctx.document.assets());
+        if self.costume_signatures != signatures {
             let costumes = costume_sources(ctx.document.project(), ctx.document.assets());
             if let Ok(mut state) = self.render_state.lock() {
                 state.set_costumes(costumes);
             }
-            self.costumes_key = Some(costume_key);
+            self.costume_signatures = signatures;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
         }
 
         ui.painter().rect_filled(stage, 0.0, Color32::BLACK);
@@ -138,10 +148,24 @@ impl Panel for StagePanel {
             (stage.width() * pixels_per_point).round().max(1.0) as u32,
             (stage.height() * pixels_per_point).round().max(1.0) as u32,
         ];
+        let quality = crate::stage_quality::selected_quality(ui.ctx());
+        let resizing = ui.input(|input| input.pointer.any_down());
+        if quality == crate::stage_quality::Quality::Auto && self.quality_viewport != Some(viewport)
+        {
+            self.quality_viewport = Some(viewport);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(120));
+        }
         ui.painter().add(stage_paint_callback(
             stage,
             Arc::clone(&self.render_state),
             viewport,
+            [
+                ctx.document.project().stage.width,
+                ctx.document.project().stage.height,
+            ],
+            quality,
+            resizing,
         ));
         ui.painter().rect_stroke(
             stage,

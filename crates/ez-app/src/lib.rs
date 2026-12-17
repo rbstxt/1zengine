@@ -17,6 +17,7 @@ pub mod layout;
 pub mod panels;
 pub mod shortcuts;
 pub mod stage;
+pub mod stage_quality;
 pub mod stage_vm;
 pub mod text;
 pub mod time_ranges;

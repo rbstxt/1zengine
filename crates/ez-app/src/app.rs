@@ -1041,6 +1041,14 @@ impl EditorApp {
             );
         }
 
+        if x + 110.0 <= rect.right() {
+            let area = Rect::from_min_max(
+                pos2(rect.right() - 110.0, rect.top()),
+                pos2(rect.right(), rect.bottom()),
+            );
+            crate::stage_quality::header_ui(ui, area, &theme);
+        }
+
         if flag_response.clicked() {
             self.transport.seek(0.0);
             self.transport.play();

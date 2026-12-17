@@ -239,6 +239,77 @@ fn cleared_lists_are_restored_before_each_frame() {
 }
 
 #[test]
+fn chunked_init_matches_uninterrupted_init_inside_calls() {
+    let fill = func(
+        "fill",
+        &[],
+        &["out"],
+        &[],
+        vec![
+            block(1, set("out", num(0.0))),
+            block(
+                6,
+                Stmt::Repeat {
+                    times: num(1_000.0),
+                    body: vec![block(2, add("out", num(1.0)))],
+                },
+            ),
+        ],
+    );
+    let init = vec![block(
+        3,
+        Stmt::Call {
+            function: "fill".into(),
+            args: vec![],
+            outputs: vec![out("x")],
+        },
+    )];
+    let frame = vec![
+        block(4, add("x", num(1.0))),
+        builtin(
+            5,
+            Builtin::Queue,
+            vec![
+                some(read("x")),
+                some(num(0.0)),
+                some(num(90.0)),
+                some(num(100.0)),
+                some(text("a")),
+            ],
+            vec![],
+        ),
+    ];
+    let project = bare(
+        vec![var("x", VarKind::Scalar)],
+        vec![fill],
+        init,
+        frame,
+        vec![costume("a")],
+        Timeline::default_for_test(),
+    );
+    let program = Arc::new(Program::compile(&project).unwrap());
+    let mut whole = Machine::new(Arc::clone(&program)).unwrap();
+    let mut chunked = Machine::start_init(program);
+
+    let mut chunks = 0;
+    while !chunked.run_init_chunk(1).unwrap() {
+        chunks += 1;
+        assert!(chunks < 10_000, "initが終わりません");
+    }
+    assert!(chunks > 1_000, "呼び出しの中で止まっていません");
+
+    assert_eq!(num_of(&whole, "x"), 1_000.0);
+    assert_eq!(num_of(&chunked, "x"), num_of(&whole, "x"));
+    let mut chunked_out = Vec::new();
+    let mut whole_out = Vec::new();
+    chunked.frame(0.0, &mut chunked_out).unwrap();
+    whole.frame(0.0, &mut whole_out).unwrap();
+    assert_eq!(chunked_out, whole_out);
+    assert!(!chunked_out.is_empty());
+    assert_eq!(num_of(&chunked, "x"), num_of(&whole, "x"));
+}
+
+#[test]
 fn with_program_reuses_init_only_when_input_is_same() {
     let vars = vec![var("x", VarKind::Scalar), var("xs", VarKind::List)];
     let init = vec![
@@ -274,6 +345,158 @@ fn with_program_reuses_init_only_when_input_is_same() {
         Machine::with_program(reused, Arc::new(Program::compile(&changed_init).unwrap())).unwrap();
     assert!(!fresh.reused_init());
     assert_eq!(num_of(&fresh, "x"), 9.0);
+}
+
+fn reuse_init(before: &Project, after: &Project) -> bool {
+    let first = Machine::new(Arc::new(Program::compile(before).unwrap())).unwrap();
+    Machine::with_program(first, Arc::new(Program::compile(after).unwrap()))
+        .unwrap()
+        .reused_init()
+}
+
+fn paint_function(y: f64, extra: Option<f64>) -> Function {
+    let y = extra.map_or_else(|| num(y), |extra| bin(BinaryOp::Add, num(y), num(extra)));
+    func(
+        "paint",
+        &[],
+        &[],
+        &[],
+        vec![builtin(
+            20,
+            Builtin::Queue,
+            vec![
+                some(bin(
+                    BinaryOp::Add,
+                    read("x"),
+                    Expr::Clock { clock: Clock::Beat },
+                )),
+                some(y),
+                some(num(90.0)),
+                some(num(100.0)),
+                some(text("a")),
+            ],
+            vec![],
+        )],
+    )
+}
+
+fn paint_project_with_extra(y: f64, extra: Option<f64>) -> Project {
+    bare(
+        vec![var("x", VarKind::Scalar)],
+        vec![paint_function(y, extra)],
+        vec![block(1, set("x", num(5.0)))],
+        vec![block(
+            2,
+            Stmt::Call {
+                function: "paint".into(),
+                args: vec![],
+                outputs: vec![],
+            },
+        )],
+        vec![costume("a")],
+        Timeline::default_for_test(),
+    )
+}
+
+fn paint_project(y: f64) -> Project {
+    paint_project_with_extra(y, None)
+}
+
+fn assert_reused_matches_fresh(before: Project, after: Project) {
+    let first = Machine::new(Arc::new(Program::compile(&before).unwrap())).unwrap();
+    let program = Arc::new(Program::compile(&after).unwrap());
+    let mut reused = Machine::with_program(first, Arc::clone(&program)).unwrap();
+    assert!(reused.reused_init());
+    let mut fresh = Machine::new(program).unwrap();
+
+    for seconds in [0.0, 0.5, 1.25] {
+        let mut reused_out = Vec::new();
+        let mut fresh_out = Vec::new();
+        reused.frame(seconds, &mut reused_out).unwrap();
+        fresh.frame(seconds, &mut fresh_out).unwrap();
+        assert_eq!(reused_out, fresh_out);
+        assert!(!reused_out.is_empty());
+    }
+}
+
+#[test]
+fn frame_side_function_edit_reuses_init_and_matches_fresh_frames() {
+    assert_reused_matches_fresh(paint_project(23.25), paint_project(24.5));
+}
+
+#[test]
+fn frame_constant_count_increase_and_decrease_reuse_init() {
+    assert_reused_matches_fresh(
+        paint_project_with_extra(2.0, None),
+        paint_project_with_extra(2.0, Some(0.5)),
+    );
+    assert_reused_matches_fresh(
+        paint_project_with_extra(3.0, Some(0.5)),
+        paint_project_with_extra(3.0, None),
+    );
+}
+
+#[test]
+fn init_function_layout_and_costume_inputs_stop_init_reuse() {
+    let setup_project = |value: f64| {
+        bare(
+            vec![var("x", VarKind::Scalar)],
+            vec![func(
+                "setup",
+                &[],
+                &["out"],
+                &[],
+                vec![block(1, set("out", num(value)))],
+            )],
+            vec![block(
+                2,
+                Stmt::Call {
+                    function: "setup".into(),
+                    args: vec![],
+                    outputs: vec![out("x")],
+                },
+            )],
+            vec![],
+            vec![],
+            Timeline::default_for_test(),
+        )
+    };
+    assert!(!reuse_init(&setup_project(1.0), &setup_project(2.0)));
+
+    let typed_project = |value: Expr| {
+        project(
+            vec![var("x", VarKind::Scalar)],
+            vec![],
+            vec![block(3, set("x", value))],
+        )
+    };
+    assert!(!reuse_init(
+        &typed_project(num(1.0)),
+        &typed_project(text("1"))
+    ));
+
+    let mut costumed = bare(
+        vec![],
+        vec![],
+        vec![builtin(
+            4,
+            Builtin::Queue,
+            vec![
+                some(num(0.0)),
+                some(num(0.0)),
+                some(num(90.0)),
+                some(num(100.0)),
+                some(text("a")),
+            ],
+            vec![],
+        )],
+        vec![],
+        vec![costume("a")],
+        Timeline::default_for_test(),
+    );
+    let before = costumed.clone();
+    costumed.costumes[0].size = [11.0, 10.0];
+    assert!(!reuse_init(&before, &costumed));
 }
 
 #[test]

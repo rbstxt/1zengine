@@ -78,6 +78,7 @@ pub(crate) fn emit(
     let camera = camera_of(&sem);
     let mut program = Program::from_parts(&sem, emit.code, camera);
     program.init_key = init_key(project);
+    program.init_reuse_key = crate::init_reuse::key(project);
     program.layout_key = layout_key(&sem);
     program.costumes = costume_index(&project.costumes);
     program.clock = ClockData::from_timeline(&project.timeline);
