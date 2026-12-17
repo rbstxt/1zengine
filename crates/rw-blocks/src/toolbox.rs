@@ -171,6 +171,7 @@ pub(crate) struct Defaults {
     costume: String,
     backdrop: String,
     sound: String,
+    xml_override: Option<String>,
 }
 
 impl Defaults {
@@ -193,10 +194,18 @@ impl Defaults {
                 .and_then(|t| t.sounds.last())
                 .map(|s| s.name.clone())
                 .unwrap_or_default(),
+            xml_override: None,
         }
     }
 
+    pub(crate) fn set_xml_override(&mut self, xml: Option<String>) {
+        self.xml_override = xml;
+    }
+
     fn xml(&self) -> String {
+        if let Some(xml) = &self.xml_override {
+            return xml.clone();
+        }
         let template = if self.initial && cfg!(target_arch = "wasm32") {
             include_str!("../data/toolbox-initial.xml")
         } else if self.stage {

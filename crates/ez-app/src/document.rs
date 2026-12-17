@@ -133,6 +133,10 @@ impl Document {
         self.open_group = None;
     }
 
+    pub fn group_open(&self) -> bool {
+        self.open_group.is_some()
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }

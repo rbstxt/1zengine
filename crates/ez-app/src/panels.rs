@@ -10,13 +10,13 @@ use ez_timeline::{
 };
 use rw_theme::Theme;
 
+pub use crate::blocks_panel::BlocksPanel;
+
 use crate::{
     document::Document,
     layout,
-    stage::{
-        EmptyFrameSource, FrameSource, StageRenderState, costume_sources, costumes_key,
-        stage_paint_callback,
-    },
+    stage::{FrameSource, StageRenderState, costume_sources, costumes_key, stage_paint_callback},
+    stage_vm::VmFrameSource,
     text,
     time_ranges::{
         CURVE_GROUP_SALT, RANGE_GROUP_SALT, TimeRange, collect_time_ranges, easing_args,
@@ -36,18 +36,18 @@ pub struct PanelContext<'a> {
     pub selected_block: &'a mut Option<BlockId>,
     /// 時刻範囲を取る引数。ブロックIDと引数番号の組。
     pub selected_time_arg: &'a mut Option<(BlockId, usize)>,
+    /// タイムラインで一度だけ表示位置まで移動する行。
+    pub timeline_reveal: &'a mut Option<TrackId>,
     /// 開き直した `Document` を区別する番号。
     pub document_generation: u64,
     pub theme: &'a Theme,
 }
 
-pub struct BlocksPanel;
-
 pub struct StagePanel {
     render_state: Arc<Mutex<StageRenderState>>,
     frame_source: Box<dyn FrameSource>,
     commands: Vec<DrawCommand>,
-    frame_key: Option<(u64, u64, u64)>,
+    frame_key: Option<(u64, u64)>,
     costumes_key: Option<u64>,
     error: Option<String>,
 }
@@ -68,84 +68,15 @@ pub struct TimelinePanel {
 
 impl StagePanel {
     pub fn new(target_format: Option<wgpu::TextureFormat>) -> Self {
+        let render_state = Arc::new(Mutex::new(StageRenderState::new(target_format)));
+        let frame_source = VmFrameSource::new(&render_state);
         Self {
-            render_state: Arc::new(Mutex::new(StageRenderState::new(target_format))),
-            frame_source: Box::new(EmptyFrameSource),
+            render_state,
+            frame_source: Box::new(frame_source),
             commands: Vec::new(),
             frame_key: None,
             costumes_key: None,
             error: None,
-        }
-    }
-
-    /// `ez-vm` が入ったときに差し替える。
-    pub fn set_frame_source(&mut self, source: Box<dyn FrameSource>) {
-        self.frame_source = source;
-        self.frame_key = None;
-    }
-}
-
-fn paint_panel_label(ui: &Ui, rect: Rect, label: &str, theme: &Theme) {
-    text::paint(
-        ui.painter(),
-        pos2(rect.left() + 8.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        text::NORMAL,
-        true,
-        theme.text_primary,
-    );
-}
-
-impl Panel for BlocksPanel {
-    fn ui(&mut self, ui: &mut Ui, ctx: &mut PanelContext) {
-        let rect = ui.max_rect();
-        let theme = ctx.theme;
-        ui.painter().rect_filled(rect, 0.0, theme.ui_white);
-
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), 28.0));
-        ui.painter().rect_filled(header, 0.0, theme.ui_tertiary);
-        paint_panel_label(ui, header, "ブロック", theme);
-
-        let project = ctx.document.project();
-        let rows = [
-            ("init", project.init.len(), theme.control_primary),
-            ("frame", project.frame.len(), theme.motion_primary),
-        ];
-        for (index, (name, count, color)) in rows.into_iter().enumerate() {
-            let top = header.bottom() + 12.0 + index as f32 * 54.0;
-            if top + 44.0 > rect.bottom() {
-                break;
-            }
-            text::paint(
-                ui.painter(),
-                pos2(rect.left() + 10.0, top),
-                Align2::LEFT_TOP,
-                name,
-                text::SMALL,
-                true,
-                theme.text_primary_transparent,
-            );
-            let block = Rect::from_min_size(
-                pos2(rect.left() + 10.0, top + 18.0),
-                vec2((rect.width() - 20.0).max(24.0), 24.0),
-            );
-            ui.painter().rect_filled(block, 4.0, color);
-            ui.painter().rect_stroke(
-                block,
-                4.0,
-                Stroke::new(1.0, theme.ui_black_transparent),
-                StrokeKind::Inside,
-            );
-            text::paint(
-                ui.painter(),
-                pos2(block.left() + 8.0, block.center().y),
-                Align2::LEFT_CENTER,
-                &format!("{count} 個"),
-                text::SMALL,
-                false,
-                Color32::WHITE,
-            );
         }
     }
 }
@@ -155,25 +86,35 @@ impl Panel for StagePanel {
         let slot = ui.max_rect();
         let theme = ctx.theme;
         ui.painter().rect_filled(slot, 0.0, theme.ui_secondary);
-        let stage = layout::fit_4_3(slot.shrink(4.0));
 
-        let seconds = ctx.transport.seconds();
-        let key = (
+        let now = ui.ctx().input(|input| input.time);
+        if self.frame_source.update_document(
+            ctx.document.project(),
             ctx.document_generation,
             ctx.document.revision(),
-            seconds.to_bits(),
-        );
+            now,
+        ) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
+        }
+        let seconds = ctx.transport.seconds();
+        let key = (self.frame_source.version(), seconds.to_bits());
+        let mut frame_error = None;
         if self.frame_key != Some(key) {
-            self.commands.clear();
-            self.error = self.frame_source.frame(seconds, &mut self.commands).err();
-            if self.error.is_some() {
-                self.commands.clear();
-            }
+            frame_error = self.frame_source.frame(seconds, &mut self.commands).err();
             if let Ok(mut state) = self.render_state.lock() {
                 state.set_commands(&self.commands);
             }
             self.frame_key = Some(key);
         }
+        self.error = frame_error.or_else(|| self.frame_source.error().map(str::to_owned));
+
+        let mut stage_area = slot.shrink(4.0);
+        if self.error.is_some() {
+            let bottom = (stage_area.bottom() - 20.0).max(stage_area.top() + 1.0);
+            stage_area = Rect::from_min_max(stage_area.min, pos2(stage_area.right(), bottom));
+        }
+        let stage = layout::fit_4_3(stage_area);
 
         let costume_key = costumes_key(ctx.document.project(), ctx.document.assets());
         if self.costumes_key != Some(costume_key) {
@@ -204,7 +145,7 @@ impl Panel for StagePanel {
         if let Some(error) = &self.error {
             text::paint(
                 ui.painter(),
-                pos2(stage.left() + 8.0, stage.bottom() - 8.0),
+                pos2(slot.left() + 8.0, slot.bottom() - 4.0),
                 Align2::LEFT_BOTTOM,
                 error,
                 text::SMALL,
@@ -380,6 +321,7 @@ impl Panel for TimelinePanel {
             input.playing = ctx.transport.is_playing();
             input.bpm = project.timeline.bpm;
             input.pending = pending;
+            input.reveal = ctx.timeline_reveal.take();
             Timeline::new(input, ctx.theme)
                 .height(ui.available_height())
                 .show(ui, &mut self.state)

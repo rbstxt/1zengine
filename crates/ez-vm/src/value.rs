@@ -214,7 +214,7 @@ pub(crate) fn js_number(cell: &Cell) -> f64 {
         Cell::Num(value) => *value,
         Cell::Bool(true) => 1.0,
         Cell::Bool(false) => 0.0,
-        Cell::Text(value) => parse_js_number(value),
+        Cell::Text(value) => ez_core::cast::parse_number(value),
     }
 }
 
@@ -223,16 +223,14 @@ pub(crate) fn to_number(cell: &Cell) -> f64 {
 }
 
 pub(crate) fn truth_num(value: f64) -> bool {
-    value != 0.0 && !value.is_nan()
+    ez_core::cast::truth_number(value)
 }
 
 pub(crate) fn truth(cell: &Cell) -> bool {
     match cell {
         Cell::Bool(value) => *value,
         Cell::Num(value) => truth_num(*value),
-        Cell::Text(value) => {
-            !(value.is_empty() || value.as_ref() == "0" || value.eq_ignore_ascii_case("false"))
-        }
+        Cell::Text(value) => ez_core::cast::truth_text(value),
     }
 }
 
@@ -359,90 +357,6 @@ pub(crate) fn join_str(a: &str, b: &str) -> Arc<str> {
     } else {
         Arc::from(format!("{a}{b}"))
     }
-}
-
-fn parse_js_number(value: &str) -> f64 {
-    let text = value.trim();
-    if text.is_empty() {
-        return 0.0;
-    }
-    match text {
-        "Infinity" | "+Infinity" => return f64::INFINITY,
-        "-Infinity" => return f64::NEG_INFINITY,
-        _ => {}
-    }
-    if let Some(value) = parse_prefixed_integer(text) {
-        return value;
-    }
-    if !is_js_decimal(text) {
-        return f64::NAN;
-    }
-    text.parse::<f64>().unwrap_or(f64::NAN)
-}
-
-fn parse_prefixed_integer(text: &str) -> Option<f64> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 3 || bytes[0] != b'0' {
-        return None;
-    }
-    let radix = match bytes[1] {
-        b'x' | b'X' => 16,
-        b'b' | b'B' => 2,
-        b'o' | b'O' => 8,
-        _ => return None,
-    };
-    let mut value = 0.0;
-    for &byte in &bytes[2..] {
-        let digit = match byte {
-            b'0'..=b'9' => u32::from(byte - b'0'),
-            b'a'..=b'f' => u32::from(byte - b'a') + 10,
-            b'A'..=b'F' => u32::from(byte - b'A') + 10,
-            _ => return Some(f64::NAN),
-        };
-        if digit >= radix {
-            return Some(f64::NAN);
-        }
-        value = value * f64::from(radix) + f64::from(digit);
-    }
-    Some(value)
-}
-
-fn is_js_decimal(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut at = if matches!(bytes.first(), Some(b'+') | Some(b'-')) {
-        1
-    } else {
-        0
-    };
-    let mut digits = 0_usize;
-    while at < bytes.len() && bytes[at].is_ascii_digit() {
-        at += 1;
-        digits += 1;
-    }
-    if at < bytes.len() && bytes[at] == b'.' {
-        at += 1;
-        while at < bytes.len() && bytes[at].is_ascii_digit() {
-            at += 1;
-            digits += 1;
-        }
-    }
-    if digits == 0 {
-        return false;
-    }
-    if at < bytes.len() && matches!(bytes[at], b'e' | b'E') {
-        at += 1;
-        if at < bytes.len() && matches!(bytes[at], b'+' | b'-') {
-            at += 1;
-        }
-        let start = at;
-        while at < bytes.len() && bytes[at].is_ascii_digit() {
-            at += 1;
-        }
-        if at == start {
-            return false;
-        }
-    }
-    at == bytes.len()
 }
 
 pub(crate) fn utf16_len(value: &str) -> f64 {

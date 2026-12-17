@@ -81,15 +81,47 @@ fn install_panic_hook() {
     }));
 }
 
+/// eframe が止めない Home などを、canvas に focus があるときだけ止める。
+fn install_shortcut_default_guard(window: &web_sys::Window) {
+    use wasm_bindgen::closure::Closure;
+
+    let on_keydown = Closure::wrap(Box::new(move |event: web_sys::KeyboardEvent| {
+        let on_canvas = event
+            .target()
+            .is_some_and(|target| target.dyn_into::<web_sys::HtmlCanvasElement>().is_ok());
+        if !on_canvas {
+            return;
+        }
+        let key = event.key();
+        let lower = key.to_ascii_lowercase();
+        let command = event.ctrl_key() || event.meta_key();
+        let overlaps_browser = matches!(
+            key.as_str(),
+            " " | "Spacebar" | "Home" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
+        ) || command && matches!(lower.as_str(), "o" | "s" | "y" | "z");
+        if overlaps_browser {
+            event.prevent_default();
+        }
+    }) as Box<dyn FnMut(web_sys::KeyboardEvent)>);
+    let _ = window.add_event_listener_with_callback_and_bool(
+        "keydown",
+        on_keydown.as_ref().unchecked_ref(),
+        true,
+    );
+    on_keydown.forget();
+}
+
 /// web/index.html から `start("ez-canvas")` で呼ぶ。
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     install_panic_hook();
-    let canvas = web_sys::window()
-        .and_then(|window| window.document())
+    let window = web_sys::window().ok_or_else(|| JsValue::from_str("windowがありません"))?;
+    let canvas = window
+        .document()
         .and_then(|document| document.get_element_by_id(&canvas_id))
         .ok_or_else(|| JsValue::from_str("canvasがありません"))?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
+    install_shortcut_default_guard(&window);
     let runner = eframe::WebRunner::new();
     register_pagehide_destroy(&runner);
     runner

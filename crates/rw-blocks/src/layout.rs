@@ -1948,6 +1948,34 @@ impl Measure {
                                 border: colors[2],
                             });
                         }
+                        let dimmed_default = block.attrs.contains_key("ez_none")
+                            || arg
+                                .name
+                                .strip_prefix("M_")
+                                .or_else(|| arg.name.strip_prefix("F_"))
+                                .or_else(|| arg.name.strip_prefix("T_"))
+                                .or_else(|| arg.name.strip_prefix("C_"))
+                                .is_some_and(|name| {
+                                    block
+                                        .attrs
+                                        .contains_key(format!("ez_menu_none_{name}").as_str())
+                                        || block
+                                            .attrs
+                                            .contains_key(format!("ez_time_none_{name}").as_str())
+                                        || block
+                                            .attrs
+                                            .contains_key(format!("ez_color_none_{name}").as_str())
+                                });
+                        let field_text_color = if dimmed_default {
+                            Color32::from_rgba_unmultiplied(
+                                text_color.r(),
+                                text_color.g(),
+                                text_color.b(),
+                                text_color.a() / 2,
+                            )
+                        } else {
+                            text_color
+                        };
                         decorations.push(Visual::Text {
                             text: display.into_owned(),
                             // scratch-blocks/core/field.js:251, block_render_svg_vertical.js:378
@@ -1956,7 +1984,7 @@ impl Measure {
                                 cy + FIELD_TOP_PADDING,
                             ),
                             size: text_style.size,
-                            color: text_color,
+                            color: field_text_color,
                             direction: field_direction,
                         });
                         if menu {
@@ -2191,7 +2219,7 @@ pub(crate) fn permits_boolean_only(check: &Value) -> bool {
 pub(crate) fn is_menu(arg: &Arg) -> bool {
     matches!(
         arg.kind.as_str(),
-        "field_dropdown" | "field_numberdropdown" | "field_variable"
+        "field_dropdown" | "field_dropdown_search" | "field_numberdropdown" | "field_variable"
     )
 }
 

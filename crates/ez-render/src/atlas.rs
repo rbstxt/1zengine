@@ -56,6 +56,7 @@ struct Owner {
 
 pub struct Atlas {
     texture: wgpu::Texture,
+    pub bordered: bool,
     side: u32,
     max_layers: u32,
     layers: Vec<Layer>,
@@ -80,6 +81,7 @@ impl Atlas {
         let max_layers = limits.max_texture_array_layers.clamp(1, HARD_LAYERS);
         let count = 2.min(max_layers);
         Self {
+            bordered: false,
             texture: create_texture(device, side, count),
             side,
             max_layers,
@@ -133,6 +135,7 @@ impl Atlas {
         for layer in &mut self.layers {
             *layer = Layer::default();
         }
+        self.bordered = false;
         self.items.clear();
         self.owners.clear();
         self.coverage.clear();
@@ -185,8 +188,9 @@ impl Atlas {
         {
             return None;
         }
+        let [width, height] = self.allocation([w, h], self.bordered);
         let (layer, x, y) = loop {
-            if let Some(place) = self.fit(w, h) {
+            if let Some(place) = self.fit(width, height) {
                 break place;
             }
             let count = self.layers.len() as u32;
@@ -199,12 +203,19 @@ impl Atlas {
                 self.grow(device, queue);
             }
         };
-        self.upload(queue, layer, x, y, image);
+        let dx = (width - w) / 2;
+        let dy = (height - h) / 2;
+        if [width, height] == [w, h] {
+            self.upload(queue, layer, x, y, image);
+        } else {
+            let padded = border(image, width, height);
+            self.upload(queue, layer, x, y, &padded);
+        }
 
         let side = self.texture.width() as f32;
         let item = AtlasItem {
             place: [layer, w, h, 0],
-            origin: [x as f32, y as f32, side, side],
+            origin: [(x + dx) as f32, (y + dy) as f32, side, side],
             crop: {
                 let mut crop = image.crop();
                 if tile.is_some() && crop[2] > 0. {
@@ -245,7 +256,7 @@ impl Atlas {
         let entry = &mut self.layers[layer as usize];
         entry.slots.push(slot);
         entry.last_used = self.frame;
-        entry.texels += u64::from(w) * u64::from(h);
+        entry.texels += u64::from(width) * u64::from(height);
         let i = slot as usize;
         if self.dirty.is_empty() {
             self.dirty = i..i + 1;
@@ -267,9 +278,23 @@ impl Atlas {
         fit(&mut self.layers, self.side, w, h)
     }
 
-    pub fn planned_layers(&self, sizes: impl Iterator<Item = [u32; 2]>) -> Option<u32> {
+    fn allocation(&self, size: [u32; 2], bordered: bool) -> [u32; 2] {
+        // 層の端ではサンプラーが止めるので、その側の余白は要らない。
+        if bordered {
+            size.map(|n| (n + 2).min(self.side))
+        } else {
+            size
+        }
+    }
+
+    pub fn planned_layers(
+        &self,
+        bordered: bool,
+        sizes: impl Iterator<Item = [u32; 2]>,
+    ) -> Option<u32> {
         let mut layers = Vec::new();
-        for [w, h] in sizes {
+        for size in sizes {
+            let [w, h] = self.allocation(size, bordered);
             if fit(&mut layers, self.side, w, h).is_none() {
                 if layers.len() >= SOFT_LAYERS.min(self.max_layers) as usize {
                     return None;
@@ -400,4 +425,27 @@ fn fit(layers: &mut [Layer], side: u32, w: u32, h: u32) -> Option<(u32, u32, u32
         }
     }
     None
+}
+
+fn border(image: &Decoded, width: u32, height: u32) -> Decoded {
+    let left = (width - image.width) / 2;
+    let top = (height - image.height) / 2;
+    let stride = image.width as usize * 4;
+    let mut premul = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        let start = y.saturating_sub(top).min(image.height - 1) as usize * stride;
+        let row = &image.premul[start..start + stride];
+        if left > 0 {
+            premul.extend_from_slice(&row[..4]);
+        }
+        premul.extend_from_slice(row);
+        if width > image.width {
+            premul.extend_from_slice(&row[stride - 4..]);
+        }
+    }
+    Decoded {
+        width,
+        height,
+        premul,
+    }
 }

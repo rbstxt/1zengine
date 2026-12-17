@@ -76,6 +76,45 @@ pub fn discard(cmd: &DrawCommand, radius: f32, pixel: [f32; 2]) -> bool {
     !core.inflate(px).overlaps_stage()
 }
 
+// シェーダーが描く四角形の面積。斜めの線は画面の外接矩形で近似する。
+#[cfg(feature = "measure-fill")]
+pub(super) fn primitive_fill(cmd: &DrawCommand, pixel: f32) -> f64 {
+    let area = if cmd.kind == DrawKind::Line as u32 || cmd.kind == DrawKind::SoftLine as u32 {
+        let [x, y, u, v] = cmd.a;
+        let len = (u - x).hypot(v - y);
+        let width = cmd.b[0].abs();
+        let (pad, reach) = if cmd.kind == DrawKind::Line as u32 {
+            (pixel, width.max(pixel) * 0.5 + pixel)
+        } else {
+            let radius = if cmd.b[1] != 0. {
+                cmd.b[1].abs()
+            } else {
+                width * 0.5
+            };
+            let reach = radius.max(pixel) + pixel;
+            (reach, reach)
+        };
+        let (cs, sn) = if len > 1e-6 {
+            ((u - x) / len, (v - y) / len)
+        } else {
+            (1., 0.)
+        };
+        let along = x * cs + y * sn;
+        let across = y * cs - x * sn;
+        let dx = 240. * cs.abs() + 180. * sn.abs();
+        let dy = 240. * sn.abs() + 180. * cs.abs();
+        ((along + len + pad).min(dx) - (along - pad).max(-dx)).max(0.)
+            * ((across + reach).min(dy) - (across - reach).max(-dy)).max(0.)
+    } else if let Some(bounds) = core_bounds(cmd, 0.) {
+        let b = bounds.inflate(pixel);
+        (b.max[0].min(240.) - b.min[0].max(-240.)).max(0.)
+            * (b.max[1].min(180.) - b.min[1].max(-180.)).max(0.)
+    } else {
+        0.
+    };
+    f64::from((area / (STAGE_W * STAGE_H)).min(1.))
+}
+
 fn finite(cmd: &DrawCommand) -> bool {
     cmd.a
         .iter()

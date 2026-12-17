@@ -2,11 +2,15 @@
 
 pub mod app;
 pub mod archive;
+pub mod blocks_panel;
 pub mod document;
+pub mod export;
 pub mod files;
 pub mod layout;
 pub mod panels;
+pub mod shortcuts;
 pub mod stage;
+pub mod stage_vm;
 pub mod text;
 pub mod time_ranges;
 pub mod transport;

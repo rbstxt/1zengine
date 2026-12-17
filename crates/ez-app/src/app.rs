@@ -1,18 +1,19 @@
 //! エディターの外枠。配置、ファイル操作、ショートカット、再生時計をつなぐ。
 
 use egui::{
-    Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Modifiers, Rect, Sense, Stroke, Ui,
-    UiBuilder, pos2, vec2,
+    Align2, Color32, CursorIcon, Key, Layout as EguiLayout, Rect, Sense, Stroke, Ui, UiBuilder,
+    pos2, vec2,
 };
 use rw_theme::{Mode, Theme};
 
 use crate::{
     archive::{ArchiveFormat, EzFileFormat},
     document::Document,
+    export::Exporter,
     files::{FileEvent, Files, Loaded, Saved, is_project_name},
     layout::{self, Layout},
     panels::{BlocksPanel, CurvePanel, Panel, PanelContext, StagePanel, TimelinePanel},
-    text,
+    shortcuts, text,
     transport::{Clock, Transport},
 };
 
@@ -31,6 +32,7 @@ pub struct EditorApp {
     document: Document,
     transport: Transport,
     files: Files,
+    exporter: Exporter,
     archive: Box<dyn ArchiveFormat>,
     blocks_panel: Box<dyn Panel>,
     stage_panel: Box<dyn Panel>,
@@ -41,6 +43,7 @@ pub struct EditorApp {
     dark: bool,
     selected_block: Option<ez_core::BlockId>,
     selected_time_arg: Option<(ez_core::BlockId, usize)>,
+    timeline_reveal: Option<ez_timeline::TrackId>,
     document_generation: u64,
     status: Option<String>,
     pending_open: Option<Loaded>,
@@ -79,8 +82,13 @@ impl EditorApp {
             document: Document::empty(),
             transport: Transport::default(),
             files: Files::default(),
+            exporter: Exporter::default(),
             archive: Box::new(EzFileFormat),
-            blocks_panel: Box::new(BlocksPanel),
+            blocks_panel: Box::new(BlocksPanel::new(
+                cc.wgpu_render_state
+                    .as_ref()
+                    .map(|state| state.target_format),
+            )),
             stage_panel: Box::new(StagePanel::new(
                 cc.wgpu_render_state
                     .as_ref()
@@ -93,6 +101,7 @@ impl EditorApp {
             dark,
             selected_block: None,
             selected_time_arg: None,
+            timeline_reveal: None,
             document_generation: 0,
             status: None,
             pending_open: None,
@@ -122,6 +131,26 @@ impl EditorApp {
         name
     }
 
+    fn sb3_file_name(&self) -> String {
+        let name = self.project_file_name();
+        if is_project_name(&name) {
+            format!("{}sb3", &name[..name.len() - 2])
+        } else {
+            format!("{name}.sb3")
+        }
+    }
+
+    fn start_export(&mut self, ctx: &egui::Context) {
+        self.document.end_group();
+        let file_name = self.sb3_file_name();
+        self.exporter.start(
+            self.document.project(),
+            self.document.assets(),
+            &file_name,
+            ctx,
+        );
+    }
+
     fn load_project(&mut self, loaded: Loaded) {
         match self.archive.read(&loaded.bytes) {
             Ok(archive) => {
@@ -129,6 +158,7 @@ impl EditorApp {
                 self.transport = Transport::default();
                 self.selected_block = None;
                 self.selected_time_arg = None;
+                self.timeline_reveal = None;
                 self.document_generation = self.document_generation.wrapping_add(1);
                 self.status = None;
             }
@@ -195,39 +225,44 @@ impl EditorApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
-            return;
-        }
+        let actions = shortcuts::consume(ctx);
         let end_seconds = self.end_seconds();
-        let (space, undo, redo, save, save_as, open) = ctx.input_mut(|input| {
-            let redo = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-                || input.consume_key(Modifiers::SHIFT, Key::Z);
-            let undo = input.consume_key(Modifiers::COMMAND, Key::Z);
-            let save_as = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
-            let save = input.consume_key(Modifiers::COMMAND, Key::S);
-            (
-                input.consume_key(Modifiers::NONE, Key::Space),
-                undo,
-                redo,
-                save,
-                save_as,
-                input.consume_key(Modifiers::COMMAND, Key::O),
-            )
-        });
-        if space {
+        if actions.toggle_play {
             self.transport.toggle(end_seconds);
         }
-        if undo {
+        if actions.undo {
             self.document.undo();
         }
-        if redo {
+        if actions.redo {
             self.document.redo();
         }
-        if save || save_as {
-            self.save_document(save_as);
+        if actions.save || actions.save_as {
+            self.save_document(actions.save_as);
         }
-        if open {
+        if actions.open {
             self.request_open(ctx);
+        }
+        if actions.home {
+            self.transport.stop();
+        }
+        if actions.frame_steps != 0 || actions.beat_steps != 0 {
+            let project = self.document.project();
+            let fps = project.stage.fps;
+            let frame_seconds = if fps.is_finite() && fps > 0.0 {
+                1.0 / fps
+            } else {
+                1.0 / 60.0
+            };
+            let bpm = project.timeline.bpm;
+            let beat_seconds = if bpm.is_finite() && bpm > 0.0 {
+                60.0 / bpm
+            } else {
+                0.5
+            };
+            let delta = f64::from(actions.frame_steps) * frame_seconds
+                + f64::from(actions.beat_steps) * beat_seconds;
+            let next = (self.transport.seconds() + delta).clamp(0.0, end_seconds);
+            self.transport.seek(next);
         }
     }
 
@@ -278,6 +313,20 @@ impl EditorApp {
         );
     }
 
+    fn menu_time_label(ui: &mut Ui, value: &str, theme: &Theme) {
+        let (rect, _) = ui.allocate_exact_size(vec2(124.0, 20.0), Sense::hover());
+        let painter = ui.painter().with_clip_rect(rect);
+        text::paint(
+            &painter,
+            rect.center(),
+            Align2::CENTER_CENTER,
+            value,
+            text::NORMAL,
+            false,
+            theme.menu_bar_foreground,
+        );
+    }
+
     fn menu_ui(&mut self, ui: &mut Ui, rect: Rect) {
         let theme = &self.theme;
         ui.painter()
@@ -293,17 +342,42 @@ impl EditorApp {
         let can_undo = self.document.can_undo();
         let can_redo = self.document.can_redo();
         let playing = self.transport.is_playing();
+        let timeline = &self.document.project().timeline;
+        let time_label = format!(
+            "{:.2}拍 {:.2}秒",
+            self.transport.beat(timeline),
+            self.transport.seconds()
+        );
         let mut open = false;
         let mut save = false;
+        let mut export = false;
         let mut undo = false;
         let mut redo = false;
         let mut toggle_play = false;
         let mut stop = false;
         let mut toggle_theme = false;
 
+        let right_rect = ui
+            .scope_builder(
+                UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(EguiLayout::right_to_left(egui::Align::Center)),
+                |ui| {
+                    ui.add_space(8.0);
+                    let label = if self.dark { "明るく" } else { "暗く" };
+                    if Self::menu_button(ui, label, true, theme).clicked() {
+                        toggle_theme = true;
+                    }
+                },
+            )
+            .response
+            .rect;
+        let left_right = (right_rect.left() - 8.0).max(rect.left());
+        let left_rect = Rect::from_min_max(rect.min, pos2(left_right, rect.bottom()));
+
         ui.scope_builder(
             UiBuilder::new()
-                .max_rect(rect)
+                .max_rect(left_rect)
                 .layout(EguiLayout::left_to_right(egui::Align::Center)),
             |ui| {
                 ui.add_space(6.0);
@@ -312,6 +386,17 @@ impl EditorApp {
                 }
                 if Self::menu_button(ui, "保存", true, theme).clicked() {
                     save = true;
+                }
+                let export_busy = self.exporter.is_busy();
+                let export_label = if export_busy {
+                    "書き出しています"
+                } else {
+                    "sb3に書き出す"
+                };
+                if Self::menu_button(ui, export_label, !export_busy, theme).clicked()
+                    && !export_busy
+                {
+                    export = true;
                 }
                 ui.add_space(4.0);
                 if Self::menu_button(ui, "戻す", can_undo, theme).clicked() && can_undo {
@@ -328,20 +413,18 @@ impl EditorApp {
                 if Self::menu_button(ui, "先頭", true, theme).clicked() {
                     stop = true;
                 }
+                ui.add_space(4.0);
+                Self::menu_time_label(ui, &time_label, theme);
                 ui.add_space(8.0);
                 let mut title = self.document.display_name().to_owned();
                 if self.document.is_dirty() {
                     title.push('*');
                 }
-                Self::menu_label(ui, &title, theme);
-
-                ui.with_layout(EguiLayout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(8.0);
-                    let label = if self.dark { "明るく" } else { "暗く" };
-                    if Self::menu_button(ui, label, true, theme).clicked() {
-                        toggle_theme = true;
-                    }
-                });
+                let title_width = (ui.max_rect().right() - ui.cursor().left() - 4.0).max(0.0);
+                let title = Self::fit_text(ui.ctx(), &title, title_width, text::NORMAL, false);
+                if !title.is_empty() {
+                    Self::menu_label(ui, &title, theme);
+                }
             },
         );
 
@@ -350,6 +433,9 @@ impl EditorApp {
         }
         if save {
             self.save_document(false);
+        }
+        if export {
+            self.start_export(ui.ctx());
         }
         if undo {
             self.document.undo();
@@ -449,6 +535,108 @@ impl EditorApp {
         }
     }
 
+    fn fit_text(ctx: &egui::Context, value: &str, width: f32, size: f32, bold: bool) -> String {
+        if width <= 0.0 {
+            return String::new();
+        }
+        if text::width(ctx, value, size, bold) <= width {
+            return value.to_owned();
+        }
+        if text::width(ctx, "…", size, bold) > width {
+            return String::new();
+        }
+        let mut out = String::new();
+        for ch in value.chars() {
+            let mut candidate = out.clone();
+            candidate.push(ch);
+            candidate.push('…');
+            if text::width(ctx, &candidate, size, bold) > width {
+                break;
+            }
+            out.push(ch);
+        }
+        out.push('…');
+        out
+    }
+
+    fn export_notice_ui(&mut self, ui: &mut Ui, full: Rect) {
+        let Some(notice) = self.exporter.notice().cloned() else {
+            return;
+        };
+        ui.allocate_rect(full, Sense::click());
+        ui.painter()
+            .rect_filled(full, 0.0, Color32::from_black_alpha(70));
+
+        let width = 520.0_f32.min((full.width() - 16.0).max(220.0));
+        let rows = (((full.height() - 128.0) / 18.0).floor() as usize)
+            .clamp(1, 7)
+            .min(notice.lines.len().max(1));
+        let more = notice.lines.len().saturating_sub(rows);
+        let height = 92.0 + rows as f32 * 18.0 + if more > 0 { 18.0 } else { 0.0 };
+        let dialog = Rect::from_center_size(full.center(), vec2(width, height));
+        ui.painter().rect(
+            dialog,
+            5.0,
+            self.theme.ui_secondary,
+            Stroke::new(1.0, self.theme.ui_black_transparent),
+            egui::StrokeKind::Inside,
+        );
+        let title_color = if notice.error {
+            self.theme.error_primary
+        } else {
+            self.theme.text_primary
+        };
+        text::paint(
+            ui.painter(),
+            pos2(dialog.left() + 14.0, dialog.top() + 23.0),
+            Align2::LEFT_CENTER,
+            &notice.title,
+            text::NORMAL,
+            true,
+            title_color,
+        );
+        let line_width = width - 28.0;
+        for (index, line) in notice.lines.iter().take(rows).enumerate() {
+            let line = Self::fit_text(ui.ctx(), line, line_width, text::SMALL, false);
+            text::paint(
+                ui.painter(),
+                pos2(
+                    dialog.left() + 14.0,
+                    dialog.top() + 48.0 + index as f32 * 18.0,
+                ),
+                Align2::LEFT_CENTER,
+                &line,
+                text::SMALL,
+                false,
+                self.theme.text_primary,
+            );
+        }
+        if more > 0 {
+            text::paint(
+                ui.painter(),
+                pos2(
+                    dialog.left() + 14.0,
+                    dialog.top() + 48.0 + rows as f32 * 18.0,
+                ),
+                Align2::LEFT_CENTER,
+                &format!("ほか{more}件"),
+                text::SMALL,
+                false,
+                self.theme.text_primary_transparent,
+            );
+        }
+
+        let close = Rect::from_min_size(
+            pos2(dialog.right() - 88.0, dialog.bottom() - 36.0),
+            vec2(74.0, 24.0),
+        );
+        let close_clicked = Self::dialog_button(ui, close, "閉じる", true, &self.theme);
+        let escape = ui.input(|input| input.key_pressed(Key::Escape));
+        if close_clicked || escape {
+            self.exporter.clear_notice();
+        }
+    }
+
     fn splitter_ui(&mut self, ui: &mut Ui, areas: &layout::Areas) {
         let splitters = [
             (areas.split_blocks, CursorIcon::ResizeHorizontal, 0),
@@ -533,6 +721,7 @@ impl eframe::App for EditorApp {
         self.transport.tick(&EguiClock(now), end_seconds);
         self.handle_dropped_files(&ctx);
         self.handle_file_events();
+        self.exporter.poll();
         self.handle_shortcuts(&ctx);
 
         let full = ui.max_rect();
@@ -547,6 +736,7 @@ impl eframe::App for EditorApp {
                 transport: &mut self.transport,
                 selected_block: &mut self.selected_block,
                 selected_time_arg: &mut self.selected_time_arg,
+                timeline_reveal: &mut self.timeline_reveal,
                 document_generation: self.document_generation,
                 theme: &self.theme,
             };
@@ -582,8 +772,9 @@ impl eframe::App for EditorApp {
         self.splitter_ui(ui, &areas);
         self.status_ui(ui, areas.blocks);
         self.open_confirm_ui(ui, full);
+        self.export_notice_ui(ui, full);
 
-        if self.transport.is_playing() {
+        if self.transport.is_playing() || self.exporter.is_busy() {
             ctx.request_repaint();
         }
     }

@@ -171,15 +171,22 @@ impl Renderer {
         }
         // 棚に入ることまで確認する。節約できる画素あたりの表示面積と不透明度が小さい順に下げる。
         let mut order: Vec<_> = (0..plan.pictures.len()).collect();
-        let layers = loop {
+        let (layers, bordered) = loop {
             order.sort_unstable_by_key(|&i| {
                 std::cmp::Reverse((plan.pictures[i].size[1], plan.pictures[i].size[0], i))
             });
-            if let Some(count) = self
-                .atlas
-                .planned_layers(order.iter().map(|&i| plan.pictures[i].size))
+            let layers = |bordered| {
+                self.atlas
+                    .planned_layers(bordered, order.iter().map(|&i| plan.pictures[i].size))
+            };
+            if self.mode == super::FillMode::Full
+                && let Some(n) = layers(true)
             {
-                break count;
+                break (n, true);
+            }
+            // 余白のために解像度を落とさない。
+            if let Some(count) = layers(false) {
+                break (count, false);
             }
             let cost = |p: &Picture| p.weight / f64::from(p.texels());
             let Some(pic) = plan
@@ -203,6 +210,7 @@ impl Renderer {
             .map(|id| pictures[id].take().unwrap())
             .collect();
         self.atlas.reserve(device, layers);
+        self.atlas.bordered = bordered;
         self.bind = super::bind_group(
             device,
             &self.layout,
@@ -339,16 +347,18 @@ impl Renderer {
         Ok(())
     }
 
-    /// 直前の画像の塗り面積。画面と各台形を画像座標の外接矩形で近似する。
+    /// 直前の描画面積。回転した画面と台形は外接矩形で近似する。
     #[cfg(feature = "measure-fill")]
     pub fn frame_fill(&self) -> [f64; 5] {
         let mut fill = [0.; 5];
-        if !self.plan.as_ref().is_some_and(|p| p.ready) {
+        let Some(plan) = self.plan.as_ref().filter(|p| p.ready) else {
             return fill;
-        }
+        };
+        let [px, py] = geom::pixel_stage(plan.viewport);
         for batch in &self.batches {
             for cmd in &self.drawn[batch.instances.start as usize..batch.instances.end as usize] {
                 if !textured(cmd) {
+                    fill[batch.shader as usize] += geom::primitive_fill(cmd, px.max(py));
                     continue;
                 }
                 let item = self.atlas.items()[cmd.costume as usize];
@@ -373,7 +383,9 @@ impl Renderer {
                     [0., 0., 1., 1.]
                 } else if matches!(
                     batch.shader,
-                    super::fill::Shader::Image | super::fill::Shader::Solid
+                    super::fill::Shader::Image
+                        | super::fill::Shader::Solid
+                        | super::fill::Shader::Bright
                 ) {
                     cmd.b
                 } else {

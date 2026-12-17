@@ -27,7 +27,7 @@ jobs:
       - name: clippy
         run: |
           args=(); for crate in crates/ez-*; do args+=(-p "$(basename "$crate")"); done
-          cargo clippy "${args[@]}" --all-targets -- -D warnings
+          cargo clippy "${args[@]}" --all-targets --no-deps -- -D warnings
       - name: テスト
         run: |
           args=(); for crate in crates/ez-*; do args+=(-p "$(basename "$crate")"); done

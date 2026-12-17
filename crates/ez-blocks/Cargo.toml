@@ -1,0 +1,16 @@
+[package]
+name = "ez-blocks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egui.workspace = true
+wgpu.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ez-core.workspace = true
+rw-blocks.workspace = true
+rw-bridge.workspace = true
+rw-core.workspace = true
+rw-theme.workspace = true

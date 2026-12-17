@@ -1,0 +1,3758 @@
+//! `.1z` のプロジェクトを、Scratch の文の列に変換する。
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use ez_core::builtin::CAMERA_VARS;
+use ez_core::{
+    Assign, BinaryOp, Block, Builtin, Clock, Expr, Function, MathOp, Place, Project, Stmt,
+};
+use ez_file::EzFile;
+
+use crate::ir::{
+    ConstVal, DefInfo, SExpr, SStmt, const_binary, const_math, s_add, s_and, s_div, s_eq, s_gt,
+    s_join, s_length, s_lt, s_math, s_mod, s_mul, s_not, s_or, s_sub,
+};
+use crate::shapes::ShapeNeeds;
+use crate::{BuildError, BuildOptions};
+
+pub const EFF_COLOR: usize = 0;
+pub const EFF_BRIGHT: usize = 1;
+pub const EFF_GHOST: usize = 2;
+pub const EFF_FISHEYE: usize = 3;
+type BatchScans = HashMap<String, Vec<(Option<f64>, Option<f64>)>>;
+type VarScans = HashMap<String, VarScan>;
+
+pub const EFF_NAMES: [&str; 7] = [
+    "COLOR",
+    "BRIGHTNESS",
+    "GHOST",
+    "FISHEYE",
+    "WHIRL",
+    "PIXELATE",
+    "MOSAIC",
+];
+
+/// 変換の結果。
+pub struct BuiltProgram {
+    pub defs: Vec<DefInfo>,
+    pub flag_body: Vec<SStmt>,
+    pub scalars: Vec<(String, String)>,
+    pub lists: Vec<(String, String)>,
+    pub costume_names_list: Option<(String, String)>,
+    pub needs: ShapeNeeds,
+    pub costume_exact: HashSet<String>,
+    pub costume_prefixes: Vec<String>,
+    pub costume_unknown: bool,
+    pub function_block_counts: BTreeMap<String, usize>,
+    pub builtin_block_counts: BTreeMap<String, usize>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Ctx {
+    pub func: Option<usize>,
+    pub in_loop: usize,
+    /// 共有にした標準ブロックの手続き引数を読めるようにする。
+    pub proc_args: bool,
+}
+
+impl Ctx {
+    fn top() -> Self {
+        Self {
+            func: None,
+            in_loop: 0,
+            proc_args: false,
+        }
+    }
+    fn in_function(index: usize) -> Self {
+        Self {
+            func: Some(index),
+            in_loop: 0,
+            proc_args: false,
+        }
+    }
+    fn loop_ctx(&self) -> Self {
+        Self {
+            func: self.func,
+            in_loop: self.in_loop + 1,
+            proc_args: self.proc_args,
+        }
+    }
+}
+
+/// 効果の状態。`ez` は次に描くときに使う値、`emitted` は画面側に最後に出した定数値。
+#[derive(Clone, Debug)]
+pub struct Track {
+    pub ez: [Option<SExpr>; 7],
+    pub emitted: [Option<f64>; 7],
+}
+
+impl Track {
+    pub(crate) fn frame_reset() -> Self {
+        Self {
+            ez: std::array::from_fn(|_| Some(SExpr::Num(0.0))),
+            emitted: [Some(0.0); 7],
+        }
+    }
+    pub(crate) fn unknown() -> Self {
+        Self {
+            ez: [None, None, None, None, None, None, None],
+            emitted: [None; 7],
+        }
+    }
+    pub fn merge(a: &Track, b: &Track) -> Self {
+        let mut out = Track::unknown();
+        for i in 0..7 {
+            if a.ez[i] == b.ez[i] {
+                out.ez[i] = a.ez[i].clone();
+            }
+            if a.emitted[i] == b.emitted[i] {
+                out.emitted[i] = a.emitted[i];
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum GlobalPlan {
+    Scalar {
+        id: String,
+        name: String,
+    },
+    Expanded {
+        id_name: Vec<(String, String)>,
+    },
+    List {
+        id: String,
+        name: String,
+        init_len: usize,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum ParamPlan {
+    Direct,
+    Backing { id: String, name: String },
+}
+
+#[derive(Clone, Debug)]
+enum LocalPlan {
+    Scalar { id: String, name: String },
+    List { id: String, name: String },
+}
+
+#[derive(Clone, Debug)]
+struct FuncPlan {
+    direct_params: Vec<String>,
+    params: HashMap<String, ParamPlan>,
+    locals: HashMap<String, LocalPlan>,
+    outputs: HashMap<String, (String, String)>,
+    effect_writes: [bool; 7],
+    draw_writes: bool,
+    global_writes: HashSet<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FlagSpec {
+    pub expr: SExpr,
+    pub konst: Option<bool>,
+}
+
+impl FlagSpec {
+    pub fn konst(value: bool) -> Self {
+        Self {
+            expr: SExpr::Bool(value),
+            konst: Some(value),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct EffectOverride {
+    pub color: Option<SExpr>,
+    pub brightness: Option<SExpr>,
+    pub ghost: Option<SExpr>,
+    pub fisheye: Option<SExpr>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct VarScan {
+    dynamic: bool,
+    max_const: usize,
+    used: bool,
+}
+
+#[derive(Clone)]
+struct RestoreScalar {
+    source_id: String,
+    source_name: String,
+    backup_id: String,
+    backup_name: String,
+}
+
+#[derive(Clone)]
+struct RestoreList {
+    source_id: String,
+    source_name: String,
+    dirty_index_id: String,
+    dirty_index_name: String,
+    dirty_value_id: String,
+    dirty_value_name: String,
+    len_id: String,
+    len_name: String,
+}
+
+#[derive(Clone, Default)]
+struct NeedFlow {
+    need: HashSet<String>,
+    written: HashSet<String>,
+    terminated: bool,
+}
+
+pub struct Gen<'a> {
+    pub file: &'a EzFile,
+    pub errors: Vec<BuildError>,
+    error_seen: HashSet<String>,
+    block_context: Option<String>,
+    pub warnings: Vec<String>,
+    warn_seen: HashSet<String>,
+    next_id: usize,
+    used_names: HashSet<String>,
+    pub scalars: Vec<(String, String)>,
+    pub lists: Vec<(String, String)>,
+    restore_scalars: Vec<RestoreScalar>,
+    restore_lists: Vec<RestoreList>,
+    temps: HashMap<String, (String, String, bool)>,
+    temp_lists: HashMap<String, (String, String)>,
+    pub plans: HashMap<String, GlobalPlan>,
+    pub(crate) extra_defs: Vec<DefInfo>,
+    pub(crate) extra_def_base: usize,
+    pub(crate) hsva_proc_defs: HashMap<String, usize>,
+    pub(crate) builtin_proc_defs: HashMap<String, usize>,
+    pub(crate) builtin_use_counts: HashMap<String, usize>,
+    func_plans: Vec<FuncPlan>,
+    func_by_name: HashMap<String, usize>,
+    def_index_of_func: HashMap<usize, usize>,
+    pub needs: ShapeNeeds,
+    pub(crate) suppress_shape_needs: usize,
+    costume_exact: HashSet<String>,
+    costume_prefixes: Vec<String>,
+    costume_unknown: bool,
+    integer_vars: HashSet<String>,
+    function_block_counts: BTreeMap<String, usize>,
+    pub(crate) builtin_block_counts: BTreeMap<String, usize>,
+    music_sound: Option<String>,
+}
+
+pub fn const_eval(expr: &Expr) -> Option<ConstVal> {
+    match expr {
+        Expr::Num { value } => Some(ConstVal::Num(*value)),
+        Expr::Text { value } => Some(ConstVal::Text(value.clone())),
+        Expr::Bool { value } => Some(ConstVal::Bool(*value)),
+        Expr::Binary { kind, a, b } => {
+            let x = const_eval(a)?;
+            let y = const_eval(b)?;
+            Some(const_binary(*kind, &x, &y))
+        }
+        Expr::Not { a } => {
+            let x = const_eval(a)?;
+            Some(ConstVal::Bool(!x.to_bool()))
+        }
+        Expr::Math { kind, a } => {
+            let x = const_eval(a)?;
+            Some(const_math(*kind, &x))
+        }
+        Expr::Length { a } => {
+            let x = const_eval(a)?;
+            Some(ConstVal::Num(
+                x.to_scratch_string().encode_utf16().count() as f64
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn const_bool(expr: &Expr) -> Option<bool> {
+    const_eval(expr).map(|v| v.to_bool())
+}
+
+/// 式の中の場所を集める。
+fn places_in_expr(expr: &Expr, out: &mut Vec<Place>) {
+    match expr {
+        Expr::Read { place } => out.push(place.clone()),
+        Expr::Binary { a, b, .. } => {
+            places_in_expr(a, out);
+            places_in_expr(b, out);
+        }
+        Expr::Not { a } => places_in_expr(a, out),
+        Expr::Math { a, .. } => places_in_expr(a, out),
+        Expr::Length { a } => places_in_expr(a, out),
+        _ => {}
+    }
+    // 添字の中の式も見る。
+    fn scan_place(place: &Place, out: &mut Vec<Place>) {
+        if let Some(index) = &place.index {
+            places_in_expr(index, out);
+        }
+    }
+    if let Expr::Read { place } = expr {
+        scan_place(place, out);
+    }
+}
+
+fn places_in_stmts(stmts: &[Block], out: &mut Vec<Place>) {
+    for block in stmts {
+        match &block.stmt {
+            Stmt::Assign { to, value, .. } => {
+                out.push(to.clone());
+                places_in_expr(value, out);
+            }
+            Stmt::Push { value, .. } => places_in_expr(value, out),
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                places_in_expr(cond, out);
+                places_in_stmts(then, out);
+                places_in_stmts(otherwise, out);
+            }
+            Stmt::Repeat { times, body } => {
+                places_in_expr(times, out);
+                places_in_stmts(body, out);
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                places_in_expr(cond, out);
+                places_in_stmts(body, out);
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for arg in args {
+                    places_in_expr(arg, out);
+                }
+                for output in outputs {
+                    out.push(output.to.clone());
+                }
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for arg in args.iter().flatten() {
+                    places_in_expr(arg, out);
+                }
+                for output in outputs {
+                    out.push(output.to.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn call_targets(stmts: &[Block], out: &mut Vec<String>) {
+    for block in stmts {
+        match &block.stmt {
+            Stmt::Call { function, .. } => out.push(function.clone()),
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                call_targets(then, out);
+                call_targets(otherwise, out);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                call_targets(body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ParamConstState {
+    Value(ConstVal),
+    Conflict,
+}
+
+fn const_to_expr(value: &ConstVal) -> Expr {
+    match value {
+        ConstVal::Num(n) => Expr::Num { value: *n },
+        ConstVal::Text(text) => Expr::Text {
+            value: text.clone(),
+        },
+        ConstVal::Bool(value) => Expr::Bool { value: *value },
+    }
+}
+
+fn substitute_param_consts(expr: &Expr, consts: &HashMap<String, ConstVal>) -> Expr {
+    match expr {
+        Expr::Num { value } => Expr::Num { value: *value },
+        Expr::Text { value } => Expr::Text {
+            value: value.clone(),
+        },
+        Expr::Bool { value } => Expr::Bool { value: *value },
+        Expr::Read { place } => Expr::Read {
+            place: substitute_place_consts(place, consts),
+        },
+        Expr::Arg { name } => consts
+            .get(name)
+            .map(const_to_expr)
+            .unwrap_or_else(|| Expr::Arg { name: name.clone() }),
+        Expr::Clock { clock } => Expr::Clock { clock: *clock },
+        Expr::Binary { kind, a, b } => Expr::Binary {
+            kind: *kind,
+            a: Box::new(substitute_param_consts(a, consts)),
+            b: Box::new(substitute_param_consts(b, consts)),
+        },
+        Expr::Not { a } => Expr::Not {
+            a: Box::new(substitute_param_consts(a, consts)),
+        },
+        Expr::Math { kind, a } => Expr::Math {
+            kind: *kind,
+            a: Box::new(substitute_param_consts(a, consts)),
+        },
+        Expr::Length { a } => Expr::Length {
+            a: Box::new(substitute_param_consts(a, consts)),
+        },
+        Expr::ListLength { list } => Expr::ListLength { list: list.clone() },
+    }
+}
+
+fn substitute_place_consts(place: &Place, consts: &HashMap<String, ConstVal>) -> Place {
+    Place {
+        var: place.var.clone(),
+        index: place
+            .index
+            .as_ref()
+            .map(|index| Box::new(substitute_param_consts(index, consts))),
+    }
+}
+
+fn rewrite_stmts_param_consts(stmts: &mut Vec<Block>, consts: &HashMap<String, ConstVal>) {
+    if consts.is_empty() {
+        return;
+    }
+    for block in stmts.iter_mut() {
+        match &mut block.stmt {
+            Stmt::Assign { to, value, .. } => {
+                *to = substitute_place_consts(to, consts);
+                *value = substitute_param_consts(value, consts);
+            }
+            Stmt::Push { value, .. } => {
+                *value = substitute_param_consts(value, consts);
+            }
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                *cond = substitute_param_consts(cond, consts);
+                rewrite_stmts_param_consts(then, consts);
+                rewrite_stmts_param_consts(otherwise, consts);
+            }
+            Stmt::Repeat { times, body } => {
+                *times = substitute_param_consts(times, consts);
+                rewrite_stmts_param_consts(body, consts);
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                *cond = substitute_param_consts(cond, consts);
+                rewrite_stmts_param_consts(body, consts);
+            }
+            Stmt::Call { args, outputs, .. } => {
+                for arg in args {
+                    *arg = substitute_param_consts(arg, consts);
+                }
+                for output in outputs {
+                    output.to = substitute_place_consts(&output.to, consts);
+                }
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                for arg in args.iter_mut().flatten() {
+                    *arg = substitute_param_consts(arg, consts);
+                }
+                for output in outputs {
+                    output.to = substitute_place_consts(&output.to, consts);
+                }
+            }
+            Stmt::Return | Stmt::Comment { .. } | Stmt::Clear { .. } => {}
+        }
+    }
+
+    let mut rewritten = Vec::with_capacity(stmts.len());
+    for mut block in std::mem::take(stmts) {
+        if let Stmt::If {
+            cond,
+            then,
+            otherwise,
+        } = &mut block.stmt
+            && let Some(value) = const_eval(cond)
+        {
+            let mut chosen = if value.to_bool() {
+                std::mem::take(then)
+            } else {
+                std::mem::take(otherwise)
+            };
+            rewritten.append(&mut chosen);
+            continue;
+        }
+        rewritten.push(block);
+    }
+    *stmts = rewritten;
+}
+
+fn collect_call_sites(
+    stmts: &[Block],
+    func: Option<usize>,
+    out: &mut Vec<(Option<usize>, String, Vec<Expr>)>,
+) {
+    for block in stmts {
+        match &block.stmt {
+            Stmt::Call { function, args, .. } => {
+                out.push((func, function.clone(), args.clone()));
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                collect_call_sites(then, func, out);
+                collect_call_sites(otherwise, func, out);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                collect_call_sites(body, func, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_arg_calls(stmts: &[Block], func_name: &str, param_index: usize, out: &mut Vec<Expr>) {
+    for block in stmts {
+        match &block.stmt {
+            Stmt::Call { function, args, .. } => {
+                if function == func_name
+                    && let Some(arg) = args.get(param_index)
+                {
+                    out.push(arg.clone());
+                }
+            }
+            Stmt::If {
+                cond: _,
+                then,
+                otherwise,
+            } => {
+                collect_arg_calls(then, func_name, param_index, out);
+                collect_arg_calls(otherwise, func_name, param_index, out);
+            }
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                collect_arg_calls(body, func_name, param_index, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn num_is_integer(n: f64) -> bool {
+    n.is_finite() && n.fract() == 0.0
+}
+
+fn expr_is_integer(expr: &Expr, integer_vars: &HashSet<String>) -> bool {
+    match expr {
+        Expr::Num { value } => num_is_integer(*value),
+        Expr::Bool { .. } => true,
+        Expr::Text { .. } => false,
+        Expr::Read { place } => integer_vars.contains(&place.var),
+        Expr::Arg { .. } => false,
+        Expr::Clock { clock } => matches!(clock, Clock::Section | Clock::Lyric),
+        Expr::Binary { kind, a, b } => match kind {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                expr_is_integer(a, integer_vars) && expr_is_integer(b, integer_vars)
+            }
+            BinaryOp::Mod => expr_is_integer(a, integer_vars) && expr_is_integer(b, integer_vars),
+            BinaryOp::Lt
+            | BinaryOp::Gt
+            | BinaryOp::Eq
+            | BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Contains => true,
+            BinaryOp::Div | BinaryOp::Join | BinaryOp::LetterOf => false,
+        },
+        Expr::Not { .. } => true,
+        Expr::Math { kind, a } => match kind {
+            MathOp::Floor | MathOp::Ceiling | MathOp::Round => true,
+            MathOp::Abs => expr_is_integer(a, integer_vars),
+            _ => false,
+        },
+        Expr::Length { .. } | Expr::ListLength { .. } => true,
+    }
+}
+
+/// 出力ブロック数の目安。定数と変数は短い入力になるので数えない。
+pub(crate) fn sexpr_block_count(expr: &SExpr) -> usize {
+    match expr {
+        SExpr::Num(_) | SExpr::Text(_) | SExpr::Bool(_) | SExpr::Var { .. } => 0,
+        SExpr::Arg { .. } | SExpr::Timer | SExpr::ListLen { .. } => 1,
+        SExpr::ListItem { index, .. } => 1 + sexpr_block_count(index),
+        SExpr::ListContains { item, .. } => 1 + sexpr_block_count(item),
+        SExpr::Binary { a, b, .. } => 1 + sexpr_block_count(a) + sexpr_block_count(b),
+        SExpr::Not(a) | SExpr::Math { a, .. } | SExpr::Length(a) => 1 + sexpr_block_count(a),
+    }
+}
+
+pub(crate) fn sstmt_block_count(stmt: &SStmt) -> usize {
+    let exprs = |items: &[&SExpr]| items.iter().map(|e| sexpr_block_count(e)).sum::<usize>();
+    match stmt {
+        SStmt::SetVar { value, .. }
+        | SStmt::SetEffect { value, .. }
+        | SStmt::PointDir { dir: value }
+        | SStmt::SetSize { size: value }
+        | SStmt::SwitchCostume { costume: value }
+        | SStmt::PlaySound { name: value }
+        | SStmt::AddToList { item: value, .. } => 1 + sexpr_block_count(value),
+        SStmt::Goto { x, y } => 1 + exprs(&[x, y]),
+        SStmt::If { cond, then, els } => {
+            1 + sexpr_block_count(cond)
+                + then.iter().map(sstmt_block_count).sum::<usize>()
+                + els.iter().map(sstmt_block_count).sum::<usize>()
+        }
+        SStmt::Repeat { times, body } => {
+            1 + sexpr_block_count(times) + body.iter().map(sstmt_block_count).sum::<usize>()
+        }
+        SStmt::RepeatUntil { cond, body } => {
+            1 + sexpr_block_count(cond) + body.iter().map(sstmt_block_count).sum::<usize>()
+        }
+        SStmt::Call { args, .. } => 1 + args.iter().map(sexpr_block_count).sum::<usize>(),
+        SStmt::DeleteList { index, .. } => 1 + sexpr_block_count(index),
+        SStmt::ReplaceList { index, item, .. } => {
+            1 + sexpr_block_count(index) + sexpr_block_count(item)
+        }
+        SStmt::Stamp
+        | SStmt::PenClear
+        | SStmt::Hide
+        | SStmt::ResetTimer
+        | SStmt::ClearGfx
+        | SStmt::Stop
+        | SStmt::ClearList { .. } => 1,
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Resolved {
+    Var { id: String, name: String },
+    List { id: String, name: String },
+    Arg { name: String },
+    Invalid,
+}
+
+fn block_context(block: &Block) -> String {
+    let kind = match &block.stmt {
+        Stmt::Assign { to, .. } => format!("{}への代入", to.var),
+        Stmt::Push { list, .. } => format!("{list}への追加"),
+        Stmt::Clear { list } => format!("{list}を空にする"),
+        Stmt::If { .. } => "もし".to_owned(),
+        Stmt::Repeat { .. } => "繰り返す".to_owned(),
+        Stmt::RepeatUntil { .. } => "まで繰り返す".to_owned(),
+        Stmt::Call { function, .. } => format!("関数 {function}"),
+        Stmt::Builtin { builtin, .. } => builtin.label().to_owned(),
+        Stmt::Return => "戻る".to_owned(),
+        Stmt::Comment { .. } => "コメント".to_owned(),
+    };
+    format!("ブロック {}「{kind}」", block.id.0)
+}
+
+impl<'a> Gen<'a> {
+    pub fn new(file: &'a EzFile) -> Self {
+        Self {
+            file,
+            errors: Vec::new(),
+            error_seen: HashSet::new(),
+            block_context: None,
+            warnings: Vec::new(),
+            warn_seen: HashSet::new(),
+            next_id: 0,
+            used_names: HashSet::new(),
+            scalars: Vec::new(),
+            lists: Vec::new(),
+            restore_scalars: Vec::new(),
+            restore_lists: Vec::new(),
+            temps: HashMap::new(),
+            temp_lists: HashMap::new(),
+            plans: HashMap::new(),
+            extra_defs: Vec::new(),
+            extra_def_base: 0,
+            hsva_proc_defs: HashMap::new(),
+            builtin_proc_defs: HashMap::new(),
+            builtin_use_counts: HashMap::new(),
+            func_plans: Vec::new(),
+            func_by_name: HashMap::new(),
+            def_index_of_func: HashMap::new(),
+            needs: ShapeNeeds::default(),
+            suppress_shape_needs: 0,
+            costume_exact: HashSet::new(),
+            costume_prefixes: Vec::new(),
+            costume_unknown: false,
+            integer_vars: HashSet::new(),
+            function_block_counts: BTreeMap::new(),
+            builtin_block_counts: BTreeMap::new(),
+            music_sound: None,
+        }
+    }
+
+    pub(crate) fn next_id(&mut self) -> String {
+        const DIGITS: &[u8; 64] =
+            b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-";
+        let mut n = self.next_id;
+        self.next_id += 1;
+        let mut chars = vec![DIGITS[n % 64]];
+        n /= 64;
+        while n > 0 {
+            chars.push(DIGITS[n % 64]);
+            n /= 64;
+        }
+        chars.reverse();
+        String::from_utf8(chars).expect("IDの文字が不正です")
+    }
+
+    pub fn error(&mut self, message: impl Into<String>) {
+        let message = self.with_block_context(message.into());
+        if self.error_seen.insert(message.clone()) {
+            self.errors.push(BuildError::new(message));
+        }
+    }
+
+    pub fn warn(&mut self, message: impl Into<String>) {
+        let message = self.with_block_context(message.into());
+        if self.warn_seen.insert(message.clone()) {
+            self.warnings.push(message);
+        }
+    }
+
+    fn with_block_context(&self, message: String) -> String {
+        match &self.block_context {
+            Some(context) => format!("{context}: {message}"),
+            None => message,
+        }
+    }
+
+    fn unique_name(&mut self, desired: &str) -> String {
+        if self.used_names.insert(desired.to_owned()) {
+            return desired.to_owned();
+        }
+        let mut i = 1usize;
+        loop {
+            let candidate = format!("{desired}~{i}");
+            if self.used_names.insert(candidate.clone()) {
+                return candidate;
+            }
+            i += 1;
+        }
+    }
+
+    fn alloc_scalar(&mut self, desired: &str) -> (String, String) {
+        let name = self.unique_name(desired);
+        let id = self.next_id();
+        self.scalars.push((id.clone(), name.clone()));
+        (id, name)
+    }
+
+    fn alloc_list(&mut self, desired: &str) -> (String, String) {
+        let name = self.unique_name(desired);
+        let id = self.next_id();
+        self.lists.push((id.clone(), name.clone()));
+        (id, name)
+    }
+
+    /// 共通の一時変数。名前は使い回す。
+    pub fn temp(&mut self, key: &str, desired: &str, numeric: bool) -> SExpr {
+        if let Some((id, name, _)) = self.temps.get(key) {
+            return SExpr::var(id, name, numeric);
+        }
+        let (id, name) = self.alloc_scalar(desired);
+        self.temps
+            .insert(key.to_owned(), (id.clone(), name.clone(), numeric));
+        SExpr::var(&id, &name, numeric)
+    }
+
+    pub fn temp_list_pub(&mut self, key: &str, desired: &str) -> (String, String) {
+        self.temp_list(key, desired)
+    }
+
+    pub fn costume_names_list(&mut self) -> (String, String) {
+        self.temp_list("costume_names", "~costume_names")
+    }
+
+    fn temp_list(&mut self, key: &str, desired: &str) -> (String, String) {
+        if let Some(pair) = self.temp_lists.get(key) {
+            return pair.clone();
+        }
+        let pair = self.alloc_list(desired);
+        self.temp_lists.insert(key.to_owned(), pair.clone());
+        pair
+    }
+
+    fn set_temp(&self, place: &SExpr, value: SExpr) -> SStmt {
+        match place {
+            SExpr::Var { id, name, .. } => SStmt::SetVar {
+                id: id.clone(),
+                name: name.clone(),
+                value,
+            },
+            _ => SStmt::SetVar {
+                id: String::new(),
+                name: String::new(),
+                value,
+            },
+        }
+    }
+
+    pub fn clock_temp_pub(&mut self, clock: Clock) -> SExpr {
+        match clock {
+            Clock::Beat => self.temp("clock_beat", "~beat", true),
+            Clock::Seconds => self.temp("clock_sec", "~sec", true),
+            Clock::Section => self.temp("clock_section", "~section", true),
+            Clock::Lyric => self.temp("clock_lyric", "~lyric", true),
+        }
+    }
+
+    pub fn camera_var_pub(&self, name: &str) -> SExpr {
+        if let Some(GlobalPlan::Scalar { id, name: real }) = self.plans.get(name) {
+            return SExpr::var(id, real, true);
+        }
+        let default = CAMERA_VARS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, d)| *d)
+            .unwrap_or(0.0);
+        SExpr::Num(default)
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.file.project
+    }
+
+    fn var_kind(&self, name: &str) -> Option<ez_core::VarKind> {
+        self.project()
+            .vars
+            .iter()
+            .find(|v| v.name == name)
+            .map(|v| v.kind.clone())
+    }
+
+    fn is_shadowed(&self, func: Option<usize>, name: &str) -> bool {
+        let Some(index) = func else {
+            return false;
+        };
+        let Some(function) = self.project().functions.get(index) else {
+            return false;
+        };
+        function.params.iter().any(|p| p == name)
+            || function.locals.iter().any(|p| p == name)
+            || function.outputs.iter().any(|p| p == name)
+    }
+
+    // ---------- 解析 ----------
+
+    fn scan_context(
+        &mut self,
+        stmts: &[Block],
+        func: Option<usize>,
+        scans: &mut VarScans,
+        batches: &mut BatchScans,
+        needs_camera: &mut bool,
+    ) {
+        for block in stmts {
+            let previous = self.block_context.replace(block_context(block));
+            match &block.stmt {
+                Stmt::Assign { to, value, .. } => {
+                    self.scan_place(to, func, scans);
+                    self.scan_expr(value, func, scans);
+                }
+                Stmt::Push { list, value } => {
+                    self.scan_list_name(list, func, scans);
+                    self.scan_expr(value, func, scans);
+                }
+                Stmt::Clear { list } => {
+                    self.scan_list_name(list, func, scans);
+                }
+                Stmt::If {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    self.scan_expr(cond, func, scans);
+                    self.scan_context(then, func, scans, batches, needs_camera);
+                    self.scan_context(otherwise, func, scans, batches, needs_camera);
+                }
+                Stmt::Repeat { times, body } => {
+                    self.scan_expr(times, func, scans);
+                    self.scan_context(body, func, scans, batches, needs_camera);
+                }
+                Stmt::RepeatUntil { cond, body } => {
+                    self.scan_expr(cond, func, scans);
+                    self.scan_context(body, func, scans, batches, needs_camera);
+                }
+                Stmt::Call { args, outputs, .. } => {
+                    for arg in args {
+                        self.scan_expr(arg, func, scans);
+                    }
+                    for output in outputs {
+                        self.scan_place(&output.to, func, scans);
+                    }
+                }
+                Stmt::Builtin {
+                    builtin,
+                    args,
+                    outputs,
+                } => {
+                    if matches!(
+                        builtin,
+                        Builtin::Queue
+                            | Builtin::HsvaQueue
+                            | Builtin::Effect
+                            | Builtin::Cbg
+                            | Builtin::Line
+                            | Builtin::Arc
+                            | Builtin::Shape
+                            | Builtin::Shockwave
+                    ) {
+                        *needs_camera = true;
+                    }
+                    for output in outputs {
+                        self.scan_place(&output.to, func, scans);
+                    }
+                    if *builtin == Builtin::BatchEasing {
+                        let arg_exprs = self.builtin_args(*builtin, args);
+                        let count = const_eval(&arg_exprs[0]).map(|v| v.to_number());
+                        let first = outputs.first().and_then(|o| match &o.to.index {
+                            None => Some(1.0),
+                            Some(index) => const_eval(index).map(|v| v.to_number()),
+                        });
+                        if let Some(first_output) = outputs.first() {
+                            let base = first_output.to.var.clone();
+                            if !self.is_shadowed(func, &base) {
+                                batches.entry(base).or_default().push((count, first));
+                            }
+                        }
+                    }
+                    for arg in args.iter().flatten() {
+                        self.scan_expr(arg, func, scans);
+                    }
+                }
+                _ => {}
+            }
+            self.block_context = previous;
+        }
+    }
+
+    fn scan_expr(&mut self, expr: &Expr, func: Option<usize>, scans: &mut VarScans) {
+        match expr {
+            Expr::Read { place } => self.scan_place(place, func, scans),
+            Expr::Binary { a, b, .. } => {
+                self.scan_expr(a, func, scans);
+                self.scan_expr(b, func, scans);
+            }
+            Expr::Not { a } => self.scan_expr(a, func, scans),
+            Expr::Math { a, .. } => self.scan_expr(a, func, scans),
+            Expr::Length { a } => self.scan_expr(a, func, scans),
+            Expr::ListLength { list } => {
+                self.scan_list_name(list, func, scans);
+            }
+            _ => {}
+        }
+    }
+
+    fn scan_place(&mut self, place: &Place, func: Option<usize>, scans: &mut VarScans) {
+        // 添字の式の中の読み込みも記録する。
+        if let Some(index) = &place.index {
+            let mut inner = Vec::new();
+            places_in_expr(index, &mut inner);
+            for p in inner {
+                self.scan_place(&p, func, scans);
+            }
+        }
+        if self.is_shadowed(func, &place.var) {
+            return;
+        }
+        let scan = scans.entry(place.var.clone()).or_default();
+        scan.used = true;
+        match self.var_kind(&place.var) {
+            None => {
+                if CAMERA_VARS.iter().any(|(n, _)| *n == place.var) {
+                    scan.used = true;
+                } else {
+                    scan.dynamic = true;
+                    self.error(format!("変数が宣言されていません: {}", place.var));
+                }
+            }
+            Some(ez_core::VarKind::Scalar) => {
+                if place.index.is_some() {
+                    self.error(format!("1つの値の変数に添字は使えません: {}", place.var));
+                }
+            }
+            Some(ez_core::VarKind::Array { .. }) => match &place.index {
+                None => {
+                    scan.dynamic = true;
+                }
+                Some(index) => match const_eval(index) {
+                    Some(v) => {
+                        scan.max_const = scan.max_const.max(v.to_number() as usize);
+                    }
+                    None => {
+                        scan.dynamic = true;
+                    }
+                },
+            },
+            Some(ez_core::VarKind::List) => {
+                if let Some(n) = place
+                    .index
+                    .as_ref()
+                    .and_then(|idx| const_eval(idx))
+                    .map(|v| v.to_number())
+                    && n.fract() == 0.0
+                    && n >= 1.0
+                {
+                    scan.max_const = scan.max_const.max(n as usize);
+                }
+            }
+        }
+    }
+
+    fn scan_list_name(&mut self, name: &str, func: Option<usize>, scans: &mut VarScans) {
+        if self.is_shadowed(func, name) {
+            return;
+        }
+        let scan = scans.entry(name.to_owned()).or_default();
+        scan.used = true;
+        match self.var_kind(name) {
+            Some(ez_core::VarKind::Array { .. }) => {
+                scan.dynamic = true;
+            }
+            Some(ez_core::VarKind::List) | Some(ez_core::VarKind::Scalar) => {
+                if matches!(self.var_kind(name), Some(ez_core::VarKind::Scalar)) {
+                    self.error(format!(
+                        "リストでない変数をリストとして使っています: {name}"
+                    ));
+                }
+            }
+            None => {
+                self.error(format!("変数が宣言されていません: {name}"));
+            }
+        }
+    }
+
+    /// 関数の引数など、関数の中の名前の計画を作る。
+    fn make_func_plans(&mut self, used: &HashSet<usize>) {
+        let functions: Vec<Function> = self.project().functions.clone();
+        let mut plans: Vec<FuncPlan> = Vec::with_capacity(functions.len());
+        for (index, function) in functions.iter().enumerate() {
+            let mut places = Vec::new();
+            places_in_stmts(&function.body, &mut places);
+            let mut written: HashSet<String> = HashSet::new();
+            let mut indexed: HashSet<String> = HashSet::new();
+            for place in &places {
+                if place.index.is_some() {
+                    indexed.insert(place.var.clone());
+                }
+            }
+            // 書き込み先を集める。
+            fn written_in(stmts: &[Block], out: &mut HashSet<String>) {
+                for block in stmts {
+                    match &block.stmt {
+                        Stmt::Assign { to, .. } => {
+                            out.insert(to.var.clone());
+                        }
+                        Stmt::Call { outputs, .. } => {
+                            for o in outputs {
+                                out.insert(o.to.var.clone());
+                            }
+                        }
+                        Stmt::Builtin { outputs, .. } => {
+                            for o in outputs {
+                                out.insert(o.to.var.clone());
+                            }
+                        }
+                        Stmt::If {
+                            then, otherwise, ..
+                        } => {
+                            written_in(then, out);
+                            written_in(otherwise, out);
+                        }
+                        Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                            written_in(body, out);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            written_in(&function.body, &mut written);
+
+            let mut params: HashMap<String, ParamPlan> = HashMap::new();
+            let mut direct_params: Vec<String> = Vec::new();
+            for param in &function.params {
+                if indexed.contains(param) {
+                    params.insert(
+                        param.clone(),
+                        ParamPlan::Backing {
+                            id: String::new(),
+                            name: String::new(),
+                        },
+                    );
+                    continue;
+                }
+                if written.contains(param) {
+                    let (id, name) = if used.contains(&index) {
+                        self.alloc_scalar(&format!("~{}:{}", index, param))
+                    } else {
+                        (String::new(), String::new())
+                    };
+                    params.insert(param.clone(), ParamPlan::Backing { id, name });
+                } else {
+                    params.insert(param.clone(), ParamPlan::Direct);
+                    direct_params.push(param.clone());
+                }
+            }
+            let mut locals: HashMap<String, LocalPlan> = HashMap::new();
+            for local in &function.locals {
+                if indexed.contains(local) {
+                    let (id, name) = if used.contains(&index) {
+                        self.alloc_list(&format!("~{}:{}", index, local))
+                    } else {
+                        (String::new(), String::new())
+                    };
+                    locals.insert(local.clone(), LocalPlan::List { id, name });
+                } else {
+                    let (id, name) = if used.contains(&index) {
+                        self.alloc_scalar(&format!("~{}:{}", index, local))
+                    } else {
+                        (String::new(), String::new())
+                    };
+                    locals.insert(local.clone(), LocalPlan::Scalar { id, name });
+                }
+            }
+            let mut outputs: HashMap<String, (String, String)> = HashMap::new();
+            for output in &function.outputs {
+                let (id, name) = if used.contains(&index) {
+                    self.alloc_scalar(&format!("~{}:{}", index, output))
+                } else {
+                    (String::new(), String::new())
+                };
+                outputs.insert(output.clone(), (id, name));
+            }
+            plans.push(FuncPlan {
+                direct_params,
+                params,
+                locals,
+                outputs,
+                effect_writes: [false; 7],
+                draw_writes: false,
+                global_writes: HashSet::new(),
+            });
+        }
+        self.func_plans = plans;
+    }
+
+    /// 関数の要約 (効果の書き込みと全体変数への書き込み) を固定点まで伸ばす。
+    fn summarize_functions(&mut self) {
+        let functions: Vec<Function> = self.project().functions.clone();
+        let mut effect_direct: Vec<[bool; 7]> = Vec::new();
+        let mut draw_direct: Vec<bool> = Vec::new();
+        let mut global_direct: Vec<HashSet<String>> = Vec::new();
+        let mut calls_of: Vec<Vec<String>> = Vec::new();
+        for function in &functions {
+            let mut eff = [false; 7];
+            fn scan_eff(stmts: &[Block], eff: &mut [bool; 7]) {
+                for block in stmts {
+                    match &block.stmt {
+                        Stmt::Builtin { builtin, .. } => match builtin {
+                            Builtin::Effect => eff.fill(true),
+                            Builtin::Cbg => {
+                                eff[EFF_COLOR] = true;
+                                eff[EFF_BRIGHT] = true;
+                                eff[EFF_GHOST] = true;
+                            }
+                            _ => {}
+                        },
+                        Stmt::If {
+                            then, otherwise, ..
+                        } => {
+                            scan_eff(then, eff);
+                            scan_eff(otherwise, eff);
+                        }
+                        Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                            scan_eff(body, eff);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            scan_eff(&function.body, &mut eff);
+            effect_direct.push(eff);
+
+            let mut draw = false;
+            fn scan_draw(stmts: &[Block], draw: &mut bool) {
+                for block in stmts {
+                    match &block.stmt {
+                        Stmt::Builtin { builtin, .. } => {
+                            if matches!(
+                                builtin,
+                                Builtin::Queue
+                                    | Builtin::HsvaQueue
+                                    | Builtin::Line
+                                    | Builtin::Arc
+                                    | Builtin::Shape
+                                    | Builtin::Shockwave
+                            ) {
+                                *draw = true;
+                            }
+                        }
+                        Stmt::If {
+                            then, otherwise, ..
+                        } => {
+                            scan_draw(then, draw);
+                            scan_draw(otherwise, draw);
+                        }
+                        Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                            scan_draw(body, draw);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            scan_draw(&function.body, &mut draw);
+            draw_direct.push(draw);
+
+            let mut places = Vec::new();
+            places_in_stmts(&function.body, &mut places);
+            // 書き込み先だけを全体変数として集める。
+            let mut writes: HashSet<String> = HashSet::new();
+            fn writes_in(stmts: &[Block], out: &mut HashSet<String>) {
+                for block in stmts {
+                    match &block.stmt {
+                        Stmt::Assign { to, .. } => {
+                            out.insert(to.var.clone());
+                        }
+                        Stmt::Push { list, .. } => {
+                            out.insert(list.clone());
+                        }
+                        Stmt::Clear { list } => {
+                            out.insert(list.clone());
+                        }
+                        Stmt::Call { outputs, .. } => {
+                            for o in outputs {
+                                out.insert(o.to.var.clone());
+                            }
+                        }
+                        Stmt::Builtin { outputs, .. } => {
+                            for o in outputs {
+                                out.insert(o.to.var.clone());
+                            }
+                        }
+                        Stmt::If {
+                            then, otherwise, ..
+                        } => {
+                            writes_in(then, out);
+                            writes_in(otherwise, out);
+                        }
+                        Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                            writes_in(body, out);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            writes_in(&function.body, &mut writes);
+            let mut globals = HashSet::new();
+            for name in writes {
+                if !function.params.contains(&name)
+                    && !function.locals.contains(&name)
+                    && !function.outputs.contains(&name)
+                {
+                    globals.insert(name);
+                }
+            }
+            global_direct.push(globals);
+            let mut calls = Vec::new();
+            call_targets(&function.body, &mut calls);
+            calls_of.push(calls);
+        }
+        // 固定点。
+        loop {
+            let mut changed = false;
+            for i in 0..functions.len() {
+                let mut eff = effect_direct[i];
+                let mut draw = draw_direct[i];
+                let mut globals = global_direct[i].clone();
+                for callee_name in &calls_of[i] {
+                    if let Some(&callee) = self.func_by_name.get(callee_name) {
+                        let plan = &self.func_plans[callee];
+                        for k in 0..7 {
+                            if plan.effect_writes[k] {
+                                eff[k] = true;
+                            }
+                        }
+                        draw |= plan.draw_writes;
+                        for name in &plan.global_writes {
+                            globals.insert(name.clone());
+                        }
+                    }
+                }
+                if eff != self.func_plans[i].effect_writes
+                    || draw != self.func_plans[i].draw_writes
+                    || globals != self.func_plans[i].global_writes
+                {
+                    self.func_plans[i].effect_writes = eff;
+                    self.func_plans[i].draw_writes = draw;
+                    self.func_plans[i].global_writes = globals;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn writes_of_top(&mut self, stmts: &[Block], func: Option<usize>) -> HashSet<String> {
+        let mut writes: HashSet<String> = HashSet::new();
+        fn collect(stmts: &[Block], out: &mut HashSet<String>) {
+            for block in stmts {
+                match &block.stmt {
+                    Stmt::Assign { to, .. } => {
+                        out.insert(to.var.clone());
+                    }
+                    Stmt::Push { list, .. } | Stmt::Clear { list } => {
+                        out.insert(list.clone());
+                    }
+                    Stmt::Call { outputs, .. } => {
+                        for o in outputs {
+                            out.insert(o.to.var.clone());
+                        }
+                    }
+                    Stmt::Builtin { outputs, .. } => {
+                        for o in outputs {
+                            out.insert(o.to.var.clone());
+                        }
+                    }
+                    Stmt::If {
+                        then, otherwise, ..
+                    } => {
+                        collect(then, out);
+                        collect(otherwise, out);
+                    }
+                    Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                        collect(body, out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        collect(stmts, &mut writes);
+        let mut calls = Vec::new();
+        call_targets(stmts, &mut calls);
+        let mut out: HashSet<String> = HashSet::new();
+        for name in writes {
+            if !self.is_shadowed(func, &name) {
+                out.insert(name);
+            }
+        }
+        for callee_name in calls {
+            if let Some(&callee) = self.func_by_name.get(&callee_name) {
+                for name in &self.func_plans[callee].global_writes {
+                    out.insert(name.clone());
+                }
+            }
+        }
+        out
+    }
+
+    pub fn builtin_args(&self, builtin: Builtin, args: &[Option<Expr>]) -> Vec<Expr> {
+        let mut out = Vec::new();
+        for (i, param) in builtin.params().iter().enumerate() {
+            match args.get(i).cloned().flatten() {
+                Some(expr) => out.push(expr),
+                None => out.push(match param.default {
+                    ez_core::builtin::DefaultValue::Num(n) => Expr::Num { value: n },
+                    ez_core::builtin::DefaultValue::Text(s) => Expr::Text {
+                        value: s.to_owned(),
+                    },
+                    ez_core::builtin::DefaultValue::Flag(b) => Expr::Bool { value: b },
+                }),
+            }
+        }
+        if args.len() > builtin.params().len() {
+            // 生成側で件数違いを報告する。
+            out.push(Expr::Text {
+                value: String::new(),
+            });
+        }
+        out
+    }
+
+    pub fn flag_spec_pub(&mut self, expr: &Expr, ctx: &Ctx) -> FlagSpec {
+        FlagSpec {
+            konst: const_bool(expr),
+            expr: self.lower_ez(expr, ctx),
+        }
+    }
+
+    /// 全体の入口。
+    pub fn run(mut self, options: &BuildOptions) -> Result<BuiltProgram, Vec<BuildError>> {
+        let mut project = self.project().clone();
+        if !project.timeline.bpm.is_finite() || project.timeline.bpm <= 0.0 {
+            self.error("タイムラインの bpm が正しくありません");
+        }
+        if !project.stage.fps.is_finite() || project.stage.fps <= 0.0 {
+            self.error("フレームレートが正しくありません");
+        }
+        if project.stage.width != 480 || project.stage.height != 360 {
+            self.warn("ステージの大きさが 480x360 でないため、Scratch の座標に合わせて出力します");
+        }
+        // 関数名の写像。
+        for (i, function) in project.functions.iter().enumerate() {
+            if self.func_by_name.insert(function.name.clone(), i).is_some() {
+                self.error(format!("関数名が重複しています: {}", function.name));
+            }
+        }
+        // 変数名の重複。
+        {
+            let mut seen: HashSet<&str> = HashSet::new();
+            for var in &project.vars {
+                if !seen.insert(var.name.as_str()) {
+                    self.error(format!("変数名が重複しています: {}", var.name));
+                }
+            }
+        }
+        // 呼び出しグラフと再帰の検査。
+        let mut graph: Vec<Vec<usize>> = Vec::new();
+        for function in &project.functions {
+            let mut targets = Vec::new();
+            call_targets(&function.body, &mut targets);
+            let mut resolved = Vec::new();
+            for name in targets {
+                if let Some(&idx) = self.func_by_name.get(&name) {
+                    resolved.push(idx);
+                }
+            }
+            graph.push(resolved);
+        }
+        {
+            // 深さ優先で循環を探す。
+            fn visit(
+                node: usize,
+                graph: &[Vec<usize>],
+                state: &mut [u8],
+                stack: &mut Vec<usize>,
+                found: &mut Option<usize>,
+            ) {
+                if *found == Some(node) {
+                    return;
+                }
+                state[node] = 1;
+                stack.push(node);
+                for &next in &graph[node] {
+                    if state[next] == 1 {
+                        *found = Some(next);
+                        return;
+                    }
+                    if state[next] == 0 {
+                        visit(next, graph, state, stack, found);
+                        if found.is_some() {
+                            return;
+                        }
+                    }
+                }
+                stack.pop();
+                state[node] = 2;
+            }
+            let mut state = vec![0u8; graph.len()];
+            let mut stack = Vec::new();
+            let mut found = None;
+            for i in 0..graph.len() {
+                if state[i] == 0 {
+                    visit(i, &graph, &mut state, &mut stack, &mut found);
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            if let Some(idx) = found {
+                self.error(format!(
+                    "再帰する関数は作れません: {}",
+                    project.functions[idx].name
+                ));
+            }
+        }
+        // 到達できる関数。
+        let mut used_funcs: HashSet<usize> = HashSet::new();
+        {
+            let mut queue: Vec<usize> = Vec::new();
+            let mut seed = |stmts: &[Block]| {
+                let mut names = Vec::new();
+                call_targets(stmts, &mut names);
+                for name in names {
+                    if let Some(&idx) = self.func_by_name.get(&name) {
+                        queue.push(idx);
+                    }
+                }
+            };
+            seed(&project.init);
+            seed(&project.frame);
+            while let Some(idx) = queue.pop() {
+                if used_funcs.insert(idx) {
+                    let mut names = Vec::new();
+                    call_targets(&project.functions[idx].body, &mut names);
+                    for name in names {
+                        if let Some(&next) = self.func_by_name.get(&name) {
+                            queue.push(next);
+                        }
+                    }
+                }
+            }
+            let unused = project.functions.len() - used_funcs.len();
+            if unused > 0 {
+                self.warn(format!("使わない関数を{unused}個削除しました"));
+            }
+        }
+
+        self.make_func_plans(&used_funcs);
+        let param_consts = self.evaluate_param_consts(&project, &used_funcs);
+        self.rewrite_param_consts(&mut project, &param_consts);
+        self.summarize_functions();
+
+        // 全体変数の走査。
+        let mut scans: VarScans = HashMap::new();
+        let mut batches: BatchScans = HashMap::new();
+        let mut needs_camera = false;
+        self.scan_context(
+            &project.init,
+            None,
+            &mut scans,
+            &mut batches,
+            &mut needs_camera,
+        );
+        self.scan_context(
+            &project.frame,
+            None,
+            &mut scans,
+            &mut batches,
+            &mut needs_camera,
+        );
+        for &idx in &used_funcs {
+            let body = project.functions[idx].body.clone();
+            self.scan_context(
+                &body,
+                Some(idx),
+                &mut scans,
+                &mut batches,
+                &mut needs_camera,
+            );
+        }
+
+        // 計画を作って変数を割り当てる。
+        for var in &project.vars {
+            let scan = scans.get(&var.name).cloned().unwrap_or_default();
+            let is_camera = CAMERA_VARS.iter().any(|(n, _)| *n == var.name);
+            if !scan.used && !(needs_camera && is_camera) {
+                continue;
+            }
+            match &var.kind {
+                ez_core::VarKind::Scalar => {
+                    let (id, name) = self.alloc_scalar(&var.name);
+                    self.plans
+                        .insert(var.name.clone(), GlobalPlan::Scalar { id, name });
+                }
+                ez_core::VarKind::Array { len } => {
+                    let batch_list = batches.get(&var.name).cloned().unwrap_or_default();
+                    let batch_unrollable = !batch_list.is_empty()
+                        && batch_list.iter().all(|(count, first)| {
+                            matches!((count, first), (Some(c), Some(f))
+                                if *c >= 0.0
+                                && c.fract() == 0.0
+                                && *c <= 64.0
+                                && f.fract() == 0.0
+                                && *f >= 1.0
+                                && (*f as usize) + (*c as usize) <= *len + 1)
+                        });
+                    let dynamic = scan.dynamic || (!batch_list.is_empty() && !batch_unrollable);
+                    if dynamic {
+                        let init_len = (*len).max(scan.max_const);
+                        let (id, name) = self.alloc_list(&var.name);
+                        self.plans
+                            .insert(var.name.clone(), GlobalPlan::List { id, name, init_len });
+                    } else {
+                        let mut elems = Vec::new();
+                        for i in 1..=*len {
+                            elems.push(self.alloc_scalar(&format!("{}[{}]", var.name, i)));
+                        }
+                        self.plans
+                            .insert(var.name.clone(), GlobalPlan::Expanded { id_name: elems });
+                    }
+                }
+                ez_core::VarKind::List => {
+                    let (id, name) = self.alloc_list(&var.name);
+                    self.plans.insert(
+                        var.name.clone(),
+                        GlobalPlan::List {
+                            id,
+                            name,
+                            init_len: 0,
+                        },
+                    );
+                }
+            }
+        }
+        // 自動で作るカメラ変数。
+        if needs_camera {
+            for (name, _) in CAMERA_VARS {
+                if !self.plans.contains_key(*name) && self.var_kind(name).is_none() {
+                    // 参照されていたか、描画があるときだけ作る。
+                    let referenced = scans.get(*name).is_some_and(|s| s.used);
+                    if referenced {
+                        let (id, real) = self.alloc_scalar(name);
+                        self.plans
+                            .insert(name.to_string(), GlobalPlan::Scalar { id, name: real });
+                    }
+                }
+            }
+        }
+
+        // フレームで読む変数が代入されているか。
+        {
+            let init_writes = self.writes_of_top(&project.init.clone(), None);
+            let frame_writes = self.writes_of_top(&project.frame.clone(), None);
+            let mut reads: BTreeMap<String, String> = BTreeMap::new();
+            let mut read_contexts: Vec<(Vec<Block>, Option<usize>)> =
+                vec![(project.frame.clone(), None)];
+            let mut reachable: HashSet<usize> = HashSet::new();
+            let mut names = Vec::new();
+            call_targets(&project.frame, &mut names);
+            let mut queue: Vec<usize> = names
+                .iter()
+                .filter_map(|n| self.func_by_name.get(n).copied())
+                .collect();
+            while let Some(idx) = queue.pop() {
+                if reachable.insert(idx) {
+                    read_contexts.push((project.functions[idx].body.clone(), Some(idx)));
+                    let mut next = Vec::new();
+                    call_targets(&project.functions[idx].body, &mut next);
+                    for n in next {
+                        if let Some(&next_idx) = self.func_by_name.get(&n) {
+                            queue.push(next_idx);
+                        }
+                    }
+                }
+            }
+            for (stmts, func) in &read_contexts {
+                Self::collect_reads(stmts, *func, &self, &mut reads);
+            }
+            for (name, context) in reads {
+                if CAMERA_VARS.iter().any(|(n, _)| *n == name) {
+                    continue;
+                }
+                if !init_writes.contains(&name) && !frame_writes.contains(&name) {
+                    self.error(format!(
+                        "{context}: 変数「{name}」は代入される前に読まれています"
+                    ));
+                }
+            }
+        }
+
+        self.prepare_restore();
+        self.compute_integer_vars();
+        self.count_shared_builtin_uses(&project, &used_funcs);
+
+        // 定義を作る。
+        let mut defs: Vec<DefInfo> = Vec::new();
+        defs.push(DefInfo {
+            proccode: "init".to_owned(),
+            direct_params: Vec::new(),
+            arg_ids: Vec::new(),
+            warp: true,
+            body: Vec::new(),
+        });
+        defs.push(DefInfo {
+            proccode: "frame".to_owned(),
+            direct_params: Vec::new(),
+            arg_ids: Vec::new(),
+            warp: true,
+            body: Vec::new(),
+        });
+        let mut func_order: Vec<usize> = used_funcs.iter().copied().collect();
+        func_order.sort_unstable();
+        for &idx in &func_order {
+            let function = &project.functions[idx];
+            let plan = self.func_plans[idx].clone();
+            let sanitized: String = function
+                .name
+                .chars()
+                .map(|c| if c == '%' { '_' } else { c })
+                .collect();
+            let base = if sanitized.is_empty() {
+                format!("func{idx}")
+            } else {
+                format!("f{idx}:{sanitized}")
+            };
+            let placeholders: Vec<&str> = plan.direct_params.iter().map(|_| "%s").collect();
+            let proccode = if placeholders.is_empty() {
+                base
+            } else {
+                format!("{} {}", base, placeholders.join(" "))
+            };
+            let mut arg_ids = Vec::new();
+            for _ in &plan.direct_params {
+                arg_ids.push(self.next_id());
+            }
+            self.def_index_of_func.insert(idx, defs.len());
+            defs.push(DefInfo {
+                proccode,
+                direct_params: plan.direct_params.clone(),
+                arg_ids,
+                warp: true,
+                body: Vec::new(),
+            });
+        }
+
+        // 音楽を確認する。
+        if let Some(m_idx) = project.timeline.music {
+            match project.sounds.get(m_idx) {
+                Some(sound) => {
+                    self.music_sound = Some(sound.name.clone());
+                }
+                None => {
+                    self.error("タイムラインの曲の番号が範囲外です");
+                }
+            }
+        }
+
+        self.extra_def_base = defs.len();
+
+        // 本体を生成する。
+        let init_body = {
+            let mut stmts = self.init_prologue();
+            let mut track = Track::frame_reset();
+            let ctx = Ctx::top();
+            let body = self.gen_stmts(&project.init.clone(), &ctx, &mut track);
+            stmts.extend(body);
+            stmts
+        };
+        self.function_block_counts.insert(
+            "init".to_owned(),
+            init_body.iter().map(sstmt_block_count).sum(),
+        );
+        defs[0].body = init_body;
+        let frame_body = {
+            let mut stmts = self.frame_prologue();
+            let mut track = Track::frame_reset();
+            let ctx = Ctx::top();
+            let body = self.gen_stmts(&project.frame.clone(), &ctx, &mut track);
+            stmts.extend(body);
+            stmts
+        };
+        self.function_block_counts.insert(
+            "frame".to_owned(),
+            frame_body.iter().map(sstmt_block_count).sum(),
+        );
+        defs[1].body = frame_body;
+        for &idx in &func_order {
+            let body_blocks = project.functions[idx].body.clone();
+            let ctx = Ctx::in_function(idx);
+            let mut track = Track::unknown();
+            let body = self.gen_stmts(&body_blocks, &ctx, &mut track);
+            let def_idx = self.def_index_of_func[&idx];
+            self.function_block_counts.insert(
+                project.functions[idx].name.clone(),
+                body.iter().map(sstmt_block_count).sum(),
+            );
+            defs[def_idx].body = body;
+        }
+
+        let flag_body = self.gen_flag_body(options);
+        let _ = options;
+        if !self.errors.is_empty() {
+            return Err(std::mem::take(&mut self.errors));
+        }
+        defs.extend(std::mem::take(&mut self.extra_defs));
+        crate::dedupe::share_repeated_sequences(&mut defs, &mut || self.next_id());
+        Ok(BuiltProgram {
+            defs,
+            flag_body,
+            scalars: std::mem::take(&mut self.scalars),
+            lists: std::mem::take(&mut self.lists),
+            costume_names_list: self.temp_lists.get("costume_names").cloned(),
+            needs: std::mem::take(&mut self.needs),
+            costume_exact: std::mem::take(&mut self.costume_exact),
+            costume_prefixes: std::mem::take(&mut self.costume_prefixes),
+            costume_unknown: self.costume_unknown,
+            function_block_counts: std::mem::take(&mut self.function_block_counts),
+            builtin_block_counts: std::mem::take(&mut self.builtin_block_counts),
+            warnings: std::mem::take(&mut self.warnings),
+        })
+    }
+
+    fn collect_reads(
+        stmts: &[Block],
+        func: Option<usize>,
+        g: &Gen<'_>,
+        out: &mut BTreeMap<String, String>,
+    ) {
+        fn note(out: &mut BTreeMap<String, String>, name: &str, context: &str) {
+            out.entry(name.to_owned())
+                .or_insert_with(|| context.to_owned());
+        }
+        fn read_place(
+            place: &Place,
+            func: Option<usize>,
+            g: &Gen<'_>,
+            out: &mut BTreeMap<String, String>,
+            context: &str,
+        ) {
+            if !g.is_shadowed(func, &place.var) {
+                note(out, &place.var, context);
+            }
+            if let Some(index) = &place.index {
+                let mut places = Vec::new();
+                places_in_expr(index, &mut places);
+                for p in places {
+                    read_place(&p, func, g, out, context);
+                }
+            }
+        }
+        fn walk_expr(
+            expr: &Expr,
+            func: Option<usize>,
+            g: &Gen<'_>,
+            out: &mut BTreeMap<String, String>,
+            context: &str,
+        ) {
+            match expr {
+                Expr::Read { place } => read_place(place, func, g, out, context),
+                Expr::Binary { a, b, .. } => {
+                    walk_expr(a, func, g, out, context);
+                    walk_expr(b, func, g, out, context);
+                }
+                Expr::Not { a } => walk_expr(a, func, g, out, context),
+                Expr::Math { a, .. } => walk_expr(a, func, g, out, context),
+                Expr::Length { a } => walk_expr(a, func, g, out, context),
+                Expr::ListLength { list } if !g.is_shadowed(func, list) => {
+                    note(out, list, context);
+                }
+                _ => {}
+            }
+        }
+        fn walk(
+            stmts: &[Block],
+            func: Option<usize>,
+            g: &Gen<'_>,
+            out: &mut BTreeMap<String, String>,
+        ) {
+            for block in stmts {
+                let context = block_context(block);
+                match &block.stmt {
+                    Stmt::Assign { to, how, value } => {
+                        if *how != Assign::Set {
+                            read_place(to, func, g, out, &context);
+                        }
+                        walk_expr(value, func, g, out, &context);
+                    }
+                    Stmt::Push { list, value } => {
+                        if !g.is_shadowed(func, list) {
+                            note(out, list, &context);
+                        }
+                        walk_expr(value, func, g, out, &context);
+                    }
+                    Stmt::Clear { list } => {
+                        if !g.is_shadowed(func, list) {
+                            note(out, list, &context);
+                        }
+                    }
+                    Stmt::If {
+                        cond,
+                        then,
+                        otherwise,
+                    } => {
+                        walk_expr(cond, func, g, out, &context);
+                        walk(then, func, g, out);
+                        walk(otherwise, func, g, out);
+                    }
+                    Stmt::Repeat { times, body } => {
+                        walk_expr(times, func, g, out, &context);
+                        walk(body, func, g, out);
+                    }
+                    Stmt::RepeatUntil { cond, body } => {
+                        walk_expr(cond, func, g, out, &context);
+                        walk(body, func, g, out);
+                    }
+                    Stmt::Call { args, outputs, .. } => {
+                        for arg in args {
+                            walk_expr(arg, func, g, out, &context);
+                        }
+                        for o in outputs {
+                            read_place(&o.to, func, g, out, &context);
+                            if o.how != Assign::Set {
+                                read_place(&o.to, func, g, out, &context);
+                            }
+                        }
+                    }
+                    Stmt::Builtin {
+                        builtin,
+                        args,
+                        outputs,
+                    } => {
+                        for arg in args.iter().flatten() {
+                            walk_expr(arg, func, g, out, &context);
+                        }
+                        let _ = builtin;
+                        for o in outputs {
+                            if o.how != Assign::Set {
+                                read_place(&o.to, func, g, out, &context);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        walk(stmts, func, g, out);
+    }
+
+    fn need_read_place(&self, place: &Place, func: Option<usize>, flow: &mut NeedFlow) {
+        if self.is_shadowed(func, &place.var) {
+            return;
+        }
+        if !flow.written.contains(&place.var) {
+            flow.need.insert(place.var.clone());
+        }
+    }
+
+    fn need_scan_expr(&self, expr: &Expr, func: Option<usize>, flow: &mut NeedFlow) {
+        match expr {
+            Expr::Read { place } => {
+                if let Some(index) = &place.index {
+                    self.need_scan_expr(index, func, flow);
+                }
+                self.need_read_place(place, func, flow);
+            }
+            Expr::Binary { a, b, .. } => {
+                self.need_scan_expr(a, func, flow);
+                self.need_scan_expr(b, func, flow);
+            }
+            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
+                self.need_scan_expr(a, func, flow);
+            }
+            Expr::ListLength { list }
+                if !self.is_shadowed(func, list) && !flow.written.contains(list) =>
+            {
+                flow.need.insert(list.clone());
+            }
+            _ => {}
+        }
+    }
+
+    fn need_write_place(&self, place: &Place, func: Option<usize>, flow: &mut NeedFlow) {
+        if self.is_shadowed(func, &place.var) {
+            return;
+        }
+        // 配列やリストの1要素を変えても初期値は残る。スカラーだけを
+        // 初期値への依存が切れたものとして扱う。
+        if place.index.is_none()
+            && matches!(
+                self.var_kind(&place.var),
+                None | Some(ez_core::VarKind::Scalar)
+            )
+        {
+            flow.written.insert(place.var.clone());
+        }
+    }
+
+    fn need_output(&self, output: &ez_core::Output, func: Option<usize>, flow: &mut NeedFlow) {
+        if let Some(index) = &output.to.index {
+            self.need_scan_expr(index, func, flow);
+        }
+        if output.how != Assign::Set {
+            self.need_read_place(&output.to, func, flow);
+        }
+        self.need_write_place(&output.to, func, flow);
+    }
+
+    fn need_flow_stmts(
+        &self,
+        stmts: &[Block],
+        func: Option<usize>,
+        functions: &HashMap<usize, HashSet<String>>,
+        flow: &mut NeedFlow,
+    ) {
+        for block in stmts {
+            if flow.terminated {
+                return;
+            }
+            match &block.stmt {
+                Stmt::Assign { to, how, value } => {
+                    self.need_scan_expr(value, func, flow);
+                    if let Some(index) = &to.index {
+                        self.need_scan_expr(index, func, flow);
+                    }
+                    if *how != Assign::Set {
+                        self.need_read_place(to, func, flow);
+                    }
+                    self.need_write_place(to, func, flow);
+                }
+                Stmt::Push { value, .. } => {
+                    self.need_scan_expr(value, func, flow);
+                }
+                Stmt::Clear { list } => {
+                    if !self.is_shadowed(func, list) {
+                        flow.written.insert(list.clone());
+                    }
+                }
+                Stmt::If {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    self.need_scan_expr(cond, func, flow);
+                    let mut then_flow = flow.clone();
+                    self.need_flow_stmts(then, func, functions, &mut then_flow);
+                    let mut else_flow = flow.clone();
+                    self.need_flow_stmts(otherwise, func, functions, &mut else_flow);
+                    flow.need.extend(then_flow.need.iter().cloned());
+                    flow.need.extend(else_flow.need.iter().cloned());
+                    flow.written = flow
+                        .written
+                        .intersection(&then_flow.written)
+                        .cloned()
+                        .collect::<HashSet<_>>()
+                        .intersection(&else_flow.written)
+                        .cloned()
+                        .collect();
+                    flow.terminated = then_flow.terminated && else_flow.terminated;
+                }
+                Stmt::Repeat { times, body } => {
+                    self.need_scan_expr(times, func, flow);
+                    let mut body_flow = flow.clone();
+                    self.need_flow_stmts(body, func, functions, &mut body_flow);
+                    flow.need.extend(body_flow.need);
+                }
+                Stmt::RepeatUntil { cond, body } => {
+                    self.need_scan_expr(cond, func, flow);
+                    let mut body_flow = flow.clone();
+                    self.need_flow_stmts(body, func, functions, &mut body_flow);
+                    flow.need.extend(body_flow.need);
+                }
+                Stmt::Call {
+                    function,
+                    args,
+                    outputs,
+                } => {
+                    for arg in args {
+                        self.need_scan_expr(arg, func, flow);
+                    }
+                    if let Some(callee) = self.func_by_name.get(function)
+                        && let Some(callee_need) = functions.get(callee)
+                    {
+                        for name in callee_need {
+                            if !flow.written.contains(name) {
+                                flow.need.insert(name.clone());
+                            }
+                        }
+                    }
+                    for output in outputs {
+                        self.need_output(output, func, flow);
+                    }
+                }
+                Stmt::Builtin { args, outputs, .. } => {
+                    for arg in args.iter().flatten() {
+                        self.need_scan_expr(arg, func, flow);
+                    }
+                    for output in outputs {
+                        self.need_output(output, func, flow);
+                    }
+                }
+                Stmt::Return => {
+                    flow.terminated = true;
+                }
+                Stmt::Comment { .. } => {}
+            }
+        }
+    }
+
+    /// 各関数の先頭で、まだ書かれていない初期値を読む可能性がある変数。
+    fn function_read_needs(&self) -> HashMap<usize, HashSet<String>> {
+        let mut summaries: HashMap<usize, HashSet<String>> = self
+            .project()
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(idx, _)| (idx, HashSet::new()))
+            .collect();
+        loop {
+            let mut changed = false;
+            for idx in 0..self.project().functions.len() {
+                let mut flow = NeedFlow::default();
+                self.need_flow_stmts(
+                    &self.project().functions[idx].body,
+                    Some(idx),
+                    &summaries,
+                    &mut flow,
+                );
+                if summaries.get(&idx) != Some(&flow.need) {
+                    summaries.insert(idx, flow.need);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return summaries;
+            }
+        }
+    }
+
+    /// frame の先頭で初期値を読む可能性がある変数。
+    fn frame_reads_before_write(&self) -> HashSet<String> {
+        let summaries = self.function_read_needs();
+        let mut flow = NeedFlow::default();
+        self.need_flow_stmts(&self.project().frame, None, &summaries, &mut flow);
+        flow.need
+    }
+
+    /// init 直後へ戻す変数を決め、控え用の変数とリストを作る。
+    fn prepare_restore(&mut self) {
+        let project = self.project().clone();
+        let writes = self.writes_of_top(&project.frame.clone(), None);
+        let reads = self.frame_reads_before_write();
+        let mut needed: HashSet<String> = writes.intersection(&reads).cloned().collect();
+        // 描画が暗に読むので、frameで書くcamera、shake、hueは必ず戻す。
+        for (name, _) in CAMERA_VARS {
+            if writes.contains(*name) {
+                needed.insert((*name).to_owned());
+            }
+        }
+
+        let mut ordered: Vec<String> = project.vars.iter().map(|var| var.name.clone()).collect();
+        for (name, _) in CAMERA_VARS {
+            if !ordered.iter().any(|item| item.as_str() == *name) {
+                ordered.push((*name).to_owned());
+            }
+        }
+        for name in ordered {
+            if !needed.contains(&name) {
+                continue;
+            }
+            let Some(plan) = self.plans.get(&name).cloned() else {
+                continue;
+            };
+            match plan {
+                GlobalPlan::Scalar { id, name } => {
+                    let (backup_id, backup_name) = self.alloc_scalar(&format!("~init:{name}"));
+                    self.restore_scalars.push(RestoreScalar {
+                        source_id: id,
+                        source_name: name,
+                        backup_id,
+                        backup_name,
+                    });
+                }
+                GlobalPlan::Expanded { id_name } => {
+                    for (id, name) in id_name {
+                        let (backup_id, backup_name) = self.alloc_scalar(&format!("~init:{name}"));
+                        self.restore_scalars.push(RestoreScalar {
+                            source_id: id,
+                            source_name: name,
+                            backup_id,
+                            backup_name,
+                        });
+                    }
+                }
+                GlobalPlan::List { id, name, .. } => {
+                    let (dirty_index_id, dirty_index_name) =
+                        self.alloc_list(&format!("~dirtyi:{name}"));
+                    let (dirty_value_id, dirty_value_name) =
+                        self.alloc_list(&format!("~dirtyv:{name}"));
+                    let (len_id, len_name) = self.alloc_scalar(&format!("~initlen:{name}"));
+                    self.restore_lists.push(RestoreList {
+                        source_id: id,
+                        source_name: name,
+                        dirty_index_id,
+                        dirty_index_name,
+                        dirty_value_id,
+                        dirty_value_name,
+                        len_id,
+                        len_name,
+                    });
+                }
+            }
+        }
+    }
+
+    /// リストの1つを変える前に、init 直後の値を控える。
+    fn backup_list_cell_stmts(item: &RestoreList, index: SExpr) -> Vec<SStmt> {
+        let len = SExpr::var(&item.len_id, &item.len_name, true);
+        let in_range = s_and(
+            s_not(s_lt(index.clone(), SExpr::Num(1.0))),
+            s_not(s_gt(index.clone(), len)),
+        );
+        let already = SExpr::ListContains {
+            id: item.dirty_index_id.clone(),
+            name: item.dirty_index_name.clone(),
+            item: Box::new(index.clone()),
+        };
+        vec![SStmt::If {
+            cond: s_and(in_range, s_not(already)),
+            then: vec![
+                SStmt::AddToList {
+                    id: item.dirty_index_id.clone(),
+                    name: item.dirty_index_name.clone(),
+                    item: index.clone(),
+                },
+                SStmt::AddToList {
+                    id: item.dirty_value_id.clone(),
+                    name: item.dirty_value_name.clone(),
+                    item: SExpr::ListItem {
+                        id: item.source_id.clone(),
+                        name: item.source_name.clone(),
+                        index: Box::new(index),
+                    },
+                },
+            ],
+            els: Vec::new(),
+        }]
+    }
+
+    /// リストを空にする前に、まだ控えていない初期の要素を全部控える。
+    fn backup_list_clear_stmts(&mut self, item: &RestoreList) -> Vec<SStmt> {
+        let index = self.temp("restore_clear_index", "~restoreci", true);
+        let len = SExpr::var(&item.len_id, &item.len_name, true);
+        let source_len = SExpr::ListLen {
+            id: item.source_id.clone(),
+            name: item.source_name.clone(),
+        };
+        let already = SExpr::ListContains {
+            id: item.dirty_index_id.clone(),
+            name: item.dirty_index_name.clone(),
+            item: Box::new(index.clone()),
+        };
+        vec![
+            self.set_temp(&index, SExpr::Num(0.0)),
+            SStmt::Repeat {
+                times: len,
+                body: vec![
+                    self.set_temp(&index, s_add(index.clone(), SExpr::Num(1.0))),
+                    SStmt::If {
+                        cond: s_and(s_not(s_gt(index.clone(), source_len)), s_not(already)),
+                        then: vec![
+                            SStmt::AddToList {
+                                id: item.dirty_index_id.clone(),
+                                name: item.dirty_index_name.clone(),
+                                item: index.clone(),
+                            },
+                            SStmt::AddToList {
+                                id: item.dirty_value_id.clone(),
+                                name: item.dirty_value_name.clone(),
+                                item: SExpr::ListItem {
+                                    id: item.source_id.clone(),
+                                    name: item.source_name.clone(),
+                                    index: Box::new(index.clone()),
+                                },
+                            },
+                        ],
+                        els: Vec::new(),
+                    },
+                ],
+            },
+        ]
+    }
+
+    fn restore_list_for_id(&self, id: &str) -> Option<RestoreList> {
+        self.restore_lists
+            .iter()
+            .find(|item| item.source_id == id)
+            .cloned()
+    }
+
+    /// init の直後の長さを控え、前の frame の控えを捨てる。
+    fn restore_snapshot_stmts(&mut self) -> Vec<SStmt> {
+        let mut out = Vec::new();
+        for item in self.restore_scalars.clone() {
+            out.push(SStmt::SetVar {
+                id: item.backup_id,
+                name: item.backup_name,
+                value: SExpr::var(&item.source_id, &item.source_name, false),
+            });
+        }
+        for item in self.restore_lists.clone() {
+            out.push(SStmt::SetVar {
+                id: item.len_id,
+                name: item.len_name,
+                value: SExpr::ListLen {
+                    id: item.source_id.clone(),
+                    name: item.source_name.clone(),
+                },
+            });
+            out.push(SStmt::ClearList {
+                id: item.dirty_index_id,
+                name: item.dirty_index_name,
+            });
+            out.push(SStmt::ClearList {
+                id: item.dirty_value_id,
+                name: item.dirty_value_name,
+            });
+        }
+        out
+    }
+
+    /// frame の先頭で init 直後の値へ戻す。
+    fn restore_frame_stmts(&mut self) -> Vec<SStmt> {
+        let mut out = Vec::new();
+        for item in self.restore_scalars.clone() {
+            out.push(SStmt::SetVar {
+                id: item.source_id,
+                name: item.source_name,
+                value: SExpr::var(&item.backup_id, &item.backup_name, false),
+            });
+        }
+        for item in self.restore_lists.clone() {
+            let len = SExpr::var(&item.len_id, &item.len_name, true);
+            let source_len = SExpr::ListLen {
+                id: item.source_id.clone(),
+                name: item.source_name.clone(),
+            };
+            // 増えた分を消し、足りない分を空で埋めて初期の長さにする。
+            out.push(SStmt::Repeat {
+                times: s_sub(source_len.clone(), len.clone()),
+                body: vec![SStmt::DeleteList {
+                    id: item.source_id.clone(),
+                    name: item.source_name.clone(),
+                    index: source_len.clone(),
+                }],
+            });
+            out.push(SStmt::Repeat {
+                times: s_sub(len, source_len.clone()),
+                body: vec![SStmt::AddToList {
+                    id: item.source_id.clone(),
+                    name: item.source_name.clone(),
+                    item: SExpr::Text(String::new()),
+                }],
+            });
+            let index = self.temp("restore_index", "~restorei", true);
+            let at = self.temp("restore_at", "~restoreat", true);
+            let value = self.temp("restore_value", "~restorev", false);
+            out.push(self.set_temp(&index, SExpr::Num(0.0)));
+            out.push(SStmt::Repeat {
+                times: SExpr::ListLen {
+                    id: item.dirty_index_id.clone(),
+                    name: item.dirty_index_name.clone(),
+                },
+                body: vec![
+                    self.set_temp(&index, s_add(index.clone(), SExpr::Num(1.0))),
+                    self.set_temp(
+                        &at,
+                        SExpr::ListItem {
+                            id: item.dirty_index_id.clone(),
+                            name: item.dirty_index_name.clone(),
+                            index: Box::new(index.clone()),
+                        },
+                    ),
+                    self.set_temp(
+                        &value,
+                        SExpr::ListItem {
+                            id: item.dirty_value_id.clone(),
+                            name: item.dirty_value_name.clone(),
+                            index: Box::new(index.clone()),
+                        },
+                    ),
+                    SStmt::ReplaceList {
+                        id: item.source_id.clone(),
+                        name: item.source_name.clone(),
+                        index: at,
+                        item: value,
+                    },
+                ],
+            });
+            out.push(SStmt::ClearList {
+                id: item.dirty_index_id,
+                name: item.dirty_index_name,
+            });
+            out.push(SStmt::ClearList {
+                id: item.dirty_value_id,
+                name: item.dirty_value_name,
+            });
+        }
+        out
+    }
+
+    fn camera_resets(&mut self) -> Vec<SStmt> {
+        let mut out = Vec::new();
+        for (name, default) in CAMERA_VARS {
+            if let Some(GlobalPlan::Scalar { id, name: real }) = self.plans.get(*name) {
+                out.push(SStmt::SetVar {
+                    id: id.clone(),
+                    name: real.clone(),
+                    value: SExpr::Num(*default),
+                });
+            }
+        }
+        out
+    }
+
+    fn clock_compute(&mut self, source: Option<SExpr>) -> Vec<SStmt> {
+        let project = self.project().clone();
+        let timeline = &project.timeline;
+        let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
+        let beat_raw = self.temp("clock_beat_raw", "~beatraw", true);
+        let secfps = self.temp("clock_secfps", "~secfps", true);
+        let section_var = self.clock_temp_pub(Clock::Section);
+        let sec_var = self.clock_temp_pub(Clock::Seconds);
+        let beat_var = self.clock_temp_pub(Clock::Beat);
+        let lyric_var = self.clock_temp_pub(Clock::Lyric);
+        let mut out: Vec<SStmt> = source
+            .map(|source| self.set_temp(&sec_raw, source))
+            .into_iter()
+            .collect();
+        out.push(self.set_temp(
+            &beat_raw,
+            s_div(
+                s_mul(
+                    s_sub(sec_raw.clone(), SExpr::Num(timeline.offset)),
+                    SExpr::Num(timeline.bpm),
+                ),
+                SExpr::Num(60.0),
+            ),
+        ));
+        out.push(self.set_temp(&section_var, SExpr::Num(0.0)));
+        out.push(self.set_temp(&secfps, SExpr::Num(0.0)));
+        for (i, section) in timeline.sections.iter().enumerate() {
+            let in_range = s_and(
+                s_not(s_lt(beat_raw.clone(), SExpr::Num(section.start))),
+                s_lt(beat_raw.clone(), SExpr::Num(section.end)),
+            );
+            let fps = section
+                .fps
+                .filter(|fps| fps.is_finite() && *fps > 0.0)
+                .unwrap_or(0.0);
+            out.push(SStmt::If {
+                cond: s_and(s_eq(section_var.clone(), SExpr::Num(0.0)), in_range),
+                then: vec![
+                    self.set_temp(&section_var, SExpr::Num((i + 1) as f64)),
+                    self.set_temp(&secfps, SExpr::Num(fps)),
+                ],
+                els: Vec::new(),
+            });
+        }
+        out.push(self.set_temp(&sec_var, sec_raw.clone()));
+        out.push(SStmt::If {
+            cond: s_not(s_eq(secfps.clone(), SExpr::Num(0.0))),
+            then: vec![self.set_temp(
+                &sec_var,
+                s_div(
+                    s_math(
+                        ez_core::MathOp::Floor,
+                        s_mul(sec_raw.clone(), secfps.clone()),
+                    ),
+                    secfps.clone(),
+                ),
+            )],
+            els: Vec::new(),
+        });
+        out.push(self.set_temp(
+            &beat_var,
+            s_div(
+                s_mul(
+                    s_sub(sec_var.clone(), SExpr::Num(timeline.offset)),
+                    SExpr::Num(timeline.bpm),
+                ),
+                SExpr::Num(60.0),
+            ),
+        ));
+        out.push(self.set_temp(&lyric_var, SExpr::Num(0.0)));
+        let mut lyrics: Vec<(usize, &ez_core::Lyric)> =
+            timeline.lyrics.iter().enumerate().collect();
+        lyrics.sort_by(|a, b| a.1.beat.total_cmp(&b.1.beat));
+        for (i, lyric) in lyrics {
+            out.push(SStmt::If {
+                cond: s_not(s_lt(beat_var.clone(), SExpr::Num(lyric.beat))),
+                then: vec![self.set_temp(&lyric_var, SExpr::Num((i + 1) as f64))],
+                els: Vec::new(),
+            });
+        }
+        out
+    }
+
+    fn list_prefills(&self) -> Vec<SStmt> {
+        let mut out = Vec::new();
+        // 計画の順序を保つため、プロジェクトの変数の順に見る。
+        for var in &self.project().vars {
+            if let Some(GlobalPlan::List { id, name, init_len }) = self.plans.get(&var.name)
+                && *init_len > 0
+            {
+                out.push(SStmt::ClearList {
+                    id: id.clone(),
+                    name: name.clone(),
+                });
+                out.push(SStmt::Repeat {
+                    times: SExpr::Num(*init_len as f64),
+                    body: vec![SStmt::AddToList {
+                        id: id.clone(),
+                        name: name.clone(),
+                        item: SExpr::Text(String::new()),
+                    }],
+                });
+            }
+        }
+        out
+    }
+
+    fn init_prologue(&mut self) -> Vec<SStmt> {
+        let mut out = vec![SStmt::ClearGfx];
+        out.extend(self.camera_resets());
+        out.extend(self.list_prefills());
+        out.extend(self.clock_compute(Some(SExpr::Num(0.0))));
+        out
+    }
+
+    fn frame_prologue(&mut self) -> Vec<SStmt> {
+        let mut out = vec![SStmt::ClearGfx];
+        out.extend(self.restore_frame_stmts());
+        out.extend(self.clock_compute(None));
+        out
+    }
+
+    fn gen_flag_body(&mut self, _options: &BuildOptions) -> Vec<SStmt> {
+        let project = self.project().clone();
+        let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
+        let end_sec = project.timeline.offset + project.timeline.end * 60.0 / project.timeline.bpm;
+        let mut out = vec![
+            SStmt::Goto {
+                x: SExpr::Num(0.0),
+                y: SExpr::Num(0.0),
+            },
+            SStmt::PointDir {
+                dir: SExpr::Num(90.0),
+            },
+            SStmt::SetSize {
+                size: SExpr::Num(100.0),
+            },
+            SStmt::ClearGfx,
+            SStmt::Hide,
+            SStmt::PenClear,
+            // init では時刻 0 を使う。曲とタイマーは準備のあとでそろえる。
+            self.set_temp(&sec_raw, SExpr::Num(0.0)),
+            SStmt::Call {
+                def: 0,
+                args: Vec::new(),
+            },
+        ];
+        out.extend(self.restore_snapshot_stmts());
+        out.push(SStmt::ResetTimer);
+        if let Some(name) = self.music_sound.clone() {
+            out.push(SStmt::PlaySound {
+                name: SExpr::Text(name),
+            });
+        }
+        // 繰り返しの条件は前の回の時刻を見る。そのため本体では最初に今回の
+        // timer を1度だけ読み、終わりを越えた回では絵を作らない。
+        out.push(SStmt::RepeatUntil {
+            cond: s_not(s_lt(sec_raw.clone(), SExpr::Num(end_sec))),
+            body: vec![
+                self.set_temp(&sec_raw, SExpr::Timer),
+                SStmt::If {
+                    cond: s_lt(sec_raw.clone(), SExpr::Num(end_sec)),
+                    then: vec![
+                        SStmt::PenClear,
+                        SStmt::Call {
+                            def: 1,
+                            args: Vec::new(),
+                        },
+                    ],
+                    els: Vec::new(),
+                },
+            ],
+        });
+        out.push(SStmt::PenClear);
+        out
+    }
+
+    // ---------- 変数の解決 ----------
+
+    fn resolve_place(&mut self, ctx: &Ctx, place: &Place) -> Resolved {
+        if let Some(func_idx) = ctx.func {
+            let function = self.project().functions[func_idx].clone();
+            if function.params.contains(&place.var) {
+                if place.index.is_some() {
+                    self.error(format!(
+                        "関数の引数を配列として使うことには対応していません: {}",
+                        place.var
+                    ));
+                    return Resolved::Invalid;
+                }
+                return match self.func_plans[func_idx].params.get(&place.var) {
+                    Some(ParamPlan::Direct) => Resolved::Arg {
+                        name: place.var.clone(),
+                    },
+                    Some(ParamPlan::Backing { id, name }) => Resolved::Var {
+                        id: id.clone(),
+                        name: name.clone(),
+                    },
+                    None => Resolved::Invalid,
+                };
+            }
+            if function.locals.contains(&place.var) {
+                return match self.func_plans[func_idx].locals.get(&place.var) {
+                    Some(LocalPlan::Scalar { id, name }) => Resolved::Var {
+                        id: id.clone(),
+                        name: name.clone(),
+                    },
+                    Some(LocalPlan::List { id, name }) => Resolved::List {
+                        id: id.clone(),
+                        name: name.clone(),
+                    },
+                    None => Resolved::Invalid,
+                };
+            }
+            if function.outputs.contains(&place.var) {
+                if place.index.is_some() {
+                    self.error(format!(
+                        "関数の出力を配列として使うことには対応していません: {}",
+                        place.var
+                    ));
+                    return Resolved::Invalid;
+                }
+                return match self.func_plans[func_idx].outputs.get(&place.var) {
+                    Some((id, name)) => Resolved::Var {
+                        id: id.clone(),
+                        name: name.clone(),
+                    },
+                    None => Resolved::Invalid,
+                };
+            }
+        }
+        match self.plans.get(&place.var).cloned() {
+            Some(GlobalPlan::Scalar { id, name }) => {
+                if place.index.is_some() {
+                    self.error(format!("1つの値の変数に添字は使えません: {}", place.var));
+                    Resolved::Invalid
+                } else {
+                    Resolved::Var { id, name }
+                }
+            }
+            Some(GlobalPlan::Expanded { id_name }) => match &place.index {
+                Some(index) => match const_eval(index) {
+                    Some(v) => {
+                        let n = v.to_number();
+                        if n.fract() == 0.0 && n >= 1.0 && (n as usize) <= id_name.len() {
+                            let (id, name) = id_name[(n as usize) - 1].clone();
+                            Resolved::Var { id, name }
+                        } else {
+                            self.error(format!("配列「{}」の添字が範囲外です", place.var));
+                            Resolved::Invalid
+                        }
+                    }
+                    None => {
+                        self.error(format!(
+                            "計算した添字で読む配列はリストになります: {}",
+                            place.var
+                        ));
+                        Resolved::Invalid
+                    }
+                },
+                None => {
+                    self.error(format!("配列「{}」には添字が必要です", place.var));
+                    Resolved::Invalid
+                }
+            },
+            Some(GlobalPlan::List { id, name, .. }) => Resolved::List { id, name },
+            None => {
+                if self.var_kind(&place.var).is_none()
+                    && !CAMERA_VARS.iter().any(|(n, _)| *n == place.var)
+                    && !self.is_shadowed(ctx.func, &place.var)
+                {
+                    self.error(format!("変数が宣言されていません: {}", place.var));
+                }
+                Resolved::Invalid
+            }
+        }
+    }
+
+    pub fn resolve_place_pub(&mut self, ctx: &Ctx, place: &Place) -> crate::builtins::ResolvedKind {
+        match self.resolve_place(ctx, place) {
+            Resolved::Var { .. } => crate::builtins::ResolvedKind::Var,
+            Resolved::List { id, name } => crate::builtins::ResolvedKind::List { id, name },
+            Resolved::Arg { .. } => crate::builtins::ResolvedKind::Arg,
+            Resolved::Invalid => crate::builtins::ResolvedKind::Invalid,
+        }
+    }
+
+    pub fn plans_is_expanded_pub(&self, var: &str) -> bool {
+        matches!(self.plans.get(var), Some(GlobalPlan::Expanded { .. }))
+    }
+
+    fn read_place(&mut self, ctx: &Ctx, place: &Place) -> SExpr {
+        match self.resolve_place(ctx, place) {
+            Resolved::Var { id, name } => SExpr::var(&id, &name, false),
+            Resolved::Arg { name } => SExpr::Arg { name },
+            Resolved::List { id, name } => {
+                let index = match &place.index {
+                    Some(index) => self.lower_ez(index, ctx),
+                    None => SExpr::Num(1.0),
+                };
+                SExpr::ListItem {
+                    id,
+                    name,
+                    index: Box::new(index),
+                }
+            }
+            Resolved::Invalid => SExpr::Text(String::new()),
+        }
+    }
+
+    pub fn assign_place(
+        &mut self,
+        ctx: &Ctx,
+        place: &Place,
+        how: Assign,
+        value: SExpr,
+        index_override: Option<SExpr>,
+    ) -> Vec<SStmt> {
+        match self.resolve_place(ctx, place) {
+            Resolved::Var { id, name } => {
+                let current = SExpr::var(&id, &name, false);
+                let combined = match how {
+                    Assign::Set => value,
+                    Assign::Add => s_add(current, value),
+                    Assign::Mul => s_mul(current, value),
+                    Assign::Join => s_join(current, value),
+                };
+                vec![SStmt::SetVar {
+                    id,
+                    name,
+                    value: combined,
+                }]
+            }
+            Resolved::List { id, name } => {
+                let index = match index_override {
+                    Some(idx) => idx,
+                    None => match &place.index {
+                        Some(idx) => self.lower_ez(idx, ctx),
+                        None => SExpr::Num(1.0),
+                    },
+                };
+                let index = s_math(MathOp::Floor, index);
+                let mut out = Vec::new();
+                if let Some(item) = self.restore_list_for_id(&id) {
+                    out.extend(Self::backup_list_cell_stmts(&item, index.clone()));
+                }
+                let combined = match how {
+                    Assign::Set => value,
+                    Assign::Add => s_add(
+                        SExpr::ListItem {
+                            id: id.clone(),
+                            name: name.clone(),
+                            index: Box::new(index.clone()),
+                        },
+                        value,
+                    ),
+                    Assign::Mul => s_mul(
+                        SExpr::ListItem {
+                            id: id.clone(),
+                            name: name.clone(),
+                            index: Box::new(index.clone()),
+                        },
+                        value,
+                    ),
+                    Assign::Join => s_join(
+                        SExpr::ListItem {
+                            id: id.clone(),
+                            name: name.clone(),
+                            index: Box::new(index.clone()),
+                        },
+                        value,
+                    ),
+                };
+                out.push(SStmt::ReplaceList {
+                    id,
+                    name,
+                    index,
+                    item: combined,
+                });
+                out
+            }
+            Resolved::Arg { .. } => {
+                self.error("関数の引数には書き込めません");
+                Vec::new()
+            }
+            Resolved::Invalid => Vec::new(),
+        }
+    }
+
+    fn resolve_list(&mut self, ctx: &Ctx, name: &str) -> Option<(String, String)> {
+        let place = Place {
+            var: name.to_owned(),
+            index: None,
+        };
+        match self.resolve_place(ctx, &place) {
+            Resolved::List { id, name } => Some((id, name)),
+            _ => {
+                self.error(format!(
+                    "リストでない変数をリストとして使っています: {name}"
+                ));
+                None
+            }
+        }
+    }
+
+    // ---------- 式の変換 ----------
+
+    pub fn lower_ez(&mut self, expr: &Expr, ctx: &Ctx) -> SExpr {
+        match expr {
+            Expr::Num { value } => SExpr::Num(*value),
+            Expr::Text { value } => SExpr::Text(value.clone()),
+            Expr::Bool { value } => SExpr::Bool(*value),
+            Expr::Read { place } => self.read_place(ctx, place),
+            Expr::Arg { name } => {
+                if let Some(func_idx) = ctx.func {
+                    match self.func_plans[func_idx].params.get(name).cloned() {
+                        Some(ParamPlan::Direct) => SExpr::Arg { name: name.clone() },
+                        Some(ParamPlan::Backing { id, name: real }) => {
+                            SExpr::var(&id, &real, false)
+                        }
+                        None => {
+                            self.error(format!("関数の引数が見つかりません: {name}"));
+                            SExpr::Text(String::new())
+                        }
+                    }
+                } else if ctx.proc_args {
+                    SExpr::Arg { name: name.clone() }
+                } else {
+                    self.error("関数の引数は関数の外で読めません");
+                    SExpr::Text(String::new())
+                }
+            }
+            Expr::Clock { clock } => self.clock_temp_pub(*clock),
+            Expr::Binary { kind, a, b } => {
+                let x = self.lower_ez(a, ctx);
+                let y = self.lower_ez(b, ctx);
+                match kind {
+                    BinaryOp::Add => s_add(x, y),
+                    BinaryOp::Sub => s_sub(x, y),
+                    BinaryOp::Mul => s_mul(x, y),
+                    BinaryOp::Div => s_div(x, y),
+                    BinaryOp::Mod => s_mod(x, y),
+                    BinaryOp::Lt => s_lt(x, y),
+                    BinaryOp::Gt => s_gt(x, y),
+                    BinaryOp::Eq => s_eq(x, y),
+                    BinaryOp::And => s_and(x, y),
+                    BinaryOp::Or => s_or(x, y),
+                    BinaryOp::Join => s_join(x, y),
+                    BinaryOp::Contains => crate::ir::s_contains(x, y),
+                    BinaryOp::LetterOf => SExpr::Binary {
+                        op: BinaryOp::LetterOf,
+                        a: Box::new(x),
+                        b: Box::new(y),
+                    },
+                }
+            }
+            Expr::Not { a } => {
+                let x = self.lower_ez(a, ctx);
+                s_not(x)
+            }
+            Expr::Math { kind, a } => {
+                let x = self.lower_ez(a, ctx);
+                s_math(*kind, x)
+            }
+            Expr::Length { a } => {
+                let x = self.lower_ez(a, ctx);
+                s_length(x)
+            }
+            Expr::ListLength { list } => match self.resolve_list(ctx, list) {
+                Some((id, name)) => SExpr::ListLen { id, name },
+                None => SExpr::Num(0.0),
+            },
+        }
+    }
+
+    // ---------- 文の変換 ----------
+
+    pub fn gen_stmts(&mut self, stmts: &[Block], ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        let mut out: Vec<SStmt> = Vec::new();
+        for block in stmts {
+            let mut part = self.gen_stmt(block, ctx, track);
+            out.append(&mut part);
+        }
+        out
+    }
+
+    fn gen_stmt(&mut self, block: &Block, ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        let previous = self.block_context.replace(block_context(block));
+        let out = match &block.stmt {
+            Stmt::Assign { to, how, value } => {
+                let lowered = self.lower_ez(value, ctx);
+                self.assign_place(ctx, to, *how, lowered, None)
+            }
+            Stmt::Push { list, value } => {
+                let lowered = self.lower_ez(value, ctx);
+                match self.resolve_list(ctx, list) {
+                    Some((id, name)) => vec![SStmt::AddToList {
+                        id,
+                        name,
+                        item: lowered,
+                    }],
+                    None => Vec::new(),
+                }
+            }
+            Stmt::Clear { list } => match self.resolve_list(ctx, list) {
+                Some((id, name)) => {
+                    let mut out = Vec::new();
+                    if let Some(item) = self.restore_list_for_id(&id) {
+                        out.extend(self.backup_list_clear_stmts(&item));
+                    }
+                    out.push(SStmt::ClearList { id, name });
+                    out
+                }
+                None => Vec::new(),
+            },
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                let cond_s = self.lower_ez(cond, ctx);
+                let entry = track.clone();
+                let mut then_track = entry.clone();
+                let then_stmts = self.gen_stmts(then, ctx, &mut then_track);
+                let mut else_track = entry;
+                let else_stmts = self.gen_stmts(otherwise, ctx, &mut else_track);
+                *track = Track::merge(&then_track, &else_track);
+                vec![SStmt::If {
+                    cond: cond_s,
+                    then: then_stmts,
+                    els: else_stmts,
+                }]
+            }
+            Stmt::Repeat { times, body } => {
+                let times_s = self.lower_ez(times, ctx);
+                let entry = track.clone();
+                let mut body_track = entry.clone();
+                let loop_ctx = ctx.loop_ctx();
+                let body_stmts = self.gen_stmts(body, &loop_ctx, &mut body_track);
+                *track = Track::merge(&entry, &body_track);
+                vec![SStmt::Repeat {
+                    times: times_s,
+                    body: body_stmts,
+                }]
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                let cond_s = self.lower_ez(cond, ctx);
+                let entry = track.clone();
+                let mut body_track = entry.clone();
+                let loop_ctx = ctx.loop_ctx();
+                let body_stmts = self.gen_stmts(body, &loop_ctx, &mut body_track);
+                *track = Track::merge(&entry, &body_track);
+                vec![SStmt::RepeatUntil {
+                    cond: cond_s,
+                    body: body_stmts,
+                }]
+            }
+            Stmt::Call {
+                function,
+                args,
+                outputs,
+            } => self.gen_call(function, args, outputs, ctx, track),
+            Stmt::Builtin {
+                builtin,
+                args,
+                outputs,
+            } => self.gen_builtin(*builtin, args, outputs, ctx, track, block.id.0),
+            Stmt::Return => vec![SStmt::Stop],
+            Stmt::Comment { .. } => Vec::new(),
+        };
+        self.block_context = previous;
+        out
+    }
+
+    /// 効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
+    pub(crate) fn effect_catchup_only(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        indices: &[usize],
+    ) -> Vec<SStmt> {
+        let mut out = Vec::new();
+        for &i in indices {
+            let Some(target) = track.ez[i].clone() else {
+                continue;
+            };
+            let const_value = match target.const_val() {
+                Some(ConstVal::Num(n)) => Some(n),
+                Some(other) => Some(other.to_number()),
+                None => None,
+            };
+            let skip = ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value;
+            if !skip {
+                out.push(SStmt::SetEffect {
+                    effect: EFF_NAMES[i],
+                    value: target,
+                });
+            }
+            track.emitted[i] = const_value;
+        }
+        out
+    }
+
+    /// 関数に入る前に、効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
+    pub(crate) fn effect_catchup(&mut self, ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
+        self.effect_catchup_only(ctx, track, &[0, 1, 2, 3, 4, 5, 6])
+    }
+
+    fn gen_call(
+        &mut self,
+        function: &str,
+        args: &[Expr],
+        outputs: &[ez_core::Output],
+        ctx: &Ctx,
+        track: &mut Track,
+    ) -> Vec<SStmt> {
+        let Some(&func_idx) = self.func_by_name.get(function) else {
+            self.error(format!("関数が見つかりません: {function}"));
+            return Vec::new();
+        };
+        let Some(&def_idx) = self.def_index_of_func.get(&func_idx) else {
+            // 使われていない関数は生成しない。
+            return Vec::new();
+        };
+        let project_function = self.project().functions[func_idx].clone();
+        if args.len() != project_function.params.len() {
+            self.error(format!("関数「{function}」の引数の数が合いません"));
+        }
+        let plan = self.func_plans[func_idx].clone();
+        let mut out: Vec<SStmt> = Vec::new();
+        let mut direct_args: Vec<SExpr> = Vec::new();
+        for (i, param) in project_function.params.iter().enumerate() {
+            let arg = args.get(i).cloned().unwrap_or(Expr::Text {
+                value: String::new(),
+            });
+            match plan.params.get(param) {
+                Some(ParamPlan::Backing { id, name }) => {
+                    let lowered = self.lower_ez(&arg, ctx);
+                    out.push(SStmt::SetVar {
+                        id: id.clone(),
+                        name: name.clone(),
+                        value: lowered,
+                    });
+                }
+                _ => {
+                    direct_args.push(self.lower_ez(&arg, ctx));
+                }
+            }
+        }
+        for local in &project_function.locals {
+            match plan.locals.get(local) {
+                Some(LocalPlan::Scalar { id, name }) => {
+                    out.push(SStmt::SetVar {
+                        id: id.clone(),
+                        name: name.clone(),
+                        value: SExpr::Num(0.0),
+                    });
+                }
+                Some(LocalPlan::List { id, name }) => {
+                    out.push(SStmt::ClearList {
+                        id: id.clone(),
+                        name: name.clone(),
+                    });
+                }
+                None => {}
+            }
+        }
+        for output_name in project_function.outputs.iter() {
+            let Some((id, name)) = plan.outputs.get(output_name) else {
+                continue;
+            };
+            let value = SExpr::Num(0.0);
+            out.push(SStmt::SetVar {
+                id: id.clone(),
+                name: name.clone(),
+                value,
+            });
+        }
+        out.extend(self.effect_catchup(ctx, track));
+        out.push(SStmt::Call {
+            def: def_idx,
+            args: direct_args,
+        });
+        for (i, output_name) in project_function.outputs.iter().enumerate() {
+            let Some(output) = outputs.get(i) else {
+                continue;
+            };
+            let Some((id, name)) = plan.outputs.get(output_name) else {
+                continue;
+            };
+            let value = SExpr::var(id, name, false);
+            let mut part = self.assign_place(ctx, &output.to, output.how, value, None);
+            out.append(&mut part);
+        }
+        // 関数の中で効果を書いたら、戻ったあとの状態は分からないことにする。
+        for i in 0..7 {
+            if plan.effect_writes[i] {
+                track.ez[i] = None;
+                track.emitted[i] = None;
+            }
+        }
+        if plan.draw_writes {
+            for emitted in track.emitted.iter_mut().take(4) {
+                *emitted = None;
+            }
+        }
+        out
+    }
+
+    fn evaluate_param_consts(
+        &self,
+        project: &Project,
+        used_funcs: &HashSet<usize>,
+    ) -> HashMap<usize, HashMap<String, ConstVal>> {
+        let mut calls = Vec::new();
+        collect_call_sites(&project.init, None, &mut calls);
+        collect_call_sites(&project.frame, None, &mut calls);
+        for (index, function) in project.functions.iter().enumerate() {
+            if used_funcs.contains(&index) {
+                collect_call_sites(&function.body, Some(index), &mut calls);
+            }
+        }
+
+        let mut states: HashMap<(usize, String), ParamConstState> = HashMap::new();
+        let caller_values =
+            |caller: Option<usize>, states: &HashMap<(usize, String), ParamConstState>| {
+                let mut values = HashMap::new();
+                if let Some(caller) = caller {
+                    for ((func, name), state) in states {
+                        if *func == caller
+                            && matches!(
+                                self.func_plans[caller].params.get(name),
+                                Some(ParamPlan::Direct)
+                            )
+                            && let ParamConstState::Value(value) = state
+                        {
+                            values.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
+                values
+            };
+
+        loop {
+            let mut changed = false;
+            for (caller, target_name, args) in &calls {
+                let Some(&target) = self.func_by_name.get(target_name) else {
+                    continue;
+                };
+                let values = caller_values(*caller, &states);
+                for (pos, param) in project.functions[target].params.iter().enumerate() {
+                    let key = (target, param.clone());
+                    if matches!(states.get(&key), Some(ParamConstState::Conflict)) {
+                        continue;
+                    }
+                    let Some(arg) = args.get(pos) else {
+                        states.insert(key, ParamConstState::Conflict);
+                        changed = true;
+                        continue;
+                    };
+                    let substituted = substitute_param_consts(arg, &values);
+                    let Some(value) = const_eval(&substituted) else {
+                        continue;
+                    };
+                    match states.get(&key) {
+                        None => {
+                            states.insert(key, ParamConstState::Value(value));
+                            changed = true;
+                        }
+                        Some(ParamConstState::Value(old)) if old == &value => {}
+                        Some(ParamConstState::Value(_)) => {
+                            states.insert(key, ParamConstState::Conflict);
+                            changed = true;
+                        }
+                        Some(ParamConstState::Conflict) => {}
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // 最後まで読めない呼び出しが1つでもあれば定数にしない。
+        for (caller, target_name, args) in &calls {
+            let Some(&target) = self.func_by_name.get(target_name) else {
+                continue;
+            };
+            let values = caller_values(*caller, &states);
+            for (pos, param) in project.functions[target].params.iter().enumerate() {
+                let key = (target, param.clone());
+                let Some(ParamConstState::Value(value)) = states.get(&key) else {
+                    continue;
+                };
+                let resolved = args
+                    .get(pos)
+                    .and_then(|arg| const_eval(&substitute_param_consts(arg, &values)));
+                if resolved.as_ref() != Some(value) {
+                    states.insert(key, ParamConstState::Conflict);
+                }
+            }
+        }
+
+        let mut out: HashMap<usize, HashMap<String, ConstVal>> = HashMap::new();
+        for ((func, name), state) in states {
+            if let ParamConstState::Value(value) = state {
+                out.entry(func).or_default().insert(name, value);
+            }
+        }
+        out
+    }
+
+    fn rewrite_param_consts(
+        &self,
+        project: &mut Project,
+        consts: &HashMap<usize, HashMap<String, ConstVal>>,
+    ) {
+        for (func, values) in consts {
+            let mut direct_only = HashMap::new();
+            for (name, value) in values {
+                if matches!(
+                    self.func_plans[*func].params.get(name),
+                    Some(ParamPlan::Direct)
+                ) {
+                    direct_only.insert(name.clone(), value.clone());
+                }
+            }
+            rewrite_stmts_param_consts(&mut project.functions[*func].body, &direct_only);
+        }
+    }
+
+    pub(crate) fn shared_builtin_positions(builtin: Builtin) -> &'static [usize] {
+        match builtin {
+            Builtin::Line => &[9, 10, 11],
+            Builtin::Arc => &[10],
+            Builtin::Shape => &[0, 10],
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn shared_builtin_key(&self, builtin: Builtin, args: &[Expr]) -> Option<String> {
+        let positions = Self::shared_builtin_positions(builtin);
+        if positions.is_empty() {
+            return None;
+        }
+        let mut key = format!("{builtin:?}");
+        for &pos in positions {
+            key.push('|');
+            match args.get(pos).and_then(const_eval) {
+                Some(value) => key.push_str(&format!("{value:?}")),
+                None => key.push('*'),
+            }
+        }
+        Some(key)
+    }
+
+    fn count_shared_builtin_uses(&mut self, project: &Project, used_funcs: &HashSet<usize>) {
+        fn scan(g: &Gen<'_>, stmts: &[Block], counts: &mut HashMap<String, usize>) {
+            for block in stmts {
+                match &block.stmt {
+                    Stmt::Builtin { builtin, args, .. } => {
+                        let full_args = g.builtin_args(*builtin, args);
+                        if let Some(key) = g.shared_builtin_key(*builtin, &full_args) {
+                            *counts.entry(key).or_insert(0) += 1;
+                        }
+                    }
+                    Stmt::If {
+                        then, otherwise, ..
+                    } => {
+                        scan(g, then, counts);
+                        scan(g, otherwise, counts);
+                    }
+                    Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                        scan(g, body, counts);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut counts = HashMap::new();
+        scan(self, &project.init, &mut counts);
+        scan(self, &project.frame, &mut counts);
+        for (index, function) in project.functions.iter().enumerate() {
+            if used_funcs.contains(&index) {
+                scan(self, &function.body, &mut counts);
+            }
+        }
+        self.builtin_use_counts = counts;
+    }
+
+    fn compute_integer_vars(&mut self) {
+        let project = self.project().clone();
+        let mut integer_vars: HashSet<String> = project
+            .vars
+            .iter()
+            .filter(|var| !matches!(&var.kind, ez_core::VarKind::List))
+            .map(|var| var.name.clone())
+            .collect();
+        loop {
+            let before = integer_vars.len();
+            self.invalidate_integer_writes(&project.init, None, &mut integer_vars);
+            self.invalidate_integer_writes(&project.frame, None, &mut integer_vars);
+            for (index, function) in project.functions.iter().enumerate() {
+                self.invalidate_integer_writes(&function.body, Some(index), &mut integer_vars);
+            }
+            if integer_vars.len() == before {
+                break;
+            }
+        }
+        self.integer_vars = integer_vars;
+    }
+
+    fn invalidate_integer_writes(
+        &self,
+        stmts: &[Block],
+        func: Option<usize>,
+        integer_vars: &mut HashSet<String>,
+    ) {
+        for block in stmts {
+            match &block.stmt {
+                Stmt::Assign { to, how, value } => {
+                    if self.is_shadowed(func, &to.var) || !integer_vars.contains(&to.var) {
+                        continue;
+                    }
+                    let keeps_integer = match how {
+                        Assign::Set => expr_is_integer(value, integer_vars),
+                        Assign::Add | Assign::Mul => expr_is_integer(value, integer_vars),
+                        Assign::Join => false,
+                    };
+                    if !keeps_integer {
+                        integer_vars.remove(&to.var);
+                    }
+                }
+                Stmt::Call { outputs, .. } | Stmt::Builtin { outputs, .. } => {
+                    for output in outputs {
+                        if !self.is_shadowed(func, &output.to.var) {
+                            integer_vars.remove(&output.to.var);
+                        }
+                    }
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    self.invalidate_integer_writes(then, func, integer_vars);
+                    self.invalidate_integer_writes(otherwise, func, integer_vars);
+                }
+                Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                    self.invalidate_integer_writes(body, func, integer_vars);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 小さい整数の範囲に絞れるコスチューム名の末尾を数える。
+    fn small_costume_values(&self, expr: &Expr) -> Option<Vec<String>> {
+        if let Some(value) = const_eval(expr) {
+            return Some(vec![value.to_scratch_string()]);
+        }
+        let Expr::Binary {
+            kind: BinaryOp::Mod,
+            a,
+            b,
+        } = expr
+        else {
+            return None;
+        };
+        let ConstVal::Num(divisor) = const_eval(b)? else {
+            return None;
+        };
+        if !num_is_integer(divisor) || !(1.0..=240.0).contains(&divisor) {
+            return None;
+        }
+        if !expr_is_integer(a, &self.integer_vars) {
+            return None;
+        }
+        let count = divisor as usize;
+        Some(
+            (0..count)
+                .map(|n| crate::ir::format_num(n as f64))
+                .collect(),
+        )
+    }
+
+    /// コスチューム名の使い方を記録する。
+    pub fn record_costume(&mut self, expr: &Expr, ctx: &Ctx) {
+        match expr {
+            Expr::Text { value } => {
+                if !value.is_empty() {
+                    self.costume_exact.insert(value.clone());
+                }
+            }
+            Expr::Num { value } => {
+                self.costume_exact.insert(crate::ir::format_num(*value));
+            }
+            Expr::Binary {
+                kind: BinaryOp::Join,
+                a,
+                b,
+            } => match const_eval(a) {
+                Some(prefix) => {
+                    let prefix = prefix.to_scratch_string();
+                    if let Some(values) = self.small_costume_values(b) {
+                        for value in values {
+                            self.costume_exact.insert(format!("{prefix}{value}"));
+                        }
+                    } else {
+                        self.costume_prefixes.push(prefix);
+                    }
+                }
+                None => {
+                    if matches!(
+                        **a,
+                        Expr::Binary {
+                            kind: BinaryOp::Join,
+                            ..
+                        }
+                    ) {
+                        self.record_costume(a, ctx);
+                    } else {
+                        self.costume_unknown = true;
+                    }
+                }
+            },
+            Expr::Arg { name } => {
+                if let Some(func_idx) = ctx.func {
+                    let function_name = self.project().functions[func_idx].name.clone();
+                    let Some(param_pos) = self.project().functions[func_idx]
+                        .params
+                        .iter()
+                        .position(|p| p == name)
+                    else {
+                        self.costume_unknown = true;
+                        return;
+                    };
+                    let mut call_args: Vec<Expr> = Vec::new();
+                    collect_arg_calls(
+                        &self.project().init.clone(),
+                        &function_name,
+                        param_pos,
+                        &mut call_args,
+                    );
+                    collect_arg_calls(
+                        &self.project().frame.clone(),
+                        &function_name,
+                        param_pos,
+                        &mut call_args,
+                    );
+                    for other in &self.project().functions {
+                        collect_arg_calls(
+                            &other.body.clone(),
+                            &function_name,
+                            param_pos,
+                            &mut call_args,
+                        );
+                    }
+                    if call_args.is_empty() {
+                        return;
+                    }
+                    for arg in &call_args {
+                        match const_eval(arg) {
+                            Some(v) => {
+                                self.costume_exact.insert(v.to_scratch_string());
+                            }
+                            None => {
+                                // 接頭辞だけ分かる形なら、その範囲を残す。
+                                self.record_costume(arg, &Ctx::top());
+                            }
+                        }
+                    }
+                } else {
+                    self.costume_unknown = true;
+                }
+            }
+            _ => {
+                if const_eval(expr).is_some() {
+                    if let Some(v) = const_eval(expr) {
+                        self.costume_exact.insert(v.to_scratch_string());
+                    }
+                } else {
+                    self.costume_unknown = true;
+                }
+            }
+        }
+    }
+
+    pub fn camera_transform(
+        &mut self,
+        x: SExpr,
+        y: SExpr,
+        dir: SExpr,
+        size: SExpr,
+    ) -> (SExpr, SExpr, SExpr, SExpr) {
+        let cam_x = self.camera_var_pub("camera.x");
+        let cam_y = self.camera_var_pub("camera.y");
+        let cam_zoom = self.camera_var_pub("camera.zoom");
+        let cam_dir = self.camera_var_pub("camera.direction");
+        let sh_x = self.camera_var_pub("shake.x");
+        let sh_y = self.camera_var_pub("shake.y");
+        let sh_zoom = self.camera_var_pub("shake.zoom");
+        let sh_dir = self.camera_var_pub("shake.direction");
+
+        fn rotate(
+            x: SExpr,
+            y: SExpr,
+            angle: SExpr,
+            scale: SExpr,
+            add_x: SExpr,
+            add_y: SExpr,
+        ) -> (SExpr, SExpr) {
+            let cos_a = s_math(MathOp::Cos, angle.clone());
+            let sin_a = s_math(MathOp::Sin, angle);
+            let nx = s_add(
+                s_mul(
+                    scale.clone(),
+                    s_add(
+                        s_mul(x.clone(), cos_a.clone()),
+                        s_mul(y.clone(), sin_a.clone()),
+                    ),
+                ),
+                add_x,
+            );
+            let ny = s_add(s_mul(scale, s_sub(s_mul(y, cos_a), s_mul(x, sin_a))), add_y);
+            (nx, ny)
+        }
+
+        let (x1, y1) = rotate(x, y, cam_dir.clone(), cam_zoom.clone(), cam_x, cam_y);
+        let (x2, y2) = rotate(x1, y1, sh_dir.clone(), sh_zoom.clone(), sh_x, sh_y);
+        let size2 = s_mul(s_mul(size, cam_zoom), sh_zoom);
+        let dir2 = s_add(s_add(dir, cam_dir), sh_dir);
+        (x2, y2, dir2, size2)
+    }
+
+    /// 1回のスタンプを出す。効果の設定は「前回と同じ定数なら出さない」。
+    #[allow(clippy::too_many_arguments)]
+    pub fn stamp_once(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        x: SExpr,
+        y: SExpr,
+        dir: SExpr,
+        size: SExpr,
+        costume: SExpr,
+        color_override: Option<SExpr>,
+        overrides: &EffectOverride,
+    ) -> Vec<SStmt> {
+        let mut targets: [Option<SExpr>; 7] = track.ez.clone();
+        if let Some(c) = color_override {
+            targets[EFF_COLOR] = Some(c);
+        }
+        if let Some(v) = &overrides.brightness {
+            targets[EFF_BRIGHT] = Some(v.clone());
+        }
+        if let Some(v) = &overrides.ghost {
+            targets[EFF_GHOST] = Some(v.clone());
+        }
+        if let Some(v) = &overrides.fisheye {
+            targets[EFF_FISHEYE] = Some(v.clone());
+        }
+
+        let trick = matches!(size.const_val(), Some(ConstVal::Num(n)) if n > 1000.0);
+        if trick {
+            self.needs.size_trick = true;
+        }
+        let mut out: Vec<SStmt> = Vec::new();
+        if trick {
+            out.push(SStmt::SwitchCostume {
+                costume: SExpr::Text("size//0".to_owned()),
+            });
+            out.push(SStmt::SetSize {
+                size: SExpr::Num(f64::INFINITY),
+            });
+            out.push(SStmt::Goto {
+                x: x.clone(),
+                y: y.clone(),
+            });
+            out.push(SStmt::If {
+                cond: s_lt(size.clone(), SExpr::Num(10.0)),
+                then: vec![SStmt::SwitchCostume {
+                    costume: SExpr::Text("size//2".to_owned()),
+                }],
+                els: vec![SStmt::If {
+                    cond: s_gt(size.clone(), SExpr::Num(125.0)),
+                    then: vec![SStmt::SwitchCostume {
+                        costume: SExpr::Text("size//0".to_owned()),
+                    }],
+                    els: vec![SStmt::SwitchCostume {
+                        costume: SExpr::Text("size//1".to_owned()),
+                    }],
+                }],
+            });
+            out.push(SStmt::SetSize { size: size.clone() });
+            out.push(SStmt::PointDir { dir: dir.clone() });
+        } else {
+            out.push(SStmt::Goto { x, y });
+            out.push(SStmt::PointDir { dir });
+            out.push(SStmt::SetSize { size });
+        }
+        for i in 0..7 {
+            let Some(target) = targets[i].clone() else {
+                continue;
+            };
+            let const_value = match target.const_val() {
+                Some(ConstVal::Num(n)) => Some(n),
+                Some(other) => Some(other.to_number()),
+                None => None,
+            };
+            let skip = ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value;
+            if !skip {
+                out.push(SStmt::SetEffect {
+                    effect: EFF_NAMES[i],
+                    value: target,
+                });
+            }
+            track.emitted[i] = const_value;
+        }
+        out.push(SStmt::SwitchCostume { costume });
+        out.push(SStmt::Stamp);
+        out
+    }
+
+    /// `Queue` と同じ形のスタンプ。カメラと色の分岐、透明度の飛ばし込みをする。
+    #[allow(clippy::too_many_arguments)]
+    pub fn stamp_queue_core(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        raw: (SExpr, SExpr, SExpr, SExpr),
+        costume: SExpr,
+        no_cam: &FlagSpec,
+        no_color: &FlagSpec,
+        overrides: &EffectOverride,
+    ) -> Vec<SStmt> {
+        let ghost_target = overrides
+            .ghost
+            .clone()
+            .or_else(|| track.ez[EFF_GHOST].clone());
+        if let Some(ConstVal::Num(g)) = ghost_target.as_ref().map(|e| e.const_val()).unwrap_or(None)
+            && g >= 100.0
+        {
+            return Vec::new();
+        }
+        let ghost_dynamic = matches!(ghost_target, Some(ref e) if e.const_val().is_none());
+        let entry = track.clone();
+        let mut inner_track = track.clone();
+        let stmts = match no_cam.konst {
+            Some(true) => {
+                self.stamp_with_color(ctx, &mut inner_track, raw, costume, no_color, overrides)
+            }
+            Some(false) => {
+                let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
+                self.stamp_with_color(
+                    ctx,
+                    &mut inner_track,
+                    transformed,
+                    costume,
+                    no_color,
+                    overrides,
+                )
+            }
+            None => {
+                let (x, y, d, s) = raw.clone();
+                let transformed = self.camera_transform(x, y, d, s);
+                let mut then_track = entry.clone();
+                let then_stmts = self.stamp_with_color(
+                    ctx,
+                    &mut then_track,
+                    raw,
+                    costume.clone(),
+                    no_color,
+                    overrides,
+                );
+                let mut else_track = entry.clone();
+                let else_stmts = self.stamp_with_color(
+                    ctx,
+                    &mut else_track,
+                    transformed,
+                    costume,
+                    no_color,
+                    overrides,
+                );
+                inner_track = Track::merge(&then_track, &else_track);
+                vec![SStmt::If {
+                    cond: no_cam.expr.clone(),
+                    then: then_stmts,
+                    els: else_stmts,
+                }]
+            }
+        };
+        if ghost_dynamic && let Some(ghost_expr) = ghost_target {
+            *track = Track::merge(&entry, &inner_track);
+            return vec![SStmt::If {
+                cond: s_lt(ghost_expr, SExpr::Num(100.0)),
+                then: stmts,
+                els: Vec::new(),
+            }];
+        }
+        *track = inner_track;
+        stmts
+    }
+
+    fn stamp_with_color(
+        &mut self,
+        ctx: &Ctx,
+        track: &mut Track,
+        coords: (SExpr, SExpr, SExpr, SExpr),
+        costume: SExpr,
+        no_color: &FlagSpec,
+        overrides: &EffectOverride,
+    ) -> Vec<SStmt> {
+        match no_color.konst {
+            Some(true) => self.stamp_once(
+                ctx,
+                track,
+                coords.0,
+                coords.1,
+                coords.2,
+                coords.3,
+                costume,
+                overrides.color.clone().or(Some(SExpr::Num(0.0))),
+                overrides,
+            ),
+            Some(false) => self.stamp_once(
+                ctx,
+                track,
+                coords.0,
+                coords.1,
+                coords.2,
+                coords.3,
+                costume,
+                overrides.color.clone(),
+                overrides,
+            ),
+            None => {
+                let entry = track.clone();
+                let mut then_track = entry.clone();
+                let then_stmts = self.stamp_once(
+                    ctx,
+                    &mut then_track,
+                    coords.0.clone(),
+                    coords.1.clone(),
+                    coords.2.clone(),
+                    coords.3.clone(),
+                    costume.clone(),
+                    Some(SExpr::Num(0.0)),
+                    overrides,
+                );
+                let mut else_track = entry;
+                let else_stmts = self.stamp_once(
+                    ctx,
+                    &mut else_track,
+                    coords.0,
+                    coords.1,
+                    coords.2,
+                    coords.3,
+                    costume,
+                    overrides.color.clone(),
+                    overrides,
+                );
+                *track = Track::merge(&then_track, &else_track);
+                vec![SStmt::If {
+                    cond: no_color.expr.clone(),
+                    then: then_stmts,
+                    els: else_stmts,
+                }]
+            }
+        }
+    }
+}

@@ -63,6 +63,10 @@ pub struct RenderOptions {
     pub show_grid: bool,
     pub show_zoom_controls: bool,
     pub show_flyout: bool,
+    /// カテゴリ列の下の拡張機能ボタンを出す。
+    pub show_extension_button: bool,
+    /// 選択中のカテゴリをもう一度押すとパレットを畳む。
+    pub category_click_collapses_flyout: bool,
     pub high_contrast_blocks: bool,
     pub dark_blocks: bool,
     pub min_zoom: f32,
@@ -77,6 +81,8 @@ impl Default for RenderOptions {
             show_grid: true,
             show_zoom_controls: true,
             show_flyout: true,
+            show_extension_button: true,
+            category_click_collapses_flyout: false,
             high_contrast_blocks: false,
             dark_blocks: false,
             min_zoom: DEFAULT_MIN_ZOOM,
@@ -348,6 +354,8 @@ pub struct Editor {
     binary_hash: Option<u64>,
     workspace: Workspace,
     history: History,
+    /// 埋め込み側が undo/redo を受け持つとき、内部履歴の操作を止める。
+    external_history: bool,
     definitions: Definitions,
     extension_definitions: BTreeMap<Id, Definitions>,
     last_blocks_json: String,
@@ -361,6 +369,7 @@ pub struct Editor {
     flyout: Flyout,
     flyout_fields: BTreeMap<(Id, String), model::Field>,
     defaults: Option<toolbox::Defaults>,
+    custom_toolbox_xml: Option<String>,
     layout: Layout,
     palette_signature: Option<PaletteSignature>,
     /// Whether the debugger addon's block appearance patches apply (`api.js:509-534`).
@@ -382,6 +391,8 @@ pub struct Editor {
     flyout_scroll: f32,
     flyout_scroll_target: Option<f32>,
     flyout_scroll_start: Option<(f64, f32)>,
+    /// アプリ固有のカテゴリクリック操作で畳んだ状態。
+    palette_collapsed: bool,
     category_scroll: f32,
     category_row_heights: Vec<f32>,
     last_added_category: Option<String>,
@@ -524,6 +535,7 @@ impl Editor {
             binary_hash: None,
             workspace: Workspace::default(),
             history: History::default(),
+            external_history: false,
             definitions: Definitions::default(),
             extension_definitions: BTreeMap::new(),
             last_blocks_json: String::new(),
@@ -534,6 +546,7 @@ impl Editor {
             flyout: Flyout::default(),
             flyout_fields: BTreeMap::new(),
             defaults: None,
+            custom_toolbox_xml: None,
             layout: Layout::default(),
             palette_signature: None,
             debugger_blocks: false,
@@ -550,6 +563,7 @@ impl Editor {
             flyout_scroll: 0.0,
             flyout_scroll_target: None,
             flyout_scroll_start: None,
+            palette_collapsed: false,
             category_scroll: 0.0,
             category_row_heights: Vec::new(),
             last_added_category: None,
@@ -607,8 +621,88 @@ impl Editor {
         self.zoom = self.zoom.clamp(self.min_zoom(), self.max_zoom());
     }
 
+    /// 拡張機能を持たないアプリが、カテゴリ列の下のボタンを隠す。
+    pub fn set_extension_button_visible(&mut self, visible: bool) {
+        self.base_options.show_extension_button = visible;
+        self.options.show_extension_button = visible;
+    }
+
+    /// 選択中のカテゴリをもう一度押したときに、パレットを畳めるようにする。
+    pub fn set_category_click_collapses_flyout(&mut self, enabled: bool) {
+        self.base_options.category_click_collapses_flyout = enabled;
+        self.options.category_click_collapses_flyout = enabled;
+        if !enabled {
+            self.palette_collapsed = false;
+        }
+    }
+
+    /// 組み込みの Scratch パレットの代わりに、指定した XML 全体をパレットにする。
+    /// `None` に戻すと Scratch のテンプレートを使う。
+    pub fn set_toolbox_xml(&mut self, xml: Option<String>) {
+        if self.custom_toolbox_xml != xml {
+            self.custom_toolbox_xml = xml;
+            self.defaults = None;
+            self.flyout_dirty = true;
+        }
+    }
+
+    /// 現在のワークスペース。埋め込み側からの読み取り専用。
+    pub fn workspace(&self) -> &blocks_model::Workspace {
+        &self.workspace
+    }
+
+    /// 選択中のワークスペースブロック。
+    pub fn selected_block(&self) -> Option<&str> {
+        self.selected_block.as_deref()
+    }
+
+    /// 開いているインライン入力またはメニューのブロックと欄名。
+    pub fn editing_field(&self) -> Option<(&str, &str)> {
+        self.field
+            .as_ref()
+            .map(|edit| (edit.block.as_str(), edit.field.arg.name.as_str()))
+    }
+
+    /// キャンバスの位置と倍率。埋め込み側が再読み込みの前後で保てるようにする。
+    pub fn pan_zoom(&self) -> (Vec2, f32) {
+        (self.pan, self.zoom)
+    }
+
+    /// キャンバスの位置と倍率を戻す。
+    pub fn set_pan_zoom(&mut self, pan: Vec2, zoom: f32) {
+        self.pan = pan;
+        self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
+    }
+
+    /// 移動ドラッグで脚本が外れる前のワークスペース。
+    pub fn drag_before_workspace(&self) -> Option<&Workspace> {
+        self.drag.as_ref().and_then(|drag| drag.before.as_ref())
+    }
+
+    /// 履歴と変更通知を作らずに表示値だけを直す。外側の文書が正本の埋め込み向け。
+    pub fn patch_workspace(&mut self, update: impl FnOnce(&mut blocks_model::Workspace)) {
+        update(&mut self.workspace);
+        self.layout_dirty = true;
+    }
+
+    /// ワークスペースを 1 回の undo 単位として書き換える。
+    pub fn update_workspace(
+        &mut self,
+        rt: &mut dyn Runtime,
+        update: impl FnOnce(&mut blocks_model::Workspace),
+    ) {
+        let before = self.workspace.clone();
+        update(&mut self.workspace);
+        self.finish(before, rt);
+    }
+
     pub fn set_hooks(&mut self, hooks: Option<Arc<dyn Hooks>>) {
         self.hooks = hooks;
+    }
+
+    /// undo/redo を埋め込み側に任せる。キーは消費せず、右クリックの履歴項目も出さない。
+    pub fn set_external_history(&mut self, external: bool) {
+        self.external_history = external;
     }
 
     pub fn take_addon_actions(&mut self) -> Vec<AddonAction> {
@@ -1102,7 +1196,8 @@ impl Editor {
             self.flyout_dirty = true;
         }
         layout::set_context_flatten(ctx, self.zoom, ctx.pixels_per_point());
-        let defaults = toolbox::Defaults::new(state);
+        let mut defaults = toolbox::Defaults::new(state);
+        defaults.set_xml_override(self.custom_toolbox_xml.clone());
         if self.defaults.as_ref() != Some(&defaults) {
             self.defaults = Some(defaults);
             self.flyout_fields.clear();
@@ -1802,7 +1897,9 @@ impl Editor {
         {
             self.flyout_dirty = true;
         }
-        self.history.record(before);
+        if !self.external_history {
+            self.history.record(before);
+        }
         self.binary_hash = None;
         self.layout_dirty = true;
     }

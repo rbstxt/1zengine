@@ -755,3 +755,80 @@ fn pixelate_uses_nominal_size() {
         );
     }
 }
+
+#[test]
+fn planned_image_edges_match_clamped_sampling() {
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    renderer.set_costumes(
+        [0, 255]
+            .map(|red| CostumeSource {
+                bytes: png(2, 2, |x, y| [red, (x * 128) as u8, (y * 128) as u8, 200]),
+                format: CostumeFormat::Png,
+                center: [1.; 2],
+                size: [2.; 2],
+            })
+            .to_vec(),
+    );
+    let commands = [
+        DrawCommand::costume(0, -30., 0., 5000., 90.),
+        DrawCommand::costume(1, 30., 0., 5000., 109.),
+    ];
+    let mut draw = |mode| {
+        renderer.set_fill_mode(mode);
+        renderer
+            .plan(&device, [480, 360], [commands.as_slice()])
+            .unwrap();
+        renderer.prepare_pending(&device, &queue, || true).unwrap();
+        renderer.prepare_frame(&device, &queue, &commands).unwrap();
+        let encoder = device.create_command_encoder(&Default::default());
+        renderer
+            .read_frame(&device, &queue, encoder, 480, 360)
+            .unwrap()
+    };
+    let before = draw(crate::FillMode::Original);
+    let after = draw(crate::FillMode::Full);
+    assert!(renderer.atlas.bordered);
+    assert!(
+        before
+            .pixels
+            .iter()
+            .zip(after.pixels)
+            .all(|(a, b)| a.abs_diff(b) <= 2)
+    );
+}
+
+#[test]
+fn polygon_edges_have_half_coverage() {
+    use ez_core::draw::ShapeKind::{Arrow, Hex, StarA, StarB};
+
+    let _guard = GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (device, queue) = gpu();
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+    let mut commands = Vec::new();
+    let mut samples = Vec::new();
+    for kind in [Hex, StarA, StarB, Arrow] {
+        let points = kind.points();
+        for (i, a) in points.iter().enumerate() {
+            let b = points[(i + 1) % points.len()];
+            // 各辺の中点を画素の中心に置く。
+            let x = (commands.len() % 8) as f32 * 56. - 195.5;
+            let y = (commands.len() / 8) as f32 * 56. - 139.5;
+            let cx = x - (a[0] + b[0]) * 5.;
+            let cy = y + (a[1] + b[1]) * 5.;
+            commands.push(shape(kind as u32, cx, cy, 0., 10., [1.; 4]));
+            samples.push((x, y));
+        }
+    }
+    let frame = renderer
+        .render_to_rgba(&device, &queue, [480, 360], &commands)
+        .unwrap();
+    for (x, y) in samples {
+        let alpha = at(&frame, x, y)[3];
+        assert!(
+            alpha.abs_diff(128) <= 2,
+            "辺の中点 ({x}, {y}) の濃さ {alpha}"
+        );
+    }
+}

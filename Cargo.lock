@@ -955,10 +955,13 @@ dependencies = [
  "eframe",
  "egui",
  "egui-wgpu",
+ "ez-blocks",
+ "ez-build",
  "ez-core",
  "ez-file",
  "ez-render",
  "ez-timeline",
+ "ez-vm",
  "js-sys",
  "rfd",
  "rw-theme",
@@ -984,6 +987,34 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
+]
+
+[[package]]
+name = "ez-blocks"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "ez-core",
+ "rw-blocks",
+ "rw-bridge",
+ "rw-core",
+ "rw-theme",
+ "serde",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
+name = "ez-build"
+version = "0.1.0"
+dependencies = [
+ "ez-core",
+ "ez-file",
+ "md5",
+ "resvg",
+ "serde",
+ "serde_json",
+ "zip",
 ]
 
 [[package]]
@@ -1750,6 +1781,12 @@ name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "md5"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "490cc448043f947bae3cbee9c203358d62dbee0db12107a74be5c30ccfd09771"
 
 [[package]]
 name = "memchr"
