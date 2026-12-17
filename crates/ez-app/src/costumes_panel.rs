@@ -2370,15 +2370,20 @@ mod tests {
 
     #[test]
     fn selection_and_editing_costume_follow_identity_after_undo() {
-        let mut panel = CostumesPanel::default();
-        panel.tracked_costumes = CostumesPanel::costume_keys(&[
-            keyed_costume("a"),
-            keyed_costume("b"),
-            keyed_costume("c"),
-        ]);
-        panel.selected = Some(1);
-        panel.list.selection = BTreeSet::from([1, 2]);
-        panel.list.anchor = Some(2);
+        let mut panel = CostumesPanel {
+            tracked_costumes: CostumesPanel::costume_keys(&[
+                keyed_costume("a"),
+                keyed_costume("b"),
+                keyed_costume("c"),
+            ]),
+            selected: Some(1),
+            list: CostumeListState {
+                selection: BTreeSet::from([1, 2]),
+                anchor: Some(2),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         // グループを動かして戻すと並びだけが変わる。
         panel.reconcile_selection(&[keyed_costume("b"), keyed_costume("a"), keyed_costume("c")]);
         assert_eq!(panel.selected, Some(0));
