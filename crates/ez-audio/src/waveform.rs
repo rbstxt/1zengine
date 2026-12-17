@@ -214,6 +214,23 @@ impl WaveformRangeUpdate {
         })
     }
 
+    pub fn progress_ratio(&self) -> f32 {
+        if self.done {
+            return 1.0;
+        }
+        let columns = self.last_column.saturating_sub(self.first_column) + 1;
+        let total = columns.saturating_mul(self.out.channels).max(1);
+        let current_column = self
+            .next_column
+            .saturating_sub(self.first_column)
+            .min(columns);
+        let done = self
+            .channel
+            .saturating_mul(columns)
+            .saturating_add(current_column);
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    }
+
     /// `budget` は1回に進めるフレーム数の目安。列の境界までは必ず進める。
     pub fn poll(&mut self, clip: &AudioClip, budget: usize) -> bool {
         if self.done {

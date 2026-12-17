@@ -1051,7 +1051,9 @@ fn web_render_progress(render: &WebRender) -> Option<usize> {
             Some((copy.next_frame * 30 / copy.frames.max(1)).min(29))
         }
         WebRender::Rendering { job, .. } => Some(30 + (job.progress_ratio() * 45.0) as usize),
-        WebRender::PeakUpdate { .. } => Some(85),
+        WebRender::PeakUpdate { update, .. } => {
+            Some(80 + (update.progress_ratio() * 19.0) as usize)
+        }
         WebRender::Peaks { build, .. } => {
             let frames = build.inner.frames().max(1);
             Some((85 + build.inner.next_frame() * 14 / frames).min(99))
@@ -1449,12 +1451,19 @@ impl SoundPanel {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.ensure_web(
-                ctx.document.project(),
-                ctx.document.assets(),
-                ctx.document_generation,
-                egui_ctx,
-            );
+            let interacting = egui_ctx.input(|input| {
+                input.pointer.any_down()
+                    || input.smooth_scroll_delta != egui::Vec2::ZERO
+                    || input.zoom_delta() != 1.0
+            });
+            if !interacting {
+                self.ensure_web(
+                    ctx.document.project(),
+                    ctx.document.assets(),
+                    ctx.document_generation,
+                    egui_ctx,
+                );
+            }
         }
     }
 
@@ -3498,49 +3507,53 @@ impl SoundPanel {
                     }
                 }
                 ui.add_space(8.0);
-                if self.small_icon_button(
-                    ui,
-                    ctx.theme,
-                    SoundIcon::Undo,
-                    "Undo",
-                    ctx.document.can_undo(),
-                ) {
-                    ctx.document.undo();
-                }
-                if self.small_icon_button(
-                    ui,
-                    ctx.theme,
-                    SoundIcon::Redo,
-                    "Redo",
-                    ctx.document.can_redo(),
-                ) {
-                    ctx.document.redo();
-                }
-                ui.add_space(8.0);
-                for (icon, label, action, enabled) in [
-                    (SoundIcon::Copy, "Copy", SoundAction::Copy, has_selection),
-                    (
-                        SoundIcon::Paste,
-                        "Paste",
-                        SoundAction::Paste,
-                        current_ready.is_some() && self.clipboard.is_some(),
-                    ),
-                    (
-                        SoundIcon::CopyToNew,
-                        "Copy to New",
-                        SoundAction::CopyToNew,
-                        current_ready.is_some(),
-                    ),
-                    (
-                        SoundIcon::Delete,
-                        "Delete",
-                        SoundAction::DeleteRange,
-                        has_selection,
-                    ),
-                ] {
-                    if self.icon_button(ui, ctx.theme, icon, label, enabled) {
-                        actions.push(action);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if self.small_icon_button(
+                        ui,
+                        ctx.theme,
+                        SoundIcon::Undo,
+                        "Undo",
+                        ctx.document.can_undo(),
+                    ) {
+                        ctx.document.undo();
                     }
+                    if self.small_icon_button(
+                        ui,
+                        ctx.theme,
+                        SoundIcon::Redo,
+                        "Redo",
+                        ctx.document.can_redo(),
+                    ) {
+                        ctx.document.redo();
+                    }
+                });
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (icon, label, action, enabled) in [
+                        (SoundIcon::Copy, "Copy", SoundAction::Copy, has_selection),
+                        (
+                            SoundIcon::Paste,
+                            "Paste",
+                            SoundAction::Paste,
+                            current_ready.is_some() && self.clipboard.is_some(),
+                        ),
+                        (
+                            SoundIcon::CopyToNew,
+                            "Copy to New",
+                            SoundAction::CopyToNew,
+                            current_ready.is_some(),
+                        ),
+                    ] {
+                        if self.icon_button(ui, ctx.theme, icon, label, enabled) {
+                            actions.push(action);
+                        }
+                    }
+                });
+                ui.add_space(16.0);
+                if self.icon_button(ui, ctx.theme, SoundIcon::Delete, "Delete", has_selection) {
+                    actions.push(SoundAction::DeleteRange);
                 }
                 ui.menu_button("More", |ui| {
                     ui.horizontal(|ui| {
@@ -3617,9 +3630,8 @@ impl SoundPanel {
             });
         });
 
-        let info = ready.as_ref().map_or_else(
-            || message.clone().unwrap_or_default(),
-            |ready| {
+        let info = message.clone().unwrap_or_else(|| {
+            ready.as_ref().map_or(String::new(), |ready| {
                 format!(
                     "{}  {}Hz  {}",
                     format_duration(ready.duration_seconds()),
@@ -3630,8 +3642,8 @@ impl SoundPanel {
                         "Mono"
                     }
                 )
-            },
-        );
+            })
+        });
 
         let mut top = toolbar.bottom();
         let time_ruler = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), RULER_H));

@@ -69,7 +69,7 @@ pub enum EditOp {
         left_db: f32,
         right_db: f32,
     },
-    /// 窓付きsincで速さだけを変える。音の高さも一緒に変わる。
+    /// 線形補間で速さを変える。音の高さも一緒に変わる。
     Speed {
         start: usize,
         end: usize,
