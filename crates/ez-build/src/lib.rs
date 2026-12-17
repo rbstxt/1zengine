@@ -252,7 +252,7 @@ fn decode_sound_for_render(bytes: &[u8], extension: &str) -> Result<ez_audio::Au
         Err(error) => {
             let decoded =
                 rw_native_audio::decode_audio(bytes, Some(extension)).map_err(|fallback| {
-                    format!("{error}。Scratch形式の音も復号できません: {fallback}")
+                    format!("{error}; also failed as a Scratch sound: {fallback}")
                 })?;
             let channels = usize::from(decoded.channels.max(1)).min(2);
             let frames = decoded.samples.len() / channels;
@@ -461,7 +461,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
                 }
                 Err(message) => {
                     errors.push(BuildError::new(format!(
-                        "音「{}」を編集できません: {message}",
+                        "Could not apply the edits to sound \"{}\": {message}",
                         sound.name
                     )));
                     continue;
@@ -475,7 +475,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
         }
         if asset_bytes.len() > 10_000_000 {
             warnings.push(format!(
-                "音「{}」が10MBを超えています（{}）。Scratchへ載らないことがあります",
+                "Sound \"{}\" is over 10 MB ({}). Scratch may not accept it",
                 sound.name,
                 size_text(asset_bytes.len())
             ));
@@ -992,7 +992,7 @@ mod tests {
                 .report
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("10MBを超え"))
+                .any(|warning| warning.contains("over 10 MB"))
         );
     }
 

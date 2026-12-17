@@ -158,7 +158,7 @@ impl Exporter {
                 Ok(true) => {}
                 Err(error) => {
                     self.finish(Completion::Failed {
-                        messages: vec![format!("エラー: {error}")],
+                        messages: vec![format!("Error: {error}")],
                     });
                     return;
                 }
