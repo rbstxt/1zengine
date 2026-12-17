@@ -9,6 +9,7 @@ use rw_theme::{Mode, Theme};
 use crate::{
     archive::{ArchiveFormat, EzFileFormat},
     document::Document,
+    export::Exporter,
     files::{FileEvent, Files, Loaded, Saved, is_project_name},
     layout::{self, Layout},
     panels::{BlocksPanel, CurvePanel, Panel, PanelContext, StagePanel, TimelinePanel},
@@ -31,6 +32,7 @@ pub struct EditorApp {
     document: Document,
     transport: Transport,
     files: Files,
+    exporter: Exporter,
     archive: Box<dyn ArchiveFormat>,
     blocks_panel: Box<dyn Panel>,
     stage_panel: Box<dyn Panel>,
@@ -80,6 +82,7 @@ impl EditorApp {
             document: Document::empty(),
             transport: Transport::default(),
             files: Files::default(),
+            exporter: Exporter::default(),
             archive: Box::new(EzFileFormat),
             blocks_panel: Box::new(BlocksPanel::new(
                 cc.wgpu_render_state
@@ -126,6 +129,26 @@ impl EditorApp {
             name.push_str(".1z");
         }
         name
+    }
+
+    fn sb3_file_name(&self) -> String {
+        let name = self.project_file_name();
+        if is_project_name(&name) {
+            format!("{}sb3", &name[..name.len() - 2])
+        } else {
+            format!("{name}.sb3")
+        }
+    }
+
+    fn start_export(&mut self, ctx: &egui::Context) {
+        self.document.end_group();
+        let file_name = self.sb3_file_name();
+        self.exporter.start(
+            self.document.project(),
+            self.document.assets(),
+            &file_name,
+            ctx,
+        );
     }
 
     fn load_project(&mut self, loaded: Loaded) {
@@ -327,6 +350,7 @@ impl EditorApp {
         );
         let mut open = false;
         let mut save = false;
+        let mut export = false;
         let mut undo = false;
         let mut redo = false;
         let mut toggle_play = false;
@@ -344,6 +368,17 @@ impl EditorApp {
                 }
                 if Self::menu_button(ui, "保存", true, theme).clicked() {
                     save = true;
+                }
+                let export_busy = self.exporter.is_busy();
+                let export_label = if export_busy {
+                    "書き出しています"
+                } else {
+                    "sb3に書き出す"
+                };
+                if Self::menu_button(ui, export_label, !export_busy, theme).clicked()
+                    && !export_busy
+                {
+                    export = true;
                 }
                 ui.add_space(4.0);
                 if Self::menu_button(ui, "戻す", can_undo, theme).clicked() && can_undo {
@@ -384,6 +419,9 @@ impl EditorApp {
         }
         if save {
             self.save_document(false);
+        }
+        if export {
+            self.start_export(ui.ctx());
         }
         if undo {
             self.document.undo();
@@ -483,6 +521,102 @@ impl EditorApp {
         }
     }
 
+    fn fit_notice_line(ctx: &egui::Context, value: &str, width: f32) -> String {
+        if text::width(ctx, value, text::SMALL, false) <= width {
+            return value.to_owned();
+        }
+        let mut out = String::new();
+        for ch in value.chars() {
+            let mut candidate = out.clone();
+            candidate.push(ch);
+            candidate.push('…');
+            if text::width(ctx, &candidate, text::SMALL, false) > width {
+                break;
+            }
+            out.push(ch);
+        }
+        out.push('…');
+        out
+    }
+
+    fn export_notice_ui(&mut self, ui: &mut Ui, full: Rect) {
+        let Some(notice) = self.exporter.notice().cloned() else {
+            return;
+        };
+        ui.allocate_rect(full, Sense::click());
+        ui.painter()
+            .rect_filled(full, 0.0, Color32::from_black_alpha(70));
+
+        let width = 520.0_f32.min((full.width() - 16.0).max(220.0));
+        let rows = (((full.height() - 128.0) / 18.0).floor() as usize)
+            .clamp(1, 7)
+            .min(notice.lines.len().max(1));
+        let more = notice.lines.len().saturating_sub(rows);
+        let height = 92.0 + rows as f32 * 18.0 + if more > 0 { 18.0 } else { 0.0 };
+        let dialog = Rect::from_center_size(full.center(), vec2(width, height));
+        ui.painter().rect(
+            dialog,
+            5.0,
+            self.theme.ui_secondary,
+            Stroke::new(1.0, self.theme.ui_black_transparent),
+            egui::StrokeKind::Inside,
+        );
+        let title_color = if notice.error {
+            self.theme.error_primary
+        } else {
+            self.theme.text_primary
+        };
+        text::paint(
+            ui.painter(),
+            pos2(dialog.left() + 14.0, dialog.top() + 23.0),
+            Align2::LEFT_CENTER,
+            &notice.title,
+            text::NORMAL,
+            true,
+            title_color,
+        );
+        let line_width = width - 28.0;
+        for (index, line) in notice.lines.iter().take(rows).enumerate() {
+            let line = Self::fit_notice_line(ui.ctx(), line, line_width);
+            text::paint(
+                ui.painter(),
+                pos2(
+                    dialog.left() + 14.0,
+                    dialog.top() + 48.0 + index as f32 * 18.0,
+                ),
+                Align2::LEFT_CENTER,
+                &line,
+                text::SMALL,
+                false,
+                self.theme.text_primary,
+            );
+        }
+        if more > 0 {
+            text::paint(
+                ui.painter(),
+                pos2(
+                    dialog.left() + 14.0,
+                    dialog.top() + 48.0 + rows as f32 * 18.0,
+                ),
+                Align2::LEFT_CENTER,
+                &format!("ほか{more}件"),
+                text::SMALL,
+                false,
+                self.theme.text_primary_transparent,
+            );
+        }
+
+        let close = Rect::from_min_size(
+            pos2(dialog.right() - 88.0, dialog.bottom() - 36.0),
+            vec2(74.0, 24.0),
+        );
+        let close_clicked = Self::dialog_button(ui, close, "閉じる", true, &self.theme);
+        let escape = ui.input(|input| input.key_pressed(Key::Escape));
+        if close_clicked || escape {
+            self.exporter.clear_notice();
+        }
+    }
+
     fn splitter_ui(&mut self, ui: &mut Ui, areas: &layout::Areas) {
         let splitters = [
             (areas.split_blocks, CursorIcon::ResizeHorizontal, 0),
@@ -567,6 +701,7 @@ impl eframe::App for EditorApp {
         self.transport.tick(&EguiClock(now), end_seconds);
         self.handle_dropped_files(&ctx);
         self.handle_file_events();
+        self.exporter.poll();
         self.handle_shortcuts(&ctx);
 
         let full = ui.max_rect();
@@ -617,8 +752,9 @@ impl eframe::App for EditorApp {
         self.splitter_ui(ui, &areas);
         self.status_ui(ui, areas.blocks);
         self.open_confirm_ui(ui, full);
+        self.export_notice_ui(ui, full);
 
-        if self.transport.is_playing() {
+        if self.transport.is_playing() || self.exporter.is_busy() {
             ctx.request_repaint();
         }
     }

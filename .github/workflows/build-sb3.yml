@@ -4,6 +4,7 @@ on:
     paths:
       - "crates/ez-build/**"
       - "crates/ez-core/**"
+      - "crates/ez-workloads/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/build-sb3.yml"
@@ -12,6 +13,7 @@ on:
     paths:
       - "crates/ez-build/**"
       - "crates/ez-core/**"
+      - "crates/ez-workloads/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/build-sb3.yml"
@@ -40,6 +42,21 @@ jobs:
           name: sb3test
           path: /tmp/sb3test
           retention-days: 1
+      - name: 計測の題材を sb3 にする
+        run: |
+          cargo run -p ez-workloads --example write -- /tmp/ez-workloads 1.0
+          mkdir -p /tmp/ez-sb3
+          for f in /tmp/ez-workloads/*.1z; do
+            name="$(basename "$f" .1z)"
+            cargo run -p ez-build --example build -- "$f" "/tmp/ez-sb3/$name.sb3"
+          done
+      - name: 計測の題材の sb3 を残す
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ez-workload-sb3
+          path: /tmp/ez-sb3
+          retention-days: 1
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -51,3 +68,17 @@ jobs:
             name="$(basename "$f" .sb3)"
             NODE_PATH=/tmp/vmtest/node_modules node crates/ez-build/tests/vm_compare.js "$f" "/tmp/sb3test/$name.expected.json"
           done
+      - name: 題材の sb3 を読み込む
+        run: |
+          for f in /tmp/ez-sb3/*.sb3; do
+            NODE_PATH=/tmp/vmtest/node_modules node crates/ez-build/tests/vm_load.js "$f"
+          done
+      - name: 本家の parser を入れる
+        run: npm install --prefix /tmp/vmtest scratch-parser@6.0.1
+      - name: 本家の parser で検査する
+        run: |
+          for f in /tmp/sb3test/*.sb3 /tmp/ez-sb3/*.sb3; do
+            NODE_PATH=/tmp/vmtest/node_modules node crates/ez-build/tests/scratch_parse.js "$f"
+          done
+      - name: 大きさの内訳を出す
+        run: python3 crates/ez-build/tests/sb3_sizes.py /tmp/sb3test/*.sb3 /tmp/ez-sb3/*.sb3

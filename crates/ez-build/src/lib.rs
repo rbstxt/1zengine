@@ -1,17 +1,18 @@
 //! `.1z` から最適化した `.sb3` を作る。
 //!
-//! 出力は Stage とスプライト1つだけにする。旗が押されたら準備をして曲を鳴らし、
-//! 1フレームずつ「ペンを消す -> フレームの定義を呼ぶ」を繰り返す。
+//! 出力は Stage とスプライト1つだけにする。旗が押されたら準備をし、タイマーを
+//! 0に戻して曲を鳴らし、終わりの時刻まで「ペンを消す -> フレームの定義を呼ぶ」を繰り返す。
 //! 描画は Render Queue を作らず、その場でペンにスタンプする。
 
 mod builtins;
+mod dedupe;
 mod generate;
 mod ir;
 mod lower;
 mod shapes;
 mod svgfix;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Write as _};
 
 use ez_file::EzFile;
@@ -23,6 +24,8 @@ use crate::generate::Gen;
 use crate::lower::Lowerer;
 use crate::shapes::{blank_svg, generated_costumes};
 use crate::svgfix::expand_viewbox;
+
+pub(crate) const BLANK_COSTUME_NAME: &str = "~blank";
 
 /// ビルドの条件。
 #[derive(Clone, Debug, Default)]
@@ -51,6 +54,12 @@ pub struct BuildReport {
     pub project_json_before: usize,
     /// 出力の `project.json` の大きさ。
     pub project_json_after: usize,
+    /// 出力に入れた素材の数。
+    pub asset_count: usize,
+    /// 圧縮前の素材の大きさの合計。
+    pub asset_bytes: usize,
+    /// `.sb3` 全体の大きさ。
+    pub compressed_size: usize,
     /// 消した素材の数。
     pub removed_asset_count: usize,
     /// 消した素材の大きさの合計。
@@ -80,6 +89,42 @@ impl std::fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
+
+fn size_text(bytes: usize) -> String {
+    if bytes >= 1_000_000 {
+        format!("{:.1}MB", bytes as f64 / 1_000_000.0)
+    } else if bytes >= 1_000 {
+        format!("{:.1}KB", bytes as f64 / 1_000.0)
+    } else {
+        format!("{bytes}B")
+    }
+}
+
+fn top_counts_text(counts: &BTreeMap<String, usize>) -> String {
+    let mut entries: Vec<(&String, &usize)> = counts.iter().collect();
+    entries.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+    entries
+        .into_iter()
+        .take(5)
+        .map(|(name, count)| format!("{name} {count}個"))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+impl BuildReport {
+    /// 書き出し結果を1行で示す。
+    pub fn summary_line(&self) -> String {
+        format!(
+            "ブロック{}個、変数{}個、リスト{}個、素材{}個（{}）、圧縮後{}",
+            self.block_count,
+            self.variable_count,
+            self.list_count,
+            self.asset_count,
+            size_text(self.asset_bytes),
+            size_text(self.compressed_size)
+        )
+    }
+}
 
 fn data_format(file: &str) -> Option<&'static str> {
     let ext = file.rsplit('.').next().unwrap_or("");
@@ -232,10 +277,17 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
 
     let blank = blank_svg();
     let blank_id = format!("{:x}", md5::compute(&blank));
-    if sprite_costumes.is_empty() && kept_costumes.is_empty() && generated.is_empty() {
-        sprite_costumes.push(costume_json("", &blank_id, "svg", [0.0, 0.0], 1.0));
+    sprite_costumes.push(costume_json(
+        BLANK_COSTUME_NAME,
+        &blank_id,
+        "svg",
+        [0.0, 0.0],
+        1.0,
+    ));
+    let blank_file_name = format!("{blank_id}.svg");
+    if seen_files.insert(blank_file_name.clone()) {
         entries.push(AssetEntry {
-            file_name: format!("{blank_id}.svg"),
+            file_name: blank_file_name,
             bytes: blank.clone(),
             stored: false,
         });
@@ -295,18 +347,6 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             });
         }
     }
-    if sprite_costumes.is_empty() {
-        sprite_costumes.push(costume_json("", &blank_id, "svg", [0.0, 0.0], 1.0));
-        let file_name = format!("{blank_id}.svg");
-        if seen_files.insert(file_name.clone()) {
-            entries.push(AssetEntry {
-                file_name,
-                bytes: blank.clone(),
-                stored: false,
-            });
-        }
-    }
-
     let mut sprite_sounds: Vec<Value> = Vec::new();
     for sound in &kept_sounds {
         let Some(bytes) = file.assets.get(&sound.file) else {
@@ -388,9 +428,22 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     for (id, name) in &program.scalars {
         variables.insert(id.clone(), json!([name, 0]));
     }
+    let author_costume_names: Vec<Value> = kept_costumes
+        .iter()
+        .map(|costume| json!(costume.name.as_str()))
+        .collect();
     let mut lists = Map::new();
     for (id, name) in &program.lists {
-        lists.insert(id.clone(), json!([name, []]));
+        let initial = if program
+            .costume_names_list
+            .as_ref()
+            .is_some_and(|(list_id, _)| list_id == id)
+        {
+            json!(author_costume_names.clone())
+        } else {
+            json!([])
+        };
+        lists.insert(id.clone(), json!([name, initial]));
     }
 
     let sprite_name = match &options.sprite_name {
@@ -473,13 +526,18 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     });
     let project_json_text = serde_json::to_string(&project_json)
         .map_err(|e| vec![BuildError::new(format!("project.json を作れません: {e}"))])?;
-    let sprite_json_len = serde_json::to_string(&project_json["targets"][1])
-        .map(|s| s.len())
-        .unwrap_or(0);
-    if sprite_json_len > 5_000_000 {
+    if project_json_text.len() > 2_500_000 {
         warnings.push(format!(
-            "スプライトの project.json が大きくなっています（約{} MB）",
-            sprite_json_len / 1_000_000
+            "project.json が展開の上限 2.5MB を超えています（{}）。大きい関数: {}。大きい標準ブロック: {}",
+            size_text(project_json_text.len()),
+            top_counts_text(&program.function_block_counts),
+            top_counts_text(&program.builtin_block_counts)
+        ));
+    }
+    if project_json_text.len() > 5_000_000 {
+        warnings.push(format!(
+            "project.json が Scratch の上限 5MB を超えています（{}）",
+            size_text(project_json_text.len())
         ));
     }
     let before = project
@@ -504,6 +562,22 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
     ));
     zip_entries.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let output_assets: Vec<&(String, Vec<u8>, bool)> = zip_entries
+        .iter()
+        .filter(|entry| entry.0 != "project.json")
+        .collect();
+    let asset_count = output_assets.len();
+    let asset_bytes: usize = output_assets.iter().map(|entry| entry.1.len()).sum();
+    for entry in output_assets {
+        if entry.1.len() > 10_000_000 {
+            warnings.push(format!(
+                "素材 {} が Scratch の上限 10MB を超えています（{}）",
+                entry.0,
+                size_text(entry.1.len())
+            ));
+        }
+    }
+
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let fixed_time = DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).unwrap_or_default();
     for (name, bytes, stored) in &zip_entries {
@@ -526,6 +600,7 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
         .finish()
         .map_err(|e| vec![BuildError::new(format!("ZIPを書けません: {e}"))])?;
     let sb3 = cursor.into_inner();
+    let compressed_size = sb3.len();
 
     Ok(BuildOutput {
         sb3,
@@ -535,6 +610,9 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             list_count: program.lists.len(),
             project_json_before: before,
             project_json_after: project_json_text.len(),
+            asset_count,
+            asset_bytes,
+            compressed_size,
             removed_asset_count,
             removed_asset_bytes,
             warnings,
@@ -703,6 +781,36 @@ mod tests {
     }
 
     #[test]
+    fn playback_uses_project_timer() {
+        let mut file = sample_file(Vec::new());
+        file.project.timeline.music = Some(0);
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let project_text = unzip_project(&output.sb3);
+        let project: Value = serde_json::from_str(&project_text).unwrap();
+        let blocks = project["targets"][1]["blocks"].as_object().unwrap();
+        let mut opcodes = Vec::new();
+        let mut at = blocks.iter().find_map(|(id, block)| {
+            (block["opcode"] == "event_whenflagclicked").then_some(id.as_str())
+        });
+        while let Some(id) = at {
+            let block = &blocks[id];
+            opcodes.push(block["opcode"].as_str().unwrap().to_owned());
+            at = block["next"].as_str();
+        }
+        let reset = opcodes
+            .iter()
+            .position(|opcode| opcode == "sensing_resettimer")
+            .expect("タイマーを戻すブロックがありません");
+        assert_eq!(
+            opcodes.get(reset + 1).map(String::as_str),
+            Some("sound_play")
+        );
+        assert!(project_text.contains("sensing_timer"));
+        assert!(!project_text.contains("control_wait"));
+        assert!(!project_text.contains("~frame"));
+    }
+
+    #[test]
     fn queue_and_easing_power_two() {
         let frame = vec![
             block(
@@ -768,6 +876,9 @@ mod tests {
         assert!(json.contains("pen_stamp"), "スタンプがない");
         assert!(!json.contains("\"exp\""), "累乗が掛け算になっていない");
         assert!(output.report.block_count > 0);
+        assert_eq!(output.report.compressed_size, output.sb3.len());
+        assert!(output.report.asset_count > 0);
+        assert!(output.report.summary_line().contains("圧縮後"));
         // 曲は指定されていないので、音は残らない。
         assert_eq!(output.report.removed_asset_count, 1);
     }
@@ -811,7 +922,16 @@ mod tests {
             },
         )];
         let result = build(&sample_file(frame), &BuildOptions::default());
-        assert!(result.is_err());
+        let Err(errors) = result else {
+            panic!("未定義の関数呼び出しがエラーになっていません");
+        };
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("ブロック 1")
+                    && error.message.contains("関数が見つかりません")),
+            "原因のブロックがエラーに出ていません: {errors:?}"
+        );
     }
 
     #[test]
@@ -866,6 +986,97 @@ mod tests {
             .filter(|name| name.starts_with("Shock//Rect_g5_f15_s0.05_b"))
             .count();
         assert_eq!((outer, body), (15, 15), "{names:?}");
+    }
+
+    #[test]
+    fn modulo_costume_names_keep_only_that_range() {
+        let frame = vec![
+            block(
+                1,
+                Stmt::Assign {
+                    to: Place {
+                        var: "a".to_owned(),
+                        index: None,
+                    },
+                    how: Assign::Add,
+                    value: Expr::Num { value: 1.0 },
+                },
+            ),
+            block(
+                2,
+                Stmt::Builtin {
+                    builtin: Builtin::Queue,
+                    args: vec![
+                        num(0.0),
+                        num(0.0),
+                        num(0.0),
+                        num(100.0),
+                        Some(Expr::Binary {
+                            kind: BinaryOp::Join,
+                            a: Box::new(Expr::Text {
+                                value: "c".to_owned(),
+                            }),
+                            b: Box::new(Expr::Binary {
+                                kind: BinaryOp::Mod,
+                                a: Box::new(Expr::Read {
+                                    place: Place {
+                                        var: "a".to_owned(),
+                                        index: None,
+                                    },
+                                }),
+                                b: Box::new(Expr::Num { value: 3.0 }),
+                            }),
+                        }),
+                        flag(false),
+                        flag(false),
+                    ],
+                    outputs: Vec::new(),
+                },
+            ),
+        ];
+        let mut file = sample_file(frame);
+        file.project.init = vec![block(
+            3,
+            Stmt::Assign {
+                to: Place {
+                    var: "a".to_owned(),
+                    index: None,
+                },
+                how: Assign::Set,
+                value: Expr::Num { value: 0.0 },
+            },
+        )];
+        file.project.costumes = (0..5)
+            .map(|n| Costume {
+                name: format!("c{n}"),
+                file: format!("c{n}.svg"),
+                center: [50.0, 50.0],
+                size: [100.0, 100.0],
+            })
+            .collect();
+        file.assets = file
+            .project
+            .costumes
+            .iter()
+            .map(|costume| {
+                (
+                    costume.file.clone(),
+                    Arc::from(
+                        b"<svg width=\"100\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+                            .to_vec()
+                            .into_boxed_slice(),
+                    ),
+                )
+            })
+            .collect();
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let names = costume_names(&unzip_project(&output.sb3));
+        for wanted in ["c0", "c1", "c2"] {
+            assert!(names.iter().any(|name| name == wanted), "{names:?}");
+        }
+        for removed in ["c3", "c4"] {
+            assert!(!names.iter().any(|name| name == removed), "{names:?}");
+        }
     }
 
     #[test]
