@@ -32,14 +32,42 @@ pub struct TimeRange {
     /// 開始か長さが実行時の式で決まり、画面に数値で出せない。
     pub expression_range: bool,
     pub editable: bool,
+    /// 最初の出力先の変数名。同じ出力先へ書く範囲を重ねるために比べる。無ければ空。
+    pub output: String,
 }
 
-/// `Beat` の直後に `Duration` が続く引数の位置。
+/// 時間範囲を持つ引数の位置。Easing と Batch Easing だけが範囲で編集する。
 pub fn range_param(builtin: Builtin) -> Option<usize> {
+    if !matches!(builtin, Builtin::Easing | Builtin::BatchEasing) {
+        return None;
+    }
     builtin
         .params()
         .windows(2)
         .position(|pair| pair[0].kind == ParamKind::Beat && pair[1].kind == ParamKind::Duration)
+}
+
+/// 選んだ範囲と、同じ出力先へ書くほかの範囲を集める。選んだものを先頭にし、残りは開始順。
+pub fn ranges_for_selected(ranges: &[TimeRange], selected: TrackId) -> Vec<&TimeRange> {
+    let Some(main) = ranges.iter().find(|range| range.id == selected) else {
+        return Vec::new();
+    };
+    let mut others: Vec<&TimeRange> = ranges
+        .iter()
+        .filter(|range| {
+            range.id != selected && !main.output.is_empty() && range.output == main.output
+        })
+        .collect();
+    others.sort_by(|a, b| {
+        a.start
+            .partial_cmp(&b.start)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.id.block.0.cmp(&b.id.block.0))
+    });
+    let mut result = Vec::with_capacity(others.len() + 1);
+    result.push(main);
+    result.extend(others);
+    result
 }
 
 /// プロジェクト全体から、標準ブロックの時間範囲を集める。
@@ -99,6 +127,10 @@ fn collect_rows(
             let editable =
                 editable_context && editable_arg(args, param) && editable_arg(args, param + 1);
             let label = range_label(usages, *builtin, args, outputs);
+            let output = outputs
+                .first()
+                .map(|output| output.to.var.clone())
+                .unwrap_or_default();
             rows.push(TimeRange {
                 id: TrackId {
                     block: block.id,
@@ -112,6 +144,7 @@ fn collect_rows(
                 has_range,
                 expression_range,
                 editable,
+                output,
             });
         }
         match &block.stmt {
@@ -1156,7 +1189,7 @@ mod tests {
         let mut project = empty_project();
         project
             .frame
-            .push(builtin_block(30, Builtin::Shockwave, Vec::new()));
+            .push(builtin_block(30, Builtin::Easing, Vec::new()));
         let mut document = Document::new(project, Assets::default(), None);
         let id = TrackId {
             block: BlockId(30),
@@ -1172,6 +1205,79 @@ mod tests {
 
         let rows = collect_time_ranges(document.project());
         assert!(!rows[0].has_range);
+    }
+
+    #[test]
+    fn ranges_for_selected_collects_the_same_output_only() {
+        let mut project = empty_project();
+        // 選んだもの。出力先は camera.x。
+        project.frame.push(builtin_block_with_outputs(
+            60,
+            Builtin::Easing,
+            easing_args_for_index(8.0, 2.0),
+            vec![output_var("camera.x")],
+        ));
+        // 同じ出力先。開始が選んだものより前。
+        project.frame.push(builtin_block_with_outputs(
+            61,
+            Builtin::Easing,
+            easing_args_for_index(2.0, 4.0),
+            vec![output_var("camera.x")],
+        ));
+        // 別の出力先。
+        project.frame.push(builtin_block_with_outputs(
+            62,
+            Builtin::Easing,
+            easing_args_for_index(4.0, 1.0),
+            vec![output_var("camera.y")],
+        ));
+        // Batch Easing の出力先は配列名。同じ配列へ書くものとして集める。
+        project.frame.push(builtin_block_with_outputs(
+            63,
+            Builtin::BatchEasing,
+            vec![None, None, num(1.0), num(2.0)],
+            vec![output_var("camera.x")],
+        ));
+        // 出力先が無いものは、選んだもの以外に集めない。
+        project.frame.push(builtin_block(
+            64,
+            Builtin::Easing,
+            easing_args_for_index(0.0, 1.0),
+        ));
+
+        let rows = collect_time_ranges(&project);
+        let selected = TrackId {
+            block: BlockId(60),
+            param: 1,
+        };
+        let grouped = ranges_for_selected(&rows, selected);
+        let ids: Vec<u32> = grouped.iter().map(|range| range.id.block.0).collect();
+        assert_eq!(ids, vec![60, 61, 63]);
+    }
+
+    #[test]
+    fn ranges_for_selected_is_empty_without_a_match() {
+        let mut project = empty_project();
+        project.frame.push(builtin_block_with_outputs(
+            65,
+            Builtin::Easing,
+            easing_args_for_index(0.0, 1.0),
+            vec![output_var("camera.x")],
+        ));
+        let rows = collect_time_ranges(&project);
+        let missing = TrackId {
+            block: BlockId(99),
+            param: 1,
+        };
+        assert!(ranges_for_selected(&rows, missing).is_empty());
+        // Shockwave は範囲の対象ではない。
+        project.frame.push(builtin_block(
+            66,
+            Builtin::Shockwave,
+            vec![None, num(1.0), num(2.0)],
+        ));
+        let rows = collect_time_ranges(&project);
+        assert!(rows.iter().all(|range| range.id.block != BlockId(66)));
     }
 
     #[test]
