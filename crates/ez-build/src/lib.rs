@@ -863,6 +863,25 @@ mod tests {
     }
 
     #[test]
+    fn oversized_sound_is_warned() {
+        let mut file = sample_file(Vec::new());
+        file.project.timeline.music = Some(0);
+        file.project.sounds[0].file = "big.wav".to_owned();
+        file.assets.insert(
+            "big.wav".to_owned(),
+            std::sync::Arc::from(vec![0u8; 10_000_001].into_boxed_slice()),
+        );
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        assert!(
+            output
+                .report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("10MBを超え"))
+        );
+    }
+
+    #[test]
     fn edited_sound_is_stereo_wav() {
         let mut file = sample_file(Vec::new());
         file.project.timeline.music = Some(0);

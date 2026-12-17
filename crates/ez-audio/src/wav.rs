@@ -157,7 +157,10 @@ impl WavEncoder {
             self.clip = None;
         }
 
-        let end = (self.next_frame + budget_frames).min(self.frames);
+        let end = self
+            .next_frame
+            .saturating_add(budget_frames)
+            .min(self.frames);
         for frame in self.next_frame..end {
             for channel in 0..self.channels {
                 let sample = if let Some(converted) = &self.converted {
@@ -321,6 +324,18 @@ mod tests {
     #[test]
     fn resampled_length_has_a_limit() {
         assert!(resampled_len(crate::MAX_AUDIO_FRAMES, 48_000, 96_000).is_err());
+    }
+
+    #[test]
+    fn chunked_wav_encoding_matches_one_shot_encoding() {
+        let left = sine(1_037, 0.03);
+        let right = sine(1_037, 0.07);
+        let clip = AudioClip::new(48_000, vec![left, right]).unwrap();
+        let mut one_shot = WavEncoder::new_owned(clip.clone(), Some(24_000)).unwrap();
+        while !one_shot.step(1_000_000).unwrap() {}
+        let mut chunked = WavEncoder::new_owned(clip, Some(24_000)).unwrap();
+        while !chunked.step(17).unwrap() {}
+        assert_eq!(one_shot.finish().unwrap(), chunked.finish().unwrap());
     }
 
     #[test]

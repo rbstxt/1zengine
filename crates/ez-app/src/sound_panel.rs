@@ -1847,7 +1847,7 @@ impl SoundPanel {
                     return;
                 };
                 let len = ready.clip.frame_count();
-                let range = if action == SoundAction::Trim {
+                let range = if matches!(action, SoundAction::DeleteRange | SoundAction::Trim) {
                     self.normalized_selection(len)
                 } else {
                     self.effect_range(len)
@@ -2657,7 +2657,7 @@ impl SoundPanel {
                         SoundAction::Paste,
                         has_ready && self.clipboard.is_some(),
                     ),
-                    ("削除", SoundAction::DeleteRange, has_ready),
+                    ("削除", SoundAction::DeleteRange, has_selection),
                     ("トリム", SoundAction::Trim, has_selection),
                     ("無音", SoundAction::Silence, has_ready),
                 ] {
