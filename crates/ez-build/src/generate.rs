@@ -3133,7 +3133,9 @@ impl<'a> Gen<'a> {
                 value,
             });
         }
-        out.extend(self.effect_catchup(ctx, track));
+        if plan.draw_writes {
+            out.extend(self.effect_catchup(ctx, track));
+        }
         out.push(SStmt::Call {
             def: def_idx,
             args: direct_args,
@@ -3410,7 +3412,7 @@ impl<'a> Gen<'a> {
     }
 
     /// 小さい整数の範囲に絞れるコスチューム名の末尾を数える。
-    fn small_costume_values(&self, expr: &Expr) -> Option<Vec<String>> {
+    pub(crate) fn small_costume_values(&self, expr: &Expr) -> Option<Vec<String>> {
         if let Some(value) = const_eval(expr) {
             return Some(vec![value.to_scratch_string()]);
         }

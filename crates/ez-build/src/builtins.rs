@@ -483,6 +483,28 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn static_costume_values(&self, expr: &Expr) -> Option<Vec<String>> {
+        if let Some(value) = crate::generate::const_eval(expr) {
+            return Some(vec![value.to_scratch_string()]);
+        }
+        let Expr::Binary {
+            kind: ez_core::BinaryOp::Join,
+            a,
+            b,
+        } = expr
+        else {
+            return None;
+        };
+        let prefix = crate::generate::const_eval(a)?.to_scratch_string();
+        let values = self.small_costume_values(b)?;
+        Some(
+            values
+                .into_iter()
+                .map(|value| format!("{prefix}{value}"))
+                .collect(),
+        )
+    }
+
     /// 実行時に決まるコスチュームは、あるときだけ切り替える。
     /// ない名前では直前の絵や番号のコスチュームを使わない。
     fn guard_dynamic_costume(
@@ -493,6 +515,21 @@ impl<'a> Gen<'a> {
     ) -> Vec<SStmt> {
         if stmts.is_empty() || crate::generate::const_eval(source).is_some() {
             return stmts;
+        }
+        if let Some(values) = self.static_costume_values(source)
+            && values.iter().all(|value| self.known_costume(value))
+        {
+            let numeric_like = values.iter().any(|value| {
+                value.trim().is_empty() || !ez_core::cast::parse_number(value).is_nan()
+            });
+            if !numeric_like {
+                return stmts;
+            }
+            let mut out = vec![SStmt::SwitchCostume {
+                costume: SExpr::Text(crate::BLANK_COSTUME_NAME.to_owned()),
+            }];
+            out.extend(stmts);
+            return out;
         }
         let (id, name) = self.costume_names_list();
         let exists = SExpr::ListContains {
