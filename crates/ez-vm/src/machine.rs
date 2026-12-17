@@ -13,8 +13,8 @@ use crate::geom::{
     rotate_trig, shape_kind,
 };
 use crate::op::{
-    BatchStore, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest, DrawInst,
-    HOW_ADD, HOW_JOIN, HOW_MUL, HOW_SET, OneInst, Op, PairInst, ShockInst,
+    BatchStore, Compiled, CostumeSrc, DRAW_ARC, DRAW_HSVA, DRAW_LINE, DRAW_QUEUE, DRAW_SHAPE, Dest,
+    DrawInst, HOW_ADD, HOW_JOIN, HOW_MUL, HOW_SET, OneInst, Op, PairInst, ShockInst,
 };
 use crate::program::ClockNow;
 use crate::program::{NameKind, Program, lookup_prefix};
@@ -114,6 +114,8 @@ pub struct Machine {
     ip_counts: std::collections::BTreeMap<u32, u64>,
     empty: Arc<str>,
     zero: Arc<str>,
+    #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+    wasm_code: Option<Arc<Compiled>>,
 }
 
 impl Machine {
@@ -137,10 +139,16 @@ impl Machine {
         let mut machine = previous;
         machine.restore();
         machine.program = program;
-        let nregs = machine.program.nreg_len();
-        let vregs = machine.program.vreg_len();
-        machine.nreg.resize(nregs, 0.0);
-        machine.vreg.resize(vregs, Cell::num(0.0));
+        #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+        {
+            machine.wasm_code = None;
+        }
+        machine
+            .nreg
+            .resize(machine.program.code.nregs as usize, 0.0);
+        machine
+            .vreg
+            .resize(machine.program.code.vregs as usize, Cell::num(0.0));
         machine.ret.resize(machine.program.code.func_entry.len(), 0);
         let const_count = machine.program.code.const_count as usize;
         let consts = machine.program.code.consts[..const_count].to_vec();
@@ -285,8 +293,8 @@ impl Machine {
             })
             .collect::<Vec<_>>();
         let lists = vec![Vec::new(); program.list_count as usize];
-        let nregs = program.nreg_len();
-        let vregs = program.vreg_len();
+        let nregs = program.code.nregs as usize;
+        let vregs = program.code.vregs as usize;
         let mut machine = Self {
             ret: vec![0; program.code.func_entry.len()],
             num_base: Vec::new(),
@@ -335,6 +343,8 @@ impl Machine {
             ip_counts: std::collections::BTreeMap::new(),
             empty: Arc::from(""),
             zero,
+            #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+            wasm_code: None,
             program,
         };
         for &(slot, reg) in &machine.program.code.num_reg_slots {
@@ -420,6 +430,14 @@ impl Machine {
         self.dirty_lists.clear();
     }
 
+    fn exec_code(&self) -> &Compiled {
+        #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+        if let Some(code) = &self.wasm_code {
+            return code;
+        }
+        &self.program.code
+    }
+
     fn run<const TRACK: bool>(
         &mut self,
         start: u32,
@@ -434,7 +452,7 @@ impl Machine {
                 return Err(self.step_error(ip));
             }
             steps -= 1;
-            let Some(op) = self.program.code.ops.get(pc as usize).copied() else {
+            let Some(op) = self.exec_code().ops.get(pc as usize).copied() else {
                 return Err(self.internal(ip));
             };
             #[cfg(feature = "op-counts")]
@@ -970,13 +988,12 @@ impl Machine {
             }
             Op::Clock { dst, kind } => self.nw(dst, self.clock_kind(kind)),
             Op::Call(index) => {
-                let program = Arc::clone(&self.program);
-                let Some(inst) = program.code.calls.get(index as usize) else {
+                let Some(inst) = self.exec_code().calls.get(index as usize).cloned() else {
                     return Err(self.internal(ip));
                 };
-                self.call_moves::<TRACK>(inst);
+                self.call_moves::<TRACK>(&inst);
                 let func = inst.func;
-                let Some(entry) = program.code.func_entry.get(func as usize).copied() else {
+                let Some(entry) = self.exec_code().func_entry.get(func as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 if let Some(slot) = self.ret.get_mut(func as usize) {
@@ -988,31 +1005,31 @@ impl Machine {
                 *pc = self.ret.get(func as usize).copied().unwrap_or(0);
             }
             Op::Ease(index) => {
-                let Some(inst) = self.program.code.eases.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().eases.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_ease::<TRACK>(inst);
             }
             Op::Batch(index) => {
-                let Some(inst) = self.program.code.batches.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().batches.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 return self.exec_batch::<TRACK>(inst, ip, steps);
             }
             Op::Bezier(index) => {
-                let Some(inst) = self.program.code.beziers.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().beziers.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_bezier::<TRACK>(inst);
             }
             Op::Rotate(index) => {
-                let Some(inst) = self.program.code.rotates.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().rotates.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_rotate::<TRACK>(inst);
             }
             Op::Distance(index) => {
-                let Some(inst) = self.program.code.distances.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().distances.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_one::<TRACK>(
@@ -1026,7 +1043,7 @@ impl Machine {
                 );
             }
             Op::Direction(index) => {
-                let Some(inst) = self.program.code.directions.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().directions.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 let value = self.direction_cached(
@@ -1038,7 +1055,7 @@ impl Machine {
                 self.exec_one::<TRACK>(inst, value);
             }
             Op::ClampB(index) => {
-                let Some(inst) = self.program.code.clamps.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().clamps.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_one::<TRACK>(
@@ -1047,13 +1064,13 @@ impl Machine {
                 );
             }
             Op::Draw(index) => {
-                let Some(inst) = self.program.code.draws.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().draws.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_draw(inst, out);
             }
             Op::Shock(index) => {
-                let Some(inst) = self.program.code.shocks.get(index as usize).copied() else {
+                let Some(inst) = self.exec_code().shocks.get(index as usize).copied() else {
                     return Err(self.internal(ip));
                 };
                 self.exec_shock(inst, out);
@@ -1268,7 +1285,7 @@ impl Machine {
             let segments = with_cell_str(cell, |text| bezier_segments(cache, text));
             bezier_at(&segments, t)
         } else {
-            let Some(segments) = self.program.code.curves.get(inst.points_const as usize) else {
+            let Some(segments) = self.exec_code().curves.get(inst.points_const as usize) else {
                 return;
             };
             let segments = Arc::clone(segments);
@@ -1885,16 +1902,14 @@ impl Machine {
             }
             CostumeSrc::Template(index) => {
                 let template = self
-                    .program
-                    .code
+                    .exec_code()
                     .costume_templates
                     .get(index as usize)
                     .copied()?;
                 let mut name = Cell::Text(Arc::clone(&self.empty));
                 for at in 0..usize::from(template.len) {
                     let part = self
-                        .program
-                        .code
+                        .exec_code()
                         .costume_parts
                         .get(template.start as usize + at)
                         .copied()?;
@@ -1919,8 +1934,8 @@ impl Machine {
                 let number = self.nr(reg);
                 let found = {
                     let program = &self.program;
-                    let key = program
-                        .code
+                    let key = self
+                        .exec_code()
                         .strs
                         .get(prefix as usize)
                         .map(Arc::as_ref)
@@ -2248,7 +2263,7 @@ impl Machine {
     }
 
     fn block_at(&self, ip: u32) -> Option<BlockId> {
-        let blocks = &self.program.code.blocks;
+        let blocks = &self.exec_code().blocks;
         let at = blocks.partition_point(|(at, _)| *at <= ip);
         at.checked_sub(1).map(|index| BlockId(blocks[index].1))
     }
@@ -2460,8 +2475,7 @@ impl Machine {
     }
 
     fn const_n(&self, index: u32) -> f64 {
-        self.program
-            .code
+        self.exec_code()
             .consts
             .get(index as usize)
             .copied()
@@ -2469,8 +2483,7 @@ impl Machine {
     }
 
     fn str_at(&self, index: u32) -> Arc<str> {
-        self.program
-            .code
+        self.exec_code()
             .strs
             .get(index as usize)
             .cloned()

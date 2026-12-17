@@ -8,6 +8,8 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
     for &op in ops {
         match op {
             Op::NImm { dst, .. }
+            | Op::NLoad { dst, .. }
+            | Op::NLoadAt { dst, .. }
             | Op::NCopy { dst, .. }
             | Op::NBin { dst, .. }
             | Op::NUn { dst, .. }
@@ -16,17 +18,7 @@ pub(super) fn registers(code: &Compiled, ops: &[Op]) -> Vec<u16> {
             | Op::Clock { dst, .. } => {
                 candidates.insert(dst);
             }
-            Op::NLoad { dst, .. } => {
-                shared.insert(dst);
-            }
-            Op::NStore { src, .. } | Op::NAddTo { src, .. } | Op::NMulTo { src, .. } => {
-                shared.insert(src);
-            }
-            Op::NLoadAt { dst, idx, .. } => shared.extend([idx, dst]),
-            Op::NStoreAt { idx, src, .. }
-            | Op::NAddAt { idx, src, .. }
-            | Op::NMulAt { idx, src, .. }
-            | Op::VAddAt { idx, src, .. }
+            Op::VAddAt { idx, src, .. }
             | Op::VMulAt { idx, src, .. }
             | Op::LAdd { idx, src, .. }
             | Op::LMul { idx, src, .. } => shared.extend([idx, src]),

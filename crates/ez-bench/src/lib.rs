@@ -55,9 +55,27 @@ enum Timestamps {
 }
 
 fn now() -> f64 {
-    web_sys::window()
-        .and_then(|window| window.performance())
-        .map_or(0.0, |clock| clock.now())
+    if let Some(clock) = web_sys::window().and_then(|window| window.performance()) {
+        return clock.now();
+    }
+    // Node には window がないので、globalThis.performance を使う。
+    let global = js_sys::global();
+    let Ok(performance) = js_sys::Reflect::get(&global, &JsValue::from_str("performance")) else {
+        return 0.0;
+    };
+    if performance.is_undefined() {
+        return 0.0;
+    }
+    let Ok(function) = js_sys::Reflect::get(&performance, &JsValue::from_str("now"))
+        .and_then(|function| function.dyn_into::<js_sys::Function>())
+    else {
+        return 0.0;
+    };
+    function
+        .call0(&performance)
+        .ok()
+        .and_then(|value| value.as_f64())
+        .unwrap_or(0.0)
 }
 
 fn clear_gpu_errors() {
@@ -597,9 +615,9 @@ impl Runner {
         let initialized = now();
         let wasm = if generate {
             if force {
-                WasmFrame::compile_forced(program).await
+                WasmFrame::compile_forced(project, program).await
             } else {
-                WasmFrame::compile(program).await
+                WasmFrame::compile(project, program).await
             }
         } else {
             None
@@ -678,7 +696,60 @@ pub async fn wasm_compiles(bytes: Vec<u8>, json: bool) -> Result<bool, JsValue> 
                 .join("\n"),
         )
     })?;
-    Ok(WasmFrame::compile(Arc::new(program)).await.is_some())
+    Ok(WasmFrame::compile(&project, Arc::new(program))
+        .await
+        .is_some())
+}
+
+#[cfg(feature = "vm")]
+thread_local! {
+    static VM_BENCH: RefCell<Option<Runner>> = RefCell::new(None);
+}
+
+/// Node から VM だけを測るための準備。時間は呼び出し側が `vmBenchRun` の前後で測る。
+#[cfg(feature = "vm")]
+#[wasm_bindgen(js_name = vmBenchSetup)]
+pub async fn vm_bench_setup(bytes: Vec<u8>, json: bool, generate: bool) -> Result<String, JsValue> {
+    let project = parse_project(&bytes, json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let runner = Runner::new(&project, generate, false)
+        .await
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let result = serde_json::json!({
+        "mode": runner.mode(),
+        "compileMs": runner.compile_ms,
+        "initMs": runner.init_ms,
+        "wasmMs": runner.wasm_ms,
+        "wasmBytes": runner.wasm.as_ref().map_or(0, WasmFrame::byte_len),
+    })
+    .to_string();
+    VM_BENCH.with(|bench| {
+        *bench.borrow_mut() = Some(runner);
+    });
+    Ok(result)
+}
+
+/// 準備した作品を `frames` 回だけ進める。戻り値は描画命令の合計。
+#[cfg(feature = "vm")]
+#[wasm_bindgen(js_name = vmBenchRun)]
+pub fn vm_bench_run(start: f64, fps: f64, frames: u32) -> Result<usize, JsValue> {
+    if !start.is_finite() || start < 0.0 || !fps.is_finite() || fps <= 0.0 {
+        return Err(JsValue::from_str("start と fps が正しくありません"));
+    }
+    VM_BENCH.with(|bench| {
+        let mut bench = bench.borrow_mut();
+        let Some(runner) = bench.as_mut() else {
+            return Err(JsValue::from_str("先に vmBenchSetup を呼んでください"));
+        };
+        let mut commands = Vec::new();
+        let mut total = 0_usize;
+        for frame in 0..frames {
+            runner
+                .frame(start + f64::from(frame) / fps, &mut commands)
+                .map_err(|error| JsValue::from_str(&error.to_string()))?;
+            total += commands.len();
+        }
+        Ok(total)
+    })
 }
 
 #[cfg(feature = "vm")]

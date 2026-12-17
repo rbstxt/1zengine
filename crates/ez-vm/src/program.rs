@@ -16,8 +16,6 @@ use crate::value::finite_i64;
 /// `Project` を実行できる形にしたもの。
 pub struct Program {
     pub(crate) code: Compiled,
-    #[cfg(feature = "wasm")]
-    pub(crate) wasm_code: Option<Compiled>,
     pub(crate) init_key: u128,
     pub(crate) layout_key: u128,
     pub(crate) num_init: Vec<f64>,
@@ -144,22 +142,20 @@ pub(crate) fn layout_key(sem: &Sem) -> u128 {
 }
 
 impl Program {
-    pub(crate) fn nreg_len(&self) -> usize {
-        let mut len = self.code.nregs;
-        #[cfg(feature = "wasm")]
-        if let Some(code) = &self.wasm_code {
-            len = len.max(code.nregs);
+    #[cfg(feature = "wasm")]
+    pub(crate) fn compile_wasm_code(&self, project: &Project) -> Option<Compiled> {
+        let sem = crate::analyze::analyze(project);
+        if !sem.diags.is_empty() || layout_key(&sem) != self.layout_key {
+            return None;
         }
-        usize::from(len)
-    }
-
-    pub(crate) fn vreg_len(&self) -> usize {
-        let mut len = self.code.vregs;
-        #[cfg(feature = "wasm")]
-        if let Some(code) = &self.wasm_code {
-            len = len.max(code.vregs);
+        if init_key(project) != self.init_key {
+            return None;
         }
-        usize::from(len)
+        let n_start = (usize::from(self.code.const_count) + self.code.num_reg_slots.len())
+            .min(usize::from(u16::MAX)) as u16;
+        let v_start = (usize::from(self.code.text_count) + self.code.val_reg_slots.len())
+            .min(usize::from(u16::MAX)) as u16;
+        crate::emit::emit_basic(project, &sem, n_start, v_start)
     }
 
     pub fn compile(project: &Project) -> Result<Self, Vec<Diagnostic>> {
@@ -310,8 +306,6 @@ impl Program {
     pub(crate) fn from_parts(sem: &Sem, code: Compiled, camera: CameraSlots) -> Self {
         Self {
             code,
-            #[cfg(feature = "wasm")]
-            wasm_code: None,
             init_key: 0,
             layout_key: 0,
             num_init: sem.num_init.clone(),

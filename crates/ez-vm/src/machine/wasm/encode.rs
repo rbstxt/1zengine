@@ -1,6 +1,6 @@
 //! 基本命令から、関数ごとに wasm のブロックとループを組み立てる。
 use crate::op::{Compiled, Op};
-use crate::value::{BIN_ADD, BIN_DIV, BIN_MUL, BIN_SUB};
+use crate::value::{BIN_ADD, BIN_DIV, BIN_MUL, BIN_SUB, CMP_EQ, CMP_GT, CMP_LT};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -9,11 +9,15 @@ const F64: u8 = 0x7c;
 const EMPTY: u8 = 0x40;
 const END: u8 = 0x0b;
 const REGS: u8 = 2;
+const NUMS: u8 = 3;
 const CLOCK: u8 = 4;
 const STEPS: u8 = 5;
 const FIRST: u8 = 6;
-const TEMP: u8 = 7;
-const IMPORTS: u32 = 6;
+const ITMP: u8 = 7;
+const TEMP: u8 = 8;
+const TEMP2: u8 = 9;
+const REG_LOCAL_START: u32 = 10;
+const IMPORTS: u32 = 4;
 const STRAIGHT_LINE_MIN: usize = 64;
 
 #[derive(Default)]
@@ -77,12 +81,20 @@ impl Bytes {
         self.locals
             .binary_search(&r)
             .ok()
-            .map(|i| i as u32 + u32::from(TEMP) + 1)
+            .map(|i| i as u32 + REG_LOCAL_START)
     }
 
     fn store(&mut self, index: u32) {
         self.put(&[0x39, 3]);
         self.uint(index * 8);
+    }
+
+    fn local_get(&mut self, index: u8) {
+        self.put(&[0x20, index]);
+    }
+
+    fn local_set(&mut self, index: u8) {
+        self.put(&[0x21, index]);
     }
 
     fn number(&mut self) {
@@ -111,6 +123,65 @@ impl Bytes {
         self.put(&[0x20, STEPS, 0x20, STEPS, 0x28, 2, 0]);
         self.int(count);
         self.put(&[0x6b, 0x36, 2, 0]);
+    }
+
+    fn prepare_index(&mut self, idx: u16) {
+        self.reg(idx);
+        self.put(&[0x9c]);
+        self.local_set(TEMP);
+    }
+
+    fn index_in_range(&mut self, len: u32) {
+        self.local_get(TEMP);
+        self.float(1.0);
+        self.put(&[0x66]);
+        self.local_get(TEMP);
+        self.float(f64::from(len));
+        self.put(&[0x65, 0x71]);
+    }
+
+    fn address_at(&mut self, base: u32) {
+        self.put(&[0x20, NUMS, 0x20, TEMP]);
+        self.float(base as f64 - 1.0);
+        // 加算、符号なし変換、8倍、base pointer への加算。
+        self.put(&[0xa0, 0xab, 0x41, 3, 0x74, 0x6a]);
+        self.local_set(ITMP);
+    }
+
+    fn load_itmp(&mut self) {
+        self.put(&[0x20, ITMP, 0x2b, 3, 0]);
+    }
+
+    fn compare_fast(&mut self, kind: u8, a: u16, b: u16) {
+        let compare = match kind {
+            CMP_LT => 0x63,
+            CMP_GT => 0x64,
+            CMP_EQ => 0x61,
+            _ => {
+                self.int(kind.into());
+                self.reg(a);
+                self.reg(b);
+                self.put(&[0x10, 3]);
+                return;
+            }
+        };
+        self.reg(a);
+        self.local_set(TEMP);
+        self.reg(b);
+        self.local_set(TEMP2);
+        self.local_get(TEMP);
+        self.local_get(TEMP);
+        self.put(&[0x61]);
+        self.local_get(TEMP2);
+        self.local_get(TEMP2);
+        self.put(&[0x61, 0x71, 0x04, F64]);
+        self.local_get(TEMP);
+        self.local_get(TEMP2);
+        self.put(&[compare, 0xb7, 0x05]);
+        self.int(kind.into());
+        self.local_get(TEMP);
+        self.local_get(TEMP2);
+        self.put(&[0x10, 3, END]);
     }
 }
 
@@ -177,25 +248,23 @@ fn valid_range(code: &Compiled, start: u32, end: u32) -> Option<Range<u32>> {
     }
 }
 
-pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
+pub(super) fn module(code: &Compiled, layout: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
     let mut bytes = Bytes::default();
     bytes.put(b"\0asm\x01\0\0\0");
     let mut types = Bytes::default();
     types.put(&[
-        5, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
-        F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0, 0x60, 2, I32, I32, 1, I32,
+        4, 0x60, 3, I32, I32, I32, 1, I32, 0x60, 3, I32, F64, F64, 1, F64, 0x60, 2, I32, F64, 1,
+        F64, 0x60, 6, I32, I32, I32, I32, I32, I32, 0,
     ]);
     bytes.section(1, &types);
 
     let mut imports = Bytes::default();
-    imports.put(&[7]);
+    imports.put(&[5]);
     for (name, ty) in [
         ("exec", 0),
         ("binary", 1),
         ("unary", 2),
         ("compare", 1),
-        ("branch", 4),
-        ("prepare", 4),
         ("memory", 3),
     ] {
         imports.blob(b"vm");
@@ -233,13 +302,14 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
         let ops = code.ops.get(range.start as usize..range.end as usize)?;
         let locals = super::locals::registers(code, ops);
         let mut instructions = Bytes {
-            data: vec![2, 1, I32],
+            data: vec![2, 2, I32],
             locals,
         };
-        instructions.uint(instructions.locals.len() as u32 + 1);
+        instructions.uint(instructions.locals.len() as u32 + 2);
         instructions.put(&[F64]);
         let mut body = Body {
             code,
+            layout,
             writes: &mut writes,
             loops: BTreeMap::new(),
             labels: Vec::new(),
@@ -249,12 +319,15 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
             let Some(op) = code.ops.get(pc as usize).copied() else {
                 return None;
             };
+            if unsupported_branch(op) {
+                return None;
+            }
             if let Some(target) = branch(op) {
                 if !range.contains(&target) {
                     return None;
                 }
                 if target <= pc {
-                    let repeat = matches!(op, Op::JumpIf { .. } | Op::NRepeat { .. });
+                    let repeat = matches!(op, Op::JumpIf { .. });
                     let start = target.checked_sub(u32::from(repeat))?;
                     if start < range.start || body.loops.insert(start, (pc, repeat)).is_some() {
                         return None;
@@ -272,28 +345,64 @@ pub(super) fn module(code: &Compiled) -> Option<(Vec<u8>, Vec<u32>)> {
 
 fn branch(op: Op) -> Option<u32> {
     match op {
-        Op::Jump(ip)
-        | Op::JumpIf { ip, .. }
-        | Op::JumpIfNot { ip, .. }
-        | Op::JumpCmpIf { ip, .. }
-        | Op::JumpCmpIfNot { ip, .. }
-        | Op::JumpCmpNumAtIf { ip, .. }
-        | Op::JumpCmpNumAtIfNot { ip, .. }
-        | Op::JumpContainsIf { ip, .. }
-        | Op::JumpContainsIfNot { ip, .. }
-        | Op::JumpVIf { ip, .. }
-        | Op::JumpVIfNot { ip, .. }
-        | Op::NRepeat { ip, .. } => Some(ip),
+        Op::Jump(ip) | Op::JumpIf { ip, .. } | Op::JumpIfNot { ip, .. } => Some(ip),
         _ => None,
     }
 }
 
+fn unsupported_branch(op: Op) -> bool {
+    matches!(
+        op,
+        Op::NRepeat { .. }
+            | Op::JumpCmpIf { .. }
+            | Op::JumpCmpIfNot { .. }
+            | Op::JumpCmpNumAtIf { .. }
+            | Op::JumpCmpNumAtIfNot { .. }
+            | Op::JumpContainsIf { .. }
+            | Op::JumpContainsIfNot { .. }
+            | Op::JumpVIf { .. }
+            | Op::JumpVIfNot { .. }
+    )
+}
+
 struct Body<'a> {
     code: &'a Compiled,
+    layout: &'a Compiled,
     writes: &'a mut BTreeSet<u32>,
     loops: BTreeMap<u32, (u32, bool)>,
     labels: Vec<u32>,
     bytes: Bytes,
+}
+
+fn fixed_num(layout: &Compiled, slot: u32) -> Option<u16> {
+    let reg = *layout.num_to_reg.get(slot as usize)?;
+    (reg != u16::MAX).then_some(reg)
+}
+
+fn write_num_slot(
+    bytes: &mut Bytes,
+    layout: &Compiled,
+    writes: &mut BTreeSet<u32>,
+    slot: u32,
+    value: impl FnOnce(&mut Bytes),
+) {
+    writes.insert(slot);
+    let fixed = fixed_num(layout, slot);
+    let (base, index) = match fixed {
+        Some(reg) => (REGS, u32::from(reg)),
+        None => (NUMS, slot),
+    };
+    bytes.put(&[0x20, base]);
+    value(bytes);
+    bytes.store(index);
+}
+
+fn store_array_range(writes: &mut BTreeSet<u32>, base: u32, len: u32) -> Option<()> {
+    let end = base.checked_add(len)?;
+    for slot in base..end {
+        writes.insert(slot);
+    }
+    Some(())
 }
 
 impl Body<'_> {
@@ -403,10 +512,6 @@ impl Body<'_> {
         match op {
             Op::Stop | Op::Return { .. } => w.put(&[0x0f]),
             Op::Call(call) => {
-                w.put(&[0x20, 0]);
-                w.int(pc);
-                w.put(&[0x10, 5]);
-                w.trap_if();
                 let func = self.code.calls.get(call as usize)?.func;
                 for i in 0..6 {
                     w.put(&[0x20, i]);
@@ -428,25 +533,98 @@ impl Body<'_> {
                 }
                 w.uint(depth as u32);
             }
-            Op::NRepeat { .. }
-            | Op::JumpCmpIf { .. }
-            | Op::JumpCmpIfNot { .. }
-            | Op::JumpCmpNumAtIf { .. }
-            | Op::JumpCmpNumAtIfNot { .. }
-            | Op::JumpContainsIf { .. }
-            | Op::JumpContainsIfNot { .. }
-            | Op::JumpVIf { .. }
-            | Op::JumpVIfNot { .. } => {
-                let ip = branch(op)?;
-                let depth = self.labels.iter().rev().position(|&label| label == ip)?;
-                w.put(&[0x20, 0]);
-                w.int(pc);
-                w.put(&[0x10, 4]);
-                w.put(&[0x0d]);
-                w.uint(depth as u32);
+            Op::NStore { slot, src } => {
+                write_num_slot(&mut *w, self.layout, self.writes, slot, |w| w.reg(src));
+            }
+            Op::ZeroNum { slot } => {
+                write_num_slot(&mut *w, self.layout, self.writes, slot, |w| w.float(0.0));
+            }
+            Op::NAddTo { slot, src } | Op::NMulTo { slot, src } => {
+                let add = matches!(op, Op::NAddTo { .. });
+                let fixed = fixed_num(self.layout, slot);
+                write_num_slot(&mut *w, self.layout, self.writes, slot, |w| {
+                    if let Some(reg) = fixed {
+                        w.reg(reg);
+                    } else {
+                        w.load(NUMS, slot);
+                    }
+                    w.number();
+                    w.reg(src);
+                    w.number();
+                    w.put(&[if add { 0xa0 } else { 0xa2 }]);
+                });
+            }
+            Op::NLoadAt {
+                dst,
+                base,
+                len,
+                idx,
+            } => {
+                let local = w.local(dst);
+                if local.is_none() {
+                    w.put(&[0x20, REGS]);
+                }
+                w.prepare_index(idx);
+                w.index_in_range(len);
+                w.put(&[0x04, F64]);
+                w.address_at(base);
+                w.load_itmp();
+                w.put(&[0x05]);
+                w.float(0.0);
+                w.put(&[END]);
+                if let Some(local) = local {
+                    w.put(&[0x21]);
+                    w.uint(local);
+                } else {
+                    w.store(dst.into());
+                }
+            }
+            Op::NStoreAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                store_array_range(self.writes, base, len)?;
+                w.reg(src);
+                w.local_set(TEMP2);
+                w.prepare_index(idx);
+                w.index_in_range(len);
+                w.put(&[0x04, EMPTY]);
+                w.address_at(base);
+                w.put(&[0x20, ITMP, 0x20, TEMP2, 0x39, 3, 0, END]);
+            }
+            Op::NAddAt {
+                base,
+                len,
+                idx,
+                src,
+            }
+            | Op::NMulAt {
+                base,
+                len,
+                idx,
+                src,
+            } => {
+                store_array_range(self.writes, base, len)?;
+                let add = matches!(op, Op::NAddAt { .. });
+                w.reg(src);
+                w.local_set(TEMP2);
+                w.prepare_index(idx);
+                w.index_in_range(len);
+                w.put(&[0x04, EMPTY]);
+                w.address_at(base);
+                w.load_itmp();
+                w.number();
+                w.local_get(TEMP2);
+                w.number();
+                w.put(&[if add { 0xa0 } else { 0xa2 }]);
+                w.local_set(TEMP2);
+                w.put(&[0x20, ITMP, 0x20, TEMP2, 0x39, 3, 0, END]);
             }
             Op::NImm { dst, .. }
             | Op::NCopy { dst, .. }
+            | Op::NLoad { dst, .. }
             | Op::Clock { dst, .. }
             | Op::NTruth { dst, .. }
             | Op::NBin { dst, .. }
@@ -459,6 +637,13 @@ impl Body<'_> {
                 match op {
                     Op::NImm { c, .. } => w.float(*self.code.consts.get(c as usize)?),
                     Op::NCopy { src, .. } => w.reg(src),
+                    Op::NLoad { slot, .. } => {
+                        if let Some(reg) = fixed_num(self.layout, slot) {
+                            w.reg(reg);
+                        } else {
+                            w.load(NUMS, slot);
+                        }
+                    }
                     Op::Clock { kind, .. } => w.load(CLOCK, kind.into()),
                     Op::NTruth { src, .. } => {
                         w.truth(src);
@@ -476,17 +661,18 @@ impl Body<'_> {
                         w.number();
                         w.put(&[0xa0 + kind]);
                     }
-                    Op::NBin { kind, a, b, .. } | Op::NCmp { kind, a, b, .. } => {
+                    Op::NBin { kind, a, b, .. } => {
                         w.int(kind.into());
                         w.reg(a);
                         w.reg(b);
-                        w.put(&[0x10, if matches!(op, Op::NCmp { .. }) { 3 } else { 1 }]);
+                        w.put(&[0x10, 1]);
                     }
                     Op::NUn { kind, a, .. } => {
                         w.int(kind.into());
                         w.reg(a);
                         w.put(&[0x10, 2]);
                     }
+                    Op::NCmp { kind, a, b, .. } => w.compare_fast(kind, a, b),
                     _ => return None,
                 }
                 if let Some(local) = local {

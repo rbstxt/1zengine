@@ -76,23 +76,27 @@ pub(crate) fn emit(
     }
     let camera = camera_of(&sem);
     let mut program = Program::from_parts(&sem, emit.code, camera);
-    #[cfg(feature = "wasm")]
-    {
-        let n_start = (usize::from(program.code.const_count) + program.code.num_reg_slots.len())
-            .min(usize::from(u16::MAX)) as u16;
-        let v_start = (usize::from(program.code.text_count) + program.code.val_reg_slots.len())
-            .min(usize::from(u16::MAX)) as u16;
-        let mut basic = Emit::basic(project, &sem, n_start, v_start);
-        basic.lower();
-        if basic.diags.is_empty() {
-            program.wasm_code = Some(basic.code);
-        }
-    }
     program.init_key = init_key(project);
     program.layout_key = layout_key(&sem);
     program.costumes = costume_index(&project.costumes);
     program.clock = ClockData::from_timeline(&project.timeline);
     Ok(program)
+}
+
+#[cfg(feature = "wasm")]
+pub(crate) fn emit_basic(
+    project: &Project,
+    sem: &Sem,
+    n_start: u16,
+    v_start: u16,
+) -> Option<Compiled> {
+    let mut emit = Emit::basic(project, sem, n_start, v_start);
+    emit.lower();
+    if emit.diags.is_empty() {
+        Some(emit.code)
+    } else {
+        None
+    }
 }
 
 fn camera_of(sem: &Sem) -> CameraSlots {
@@ -1396,6 +1400,10 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_false_jumps(&mut self, expr: &Expr) -> Vec<usize> {
+        if self.basic {
+            let cond = self.emit_cond(expr);
+            return vec![self.jump_if_not(cond)];
+        }
         self.emit_false_jumps_inner(expr)
     }
 
@@ -1435,6 +1443,10 @@ impl<'a> Emit<'a> {
     }
 
     fn emit_true_jumps(&mut self, expr: &Expr) -> Vec<usize> {
+        if self.basic {
+            let cond = self.emit_cond(expr);
+            return vec![self.jump_if(cond)];
+        }
         self.emit_true_jumps_inner(expr)
     }
 
@@ -1998,7 +2010,8 @@ impl<'a> Emit<'a> {
         };
         match how {
             Assign::Add | Assign::Mul => {
-                if place.index.is_none()
+                if !self.basic
+                    && place.index.is_none()
                     && let (Slot::Num(num_slot), Expr::Binary { kind, a, b }) = (slot, expr)
                     && let Some(kind) = arithmetic_kind(*kind)
                     && let Some(reg) = self.scalar_reg(num_slot)
@@ -2202,12 +2215,19 @@ impl<'a> Emit<'a> {
         let params = self.project.functions[callee].params.clone();
         let output_names = self.project.functions[callee].outputs.clone();
         let mut params_moves = Vec::new();
+        let mut prepared_args = Vec::new();
         for (param, arg) in params.iter().zip(args) {
             let Some(slot) = crate::analyze::param_slot(self.sem, callee, param) else {
                 continue;
             };
             if self.basic {
-                self.store_slot(slot, arg);
+                let numeric = is_num_slot(slot) && self.numish(arg);
+                let src = if numeric {
+                    self.emit_num(arg)
+                } else {
+                    self.emit_val(arg)
+                };
+                prepared_args.push((slot, numeric, src));
                 continue;
             }
             match slot {
@@ -2230,6 +2250,13 @@ impl<'a> Emit<'a> {
                     }
                 }
                 _ => self.store_slot(slot, arg),
+            }
+        }
+        for (slot, numeric, src) in prepared_args {
+            if numeric {
+                self.apply_num(slot, 0, false, src, Assign::Set);
+            } else {
+                self.apply_val(slot, 0, false, src);
             }
         }
         let mut moves = Vec::new();
