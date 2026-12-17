@@ -530,12 +530,13 @@ impl CostumesPanel {
             return;
         }
         project.costumes.remove(index);
+        let remaining = project.costumes.len();
         let assets = document.assets().clone();
         commit_costumes(document, project, assets, None);
-        self.selected = if project.costumes.is_empty() {
+        self.selected = if remaining == 0 {
             None
         } else {
-            Some(index.min(project.costumes.len() - 1))
+            Some(index.min(remaining - 1))
         };
         self.pending_delete = None;
     }
@@ -912,6 +913,7 @@ impl Panel for CostumesPanel {
 
         if let Some(index) = self.pending_delete {
             let mut open = true;
+            let mut cancel = false;
             let mut confirm = false;
             let name = ctx
                 .document
@@ -930,7 +932,7 @@ impl Panel for CostumesPanel {
                     ));
                     ui.horizontal(|ui| {
                         if ui.button("やめる").clicked() {
-                            open = false;
+                            cancel = true;
                         }
                         if ui.button("消す").clicked() {
                             confirm = true;
@@ -939,7 +941,7 @@ impl Panel for CostumesPanel {
                 });
             if confirm {
                 self.delete(ctx.document, index);
-            } else if !open {
+            } else if cancel || !open {
                 self.pending_delete = None;
             }
         }
@@ -994,6 +996,8 @@ fn receive_dropped_file(
 #[cfg(target_arch = "wasm32")]
 fn request_asset_file(inbox: AssetInbox, ctx: &egui::Context) {
     use wasm_bindgen::{JsCast, closure::Closure};
+
+    let ctx = ctx.clone();
 
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
