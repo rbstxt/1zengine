@@ -630,20 +630,40 @@ impl BlocksEditor {
         Some((anchor, value))
     }
 
-    fn flyout_report(&mut self, vm_id: &str) -> Option<(String, String)> {
-        let xml = toolbox_xml_with_tmp(&self.project, self.show_tmp_variables);
-        let workspace = rw_blocks::blocks_model::Workspace::parse(&xml).ok()?;
-        let block = workspace
-            .blocks
-            .iter()
-            .find(|(id, block)| id.as_str() == vm_id || flyout_template_matches(block, vm_id))
-            .map(|(_, block)| block)?;
-        if !is_reporter_opcode(&block.opcode) {
-            return None;
-        }
-        let expr = xml_read::parse_expr(&workspace, block);
+    fn flyout_report(&mut self, clicked: &str) -> Option<(String, String)> {
+        let (anchor, expr) = {
+            let workspace = self.editor.flyout_workspace();
+            let start = workspace
+                .blocks
+                .get(clicked)
+                .filter(|block| is_reporter_opcode(&block.opcode))
+                .map(|_| clicked.to_owned())
+                .or_else(|| {
+                    workspace
+                        .blocks
+                        .iter()
+                        .find(|(_, block)| flyout_template_matches(block, clicked))
+                        .map(|(id, _)| id.clone())
+                })?;
+            // 内側が押されたら、その塊の一番外の値ブロックを見る。
+            let mut anchor = start;
+            while let Some(rw_blocks::blocks_model::Socket::Input(parent, _)) =
+                workspace.parent_of(&anchor)
+            {
+                if !workspace
+                    .blocks
+                    .get(&parent)
+                    .is_some_and(|block| is_reporter_opcode(&block.opcode))
+                {
+                    break;
+                }
+                anchor = parent;
+            }
+            let expr = xml_read::parse_expr(workspace, workspace.blocks.get(&anchor)?);
+            (anchor, expr)
+        };
         let value = self.eval_report(&expr);
-        Some((vm_id.to_owned(), value))
+        Some((anchor, value))
     }
 
     fn eval_report(&mut self, expr: &ez_core::Expr) -> String {
@@ -1697,9 +1717,29 @@ mod tests {
             sounds: Vec::new(),
         };
         let mut editor = BlocksEditor::new(project, None);
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 640.0));
+        frame(&ctx, &mut editor, &theme, screen);
+        let clicked = editor
+            .editor
+            .flyout_workspace()
+            .blocks
+            .iter()
+            .find(|(_, block)| {
+                block.opcode == "data_variable"
+                    && block
+                        .fields
+                        .get("VARIABLE")
+                        .and_then(|field| field.id.as_deref())
+                        == Some("v0")
+            })
+            .map(|(id, _)| id.clone())
+            .expect("score reporter in the flyout");
         assert_eq!(
-            editor.flyout_report("v0"),
-            Some(("v0".to_owned(), "5".to_owned()))
+            editor.flyout_report(&clicked),
+            Some((clicked, "5".to_owned()))
         );
     }
 }
