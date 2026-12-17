@@ -196,6 +196,38 @@ struct AssetEntry {
     stored: bool,
 }
 
+struct RenderedSound {
+    wav: Vec<u8>,
+    sample_rate: u32,
+    frames: usize,
+}
+
+/// 編集済みの音は16bitステレオWAVにする。モノラルの入力は左右同じ音でステレオへそろえる。
+fn render_edited_sound(
+    bytes: &[u8],
+    extension: &str,
+    edits: &ez_core::EditList,
+) -> Result<RenderedSound, String> {
+    let source =
+        ez_audio::decode_audio(bytes, Some(extension)).map_err(|error| error.to_string())?;
+    let rendered = ez_audio::render(&source, edits).map_err(|error| error.to_string())?;
+    let stereo = if rendered.channel_count() == 1 {
+        let channel = rendered.channel(0).unwrap_or(&[]).to_vec();
+        ez_audio::AudioClip::new(rendered.sample_rate(), vec![channel.clone(), channel])
+            .map_err(|error| error.to_string())?
+    } else {
+        rendered
+    };
+    let frames = stereo.frame_count();
+    let sample_rate = stereo.sample_rate();
+    let wav = ez_audio::encode_wav16(&stereo, None).map_err(|error| error.to_string())?;
+    Ok(RenderedSound {
+        wav,
+        sample_rate,
+        frames,
+    })
+}
+
 fn costume_json(
     name: &str,
     asset_id: &str,
@@ -354,22 +386,50 @@ pub fn build(file: &EzFile, options: &BuildOptions) -> Result<BuildOutput, Vec<B
             continue;
         };
         used_files.insert(sound.file.clone());
-        let format = sound_format(&sound.file);
-        let id = format!("{:x}", md5::compute(bytes));
+        let mut format = sound_format(&sound.file);
+        let mut asset_bytes = bytes.to_vec();
+        let mut rate = 44_100;
+        let mut sample_count = 0;
+        if !sound.edits.is_empty() {
+            let extension = sound.file.rsplit('.').next().unwrap_or("");
+            match render_edited_sound(bytes, extension, &sound.edits) {
+                Ok(rendered) => {
+                    rate = rendered.sample_rate;
+                    sample_count = rendered.frames;
+                    asset_bytes = rendered.wav;
+                    format = "wav".to_owned();
+                }
+                Err(message) => {
+                    errors.push(BuildError::new(format!(
+                        "音「{}」を編集できません: {message}",
+                        sound.name
+                    )));
+                    continue;
+                }
+            }
+        }
+        if asset_bytes.len() > 10_000_000 {
+            warnings.push(format!(
+                "音「{}」が10MBを超えています（{}）。Scratchへ載らないことがあります",
+                sound.name,
+                size_text(asset_bytes.len())
+            ));
+        }
+        let id = format!("{:x}", md5::compute(&asset_bytes));
         sprite_sounds.push(json!({
             "name": sound.name,
             "assetId": id,
             "dataFormat": format,
             "format": "",
-            "rate": 44100,
-            "sampleCount": 0,
+            "rate": rate,
+            "sampleCount": sample_count,
             "md5ext": format!("{id}.{format}"),
         }));
         let file_name = format!("{id}.{format}");
         if seen_files.insert(file_name.clone()) {
             entries.push(AssetEntry {
                 file_name,
-                bytes: bytes.to_vec(),
+                bytes: asset_bytes,
                 stored: format == "mp3",
             });
         }
@@ -670,6 +730,7 @@ mod tests {
             sounds: vec![Sound {
                 name: "music".to_owned(),
                 file: "music.mp3".to_owned(),
+                edits: ez_core::EditList::new(),
             }],
         }
     }
@@ -778,6 +839,53 @@ mod tests {
                 outputs: Vec::new(),
             },
         )
+    }
+
+    fn small_wav() -> Vec<u8> {
+        let left = vec![0.0, 0.25, -0.25, 0.5, -0.5, 0.0];
+        let right = vec![0.0, -0.25, 0.25, -0.5, 0.5, 0.0];
+        let clip = ez_audio::AudioClip::new(44_100, vec![left, right]).unwrap();
+        ez_audio::encode_wav16(&clip, None).unwrap()
+    }
+
+    #[test]
+    fn unedited_sound_is_written_byte_for_byte() {
+        let file = sample_file(Vec::new());
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let project_text = unzip_project(&output.sb3);
+        let project: Value = serde_json::from_str(&project_text).unwrap();
+        let md5ext = project["targets"][1]["sounds"][0]["md5ext"]
+            .as_str()
+            .unwrap();
+        assert!(md5ext.ends_with(".mp3"));
+        assert_eq!(unzip_file(&output.sb3, md5ext), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn edited_sound_is_stereo_wav() {
+        let mut file = sample_file(Vec::new());
+        file.project.sounds[0].file = "music.wav".to_owned();
+        file.project.sounds[0]
+            .edits
+            .push(ez_core::EditOp::Trim { start: 1, end: 5 });
+        file.assets.remove("music.mp3");
+        file.assets.insert(
+            "music.wav".to_owned(),
+            Arc::from(small_wav().into_boxed_slice()),
+        );
+        let output = build(&file, &BuildOptions::default()).unwrap();
+        let project_text = unzip_project(&output.sb3);
+        let project: Value = serde_json::from_str(&project_text).unwrap();
+        let sound = &project["targets"][1]["sounds"][0];
+        assert_eq!(sound["dataFormat"], "wav");
+        assert_eq!(sound["sampleCount"], 4);
+        assert_eq!(sound["rate"], 44_100);
+        let md5ext = sound["md5ext"].as_str().unwrap();
+        assert!(md5ext.ends_with(".wav"));
+        let wav = unzip_file(&output.sb3, md5ext);
+        let clip = ez_audio::decode_audio(&wav, Some("wav")).unwrap();
+        assert_eq!(clip.channel_count(), 2);
+        assert_eq!(clip.frame_count(), 4);
     }
 
     #[test]

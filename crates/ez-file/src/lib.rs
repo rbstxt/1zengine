@@ -292,6 +292,7 @@ mod tests {
             sounds: vec![Sound {
                 name: "音1".to_owned(),
                 file: "b.svg".to_owned(),
+                edits: ez_core::EditList::new(),
             }],
         }
     }

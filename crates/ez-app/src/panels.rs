@@ -43,10 +43,14 @@ pub struct PanelContext<'a> {
     pub document_generation: u64,
     /// コスチューム欄に落とされた画像。コスチューム欄だけが取り出す。
     pub costume_drops: &'a mut Vec<egui::DroppedFileHandle>,
+    /// 音の欄に落とされた音声。音の欄だけが取り出す。
+    pub sound_drops: &'a mut Vec<egui::DroppedFileHandle>,
     /// 読み込み済みの曲の波形。復号中は `None`。
     pub waveform: Option<Arc<WaveformPeaks>>,
     /// タイムラインのルーラーをドラッグしている間は true。
     pub timeline_scrubbing: &'a mut bool,
+    pub output_volume: f32,
+    pub output_muted: bool,
     pub theme: &'a Theme,
 }
 

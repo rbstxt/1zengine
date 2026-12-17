@@ -1,97 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+use ez_core::{EditList, EditOp};
+
 use crate::resample::SincResampler;
 use crate::{AudioClip, AudioError};
 
 /// メモリ不足で止まる前に、変換後の長さを制限する。3分48kHzステレオの4倍弱まで。
 const MAX_RENDER_FRAMES: usize = crate::MAX_AUDIO_FRAMES;
-
-/// 音声へ順に適用する操作。範囲はフレーム番号で、終わりは含まない。
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum EditOp {
-    /// 範囲だけを残す。
-    Trim {
-        start: usize,
-        end: usize,
-    },
-    Delete {
-        start: usize,
-        end: usize,
-    },
-    Silence {
-        start: usize,
-        end: usize,
-    },
-    InsertSilence {
-        at: usize,
-        len: usize,
-    },
-    /// 現在の音声から範囲を複写し、`at` へ挿入する。
-    InsertCopy {
-        start: usize,
-        end: usize,
-        at: usize,
-    },
-    /// `db` は-120から60の範囲に収める。
-    Gain {
-        start: usize,
-        end: usize,
-        db: f32,
-    },
-    FadeIn {
-        start: usize,
-        end: usize,
-    },
-    FadeOut {
-        start: usize,
-        end: usize,
-    },
-    /// 範囲内の最大値が1.0になるように、左右の比を保って持ち上げる。
-    Normalize {
-        start: usize,
-        end: usize,
-    },
-    Reverse {
-        start: usize,
-        end: usize,
-    },
-    SwapChannels,
-    /// モノラルでは `left_db` だけを使う。音量は-120から60dBの範囲に収める。
-    ChannelGain {
-        start: usize,
-        end: usize,
-        left_db: f32,
-        right_db: f32,
-    },
-    /// 窓付きsincで速さだけを変える。音の高さも一緒に変わる。
-    Speed {
-        start: usize,
-        end: usize,
-        factor: f32,
-    },
-}
-
-/// 元の音を変えない編集の記録。
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct EditList {
-    #[serde(default)]
-    pub ops: Vec<EditOp>,
-}
-
-impl EditList {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn push(&mut self, op: EditOp) {
-        self.ops.push(op);
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.ops.is_empty()
-    }
-}
 
 /// `EditList` だけを持つ履歴。音声データはここに入れない。
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -141,27 +56,34 @@ pub fn render(source: &AudioClip, edits: &EditList) -> Result<AudioClip, AudioEr
 }
 
 /// 少しずつ進められるレンダー。`step` は途中で戻り、続きから再開できる。
-pub struct RenderJob<'a> {
-    edits: &'a [EditOp],
+pub struct RenderJob {
+    edits: EditList,
     clip: AudioClip,
     len: usize,
     next_op: usize,
     state: Option<OpState>,
+    clipboard: Vec<Vec<f32>>,
 }
 
-impl<'a> RenderJob<'a> {
-    pub fn new(source: &AudioClip, edits: &'a EditList) -> Self {
+impl RenderJob {
+    pub fn new(source: &AudioClip, edits: &EditList) -> Self {
+        Self::new_owned(source.clone(), edits.clone())
+    }
+
+    /// すでに持っている音声と編集を移し、再複製を避ける。
+    pub fn new_owned(source: AudioClip, edits: EditList) -> Self {
         Self {
-            edits: &edits.ops,
-            clip: source.clone(),
             len: source.frame_count(),
+            clip: source,
+            edits,
             next_op: 0,
             state: None,
+            clipboard: Vec::new(),
         }
     }
 
     pub fn is_complete(&self) -> bool {
-        self.state.is_none() && self.next_op >= self.edits.len()
+        self.state.is_none() && self.next_op >= self.edits.ops.len()
     }
 
     pub fn operation_index(&self) -> usize {
@@ -179,10 +101,15 @@ impl<'a> RenderJob<'a> {
         let mut remaining = budget_frames;
         while remaining > 0 && !self.is_complete() {
             if self.state.is_none() {
-                let op = self.edits[self.next_op].clone();
+                let op = self.edits.ops[self.next_op].clone();
                 self.next_op += 1;
                 if is_fast_structural(&op) {
-                    let used = apply_fast_structural(&op, &mut self.clip, &mut self.len)?;
+                    let used = apply_fast_structural(
+                        &op,
+                        &mut self.clip,
+                        &mut self.len,
+                        &mut self.clipboard,
+                    )?;
                     remaining = remaining.saturating_sub(used);
                     continue;
                 }
@@ -259,6 +186,8 @@ fn is_fast_structural(op: &EditOp) -> bool {
             | EditOp::Delete { .. }
             | EditOp::InsertSilence { .. }
             | EditOp::InsertCopy { .. }
+            | EditOp::Copy { .. }
+            | EditOp::Paste { .. }
             | EditOp::SwapChannels
     )
 }
@@ -267,6 +196,7 @@ fn apply_fast_structural(
     op: &EditOp,
     clip: &mut AudioClip,
     len: &mut usize,
+    clipboard: &mut Vec<Vec<f32>>,
 ) -> Result<usize, AudioError> {
     let channels = clip.channel_count();
     let cost = |frames: usize| frames.saturating_mul(channels).max(1);
@@ -335,6 +265,31 @@ fn apply_fast_structural(
             for channel in clip.channels_mut() {
                 let copied = channel[start..end].to_vec();
                 channel.splice(at..at, copied);
+            }
+            *len = new_len;
+            Ok(cost(moved))
+        }
+        EditOp::Copy { start, end } => {
+            let (start, end) = clamp_range(start, end, *len);
+            *clipboard = clip
+                .channels()
+                .iter()
+                .map(|channel| channel[start..end].to_vec())
+                .collect();
+            Ok(cost(end - start))
+        }
+        EditOp::Paste { at } => {
+            let count = clipboard.first().map_or(0, Vec::len);
+            if count == 0 || clipboard.len() != clip.channel_count() {
+                return Ok(1);
+            }
+            let at = at.min(*len);
+            let new_len = checked_len((*len).checked_add(count).ok_or_else(|| {
+                AudioError::InvalidOperation("編集後の音声が長すぎます".to_owned())
+            })?)?;
+            let moved = count + (*len - at);
+            for (channel, copied) in clip.channels_mut().iter_mut().zip(clipboard.iter()) {
+                channel.splice(at..at, copied.iter().copied());
             }
             *len = new_len;
             Ok(cost(moved))
@@ -446,6 +401,8 @@ impl OpState {
             | EditOp::Delete { .. }
             | EditOp::InsertSilence { .. }
             | EditOp::InsertCopy { .. }
+            | EditOp::Copy { .. }
+            | EditOp::Paste { .. }
             | EditOp::SwapChannels => unreachable!(),
         }
     }
@@ -895,6 +852,21 @@ mod tests {
         let mut job = RenderJob::new(&source, &edits);
         while !job.step(1).unwrap() {}
         assert_eq!(job.finish().unwrap(), whole);
+    }
+
+    #[test]
+    fn copy_paste_reproduces_audio_before_delete() {
+        let source = stereo();
+        let edits = EditList {
+            ops: vec![
+                EditOp::Copy { start: 0, end: 2 },
+                EditOp::Delete { start: 0, end: 2 },
+                EditOp::Paste { at: 2 },
+            ],
+        };
+        let out = render(&source, &edits).unwrap();
+        assert_eq!(out.channel(0), Some(&[0.3, 0.4, 0.1, 0.2][..]));
+        assert_eq!(out.channel(1), Some(&[-0.3, -0.4, -0.1, -0.2][..]));
     }
 
     #[test]

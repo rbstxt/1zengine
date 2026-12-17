@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use ez_core::{Project, Timeline};
+use ez_core::{EditList, Project, Timeline};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 
@@ -12,11 +12,12 @@ use crate::{
     transport::Transport,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct MusicKey {
     generation: u64,
     index: usize,
     file: String,
+    edits: EditList,
 }
 
 struct DecodeSuccess {
@@ -163,15 +164,16 @@ impl AppAudio {
             }
             return;
         };
-        let file = project
+        let (file, edits) = project
             .sounds
             .get(index)
-            .map(|sound| sound.file.clone())
+            .map(|sound| (sound.file.clone(), sound.edits.clone()))
             .unwrap_or_default();
         let key = MusicKey {
             generation,
             index,
             file,
+            edits: edits.clone(),
         };
         if self.key.as_ref() == Some(&key) {
             return;
@@ -189,6 +191,7 @@ impl AppAudio {
         let Some(context) = self.context() else {
             return;
         };
+        let context = context.clone();
         let array = js_sys::Uint8Array::from(&bytes[..]);
         let promise = match context.decode_audio_data(&array.buffer()) {
             Ok(promise) => promise,
@@ -202,10 +205,10 @@ impl AppAudio {
         let repaint = self.repaint.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let decoded = match JsFuture::from(promise).await {
-                Ok(value) => value
-                    .dyn_into::<web_sys::AudioBuffer>()
-                    .map_err(|value| format!("曲の復号結果が不正です: {value:?}"))
-                    .map(make_decoded),
+                Ok(value) => match value.dyn_into::<web_sys::AudioBuffer>() {
+                    Ok(buffer) => make_decoded(buffer, &edits, &context),
+                    Err(value) => Err(format!("曲の復号結果が不正です: {value:?}")),
+                },
                 Err(error) => Err(format!("曲を復号できませんでした: {error:?}")),
             };
             *pending_outcome.borrow_mut() = Some(decoded);
@@ -466,7 +469,49 @@ impl Drop for AppAudio {
     }
 }
 
-fn make_decoded(buffer: web_sys::AudioBuffer) -> DecodeSuccess {
+fn render_edited_buffer(
+    buffer: &web_sys::AudioBuffer,
+    edits: &EditList,
+    context: &web_sys::AudioContext,
+) -> Result<web_sys::AudioBuffer, String> {
+    let frames = buffer.length() as usize;
+    let channels = buffer.number_of_channels().clamp(1, 2) as usize;
+    let mut planar = vec![vec![0.0; frames]; channels];
+    for (index, channel) in planar.iter_mut().enumerate() {
+        buffer
+            .copy_from_channel_with_start_in_channel(channel, index as i32, 0)
+            .map_err(|error| format!("曲の音声を読めませんでした: {error:?}"))?;
+    }
+    let clip = ez_audio::AudioClip::new(buffer.sample_rate() as u32, planar)
+        .map_err(|error| error.to_string())?;
+    let rendered = ez_audio::render(&clip, edits)
+        .map_err(|error| format!("曲の編集を適用できませんでした: {error}"))?;
+    let out = context
+        .create_buffer(
+            rendered.channel_count() as u32,
+            rendered.frame_count().min(u32::MAX as usize) as u32,
+            rendered.sample_rate() as f32,
+        )
+        .map_err(|error| format!("編集した曲を用意できませんでした: {error:?}"))?;
+    for channel in 0..rendered.channel_count() {
+        if let Some(samples) = rendered.channel(channel) {
+            out.copy_to_channel(samples, channel as i32)
+                .map_err(|error| format!("編集した曲を写せませんでした: {error:?}"))?;
+        }
+    }
+    Ok(out)
+}
+
+fn make_decoded(
+    buffer: web_sys::AudioBuffer,
+    edits: &EditList,
+    context: &web_sys::AudioContext,
+) -> Result<DecodeSuccess, String> {
+    let buffer = if edits.is_empty() {
+        buffer
+    } else {
+        render_edited_buffer(&buffer, edits, context)?
+    };
     let channel_count = buffer.number_of_channels().clamp(1, 2) as usize;
     let frames = buffer.length() as usize;
     let duration = frames as f64 / f64::from(buffer.sample_rate().max(1.0));

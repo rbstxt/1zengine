@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, mpsc};
 
-use ez_core::{Project, Timeline};
-use rw_native_audio::{AudioBackend, DecodedSound, NativeAudioEngine, VoiceId, decode_audio};
+use ez_core::{EditList, Project, Timeline};
+use rw_native_audio::{AudioBackend, DecodedSound, NativeAudioEngine, VoiceId};
 
 use crate::{
     archive::Assets,
@@ -14,11 +14,12 @@ use crate::{
 const SOUND_ID: &str = "timeline-music";
 const TARGET_ID: &str = "timeline";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct MusicKey {
     generation: u64,
     index: usize,
     file: String,
+    edits: EditList,
 }
 
 struct DecodeResult {
@@ -28,6 +29,39 @@ struct DecodeResult {
 struct NativePlayback {
     voice: VoiceId,
     clock: AudioClock,
+}
+
+fn decode_project_sound(
+    bytes: &[u8],
+    extension: Option<&str>,
+    edits: &EditList,
+) -> Result<DecodedSound, String> {
+    let clip = ez_audio::decode_audio(bytes, extension)
+        .map_err(|error| format!("曲を復号できませんでした: {error}"))?;
+    let clip = if edits.is_empty() {
+        clip
+    } else {
+        ez_audio::render(&clip, edits)
+            .map_err(|error| format!("曲の編集を適用できませんでした: {error}"))?
+    };
+    let channels = clip.channel_count();
+    let frames = clip.frame_count();
+    let mut samples = Vec::with_capacity(frames * channels);
+    for frame in 0..frames {
+        for channel in 0..channels {
+            samples.push(
+                clip.channel(channel)
+                    .and_then(|samples| samples.get(frame))
+                    .copied()
+                    .unwrap_or(0.0),
+            );
+        }
+    }
+    Ok(DecodedSound::new(
+        clip.sample_rate(),
+        channels as u16,
+        samples,
+    ))
 }
 
 pub struct AppAudio {
@@ -77,15 +111,16 @@ impl AppAudio {
             }
             return;
         };
-        let file = project
+        let (file, edits) = project
             .sounds
             .get(index)
-            .map(|sound| sound.file.clone())
+            .map(|sound| (sound.file.clone(), sound.edits.clone()))
             .unwrap_or_default();
         let key = MusicKey {
             generation,
             index,
             file,
+            edits: edits.clone(),
         };
         if self.key.as_ref() == Some(&key) {
             return;
@@ -109,8 +144,7 @@ impl AppAudio {
         let (tx, rx) = mpsc::channel();
         let repaint = self.repaint.clone();
         std::thread::spawn(move || {
-            let decoded = decode_audio(&bytes, extension.as_deref())
-                .map_err(|error| format!("曲を復号できませんでした: {error}"));
+            let decoded = decode_project_sound(&bytes, extension.as_deref(), &edits);
             let sound = decoded.map(|sound| {
                 let waveform = WaveformPeaks::from_interleaved(
                     sound.sample_rate,

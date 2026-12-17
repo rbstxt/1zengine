@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ez-audio = { path = "../ez-audio" }
 ez-core.workspace = true
 ez-file = { path = "../ez-file" }
 serde.workspace = true
