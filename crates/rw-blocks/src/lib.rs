@@ -1198,8 +1198,7 @@ impl Editor {
     /// listing blocks that no longer exist (or missing new ones). Centralising it makes that
     /// impossible to forget.
     fn rebuild_layout(&mut self, ctx: &Context, state: &AppState, palette: Palette) {
-        // 変わっていない脚本とブロックは前回の配置から引き当てる。
-        let rebuilt = Layout::build_reusing(
+        self.layout = Layout::build_with_flatten(
             ctx,
             &self.workspace,
             &self.definitions,
@@ -1208,20 +1207,9 @@ impl Editor {
             |block, arg| toolbox::menu_options(&self.workspace, state, block, arg),
             None,
             self.flatten,
-            Some((&self.layout, [None, None])),
         );
-        let keep_old = rebuilt.all_scripts_reused
-            && rebuilt.scripts.len() == self.layout.scripts.len()
-            && rebuilt
-                .scripts
-                .iter()
-                .zip(&self.layout.scripts)
-                .all(|(a, b)| a.root == b.root);
-        if !keep_old {
-            self.layout = rebuilt;
-            self.search_generation = self.search_generation.wrapping_add(1);
-        }
         self.layout_dirty = false;
+        self.search_generation = self.search_generation.wrapping_add(1);
     }
 
     /// Adopt a layout that was built separately (drag/snap paths translate an existing one for

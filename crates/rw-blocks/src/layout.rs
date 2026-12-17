@@ -354,8 +354,6 @@ pub(crate) struct Layout {
     pub(crate) text: Arc<TextScene>,
     pub(crate) fallback_images: Vec<ImageInstance>,
     spatial: SpatialGrid,
-    /// 全脚本が前回の配置そのままだったときだけ立つ。前回の配置をそのまま残せる。
-    pub(crate) all_scripts_reused: bool,
 }
 
 /// Transient path fills, kept in the original draw order and reused while the scene is unchanged.
@@ -676,7 +674,6 @@ impl Layout {
             fallback_images,
             // ドラッグ中の配置は空間索引では探さないので作らない。
             spatial: SpatialGrid::default(),
-            all_scripts_reused: false,
         })
     }
 
@@ -732,7 +729,6 @@ impl Layout {
             text: Arc::new(TextScene::default()),
             fallback_images: Vec::new(),
             spatial: SpatialGrid::default(),
-            all_scripts_reused: false,
         };
 
         let mut solid = SolidBatch {
@@ -773,58 +769,15 @@ impl Layout {
             format!("{:?}", text_style.weight).hash(&mut hasher);
             hasher.finish()
         };
-        // 指紋を先に全部求めておく。脚本ごとの再利用は根の指紋で判定できる。
         let mut fingerprints: FxHashMap<&str, u64> = FxHashMap::default();
-        if previous.is_some() {
-            let mut seen: FxHashSet<&str> = FxHashSet::default();
-            let mut stack: Vec<(&str, bool)> = workspace
-                .roots
-                .iter()
-                .rev()
-                .map(|root| (root.as_str(), false))
-                .collect();
-            while let Some((id, ready)) = stack.pop() {
-                if fingerprints.contains_key(id) {
-                    continue;
-                }
-                let Some(block) = workspace.blocks.get(id) else {
-                    continue;
-                };
-                if ready {
-                    let fingerprint = measure_fingerprint(salt, block, &fingerprints);
-                    fingerprints.insert(id, fingerprint);
-                    continue;
-                }
-                if !seen.insert(id) {
-                    continue;
-                }
-                stack.push((id, true));
-                for child in block
-                    .inputs
-                    .values()
-                    .filter_map(|input| input.visible())
-                    .chain(block.next.iter())
-                {
-                    let child = child.as_str();
-                    if !fingerprints.contains_key(child) && !seen.contains(child) {
-                        stack.push((child, false));
-                    }
-                }
-            }
-        }
 
-        let mut appended_scripts = 0usize;
         for root in &workspace.roots {
             if let Some((old, changed)) = previous
                 && let Some(index) = old.script_index_of(root)
                 && !changed.contains(&Some(index))
                 && old.scripts[index].root == *root
-                && old.block(root).is_some_and(|placed| {
-                    fingerprints.get(root.as_str()) == Some(&placed.fingerprint)
-                })
             {
                 result.append_script(old, index, &mut solid, &mut text_scene, &mut string_ids);
-                appended_scripts += 1;
                 continue;
             }
             let mut pending: Vec<(&str, bool)> = vec![(root.as_str(), false)];
@@ -839,9 +792,7 @@ impl Layout {
                 };
                 if ready {
                     visiting.remove(id);
-                    let fingerprint = fingerprints.get(id).copied().unwrap_or_else(|| {
-                        measure_fingerprint(salt, block, &fingerprints)
-                    });
+                    let fingerprint = measure_fingerprint(salt, block, &fingerprints);
                     fingerprints.insert(id, fingerprint);
                     let reused = previous
                         .and_then(|(old, _)| old.block(id))
@@ -1293,8 +1244,6 @@ impl Layout {
         result.solid = Arc::new(solid);
         result.text = Arc::new(text_scene);
         result.spatial = SpatialGrid::build(&result.scripts);
-        result.all_scripts_reused =
-            appended_scripts == workspace.roots.len() && !workspace.roots.is_empty();
         result
     }
 

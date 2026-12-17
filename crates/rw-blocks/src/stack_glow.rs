@@ -214,11 +214,8 @@ impl StackGlow {
                 translation = view.origin.to_vec2();
                 view = local_view;
                 clip = Rect::EVERYTHING;
-                // 広い塊の影は解像度を落として作る。ぼかしの輪郭なので見た目はほぼ変わらない。
-                let area = raster_size.x * raster_size.y;
-                if area > 262_144.0 {
-                    raster_factor = (262_144.0 / area).sqrt().clamp(0.25, 1.0);
-                }
+                // 影はぼけているので1/4の解像度で描き、表示時に線形補間で拡大する。
+                raster_factor = 0.25;
             } else {
                 bounds = bounds.translate(view.origin.to_vec2());
                 for (rect, _) in &mut placed {
