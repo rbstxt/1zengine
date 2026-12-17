@@ -315,7 +315,7 @@ fn main() {
     let ctx = egui::Context::default();
     theme.install(&ctx);
     let mut cases: Vec<Value> = Vec::new();
-    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+    let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
         cases.clear();
         let mut add = |name: String, xml: &str, definitions: &str| {
             let report = rw_blocks::layout_report(ui.ctx(), &theme, xml, definitions)
@@ -347,7 +347,7 @@ fn main() {
             );
         }
     });
-    output.textures_delta.clear();
+    full.textures_delta.clear();
     std::fs::write(output, serde_json::to_vec(&cases).expect("JSON にできる"))
         .expect("書き出せません");
 }
