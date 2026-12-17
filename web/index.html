@@ -98,7 +98,14 @@ if (innerWidth < 760 || innerHeight < 480) {
       show('WebGPUのアダプターを取得できませんでした。ブラウザーとOSを更新し、GPUを使える環境で開いてください。');
     } else {
       const wasm = await import('./pkg/ez_app.js');
-      const bytes = await readWasm(new URL('./pkg/ez_app_bg.wasm', import.meta.url));
+      const compressed = 'DecompressionStream' in window;
+      const wasmUrl = new URL(`./pkg/ez_app_bg.wasm${compressed ? '.gz' : ''}`, import.meta.url);
+      let bytes = await readWasm(wasmUrl);
+      if (compressed) {
+        progress.textContent = '展開しています';
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+        bytes = await new Response(stream).arrayBuffer();
+      }
       progress.textContent = '起動しています';
       await wasm.default(bytes);
       await wasm.start('ez-canvas');
