@@ -945,6 +945,14 @@ impl<'a> Emit<'a> {
             }
             return at;
         }
+        if self.ty(expr) == Ty::Num {
+            let cond = self.emit_num(expr);
+            return if on_true {
+                self.jump_if(cond)
+            } else {
+                self.jump_if_not(cond)
+            };
+        }
         if let Some(cond) = self.val_branch(expr) {
             let at = self.code.ops.len();
             if on_true {
@@ -963,11 +971,19 @@ impl<'a> Emit<'a> {
     }
 
     fn val_branch(&mut self, expr: &Expr) -> Option<u16> {
-        if !matches!(expr, Expr::Read { .. } | Expr::Arg { .. }) || self.const_cond(expr).is_some()
-        {
+        if self.const_cond(expr).is_some() {
             return None;
         }
-        Some(self.emit_val(expr))
+        match expr {
+            Expr::Read { .. }
+            | Expr::Arg { .. }
+            | Expr::Text { .. }
+            | Expr::Binary {
+                kind: BinaryOp::Join | BinaryOp::LetterOf,
+                ..
+            } => Some(self.emit_val(expr)),
+            _ => None,
+        }
     }
 
     fn emit_cond(&mut self, expr: &Expr) -> u16 {
