@@ -144,7 +144,7 @@ impl<'a> Oracle<'a> {
             costumes,
             out: Vec::new(),
             steps: INIT_STEP_LIMIT,
-            step_kind: "初期化",
+            step_kind: "initialization",
         };
         let init: &'a [Block] = &project.init;
         oracle.exec_blocks(init, &mut Frame::new())?;
@@ -158,7 +158,7 @@ impl<'a> Oracle<'a> {
         self.effects = Effects::default();
         self.clock = self.clock_data.at(seconds);
         self.steps = FRAME_STEP_LIMIT;
-        self.step_kind = "フレーム";
+        self.step_kind = "frame";
         self.out.clear();
         let frame_blocks: &'a [Block] = &self.project.frame;
         self.exec_blocks(frame_blocks, &mut Frame::new())?;
@@ -187,7 +187,7 @@ impl<'a> Oracle<'a> {
     fn error(&self, block: Option<BlockId>) -> RuntimeError {
         RuntimeError {
             block,
-            message: format!("{}の実行回数が多すぎます", self.step_kind),
+            message: format!("Too many {} executions", self.step_kind),
         }
     }
 

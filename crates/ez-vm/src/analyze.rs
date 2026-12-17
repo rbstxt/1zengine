@@ -126,7 +126,7 @@ fn build_symbols(project: &Project, sem: &mut Sem) {
         if sem.global_names.contains_key(&var.name) {
             sem.diags.push(Diagnostic::new(
                 None,
-                format!("名前「{}」が重複しています", var.name),
+                format!("Duplicate name: {}", var.name),
             ));
         }
         let kind = match var.kind {
@@ -135,7 +135,7 @@ fn build_symbols(project: &Project, sem: &mut Sem) {
                 if len > u32::MAX as usize {
                     sem.diags.push(Diagnostic::new(
                         None,
-                        format!("配列「{}」が大きすぎます", var.name),
+                        format!("Array '{}' is too large", var.name),
                     ));
                     GKind::Array(0)
                 } else {
@@ -162,7 +162,7 @@ fn build_symbols(project: &Project, sem: &mut Sem) {
             if !matches!(global.kind, GKind::Scalar) {
                 sem.diags.push(Diagnostic::new(
                     None,
-                    format!("「{name}」は数値の変数である必要があります"),
+                    format!("'{name}' must be a numeric variable"),
                 ));
             } else {
                 global.init_num = value;
@@ -188,7 +188,7 @@ fn build_symbols(project: &Project, sem: &mut Sem) {
         if sem.func_names.contains_key(&func.name) {
             sem.diags.push(Diagnostic::new(
                 None,
-                format!("名前「{}」が重複しています", func.name),
+                format!("Duplicate name: {}", func.name),
             ));
         } else {
             sem.func_names.insert(func.name.clone(), index);
@@ -203,10 +203,7 @@ fn locals_of(func: &Function, diags: &mut Vec<Diagnostic>) -> Vec<Local> {
     let mut out = Vec::new();
     let mut push = |name: &str, kind: LocalKind, out: &mut Vec<Local>| {
         if names.contains_key(name) {
-            diags.push(Diagnostic::new(
-                None,
-                format!("名前「{name}」が重複しています"),
-            ));
+            diags.push(Diagnostic::new(None, format!("Duplicate name: {name}")));
         } else {
             names.insert(name.to_string(), out.len());
         }
@@ -284,13 +281,19 @@ fn walk_stmt(block: &Block, func: Option<usize>, project: &Project, sem: &mut Se
                     }
                     let target = &project.functions[callee];
                     if args.len() != target.params.len() {
-                        sem.diag(id, format!("関数「{function}」の引数の数が違います"));
+                        sem.diag(
+                            id,
+                            format!("Function '{function}' has the wrong number of arguments"),
+                        );
                     }
                     if outputs.len() != target.outputs.len() {
-                        sem.diag(id, format!("関数「{function}」の出力の数が違います"));
+                        sem.diag(
+                            id,
+                            format!("Function '{function}' has the wrong number of outputs"),
+                        );
                     }
                 }
-                None => sem.diag(id, format!("関数「{function}」は定義されていません")),
+                None => sem.diag(id, format!("Function '{function}' is not defined")),
             }
             for arg in args {
                 walk_expr(arg, func, id, sem);
@@ -307,13 +310,19 @@ fn walk_stmt(block: &Block, func: Option<usize>, project: &Project, sem: &mut Se
             if args.len() > builtin.params().len() {
                 sem.diag(
                     id,
-                    format!("標準ブロック {} の引数の数が違います", builtin.label()),
+                    format!(
+                        "Builtin block {} has the wrong number of arguments",
+                        builtin.label()
+                    ),
                 );
             }
             if outputs.len() != builtin.outputs().len() {
                 sem.diag(
                     id,
-                    format!("標準ブロック {} の出力の数が違います", builtin.label()),
+                    format!(
+                        "Builtin block {} has the wrong number of outputs",
+                        builtin.label()
+                    ),
                 );
             }
             for arg in args.iter().flatten() {
@@ -348,7 +357,7 @@ fn check_choices(builtin: Builtin, args: &[Option<Expr>], id: BlockId, sem: &mut
         if !allowed.contains(&value.as_str()) {
             sem.diag(
                 id,
-                format!("標準ブロック {label} の種類「{value}」は使えません"),
+                format!("Builtin block {label} cannot use kind '{value}'"),
             );
         }
     };
@@ -370,7 +379,7 @@ fn walk_expr(expr: &Expr, func: Option<usize>, id: BlockId, sem: &mut Sem) {
         Expr::Read { place } => check_place(place, false, func, id, sem),
         Expr::Arg { name } => {
             if !param_exists(sem, func, name) {
-                sem.diag(id, format!("引数「{name}」は定義されていません"));
+                sem.diag(id, format!("Argument '{name}' is not defined"));
             }
         }
         Expr::Binary { a, b, .. } => {
@@ -396,14 +405,14 @@ fn param_exists(sem: &Sem, func: Option<usize>, name: &str) -> bool {
 fn expect_list(name: &str, id: BlockId, sem: &mut Sem) {
     match sem.global_names.get(name).copied() {
         Some(index) if matches!(sem.globals[index].kind, GKind::List) => {}
-        Some(_) => sem.diag(id, format!("「{name}」はリストではありません")),
-        None => sem.diag(id, format!("変数「{name}」は定義されていません")),
+        Some(_) => sem.diag(id, format!("'{name}' is not a list")),
+        None => sem.diag(id, format!("Variable '{name}' is not defined")),
     }
 }
 
 fn check_place(place: &Place, allow_whole: bool, func: Option<usize>, id: BlockId, sem: &mut Sem) {
     let Some(loc) = lookup(sem, func, &place.var) else {
-        sem.diag(id, format!("変数「{}」は定義されていません", place.var));
+        sem.diag(id, format!("Variable '{}' is not defined", place.var));
         return;
     };
     match loc {
@@ -414,13 +423,13 @@ fn check_place(place: &Place, allow_whole: bool, func: Option<usize>, id: BlockI
                     if place.index.is_some() {
                         sem.diag(
                             id,
-                            format!("「{}」は配列ではないので添字を使えません", place.var),
+                            format!("'{}' is not an array, so it cannot use an index", place.var),
                         );
                     }
                 }
                 GKind::Array(_) | GKind::List => {
                     if place.index.is_none() && !allow_whole {
-                        sem.diag(id, format!("配列「{}」の添字がありません", place.var));
+                        sem.diag(id, format!("Array '{}' requires an index", place.var));
                     }
                 }
             }
@@ -430,7 +439,7 @@ fn check_place(place: &Place, allow_whole: bool, func: Option<usize>, id: BlockI
             if place.index.is_some() {
                 sem.diag(
                     id,
-                    format!("「{}」は配列ではないので添字を使えません", place.var),
+                    format!("'{}' is not an array, so it cannot use an index", place.var),
                 );
             }
         }
@@ -446,7 +455,7 @@ fn walk_index(expr: &Expr, func: Option<usize>, id: BlockId, sem: &mut Sem) {
         Expr::Read { place } => check_place(place, false, func, id, sem),
         Expr::Arg { name } => {
             if !param_exists(sem, func, name) {
-                sem.diag(id, format!("引数「{name}」は定義されていません"));
+                sem.diag(id, format!("Argument '{name}' is not defined"));
             }
         }
         Expr::Binary { a, b, .. } => {
@@ -460,7 +469,7 @@ fn walk_index(expr: &Expr, func: Option<usize>, id: BlockId, sem: &mut Sem) {
 
 fn check_batch_place(place: &Place, func: Option<usize>, id: BlockId, sem: &mut Sem) {
     let Some(loc) = lookup(sem, func, &place.var) else {
-        sem.diag(id, format!("変数「{}」は定義されていません", place.var));
+        sem.diag(id, format!("Variable '{}' is not defined", place.var));
         return;
     };
     let ok = match loc {
@@ -470,7 +479,7 @@ fn check_batch_place(place: &Place, func: Option<usize>, id: BlockId, sem: &mut 
     if !ok {
         sem.diag(
             id,
-            "標準ブロック Batch Easing の出力先は配列かリストにしてください",
+            "The output of builtin block Batch Easing must be an array or a list",
         );
     }
     if let Some(index) = &place.index {
@@ -519,7 +528,7 @@ fn dfs(
                     seen[func] = true;
                     sem.diag(
                         Option::<BlockId>::None,
-                        format!("関数「{}」は再帰しています", project.functions[func].name),
+                        format!("Function '{}' is recursive", project.functions[func].name),
                     );
                 }
             }
@@ -670,7 +679,7 @@ fn flow_stmt(
                 && !state.stack.contains(&callee)
             {
                 if state.stack.len() >= FLOW_DEPTH_LIMIT {
-                    let message = "関数の呼び出しが深すぎます".to_string();
+                    let message = "Function calls are too deep".to_string();
                     if !sem.diags.iter().any(|diag| diag.message == message) {
                         sem.diag(id, message);
                     }
@@ -799,7 +808,7 @@ fn record_read(event: ReadEvent, sem: &mut Sem, state: &mut FlowState) {
     } else {
         sem.diag(
             event.block,
-            format!("変数「{}」は代入される前に読まれています", event.name),
+            format!("Variable '{}' is read before it is assigned", event.name),
         );
     }
 }
@@ -869,7 +878,7 @@ fn infer(project: &Project, sem: &mut Sem) {
         if global.camera && global.ty != Ty::Num {
             sem.diags.push(Diagnostic::new(
                 None,
-                format!("「{}」は数値の変数である必要があります", global.name),
+                format!("'{}' must be a numeric variable", global.name),
             ));
             global.ty = Ty::Num;
         }
@@ -1119,7 +1128,7 @@ fn allocate(sem: &mut Sem) {
         }
     }
     if num_need > u64::from(u32::MAX) || val_need > u64::from(u32::MAX) {
-        sem.diags.push(Diagnostic::new(None, "変数が多すぎます"));
+        sem.diags.push(Diagnostic::new(None, "Too many variables"));
         return;
     }
     let mut nums = 0_u32;

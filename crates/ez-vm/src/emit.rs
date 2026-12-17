@@ -234,7 +234,7 @@ impl<'a> Emit<'a> {
 
     fn lower(&mut self) {
         if self.project.functions.len() > usize::from(u16::MAX) + 1 {
-            self.diags.push(Diagnostic::new(None, "関数が多すぎます"));
+            self.diags.push(Diagnostic::new(None, "Too many functions"));
         }
         for index in 0..self.project.functions.len() {
             self.emit_func(index);
@@ -254,7 +254,8 @@ impl<'a> Emit<'a> {
             || self.n_total > u64::from(u16::MAX)
             || self.v_total > u64::from(u16::MAX)
         {
-            self.diags.push(Diagnostic::new(None, "式が大きすぎます"));
+            self.diags
+                .push(Diagnostic::new(None, "Expression is too large"));
         }
         self.code.nregs = u16::try_from(self.n_total).unwrap_or(u16::MAX);
         self.code.vregs = u16::try_from(self.v_total).unwrap_or(u16::MAX);
@@ -330,7 +331,7 @@ impl<'a> Emit<'a> {
     fn table_index(&mut self, len: usize, label: &str) -> u16 {
         if len > usize::from(u16::MAX) {
             self.diags
-                .push(Diagnostic::new(None, format!("{label}が多すぎます")));
+                .push(Diagnostic::new(None, format!("Too many {label}")));
             return u16::MAX;
         }
         len as u16
@@ -2566,7 +2567,7 @@ impl<'a> Emit<'a> {
             Builtin::Arc => DRAW_ARC,
             _ => DRAW_SHAPE,
         };
-        let index = self.table_index(self.code.draws.len(), "描画ブロック");
+        let index = self.table_index(self.code.draws.len(), "draw blocks");
         self.code.draws.push(DrawInst {
             block: id.0,
             op,

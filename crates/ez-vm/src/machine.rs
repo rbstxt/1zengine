@@ -221,7 +221,7 @@ impl Machine {
         self.effects = Effects::default();
         self.clock = self.program.clock.at(seconds);
         self.steps = self.frame_step_limit;
-        self.step_kind = "フレーム";
+        self.step_kind = "frame";
     }
 
     /// 直前のフレーム（まだフレームが無ければ `init` の直後）の値。添字は 1 から。
@@ -319,7 +319,7 @@ impl Machine {
             },
             steps: FRAME_STEP_LIMIT,
             frame_step_limit: FRAME_STEP_LIMIT,
-            step_kind: "初期化",
+            step_kind: "initialization",
             bezier_cache: None,
             trig_cache: [(0.0f64.to_bits(), 1.0, 0.0); 8],
             trig_cache_len: 1,
@@ -1997,7 +1997,7 @@ impl Machine {
         }
         self.diags.push(Diagnostic::new(
             Some(BlockId(block)),
-            format!("コスチューム「{name}」が見つかりません"),
+            format!("Costume '{name}' not found"),
         ));
     }
 
@@ -2254,14 +2254,14 @@ impl Machine {
     fn step_error(&self, ip: u32) -> RuntimeError {
         RuntimeError {
             block: self.block_at(ip),
-            message: format!("{}の実行回数の上限を超えました", self.step_kind),
+            message: format!("Exceeded the {} execution limit", self.step_kind),
         }
     }
 
     fn internal(&self, ip: u32) -> RuntimeError {
         RuntimeError {
             block: self.block_at(ip),
-            message: "内部エラーです".into(),
+            message: "Internal error".into(),
         }
     }
 
