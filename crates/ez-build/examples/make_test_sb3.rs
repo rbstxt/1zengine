@@ -1469,6 +1469,33 @@ fn shared_effect_case() -> Project {
     project
 }
 
+fn hsva_state_case() -> Project {
+    let mut project = base_project("hsvastate", vec![]);
+    let hsva = |id: u32, x: f64, h: f64| {
+        builtin(
+            id,
+            Builtin::HsvaQueue,
+            vec![
+                Some(num(x)),
+                Some(num(0.0)),
+                Some(num(90.0)),
+                Some(num(40.0)),
+                Some(txt("Red")),
+                Some(boolean(true)),
+                Some(boolean(false)),
+                Some(num(h)),
+                Some(num(100.0)),
+                Some(num(100.0)),
+                Some(num(0.0)),
+            ],
+            Vec::new(),
+        )
+    };
+    // 黄緑では v167 を負に置き、赤紫では置かない道に入る。赤紫の色が前の値を引き継ぐことを確かめる。
+    project.init = vec![hsva(1, -40.0, 20.0), hsva(2, 40.0, 90.0)];
+    project
+}
+
 fn camera_cache_case() -> Project {
     let mut project = base_project("cameracache", vec![]);
     project.init = vec![
@@ -3528,6 +3555,7 @@ fn main() {
         shared_effect_case(),
         draw_edges_case(),
         camera_cache_case(),
+        hsva_state_case(),
     ];
     for project in &cases {
         let name = project.name.clone();
