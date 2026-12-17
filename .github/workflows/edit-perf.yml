@@ -34,7 +34,11 @@ jobs:
           git fetch --depth=1 origin "$BASE"
           cp crates/ez-blocks/src/edit_bench.rs "$RUNNER_TEMP/"
           for revision in "$BASE" HEAD; do
-            git restore --source="$revision" -- crates/ez-blocks/src crates/rw-blocks/src crates/rw-paint/src
+            git restore --source="$revision" --worktree -- crates Cargo.toml Cargo.lock
+            # 基準版にないファイルが残ると古い版で組めないため、基準版にあるものだけ残す。
+            git ls-tree -r --name-only "$revision" -- crates | sort > "$RUNNER_TEMP/keep.txt"
+            find crates -type f | sort > "$RUNNER_TEMP/have.txt"
+            comm -23 "$RUNNER_TEMP/have.txt" "$RUNNER_TEMP/keep.txt" | while read -r f; do rm -f "$f"; done
             cp "$RUNNER_TEMP/edit_bench.rs" crates/ez-blocks/src/
             lib=crates/ez-blocks/src/lib.rs
             if ! grep -q 'include!("edit_bench.rs")' "$lib"; then
