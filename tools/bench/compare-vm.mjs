@@ -186,6 +186,7 @@ const stepLimit = project(
   [clear('items')],
   [
     set('n', num(0)),
+    draw(num(0)),
     repeat(num(100), [
       addTo('n', num(1)),
       push('items', read('n')),
