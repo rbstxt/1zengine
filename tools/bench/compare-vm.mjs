@@ -182,7 +182,7 @@ const counterReuse = project(
   [
     repeat(num(3),[]),
     set('z',binary('lt',
-      binary('add',read('x'),read('y')),
+      binary('add',read('x'),read('x')),
       binary('div',num(0),num(0)))),
     draw(read('z')),
   ],
