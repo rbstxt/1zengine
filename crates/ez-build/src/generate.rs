@@ -148,6 +148,7 @@ struct FuncPlan {
     params: HashMap<String, ParamPlan>,
     locals: HashMap<String, LocalPlan>,
     outputs: HashMap<String, (String, String)>,
+    outputs_always_set: HashSet<String>,
     effect_writes: [bool; 7],
     draw_writes: bool,
     global_writes: HashSet<String>,
@@ -1045,6 +1046,107 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn expr_reads_var(expr: &Expr, name: &str) -> bool {
+        let mut places = Vec::new();
+        places_in_expr(expr, &mut places);
+        places.iter().any(|place| place.var == name)
+    }
+
+    fn stmts_read_var(stmts: &[Block], name: &str) -> bool {
+        fn place_index_reads(place: &Place, name: &str) -> bool {
+            place
+                .index
+                .as_ref()
+                .is_some_and(|index| Self::expr_reads_var(index, name))
+        }
+        stmts.iter().any(|block| match &block.stmt {
+            Stmt::Assign { to, value, .. } => {
+                place_index_reads(to, name) || Self::expr_reads_var(value, name)
+            }
+            Stmt::Push { value, .. } => Self::expr_reads_var(value, name),
+            Stmt::Clear { .. } | Stmt::Return | Stmt::Comment { .. } => false,
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                Self::expr_reads_var(cond, name)
+                    || Self::stmts_read_var(then, name)
+                    || Self::stmts_read_var(otherwise, name)
+            }
+            Stmt::Repeat { times, body } => {
+                Self::expr_reads_var(times, name) || Self::stmts_read_var(body, name)
+            }
+            Stmt::RepeatUntil { cond, body } => {
+                Self::expr_reads_var(cond, name) || Self::stmts_read_var(body, name)
+            }
+            Stmt::Call { args, outputs, .. } => {
+                args.iter().any(|arg| Self::expr_reads_var(arg, name))
+                    || outputs
+                        .iter()
+                        .any(|output| place_index_reads(&output.to, name))
+            }
+            Stmt::Builtin { args, outputs, .. } => {
+                args.iter()
+                    .flatten()
+                    .any(|arg| Self::expr_reads_var(arg, name))
+                    || outputs
+                        .iter()
+                        .any(|output| place_index_reads(&output.to, name))
+            }
+        })
+    }
+
+    fn stmts_have_return(stmts: &[Block]) -> bool {
+        stmts.iter().any(|block| match &block.stmt {
+            Stmt::Return => true,
+            Stmt::If {
+                then, otherwise, ..
+            } => Self::stmts_have_return(then) || Self::stmts_have_return(otherwise),
+            Stmt::Repeat { body, .. } | Stmt::RepeatUntil { body, .. } => {
+                Self::stmts_have_return(body)
+            }
+            _ => false,
+        })
+    }
+
+    /// 途中で初期値を読まず、全部の道で `Set` が最後に残る出力なら、呼び出し時の0は要らない。
+    fn output_always_overwritten(body: &[Block], name: &str) -> bool {
+        fn apply(stmts: &[Block], name: &str, mut guaranteed: bool) -> bool {
+            for block in stmts {
+                match &block.stmt {
+                    Stmt::Assign { to, how, .. } => {
+                        if to.var == name && matches!(how, Assign::Set) {
+                            guaranteed = true;
+                        }
+                    }
+                    Stmt::Call { outputs, .. } | Stmt::Builtin { outputs, .. } => {
+                        for output in outputs {
+                            if output.to.var == name && matches!(output.how, Assign::Set) {
+                                guaranteed = true;
+                            }
+                        }
+                    }
+                    Stmt::If {
+                        then, otherwise, ..
+                    } => {
+                        let then_end = apply(then, name, guaranteed);
+                        let else_end = apply(otherwise, name, guaranteed);
+                        guaranteed = then_end && else_end;
+                    }
+                    Stmt::Repeat { .. } | Stmt::RepeatUntil { .. } => {
+                        // 0回の道があるものとして残す。
+                    }
+                    _ => {}
+                }
+            }
+            guaranteed
+        }
+        !Self::stmts_have_return(body)
+            && !Self::stmts_read_var(body, name)
+            && apply(body, name, false)
+    }
+
     /// 関数の引数など、関数の中の名前の計画を作る。
     fn make_func_plans(&mut self, used: &HashSet<usize>) {
         let functions: Vec<Function> = self.project().functions.clone();
@@ -1143,11 +1245,18 @@ impl<'a> Gen<'a> {
                 };
                 outputs.insert(output.clone(), (id, name));
             }
+            let outputs_always_set = function
+                .outputs
+                .iter()
+                .filter(|output| Self::output_always_overwritten(&function.body, output))
+                .cloned()
+                .collect();
             plans.push(FuncPlan {
                 direct_params,
                 params,
                 locals,
                 outputs,
+                outputs_always_set,
                 effect_writes: [false; 7],
                 draw_writes: false,
                 global_writes: HashSet::new(),
@@ -3185,6 +3294,9 @@ impl<'a> Gen<'a> {
             }
         }
         for output_name in project_function.outputs.iter() {
+            if plan.outputs_always_set.contains(output_name) {
+                continue;
+            }
             let Some((id, name)) = plan.outputs.get(output_name) else {
                 continue;
             };
