@@ -143,11 +143,24 @@ pub(crate) fn layout_key(sem: &Sem) -> u128 {
 
 impl Program {
     pub fn compile(project: &Project) -> Result<Self, Vec<Diagnostic>> {
+        Self::compile_inner(project, u16::MAX)
+    }
+
+    #[cfg(feature = "oracle")]
+    #[doc(hidden)]
+    pub fn compile_with_fixed_num_limit(
+        project: &Project,
+        fixed_num_limit: u16,
+    ) -> Result<Self, Vec<Diagnostic>> {
+        Self::compile_inner(project, fixed_num_limit)
+    }
+
+    fn compile_inner(project: &Project, fixed_num_limit: u16) -> Result<Self, Vec<Diagnostic>> {
         let sem = crate::analyze::analyze(project);
         if !sem.diags.is_empty() {
             return Err(sem.diags);
         }
-        emit::emit(project, sem)
+        emit::emit(project, sem, fixed_num_limit)
     }
 }
 

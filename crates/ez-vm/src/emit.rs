@@ -63,8 +63,12 @@ struct Emit<'a> {
     hoisted_nums: Vec<Vec<(String, u16)>>,
 }
 
-pub(crate) fn emit(project: &Project, sem: Sem) -> Result<Program, Vec<Diagnostic>> {
-    let mut emit = Emit::new(project, &sem);
+pub(crate) fn emit(
+    project: &Project,
+    sem: Sem,
+    fixed_num_limit: u16,
+) -> Result<Program, Vec<Diagnostic>> {
+    let mut emit = Emit::new(project, &sem, fixed_num_limit);
     emit.lower();
     if !emit.diags.is_empty() {
         return Err(emit.diags);
@@ -97,11 +101,11 @@ fn camera_of(sem: &Sem) -> CameraSlots {
 }
 
 impl<'a> Emit<'a> {
-    fn new(project: &'a Project, sem: &'a Sem) -> Self {
+    fn new(project: &'a Project, sem: &'a Sem, fixed_num_limit: u16) -> Self {
         let (const_regs, const_values) = collect_consts(project);
         let const_count = const_values.len().min(usize::from(u16::MAX)) as u16;
         let scalar_slots = collect_scalar_slots(sem);
-        let available = usize::from(u16::MAX).saturating_sub(const_count as usize);
+        let available = usize::from(fixed_num_limit).saturating_sub(const_count as usize);
         let scalar_count = scalar_slots.len().min(available);
         let (text_regs, text_values) = collect_text_consts(project);
         let text_count = text_values.len().min(usize::from(u16::MAX)) as u16;

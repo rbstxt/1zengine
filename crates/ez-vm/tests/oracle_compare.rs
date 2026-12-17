@@ -934,6 +934,121 @@ fn reduced_project(project: &Project, times: &[f64]) -> Project {
     best
 }
 
+fn probe_shape(id: u32, x: Expr, y: f64) -> Block {
+    Block {
+        id: bid(id),
+        stmt: Stmt::Builtin {
+            builtin: Builtin::Shape,
+            args: vec![
+                Some(text_expr("Rect")),
+                Some(x),
+                Some(num_expr(y)),
+                Some(num_expr(0.0)),
+                Some(num_expr(10.0)),
+                Some(num_expr(90.0)),
+                Some(num_expr(0.0)),
+                Some(num_expr(50.0)),
+                Some(num_expr(100.0)),
+                Some(num_expr(0.0)),
+                Some(bool_expr(false)),
+            ],
+            outputs: vec![],
+        },
+    }
+}
+
+fn fixed_num_overflow_project() -> Project {
+    let vars = vec![scalar("n"), scalar("b")];
+    let init = vec![
+        Block {
+            id: bid(700),
+            stmt: Stmt::Assign {
+                to: place_expr("n", None),
+                how: Assign::Set,
+                value: num_expr(0.5),
+            },
+        },
+        Block {
+            id: bid(701),
+            stmt: Stmt::Assign {
+                to: place_expr("b", None),
+                how: Assign::Set,
+                value: bool_expr(true),
+            },
+        },
+    ];
+    let frame = vec![
+        probe_shape(
+            1,
+            binary(BinaryOp::Add, read_expr("n"), read_expr("b")),
+            0.0,
+        ),
+        probe_shape(
+            2,
+            binary(BinaryOp::Add, read_expr("b"), read_expr("n")),
+            10.0,
+        ),
+        probe_shape(
+            3,
+            binary(
+                BinaryOp::Add,
+                binary(BinaryOp::Lt, read_expr("n"), read_expr("b")),
+                num_expr(0.0),
+            ),
+            20.0,
+        ),
+        probe_shape(
+            4,
+            binary(
+                BinaryOp::Add,
+                binary(BinaryOp::Lt, read_expr("b"), read_expr("n")),
+                num_expr(0.0),
+            ),
+            30.0,
+        ),
+    ];
+    Project {
+        format: FORMAT,
+        name: "fixed-num-overflow".to_owned(),
+        stage: Stage {
+            width: 480,
+            height: 360,
+            fps: 60.0,
+        },
+        timeline: Timeline {
+            bpm: 120.0,
+            offset: 0.0,
+            end: 1.0,
+            music: None,
+            sync: vec![],
+            sections: vec![],
+            lyrics: vec![],
+        },
+        vars,
+        functions: vec![],
+        init,
+        frame,
+        costumes: vec![],
+        sounds: vec![],
+    }
+}
+
+#[test]
+fn mixed_direct_values_match_oracle_when_num_regs_overflow() {
+    let project = fixed_num_overflow_project();
+    let program =
+        Arc::new(Program::compile_with_fixed_num_limit(&project, 0).expect("overflow compile"));
+    let mut machine = Machine::new(program).expect("overflow init vm");
+    let mut oracle = Oracle::new(&project).expect("overflow init oracle");
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    machine.frame(0.0, &mut got).expect("overflow frame vm");
+    oracle.frame(0.0, &mut want).expect("overflow frame oracle");
+    if let Some(diff) = first_diff(&got, &want) {
+        panic!("固定数値レジスタを使い切ったときの混合値で差: {diff}");
+    }
+}
+
 #[test]
 fn random_projects_match_oracle_bit_exactly() {
     let times = [0.13, 1.37, 3.11];
