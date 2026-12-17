@@ -819,11 +819,20 @@ fn output_samples(project: &Project, names: &[&str]) -> Vec<Output> {
         .iter()
         .filter(|var| !matches!(var.kind, VarKind::List))
         .collect();
+    // 見本では tmp. で始まる変数を避け、無ければ今までどおり先頭を使う。
+    let preferred: Vec<_> = assignable
+        .iter()
+        .filter(|var| !var.name.starts_with("tmp."))
+        .copied()
+        .collect();
     names
         .iter()
         .enumerate()
         .map(|(index, name)| {
-            let target = assignable.get(index).copied();
+            let target = preferred
+                .get(index)
+                .copied()
+                .or_else(|| assignable.get(index).copied());
             Output {
                 to: Place {
                     var: target

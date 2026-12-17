@@ -1241,7 +1241,6 @@ fn set_time_range_in_blocks(
 mod tests {
     include!("edit_bench.rs");
     use super::*;
-    use crate::schema::builtin_opcode;
     use egui::{Context, Pos2, Rect, vec2};
     use ez_core::{
         Assign, BinaryOp, Builtin, FORMAT, Function, Output, Place, Stage, Timeline, Var, VarKind,
@@ -1378,7 +1377,7 @@ mod tests {
             workspace.blocks.insert(
                 block_ref(id),
                 rw_blocks::blocks_model::Block {
-                    opcode: builtin_opcode(Builtin::Easing, 0),
+                    opcode: crate::schema::builtin_opcode(Builtin::Easing, 0),
                     ..Default::default()
                 },
             );

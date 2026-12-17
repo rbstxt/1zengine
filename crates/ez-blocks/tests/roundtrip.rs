@@ -1108,6 +1108,46 @@ fn builtin_definitions_match_the_workspace_and_palette() {
 }
 
 #[test]
+fn builtin_labels_have_no_input_names() {
+    let project = sample_project();
+    let document = document_for_project(&project, &BTreeMap::new());
+    let definitions: Vec<serde_json::Value> =
+        serde_json::from_str(&document.definitions_json).unwrap();
+    for def in &definitions {
+        let kind = def["type"].as_str().unwrap_or_default();
+        if !kind.starts_with("ez_builtin_") {
+            continue;
+        }
+        let message = def["message0"].as_str().unwrap_or_default();
+        for word in [
+            "st + lt", " sv ", " ev ", "( x", ", y", " x1", " y1", " x2", " y2", "dir ", "size ",
+            "costume", "inner", "outer", "angle", "scale", " points", " | t ", "min ", "max ",
+            "value ", "| start", "| end",
+        ] {
+            assert!(!message.contains(word), "{kind} {message} に {word}");
+        }
+    }
+}
+
+#[test]
+fn palette_sample_output_avoids_tmp_vars() {
+    let mut project = single_builtin_project(Builtin::Easing, Vec::new());
+    project.vars = vec![
+        Var {
+            name: "tmp.341".to_owned(),
+            kind: VarKind::Scalar,
+        },
+        Var {
+            name: "score".to_owned(),
+            kind: VarKind::Scalar,
+        },
+    ];
+    let document = document_for_project(&project, &BTreeMap::new());
+    assert!(document.toolbox_xml.contains(r#"name="OUT0">score<"#));
+    assert!(!document.toolbox_xml.contains(r#"name="OUT0">tmp.341<"#));
+}
+
+#[test]
 fn conditional_values_and_output_modes_survive_edits() {
     for (builtin, values) in [
         (
