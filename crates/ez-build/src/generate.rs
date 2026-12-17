@@ -2516,8 +2516,14 @@ impl<'a> Gen<'a> {
                 SExpr::Num(60.0),
             ),
         ));
+        let any_fps = timeline
+            .sections
+            .iter()
+            .any(|section| section.fps.is_some_and(|fps| fps.is_finite() && fps > 0.0));
         out.push(self.set_temp(&section_var, SExpr::Num(0.0)));
-        out.push(self.set_temp(&secfps, SExpr::Num(0.0)));
+        if any_fps {
+            out.push(self.set_temp(&secfps, SExpr::Num(0.0)));
+        }
         for (i, section) in timeline.sections.iter().enumerate() {
             let in_range = s_and(
                 s_not(s_lt(beat_raw.clone(), SExpr::Num(section.start))),
@@ -2527,40 +2533,47 @@ impl<'a> Gen<'a> {
                 .fps
                 .filter(|fps| fps.is_finite() && *fps > 0.0)
                 .unwrap_or(0.0);
+            let mut then = vec![self.set_temp(&section_var, SExpr::Num((i + 1) as f64))];
+            if any_fps {
+                then.push(self.set_temp(&secfps, SExpr::Num(fps)));
+            }
             out.push(SStmt::If {
                 cond: s_and(s_eq(section_var.clone(), SExpr::Num(0.0)), in_range),
-                then: vec![
-                    self.set_temp(&section_var, SExpr::Num((i + 1) as f64)),
-                    self.set_temp(&secfps, SExpr::Num(fps)),
-                ],
+                then,
                 els: Vec::new(),
             });
         }
         out.push(self.set_temp(&sec_var, sec_raw.clone()));
-        out.push(SStmt::If {
-            cond: s_not(s_eq(secfps.clone(), SExpr::Num(0.0))),
-            then: vec![self.set_temp(
-                &sec_var,
-                s_div(
-                    s_math(
-                        ez_core::MathOp::Floor,
-                        s_mul(sec_raw.clone(), secfps.clone()),
+        if any_fps {
+            out.push(SStmt::If {
+                cond: s_not(s_eq(secfps.clone(), SExpr::Num(0.0))),
+                then: vec![self.set_temp(
+                    &sec_var,
+                    s_div(
+                        s_math(
+                            ez_core::MathOp::Floor,
+                            s_mul(sec_raw.clone(), secfps.clone()),
+                        ),
+                        secfps.clone(),
                     ),
-                    secfps.clone(),
+                )],
+                els: Vec::new(),
+            });
+        }
+        if any_fps {
+            out.push(self.set_temp(
+                &beat_var,
+                s_div(
+                    s_mul(
+                        s_sub(sec_var.clone(), SExpr::Num(timeline.offset)),
+                        SExpr::Num(timeline.bpm),
+                    ),
+                    SExpr::Num(60.0),
                 ),
-            )],
-            els: Vec::new(),
-        });
-        out.push(self.set_temp(
-            &beat_var,
-            s_div(
-                s_mul(
-                    s_sub(sec_var.clone(), SExpr::Num(timeline.offset)),
-                    SExpr::Num(timeline.bpm),
-                ),
-                SExpr::Num(60.0),
-            ),
-        ));
+            ));
+        } else {
+            out.push(self.set_temp(&beat_var, beat_raw.clone()));
+        }
         out.push(self.set_temp(&lyric_var, SExpr::Num(0.0)));
         let mut lyrics: Vec<(usize, &ez_core::Lyric)> =
             timeline.lyrics.iter().enumerate().collect();
