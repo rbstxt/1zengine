@@ -578,7 +578,12 @@ fn process_curve_input(
         )
     });
 
-    if escape && let Some(drag) = state.drag.take() {
+    // Escはeguiのドラッグ取り消しとして消費されることがある。そのときはドラッグIDの消失で気づく。
+    let drag_cancelled =
+        state.drag.is_some() && down && !released && ui.ctx().dragged_id() != Some(response.id);
+    if (escape || drag_cancelled)
+        && let Some(drag) = state.drag.take()
+    {
         for field in drag_fields(drag.target) {
             let before = field_value(&drag.original, *field);
             let now = field_value(&drag.current, *field);

@@ -485,7 +485,10 @@ impl<'a> Timeline<'a> {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
-        if escape {
+        // Escはeguiのドラッグ取り消しとして消費されることがある。そのときはドラッグIDの消失で気づく。
+        let drag_cancelled =
+            state.drag.is_some() && down && !released && ui.ctx().dragged_id() != Some(response.id);
+        if escape || drag_cancelled {
             cancel_interactions(state, &mut events);
         }
 
