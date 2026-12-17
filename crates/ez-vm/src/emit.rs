@@ -484,6 +484,10 @@ impl<'a> Emit<'a> {
         matches!(self.ty(expr), Ty::Num | Ty::Bool)
     }
 
+    fn join_numish(&self, expr: &Expr) -> bool {
+        matches!(self.ty(expr), Ty::Num | Ty::Any | Ty::Unknown)
+    }
+
     fn emit_num(&mut self, expr: &Expr) -> u16 {
         if let Some(value) = self.const_num(expr) {
             return self.imm_n(value);
@@ -651,8 +655,8 @@ impl<'a> Emit<'a> {
     fn emit_val_bin(&mut self, kind: BinaryOp, a: &Expr, b: &Expr) -> u16 {
         match kind {
             BinaryOp::Join => {
-                let a_num = self.numish(a);
-                let b_num = self.numish(b);
+                let a_num = self.join_numish(a);
+                let b_num = self.join_numish(b);
                 let a = if a_num {
                     self.emit_num(a)
                 } else {
