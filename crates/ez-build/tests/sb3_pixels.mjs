@@ -47,6 +47,11 @@ const frames = await page.evaluate(async ({sb3, labels, limits}) => {
   clearInterval(rt._steppingInterval); rt.frameLoop?.stop?.();
   renderer.resize(480, 360);
   rt.audioEngine?.audioContext?.suspend?.();
+  // SVG の絵は画像の読み込みを待ってから描けるようになる。待たずにスタンプすると何も描かれない。
+  for (let i = 0; i < 200; i++) {
+    if (renderer._allSkins.every(skin => !skin || skin._svgImageLoaded !== false)) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
 
   // 時計を手で進める。timer の元は runtime.currentMSecs。
   const stepMs = 1000 / 60;
@@ -54,12 +59,13 @@ const frames = await page.evaluate(async ({sb3, labels, limits}) => {
   rt.updateCurrentMSecs = function () { this.currentMSecs = nextMs; };
   rt.currentStepTime = stepMs;
   const clock = rt.ioDevices.clock;
+  const step = ms => { nextMs = ms; rt._step(); };
+
+  // 緑の旗もタイマーをリセットするので、作品自身のリセットを待つのは旗のあとから。
+  vm.greenFlag();
   let resetAt = null;
   const reset = clock.resetProjectTimer.bind(clock);
   clock.resetProjectTimer = () => { reset(); resetAt = rt.currentMSecs; };
-  const step = ms => { nextMs = ms; rt._step(); };
-
-  vm.greenFlag();
   for (let i = 0; resetAt === null; i++) {
     if (i > 3000) throw new Error('タイマーのリセットに届きません');
     step(nextMs + stepMs);
