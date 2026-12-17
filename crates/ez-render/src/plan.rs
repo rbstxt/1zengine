@@ -411,7 +411,7 @@ impl Renderer {
                 .filter(|p| p.texels() > 1)
                 .min_by(|a, b| cost(a).total_cmp(&cost(b)))
             else {
-                return Err("絵がアトラスに入りません");
+                return Err("The images do not fit in the atlas");
             };
             pic.reduce();
         };
@@ -474,7 +474,7 @@ impl Renderer {
         let mut worked = false;
         let complete: bool;
         {
-            let p = self.plan.as_mut().ok_or("計画がありません")?;
+            let p = self.plan.as_mut().ok_or("There is no render plan")?;
             while !p.ready
                 && let Some(pic) = p.pictures.get(p.next)
             {
@@ -485,7 +485,7 @@ impl Renderer {
                 let [x, y, w, h] = pic.rect;
                 let [cx, cy] = c.source.center;
                 let image = rasterize_picture(c, self.raster_cache.as_ref(), pic.rect, pic.size)
-                    .ok_or("素材を描けません")?;
+                    .ok_or("Could not draw a costume")?;
                 let texture = self.atlas.texture().clone();
                 let slot = self
                     .atlas
@@ -497,7 +497,7 @@ impl Renderer {
                         [cx - x, cy - y, w, h],
                         &image,
                     )
-                    .ok_or("絵が入りません")?;
+                    .ok_or("An image does not fit in the atlas")?;
                 p.rebind |= *self.atlas.texture() != texture;
                 debug_assert_eq!(slot as usize, p.next);
                 if pic.warp {
@@ -535,17 +535,17 @@ impl Renderer {
                 let [x, y, w, h] = rect;
                 let [cx, cy] = c.source.center;
                 let image = rasterize_picture(c, self.raster_cache.as_ref(), rect, size)
-                    .ok_or("素材を描けません")?;
+                    .ok_or("Could not draw a costume")?;
                 let slot = *p
                     .slots
                     .get(slot_index(costume, level, warp))
                     .filter(|&&slot| slot != EMPTY_SLOT)
-                    .ok_or("計画にない絵です")?;
+                    .ok_or("An image is missing from the render plan")?;
                 if !self
                     .atlas
                     .replace(queue, slot, costume, [cx - x, cy - y, w, h], &image)
                 {
-                    return Err("変わった絵を入れ直せません");
+                    return Err("Could not replace a changed image");
                 }
                 if warp {
                     let item = self.atlas.item_mut(slot);
@@ -587,7 +587,7 @@ impl Renderer {
             .plan
             .as_mut()
             .filter(|p| p.ready)
-            .ok_or("準備が終わっていません")?;
+            .ok_or("The render plan is not ready")?;
         let pixel = geom::pixel_stage(p.viewport);
         let px_max = pixel[0].max(pixel[1]);
         let min_reach_mul = 6.0 * px_max;
@@ -647,7 +647,7 @@ impl Renderer {
                 let slot = *slots
                     .get(slot_index(cmd.costume, level, warped(cmd)))
                     .filter(|&&s| s != EMPTY_SLOT)
-                    .ok_or("計画にない絵です")?;
+                    .ok_or("An image is missing from the render plan")?;
                 let mut out = DrawCommand {
                     costume: slot,
                     ..*cmd
@@ -758,7 +758,7 @@ impl Renderer {
         }
 
         if (accepted * size_of::<DrawCommand>()) as u64 > self.max_buffer_size {
-            return Err("1フレームの命令がバッファーの上限を超えました");
+            return Err("One frame has too many draw commands");
         }
         if mode == super::FillMode::Original {
             if !self.compiled.is_empty() {
@@ -803,7 +803,7 @@ impl Renderer {
             .plan
             .as_ref()
             .filter(|p| p.ready)
-            .ok_or("準備が終わっていません")?;
+            .ok_or("The render plan is not ready")?;
         let pixel = geom::pixel_stage(p.viewport);
         let scale_div = 100. * pixel[0].min(pixel[1]);
         self.previous.clear();
@@ -826,7 +826,7 @@ impl Renderer {
             let slot = *slots
                 .get(slot_index(cmd.costume, level, warped(cmd)))
                 .filter(|&&s| s != EMPTY_SLOT)
-                .ok_or("計画にない絵です")?;
+                .ok_or("An image is missing from the render plan")?;
             self.previous.push(super::with_skin(
                 DrawCommand {
                     costume: slot,
@@ -837,7 +837,7 @@ impl Renderer {
         }
         let discarded = commands.len() - self.previous.len();
         if std::mem::size_of_val(self.previous.as_slice()) as u64 > self.max_buffer_size {
-            return Err("1フレームの命令がバッファーの上限を超えました");
+            return Err("One frame has too many draw commands");
         }
         std::mem::swap(&mut self.previous, &mut self.drawn);
         let skipped = self.upload_frame(device, queue);

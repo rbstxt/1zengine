@@ -370,7 +370,7 @@ impl EditorApp {
                 }
             }
             if rejected {
-                self.status = Some("音に追加できるのは WAVとMP3だけです".into());
+                self.status = Some("Only WAV and MP3 files can be added as sounds".into());
             }
         } else {
             self.files.drop_open(dropped, ctx);

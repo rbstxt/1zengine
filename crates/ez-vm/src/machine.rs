@@ -133,7 +133,7 @@ impl Machine {
     pub fn start_init(program: Arc<Program>) -> Self {
         let mut machine = Self::blank(program);
         machine.steps = INIT_STEP_LIMIT;
-        machine.step_kind = "初期化";
+        machine.step_kind = "initialization";
         let init_ip = machine.program.code.init_ip;
         machine.init_pc = Some(init_ip);
         machine

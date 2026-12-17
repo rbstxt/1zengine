@@ -36,7 +36,7 @@ pub fn decode_clip(bytes: &[u8], extension: Option<&str>) -> Result<AudioClip, S
     match ez_audio::decode_audio(bytes, extension) {
         Ok(clip) => Ok(clip),
         Err(error) => {
-            decode_legacy_clip(bytes, extension).map_err(|fallback| format!("{error}。{fallback}"))
+            decode_legacy_clip(bytes, extension).map_err(|fallback| format!("{error}. {fallback}"))
         }
     }
 }
