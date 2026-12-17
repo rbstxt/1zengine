@@ -129,9 +129,7 @@ impl Machine {
     /// `init` の入力と変数の並びが同じなら、前の機械の `init` 直後の状態を使い回す。
     /// 少しでも違えば `init` を実行し直す。
     pub fn with_program(previous: Machine, program: Arc<Program>) -> Result<Self, RuntimeError> {
-        if previous.program.init_key != program.init_key
-            || previous.program.layout_key != program.layout_key
-        {
+        if !previous.program.same_init(&program) {
             return Self::new(program);
         }
         let mut machine = previous;
@@ -168,6 +166,11 @@ impl Machine {
     /// 直前の `with_program` で `init` を使い回したか。
     pub fn reused_init(&self) -> bool {
         self.reused_init
+    }
+
+    /// 描画命令を取り出したあと、次の編集で引き継げるよう変数を `init` 直後へ戻す。
+    pub fn restore_after_frame(&mut self) {
+        self.restore();
     }
 
     #[cfg(feature = "op-counts")]

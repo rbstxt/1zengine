@@ -17,6 +17,7 @@ use crate::value::finite_i64;
 pub struct Program {
     pub(crate) code: Compiled,
     pub(crate) init_key: u128,
+    pub(crate) init_reuse_key: u128,
     pub(crate) layout_key: u128,
     pub(crate) num_init: Vec<f64>,
     pub(crate) val_text: Vec<bool>,
@@ -80,7 +81,7 @@ pub(crate) struct ClockNow {
     pub lyric: f64,
 }
 
-struct HashWriter<'a> {
+pub(crate) struct HashWriter<'a> {
     first: &'a mut DefaultHasher,
     second: &'a mut DefaultHasher,
 }
@@ -93,7 +94,7 @@ impl Write for HashWriter<'_> {
     }
 }
 
-fn hash128(write: impl FnOnce(&mut HashWriter)) -> u128 {
+pub(crate) fn hash128(write: impl FnOnce(&mut HashWriter)) -> u128 {
     let mut first = DefaultHasher::new();
     let mut second = DefaultHasher::new();
     second.write_u8(0xa5);
@@ -142,6 +143,12 @@ pub(crate) fn layout_key(sem: &Sem) -> u128 {
 }
 
 impl Program {
+    /// 前のプログラムの `init` 直後の状態を、このプログラムへ引き継げるか。
+    pub fn same_init(&self, other: &Self) -> bool {
+        self.layout_key == other.layout_key
+            && (self.init_key == other.init_key || self.init_reuse_key == other.init_reuse_key)
+    }
+
     pub fn compile(project: &Project) -> Result<Self, Vec<Diagnostic>> {
         Self::compile_inner(project, u16::MAX)
     }
@@ -291,6 +298,7 @@ impl Program {
         Self {
             code,
             init_key: 0,
+            init_reuse_key: 0,
             layout_key: 0,
             num_init: sem.num_init.clone(),
             val_text: sem.val_text.clone(),

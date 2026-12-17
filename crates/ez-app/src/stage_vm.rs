@@ -10,6 +10,7 @@ use ez_vm::{Machine, Program, RuntimeError};
 use crate::stage::{FrameSource, StageRenderState, perf};
 
 const PLAN_QUIET_SECONDS: f64 = 0.4;
+const INIT_QUIET_SECONDS: f64 = 0.15;
 const MAX_PLAN_FRAMES: usize = 100_000;
 
 /// 実行する VM と、描画側の準備状況。UI と描画コールバックで共有する。
@@ -71,12 +72,17 @@ impl VmShared {
             return Ok(());
         };
         #[cfg(target_arch = "wasm32")]
-        if self.wasm_version == self.machine_version
+        let result = if self.wasm_version == self.machine_version
             && let Some(wasm) = self.wasm.as_mut()
         {
-            return wasm.frame(machine, seconds, out);
-        }
-        machine.frame(seconds, out)
+            wasm.frame(machine, seconds, out)
+        } else {
+            machine.frame(seconds, out)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = machine.frame(seconds, out);
+        machine.restore_after_frame();
+        result
     }
 }
 
@@ -94,14 +100,13 @@ pub(crate) fn problem_text(block: Option<BlockId>, message: &str) -> String {
     }
 }
 
-/// コスチュームの画像と配置は VM の結果へ入らないので、変換前に揃える。
-/// これで画像だけの変更では `init_key` が変わらず、init を使い回せる。
+/// コスチュームの画像と回転中心は VM の結果へ入らないので、変換前に揃える。
+/// これで画像だけの変更では `init` の再利用判定が変わらない。
 fn program_input(project: &Project) -> Project {
     let mut input = project.clone();
     for costume in &mut input.costumes {
         costume.file.clear();
         costume.center = [0.0; 2];
-        costume.size = [0.0; 2];
     }
     input
 }
@@ -119,6 +124,13 @@ pub struct VmFrameSource {
     runtime_error: Option<String>,
     plan_error: Option<String>,
     program_input: Option<Project>,
+    pending_program: Option<(Arc<Program>, Project)>,
+}
+
+enum CompileOutcome {
+    Applied,
+    Deferred,
+    Failed,
 }
 
 impl VmFrameSource {
@@ -141,28 +153,11 @@ impl VmFrameSource {
             runtime_error: None,
             plan_error: None,
             program_input: None,
+            pending_program: None,
         }
     }
 
-    fn compile(&mut self, input: &Project) -> bool {
-        let compile_measure = perf::measure("1z:vm-compile");
-        let program = Program::compile(input).map_err(|errors| {
-            errors
-                .first()
-                .map(|error| problem_text(error.block, &error.message))
-                .unwrap_or_else(|| "プロジェクトを変換できません".to_owned())
-        });
-        drop(compile_measure);
-        let program = match program {
-            Ok(program) => Arc::new(program),
-            Err(error) => {
-                self.compile_error = Some(error);
-                self.version = self.version.wrapping_add(1);
-                self.wakeups = 2;
-                return false;
-            }
-        };
-
+    fn install_machine(&mut self, input: Project, program: Arc<Program>) -> bool {
         let previous = {
             let mut shared = lock_vm(&self.shared);
             shared.machine.take()
@@ -197,6 +192,7 @@ impl VmFrameSource {
                 drop(shared);
                 self.compile_error = None;
                 self.runtime_error = None;
+                self.program_input = Some(input);
             }
             Err(error) => {
                 self.compile_error = Some(problem_text(error.block, &error.message));
@@ -207,6 +203,60 @@ impl VmFrameSource {
         self.version = self.version.wrapping_add(1);
         self.wakeups = 2;
         self.compile_error.is_none()
+    }
+
+    fn compile(&mut self, input: &Project) -> CompileOutcome {
+        let compile_measure = perf::measure("1z:vm-compile");
+        let program = Program::compile(input).map_err(|errors| {
+            errors
+                .first()
+                .map(|error| problem_text(error.block, &error.message))
+                .unwrap_or_else(|| "プロジェクトを変換できません".to_owned())
+        });
+        drop(compile_measure);
+        let program = match program {
+            Ok(program) => Arc::new(program),
+            Err(error) => {
+                self.pending_program = None;
+                self.compile_error = Some(error);
+                self.version = self.version.wrapping_add(1);
+                self.wakeups = 2;
+                return CompileOutcome::Failed;
+            }
+        };
+
+        let (has_machine, same_init) = {
+            let shared = lock_vm(&self.shared);
+            (
+                shared.machine.is_some(),
+                shared
+                    .program
+                    .as_ref()
+                    .is_some_and(|current| current.same_init(&program)),
+            )
+        };
+        if has_machine && !same_init {
+            self.pending_program = Some((program, input.clone()));
+            self.compile_error = None;
+            self.wakeups = 2;
+            return CompileOutcome::Deferred;
+        }
+        self.pending_program = None;
+        if self.install_machine(input.clone(), program) {
+            CompileOutcome::Applied
+        } else {
+            CompileOutcome::Failed
+        }
+    }
+
+    fn apply_pending_init(&mut self, now: f64) {
+        if now - self.last_change < INIT_QUIET_SECONDS {
+            return;
+        }
+        let Some((program, input)) = self.pending_program.take() else {
+            return;
+        };
+        self.install_machine(input, program);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -307,6 +357,7 @@ impl FrameSource for VmFrameSource {
             self.last_change = now;
             let input = program_input(project);
             if self.program_input.as_ref() == Some(&input) {
+                self.pending_program = None;
                 self.compile_error = None;
                 let mut shared = lock_vm(&self.shared);
                 shared.program_current = shared.machine.is_some();
@@ -315,11 +366,12 @@ impl FrameSource for VmFrameSource {
                     let mut shared = lock_vm(&self.shared);
                     shared.program_current = false;
                 }
-                if self.compile(&input) {
+                if matches!(self.compile(&input), CompileOutcome::Applied) {
                     self.program_input = Some(input);
                 }
             }
         }
+        self.apply_pending_init(now);
         self.schedule_wasm_compile(now);
         let wake = if self.wakeups == 0 {
             false
@@ -367,7 +419,7 @@ pub(crate) fn plan_frame_count(end_seconds: f64, fps: f64) -> Result<usize, Stri
 mod tests {
     use super::*;
     use crate::document::empty_project;
-    use ez_core::Costume;
+    use ez_core::{Assign, Block, BlockId, Costume, Expr, Stmt, Var, VarKind};
 
     fn costume(name: &str, file: &str) -> Costume {
         Costume {
@@ -415,6 +467,49 @@ mod tests {
         assert_ne!(first, second, "計画は古い番号のまま使えない");
     }
 
+    fn set_number(id: u32, name: &str, value: f64) -> Block {
+        Block {
+            id: BlockId(id),
+            stmt: Stmt::Assign {
+                to: ez_core::Place {
+                    var: name.to_owned(),
+                    index: None,
+                },
+                how: Assign::Set,
+                value: Expr::Num { value },
+            },
+        }
+    }
+
+    #[test]
+    fn init_change_waits_for_quiet_input() {
+        let (mut source, _) = source();
+        let mut project = empty_project();
+        project.vars.push(Var {
+            name: "x".to_owned(),
+            kind: VarKind::Scalar,
+        });
+        project.init.push(set_number(1, "x", 1.0));
+        source.update_document(&project, 0, 0, 0.0);
+        let first = machine_version(&source);
+
+        project.init[0] = set_number(1, "x", 2.0);
+        source.update_document(&project, 0, 1, 0.1);
+        assert_eq!(machine_version(&source), first);
+
+        source.update_document(&project, 0, 1, 0.2);
+        assert_eq!(machine_version(&source), first);
+        source.update_document(&project, 0, 1, 0.26);
+        assert_ne!(machine_version(&source), first);
+
+        let shared = lock_vm(&source.shared);
+        let machine = shared.machine.as_ref().expect("machine");
+        assert!(matches!(
+            machine.value("x", None),
+            Some(ez_vm::Value::Num(value)) if value == 2.0
+        ));
+    }
+
     #[test]
     fn costume_image_change_does_not_rebuild_the_vm() {
         let (mut source, _) = source();
@@ -425,7 +520,6 @@ mod tests {
 
         project.costumes[0].file = "edited.svg".to_owned();
         project.costumes[0].center = [5.0, 6.0];
-        project.costumes[0].size = [11.0, 21.0];
         source.update_document(&project, 0, 1, 0.01);
 
         assert_eq!(machine_version(&source), version);
