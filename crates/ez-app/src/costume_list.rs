@@ -13,8 +13,11 @@ use egui::{
 use ez_core::Costume;
 use ez_render::CostumeFormat;
 use rw_gui::target_pane::{
+    ContextMenuItem,
     action_menu::{self, ActionMenuClick, TooltipPlace},
+    open_context_menu,
     selector_item::{self, ItemOptions},
+    show_context_menu_local,
 };
 use rw_theme::Theme;
 
@@ -32,6 +35,9 @@ const SMALL_THUMBNAIL_SIDE: u32 = 16;
 const THUMBNAIL_BUDGET_SECONDS: f64 = 0.004;
 const MAX_THUMBNAILS: usize = 512;
 const MAX_THUMB_THREADS: usize = 2;
+const SEARCH_MARGIN: f32 = 6.0;
+/// 本家の入力欄（高さ32px）と上下の余白。
+const SEARCH_HEIGHT: f32 = 32.0 + SEARCH_MARGIN * 2.0;
 const MAIN_BUTTON: f32 = 44.0;
 const NEW_BUTTONS_PADDING: f32 = 12.0;
 
@@ -786,6 +792,23 @@ fn tile_rect_for_row(
     )
 }
 
+/// タイルの右クリックメニュー。選ばれた項目の名前を返す。
+fn tile_menu(
+    ui: &Ui,
+    response: &egui::Response,
+    tile: egui::Id,
+    theme: &Theme,
+    items: impl FnOnce() -> Vec<ContextMenuItem>,
+) -> Option<String> {
+    let id = tile.with("menu");
+    if response.secondary_clicked()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        open_context_menu(ui, id, pointer, items());
+    }
+    show_context_menu_local(ui, id, theme)
+}
+
 /// セレクタ列を描く。タイル自体は rw-gui の sprite-selector-item 移植を使う。
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -805,29 +828,24 @@ pub fn show(
     }
     ui.painter().rect_filled(rect, 0.0, theme.ui_tertiary);
 
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .id_salt("costume-search")
-            .max_rect(Rect::from_min_max(
-                rect.min,
-                pos2(rect.right(), rect.top() + 34.0),
-            )),
-        |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                let width = (rect.width() - 18.0).max(30.0);
-                ui.add_sized(
-                    vec2(width, 24.0),
-                    egui::TextEdit::singleline(&mut state.search).hint_text("Search"),
-                );
-            });
-        },
+    let search_rect = Rect::from_min_size(
+        rect.min + vec2(SEARCH_MARGIN, SEARCH_MARGIN),
+        vec2(
+            (rect.width() - SEARCH_MARGIN * 2.0).max(30.0),
+            SEARCH_HEIGHT - SEARCH_MARGIN * 2.0,
+        ),
+    );
+    ui.put(
+        search_rect,
+        rw_theme::TextInput::singleline(&mut state.search, theme)
+            .width(search_rect.width())
+            .id(egui::Id::unique("costume-search"))
+            .hint_text("Search"),
     );
     ui.painter().line_segment(
         [
-            pos2(rect.left(), rect.top() + 34.0),
-            pos2(rect.right(), rect.top() + 34.0),
+            pos2(rect.left(), rect.top() + SEARCH_HEIGHT),
+            pos2(rect.right(), rect.top() + SEARCH_HEIGHT),
         ],
         Stroke::new(1.0, theme.ui_black_transparent),
     );
@@ -881,7 +899,7 @@ pub fn show(
     }
 
     let scroll_rect = Rect::from_min_max(
-        pos2(rect.left(), rect.top() + 35.0),
+        pos2(rect.left(), rect.top() + SEARCH_HEIGHT + 1.0),
         pos2(rect.right(), rect.bottom()),
     );
     let narrow = rect.width() <= rw_gui::asset_list::NARROW_WIDTH + 1.0;
@@ -1106,30 +1124,32 @@ pub fn show(
                         }
                         let members_set: BTreeSet<usize> = members.iter().copied().collect();
                         let group_name = name.clone();
-                        item.response.context_menu(|ui| {
-                            if ui.button("rename group").clicked() {
-                                outcome.rename_group = Some(group_name.clone());
-                                ui.close();
-                            }
-                            if ui.button("ungroup").clicked() {
-                                outcome.ungroup_group = Some(group_name.clone());
-                                ui.close();
-                            }
-                            if ui.button("move to top").clicked() {
+                        let items = || {
+                            vec![
+                                ContextMenuItem::local("rename group", false, "rename"),
+                                ContextMenuItem::local("ungroup", false, "ungroup"),
+                                ContextMenuItem::local("move to top", true, "top"),
+                                ContextMenuItem::local("move to bottom", false, "bottom"),
+                            ]
+                        };
+                        let chosen = tile_menu(ui, &item.response, item_id, theme, items);
+                        match chosen.as_deref() {
+                            Some("rename") => outcome.rename_group = Some(group_name),
+                            Some("ungroup") => outcome.ungroup_group = Some(group_name),
+                            Some("top") => {
                                 outcome.move_request = Some(MoveRequest {
-                                    moving: members_set.clone(),
+                                    moving: members_set,
                                     command: MoveCommand::Top,
                                 });
-                                ui.close();
                             }
-                            if ui.button("move to bottom").clicked() {
+                            Some("bottom") => {
                                 outcome.move_request = Some(MoveRequest {
-                                    moving: members_set.clone(),
+                                    moving: members_set,
                                     command: MoveCommand::Bottom,
                                 });
-                                ui.close();
                             }
-                        });
+                            _ => {}
+                        }
                     }
                     DisplayRow::Item { index, group } => {
                         let index = *index;
@@ -1226,50 +1246,51 @@ pub fn show(
 
                         let affected = affected_indices(&state.selection, index);
                         let in_group = group.is_some();
-                        item.response.context_menu(|ui| {
-                            if ui.button("duplicate").clicked() {
-                                outcome.duplicate = Some(index);
-                                ui.close();
+                        let items = || {
+                            let mut items = vec![
+                                ContextMenuItem::local("duplicate", false, "duplicate"),
+                                ContextMenuItem::local("export", false, "export"),
+                                ContextMenuItem::local("rename", false, "rename"),
+                                ContextMenuItem::local("group", true, "group"),
+                            ];
+                            if in_group {
+                                items.push(ContextMenuItem::local("ungroup", false, "ungroup"));
                             }
-                            if ui.button("export").clicked() {
-                                outcome.export = Some(index);
-                                ui.close();
+                            items.extend([
+                                ContextMenuItem::local("move to top", true, "top"),
+                                ContextMenuItem::local("move to bottom", false, "bottom"),
+                                ContextMenuItem::local("sort by name", false, "sort"),
+                            ]);
+                            if visible.len() > 1 {
+                                items.push(ContextMenuItem::local_dangerous(
+                                    "delete", true, "delete",
+                                ));
                             }
-                            if ui.button("rename...").clicked() {
-                                outcome.rename_selection = true;
-                                ui.close();
-                            }
-                            if ui.button("group").clicked() {
-                                outcome.group_selection = true;
-                                ui.close();
-                            }
-                            if in_group && ui.button("ungroup").clicked() {
-                                outcome.ungroup_selection = true;
-                                ui.close();
-                            }
-                            if ui.button("move to top").clicked() {
+                            items
+                        };
+                        let chosen = tile_menu(ui, &item.response, item_id, theme, items);
+                        match chosen.as_deref() {
+                            Some("duplicate") => outcome.duplicate = Some(index),
+                            Some("export") => outcome.export = Some(index),
+                            Some("rename") => outcome.rename_selection = true,
+                            Some("group") => outcome.group_selection = true,
+                            Some("ungroup") => outcome.ungroup_selection = true,
+                            Some("top") => {
                                 outcome.move_request = Some(MoveRequest {
-                                    moving: affected.clone(),
+                                    moving: affected,
                                     command: MoveCommand::Top,
                                 });
-                                ui.close();
                             }
-                            if ui.button("move to bottom").clicked() {
+                            Some("bottom") => {
                                 outcome.move_request = Some(MoveRequest {
-                                    moving: affected.clone(),
+                                    moving: affected,
                                     command: MoveCommand::Bottom,
                                 });
-                                ui.close();
                             }
-                            if ui.button("sort by name").clicked() {
-                                outcome.sort_by_name = true;
-                                ui.close();
-                            }
-                            if visible.len() > 1 && ui.button("delete").clicked() {
-                                outcome.delete = Some(index);
-                                ui.close();
-                            }
-                        });
+                            Some("sort") => outcome.sort_by_name = true,
+                            Some("delete") => outcome.delete = Some(index),
+                            _ => {}
+                        }
                     }
                 }
             }

@@ -12,6 +12,7 @@ pub mod blocks_panel;
 pub mod chrome;
 mod costume_list;
 pub mod costumes_panel;
+mod dialog;
 pub mod document;
 pub mod export;
 pub mod files;
