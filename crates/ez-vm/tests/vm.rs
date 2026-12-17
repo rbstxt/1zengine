@@ -261,13 +261,27 @@ fn chunked_init_matches_uninterrupted_init_inside_calls() {
             outputs: vec![out("x")],
         },
     )];
-    let frame = vec![block(4, add("x", num(1.0)))];
+    let frame = vec![
+        block(4, add("x", num(1.0))),
+        builtin(
+            5,
+            Builtin::Queue,
+            vec![
+                some(read("x")),
+                some(num(0.0)),
+                some(num(90.0)),
+                some(num(100.0)),
+                some(text("a")),
+            ],
+            vec![],
+        ),
+    ];
     let project = bare(
         vec![var("x", VarKind::Scalar)],
         vec![fill],
         init,
         frame,
-        vec![],
+        vec![costume("a")],
         Timeline::default_for_test(),
     );
     let program = Arc::new(Program::compile(&project).unwrap());
@@ -283,8 +297,12 @@ fn chunked_init_matches_uninterrupted_init_inside_calls() {
 
     assert_eq!(num_of(&whole, "x"), 1_000.0);
     assert_eq!(num_of(&chunked, "x"), num_of(&whole, "x"));
-    chunked.frame(0.0, &mut Vec::new()).unwrap();
-    whole.frame(0.0, &mut Vec::new()).unwrap();
+    let mut chunked_out = Vec::new();
+    let mut whole_out = Vec::new();
+    chunked.frame(0.0, &mut chunked_out).unwrap();
+    whole.frame(0.0, &mut whole_out).unwrap();
+    assert_eq!(chunked_out, whole_out);
+    assert!(!chunked_out.is_empty());
     assert_eq!(num_of(&chunked, "x"), num_of(&whole, "x"));
 }
 
