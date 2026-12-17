@@ -25,6 +25,7 @@ const ROW_HEIGHT: f32 = 38.0;
 const THUMBNAIL_SIDE: u32 = 64;
 const THUMBNAIL_BUDGET_SECONDS: f64 = 0.004;
 const MAX_THUMBNAILS: usize = 512;
+const THUMBNAIL_CHECKER_CELL: f32 = 4.0;
 
 fn clamp_list_width(total: f32, width: f32) -> f32 {
     let min = 140.0;
@@ -732,6 +733,45 @@ fn thumbnail_dest_rect(frame: Rect, pixels: [usize; 2]) -> Rect {
     Rect::from_center_size(frame.center(), size)
 }
 
+fn thumbnail_checker_colors(mode: rw_theme::Mode) -> (Color32, Color32) {
+    match mode {
+        // Dark mode uses neutral mid-light grays so both dark and light artwork stay readable
+        // without flashing pure white against the dark list panel.
+        rw_theme::Mode::Dark => (
+            Color32::from_rgb(176, 180, 188),
+            Color32::from_rgb(144, 148, 156),
+        ),
+        // Light mode aligns with rw-paint's cool light checkerboard palette.
+        rw_theme::Mode::Light => (Color32::WHITE, Color32::from_rgb(222, 230, 242)),
+    }
+}
+
+fn paint_thumbnail_checkerboard(painter: &egui::Painter, rect: Rect, mode: rw_theme::Mode) {
+    if !rect.is_positive() {
+        return;
+    }
+    let (light, dark) = thumbnail_checker_colors(mode);
+    painter.rect_filled(rect, 0.0, light);
+    let cols = (rect.width() / THUMBNAIL_CHECKER_CELL).ceil() as usize;
+    let rows = (rect.height() / THUMBNAIL_CHECKER_CELL).ceil() as usize;
+    for row in 0..rows {
+        let top = rect.top() + row as f32 * THUMBNAIL_CHECKER_CELL;
+        let bottom = (top + THUMBNAIL_CHECKER_CELL).min(rect.bottom());
+        for col in 0..cols {
+            if (row + col) % 2 == 0 {
+                continue;
+            }
+            let left = rect.left() + col as f32 * THUMBNAIL_CHECKER_CELL;
+            let right = (left + THUMBNAIL_CHECKER_CELL).min(rect.right());
+            painter.rect_filled(
+                Rect::from_min_max(pos2(left, top), pos2(right, bottom)),
+                0.0,
+                dark,
+            );
+        }
+    }
+}
+
 fn paint_thumbnail(ui: &Ui, frame: Rect, texture: &TextureHandle) {
     ui.painter().image(
         texture.id(),
@@ -1264,13 +1304,8 @@ impl CostumesPanel {
                     pos2(rect.left() + 23.0, rect.center().y),
                     vec2(30.0, 30.0),
                 );
-                ui.painter().rect(
-                    image_rect,
-                    2.0,
-                    theme.input_background,
-                    Stroke::new(1.0, theme.ui_black_transparent),
-                    StrokeKind::Inside,
-                );
+                let thumb_rect = image_rect.shrink(1.0);
+                paint_thumbnail_checkerboard(ui.painter(), thumb_rect, theme.mode);
                 let bytes = assets
                     .get(&costume.file)
                     .cloned()
@@ -1278,7 +1313,7 @@ impl CostumesPanel {
                 let format = costume_format(&costume.file, &bytes);
                 self.measurement_thumb(
                     ui,
-                    image_rect.shrink(1.0),
+                    thumb_rect,
                     ThumbSource {
                         file: &costume.file,
                         bytes: bytes.clone(),
@@ -1286,6 +1321,12 @@ impl CostumesPanel {
                     },
                     &options,
                     deadline,
+                );
+                ui.painter().rect_stroke(
+                    image_rect,
+                    2.0,
+                    Stroke::new(1.0, theme.ui_black_transparent),
+                    StrokeKind::Inside,
                 );
                 text::paint(
                     ui.painter(),
@@ -1790,6 +1831,35 @@ mod tests {
         assert!((thin.width() - 30.0).abs() < 0.001);
         assert!((thin.height() - 1.0).abs() < 0.001);
         assert_eq!(thin.center(), frame.center());
+    }
+
+    #[test]
+    fn thumbnail_checker_colors_contrast_with_black_and_white() {
+        let luminance = |c: Color32| {
+            0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b())
+        };
+        for mode in [rw_theme::Mode::Light, rw_theme::Mode::Dark] {
+            let (light, dark) = thumbnail_checker_colors(mode);
+            let l_light = luminance(light);
+            let l_dark = luminance(dark);
+            assert!(
+                l_light > l_dark,
+                "{mode:?}: light tile should be brighter than dark tile"
+            );
+            assert!(
+                l_light - l_dark >= 15.0,
+                "{mode:?}: checker contrast too low"
+            );
+            assert!(
+                l_dark >= 100.0,
+                "{mode:?}: dark tile too dark for black artwork"
+            );
+        }
+        let (dark_light, _) = thumbnail_checker_colors(rw_theme::Mode::Dark);
+        assert!(
+            luminance(dark_light) <= 210.0,
+            "Dark mode checker should stay noticeably dimmer than pure white"
+        );
     }
 
     #[test]
