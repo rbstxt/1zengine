@@ -141,7 +141,12 @@ impl Editor {
                 let label_style = TextStyle::gui(16.0);
                 let label_text = layout(&label, label_style, Overflow::Visible);
                 let checkbox_growth = (label_text.size.y + detail_adjust - 18.0).max(0.0);
-                let checkbox_height = 19.0 + checkbox_growth;
+                // 1z では画面更新なしの実行は意味がないため、出力名を編集するときは欄を出さない。
+                let checkbox_height = if procedure.outputs_enabled {
+                    0.0
+                } else {
+                    19.0 + checkbox_growth
+                };
 
                 let ok = rw_i18n::t("gui.customProcedures.ok", "OK");
                 let cancel = rw_i18n::t("gui.customProcedures.cancel", "Cancel");
@@ -343,6 +348,7 @@ impl Editor {
                     }
                 }
 
+                if !procedure.outputs_enabled {
                 let checkbox = Rect::from_min_size(
                     content.min + vec2(3.0, card_height + ROW_GAP + 3.0),
                     Vec2::splat(13.0),
@@ -408,6 +414,7 @@ impl Editor {
                     label_style,
                     theme.ui_modal_foreground,
                 );
+                }
 
                 // The borderless OK button sits 1px inside the Cancel box on their
                 // shared baseline (custom-procedures.css and modal-make-a-block/layout.json).
@@ -433,16 +440,10 @@ impl Editor {
                         pos2(row.left() + label_width + 12.0, row.top() + 2.0),
                         vec2((row.width() - label_width - 12.0).max(80.0), 24.0),
                     );
-                    ui.painter().rect(
-                        edit_rect,
-                        4.0,
-                        Color32::WHITE,
-                        Stroke::new(1.0, theme.ui_black_transparent),
-                        StrokeKind::Inside,
-                    );
                     ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut procedure.output_text)
+                                .frame(true)
                                 .desired_width(edit_rect.width() - 8.0)
                                 .margin(Margin::symmetric(4, 2)),
                         );
