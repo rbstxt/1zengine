@@ -42,9 +42,17 @@ struct Effects {
 }
 
 struct JoinEntry {
-    a: String,
-    b: String,
+    _a: Cell,
+    _b: Cell,
     out: Arc<str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct JoinKey {
+    a_tag: u8,
+    a: u64,
+    b_tag: u8,
+    b: u64,
 }
 
 struct LetterScan {
@@ -78,7 +86,7 @@ pub struct Machine {
     cam_cache: Option<Cam>,
     letter_cache: HashMap<u16, Arc<str>>,
     letter_scan: HashMap<usize, LetterScan>,
-    join_cache: HashMap<u64, Vec<JoinEntry>>,
+    join_cache: HashMap<JoinKey, JoinEntry>,
     diags: Vec<Diagnostic>,
     init_diags: Vec<Diagnostic>,
     miss_names: HashSet<String>,
@@ -350,11 +358,14 @@ impl Machine {
 
     fn run(&mut self, start: u32, out: &mut Vec<DrawCommand>) -> Result<(), RuntimeError> {
         let mut pc = start;
+        // `exec` は残り回数を見ないので、メモリではなくレジスタで数える。
+        let mut steps = self.steps;
         loop {
             let ip = pc;
-            if !self.tick() {
+            if steps == 0 {
                 return Err(self.step_error(ip));
             }
+            steps -= 1;
             let Some(op) = self.program.code.ops.get(pc as usize).copied() else {
                 return Err(self.internal(ip));
             };
@@ -1910,14 +1921,6 @@ impl Machine {
         self.dirty_lists.push(id);
     }
 
-    fn tick(&mut self) -> bool {
-        if self.steps == 0 {
-            return false;
-        }
-        self.steps -= 1;
-        true
-    }
-
     fn step_error(&self, ip: u32) -> RuntimeError {
         RuntimeError {
             block: self.block_at(ip),
@@ -1979,29 +1982,29 @@ impl Machine {
                 return Cell::Text(Arc::clone(a));
             }
         }
-        let a_text = crate::value::cell_string(a);
-        let b_text = crate::value::cell_string(b);
-        if a_text.len() + b_text.len() > 64 {
-            return Cell::Text(crate::value::join_str(&a_text, &b_text));
+        if join_len_bound(a) + join_len_bound(b) > 64 {
+            return join_cells(a, b);
         }
-        let key = join_key(&a_text, &b_text);
-        if let Some(entries) = self.join_cache.get(&key)
-            && let Some(entry) = entries
-                .iter()
-                .find(|entry| entry.a == a_text.as_ref() && entry.b == b_text.as_ref())
-        {
+        let key = join_key_cells(a, b);
+        if let Some(entry) = self.join_cache.get(&key) {
             return Cell::Text(Arc::clone(&entry.out));
         }
-        let out = crate::value::join_str(&a_text, &b_text);
+        let joined = join_cells(a, b);
+        let Cell::Text(out) = &joined else {
+            return joined;
+        };
         if self.join_cache.len() >= 1024 {
             self.join_cache.clear();
         }
-        self.join_cache.entry(key).or_default().push(JoinEntry {
-            a: a_text.into_owned(),
-            b: b_text.into_owned(),
-            out: Arc::clone(&out),
-        });
-        Cell::Text(out)
+        self.join_cache.insert(
+            key,
+            JoinEntry {
+                _a: a.clone(),
+                _b: b.clone(),
+                out: Arc::clone(out),
+            },
+        );
+        joined
     }
 
     fn letter_unit_cached(&mut self, index: f64, text: Arc<str>) -> Option<u16> {
@@ -2161,12 +2164,38 @@ impl Machine {
 
 static ZERO_CELL: Cell = Cell::Num(0.0);
 
-fn join_key(a: &str, b: &str) -> u64 {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in a.as_bytes().iter().chain(b.as_bytes()) {
-        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+fn join_len_bound(cell: &Cell) -> usize {
+    match cell {
+        Cell::Num(_) => 32,
+        Cell::Text(value) => value.len(),
+        Cell::Bool(value) => {
+            if *value {
+                4
+            } else {
+                5
+            }
+        }
     }
-    hash ^ ((a.len() as u64) << 32) ^ b.len() as u64
+}
+
+fn join_key_cells(a: &Cell, b: &Cell) -> JoinKey {
+    let (a_tag, a_key) = join_operand_key(a);
+    let (b_tag, b_key) = join_operand_key(b);
+    JoinKey {
+        a_tag,
+        a: a_key,
+        b_tag,
+        b: b_key,
+    }
+}
+
+fn join_operand_key(cell: &Cell) -> (u8, u64) {
+    match cell {
+        Cell::Num(value) => (0, value.to_bits()),
+        // キャッシュの要素が Arc を持つので、番地が生きている文字列へ戻ることはない。
+        Cell::Text(value) => (1, Arc::as_ptr(value) as *const u8 as usize as u64),
+        Cell::Bool(value) => (2, u64::from(*value)),
+    }
 }
 
 fn same_cell(a: &Cell, b: &Cell) -> bool {
