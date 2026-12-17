@@ -176,13 +176,12 @@ async function main() {
     try { return original.call(this, args, util); } catch (e) { return 0; }
   });
   // FrameLoop を使わず、1回の _step でちょうど1フレーム進める。
-  // wait ブロックの時計は runtime.currentMSecs を見るため、ここで進める。
+  // timer と wait の元になる runtime.currentMSecs を手で進める。
   const stepMs = 1000 / fps;
   let tick = 0;
   vm.runtime.updateCurrentMSecs = function () {
     tick += 1;
-    // 小数の丸めで wait が1フレーム余計に待たないよう、わずかに余分に進める。
-    this.currentMSecs = tick * (stepMs + 1e-6);
+    this.currentMSecs = tick * stepMs;
   };
   vm.runtime.currentStepTime = stepMs;
   vm.greenFlag();
