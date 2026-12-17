@@ -178,10 +178,13 @@ pub fn header_ui(ui: &mut Ui, area: Rect, theme: &Theme) {
 
     let mut chosen = None;
     egui::Popup::menu(&response).show(|ui| {
+        let width = Quality::ALL
+            .iter()
+            .map(|quality| text::width(ui.ctx(), quality.label(), text::NORMAL, true))
+            .fold(0.0, f32::max)
+            + 16.0;
         for quality in Quality::ALL {
             let bold = current == quality;
-            let width = text::width(ui.ctx(), quality.label(), text::NORMAL, true) + 16.0;
-            let width = width.max(ui.available_width());
             let (row, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
             if response.hovered() {
                 ui.painter().rect_filled(row, 3.0, theme.looks_transparent);
