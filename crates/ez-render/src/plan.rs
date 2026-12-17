@@ -632,9 +632,8 @@ impl Renderer {
                         instances: cur_start..img_start,
                     });
                     cur_start = img_start;
-                } else if let Some(prev_batch) = self
-                    .batches
-                    .pop_if(|b| b.shader == super::fill::Shader::Bright)
+                } else if let Some(prev_batch) =
+                    batches.pop_if(|b| b.shader == super::fill::Shader::Bright)
                 {
                     cur_start = prev_batch.instances.start;
                 }

@@ -355,7 +355,10 @@ pub(crate) fn join_str(a: &str, b: &str) -> Arc<str> {
     } else if b.is_empty() {
         Arc::from(a)
     } else {
-        Arc::from(format!("{a}{b}"))
+        let mut out = String::with_capacity(a.len() + b.len());
+        out.push_str(a);
+        out.push_str(b);
+        Arc::from(out)
     }
 }
 
