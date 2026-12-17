@@ -1069,7 +1069,10 @@ dependencies = [
  "ez-core",
  "ez-curve",
  "ez-workloads",
+ "js-sys",
  "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]

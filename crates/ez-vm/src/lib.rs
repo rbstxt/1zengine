@@ -20,3 +20,6 @@ pub use machine::Machine;
 pub use oracle::Oracle;
 pub use program::Program;
 pub use value::Value;
+
+#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+pub use machine::wasm::WasmFrame;

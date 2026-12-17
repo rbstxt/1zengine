@@ -1,5 +1,7 @@
 name: 計測ページ
 on:
+  pull_request:
+    paths: ["crates/ez-vm/**", "crates/ez-bench/**", "tools/bench/**", ".github/workflows/bench.yml"]
   workflow_dispatch:
   push:
     branches: [bench, "bench-*", vm-speed]
@@ -44,6 +46,12 @@ jobs:
           cp tools/bench/*.html out/
           curl -fsSL "https://cdn.jsdelivr.net/npm/@turbowarp/scaffolding@0.4.0/dist/scaffolding-min.js" -o out/scaffolding.js
           ls -la out
+      - name: Nodeで解釈実行とwasmの描画命令を照合
+        run: |
+          cargo run --release -p ez-workloads --example write -- workloads 0.1
+          cp out/ez_bench.js out/ez_bench.mjs
+          node tools/bench/compare-vm.mjs
+          rm out/ez_bench.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: bench

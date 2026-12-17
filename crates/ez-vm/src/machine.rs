@@ -90,6 +90,7 @@ pub struct Machine {
     effects: Effects,
     clock: ClockNow,
     steps: u32,
+    frame_step_limit: u32,
     step_kind: &'static str,
     bezier_cache: Option<(String, Arc<[Cubic]>)>,
     trig_cache: [(u64, f64, f64); 8],
@@ -204,13 +205,17 @@ impl Machine {
 
     /// `out` を空にして、`init` 直後の変数から `frame` を 1 回実行する。
     pub fn frame(&mut self, seconds: f64, out: &mut Vec<DrawCommand>) -> Result<(), RuntimeError> {
+        self.begin_frame(seconds, out);
+        self.run(self.program.code.frame_ip, out)
+    }
+
+    fn begin_frame(&mut self, seconds: f64, out: &mut Vec<DrawCommand>) {
         out.clear();
         self.restore();
         self.effects = Effects::default();
         self.clock = self.program.clock.at(seconds);
-        self.steps = FRAME_STEP_LIMIT;
+        self.steps = self.frame_step_limit;
         self.step_kind = "フレーム";
-        self.run(self.program.code.frame_ip, out)
     }
 
     /// 直前のフレーム（まだフレームが無ければ `init` の直後）の値。添字は 1 から。
@@ -261,6 +266,12 @@ impl Machine {
         &self.diags
     }
 
+    /// 上限へ達するテストを短くする。作品の実行では既定値のままにする。
+    #[doc(hidden)]
+    pub fn set_frame_step_limit_for_test(&mut self, limit: u32) {
+        self.frame_step_limit = limit;
+    }
+
     fn blank(program: Arc<Program>) -> Self {
         let nums = program.num_init.clone();
         let vals = program
@@ -301,6 +312,7 @@ impl Machine {
                 lyric: 0.0,
             },
             steps: FRAME_STEP_LIMIT,
+            frame_step_limit: FRAME_STEP_LIMIT,
             step_kind: "初期化",
             bezier_cache: None,
             trig_cache: [(0.0f64.to_bits(), 1.0, 0.0); 8],
@@ -2569,3 +2581,6 @@ fn ordered(a: f64, b: f64) -> (f64, f64) {
 fn nonneg_pair(a: f64, b: f64) -> (f64, f64) {
     ordered(a.max(0.0), b.max(0.0))
 }
+
+#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+pub(crate) mod wasm;
