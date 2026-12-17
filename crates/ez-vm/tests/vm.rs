@@ -71,6 +71,7 @@ fn var(name: &str, kind: VarKind) -> Var {
 
 fn costume(name: &str) -> Costume {
     Costume {
+        group: None,
         name: name.into(),
         file: format!("{name}.svg"),
         center: [0.0, 0.0],

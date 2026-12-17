@@ -180,12 +180,14 @@ fn base_project(name: &str, vars: Vec<Var>) -> Project {
         frame: Vec::new(),
         costumes: vec![
             Costume {
+                group: None,
                 name: "Red".to_owned(),
                 file: "red.svg".to_owned(),
                 center: [50.0, 50.0],
                 size: [100.0, 100.0],
             },
             Costume {
+                group: None,
                 name: "Blue".to_owned(),
                 file: "blue.svg".to_owned(),
                 center: [50.0, 50.0],
@@ -1133,6 +1135,7 @@ fn reset_case() -> Project {
 fn costume_case() -> Project {
     let mut project = base_project("costume", vec![scalar("missing"), scalar("number")]);
     project.costumes.push(Costume {
+        group: None,
         name: "1".to_owned(),
         file: "blue.svg".to_owned(),
         center: [50.0, 50.0],

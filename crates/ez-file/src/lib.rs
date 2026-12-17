@@ -284,6 +284,7 @@ mod tests {
             init: Vec::new(),
             frame: Vec::new(),
             costumes: vec![Costume {
+                group: None,
                 name: "コスチューム1".to_owned(),
                 file: "a.png".to_owned(),
                 center: [0.0, 0.0],

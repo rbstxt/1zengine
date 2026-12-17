@@ -1,7 +1,7 @@
 //! コスチューム一覧と rw-paint の編集画面。
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -324,6 +324,99 @@ impl Edit for CostumeReorderEdit {
         if self.to < project.costumes.len() && self.from < project.costumes.len() {
             let costume = project.costumes.remove(self.to);
             project.costumes.insert(self.from, costume);
+        }
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// コスチューム列全体の差分。一括操作を1回の履歴にするため、並びとグループだけをまとめて持つ。
+struct CostumesEdit {
+    before: Vec<Costume>,
+    after: Vec<Costume>,
+    removed_assets: Vec<(String, Arc<[u8]>)>,
+}
+
+impl CostumesEdit {
+    fn new(project: &Project, assets: &Assets, after: Vec<Costume>) -> Self {
+        let after_files: HashSet<&str> = after
+            .iter()
+            .map(|costume| costume.file.as_str())
+            .chain(project.sounds.iter().map(|sound| sound.file.as_str()))
+            .collect();
+        let mut removed_files = BTreeSet::new();
+        for costume in &project.costumes {
+            if !after_files.contains(costume.file.as_str()) {
+                removed_files.insert(costume.file.clone());
+            }
+        }
+        let removed_assets = removed_files
+            .into_iter()
+            .filter_map(|file| assets.get(&file).cloned().map(|bytes| (file, bytes)))
+            .collect();
+        Self {
+            before: project.costumes.clone(),
+            after,
+            removed_assets,
+        }
+    }
+}
+
+impl Edit for CostumesEdit {
+    fn apply(&mut self, project: &mut Project) {
+        project.costumes.clone_from(&self.after);
+    }
+
+    fn revert(&mut self, project: &mut Project) {
+        project.costumes.clone_from(&self.before);
+    }
+
+    fn apply_assets(&mut self, assets: &mut Assets) {
+        for (file, _) in &self.removed_assets {
+            assets.remove(file);
+        }
+    }
+
+    fn revert_assets(&mut self, assets: &mut Assets) {
+        for (file, bytes) in &self.removed_assets {
+            assets.insert(file.clone(), Arc::clone(bytes));
+        }
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// 既存の差分を1回の履歴へまとめる。参照の改名のように、項目ごとの既存処理を再利用する。
+struct CompositeEdit {
+    edits: Vec<Box<dyn Edit>>,
+}
+
+impl Edit for CompositeEdit {
+    fn apply(&mut self, project: &mut Project) {
+        for edit in &mut self.edits {
+            edit.apply(project);
+        }
+    }
+
+    fn revert(&mut self, project: &mut Project) {
+        for edit in self.edits.iter_mut().rev() {
+            edit.revert(project);
+        }
+    }
+
+    fn apply_assets(&mut self, assets: &mut Assets) {
+        for edit in &mut self.edits {
+            edit.apply_assets(assets);
+        }
+    }
+
+    fn revert_assets(&mut self, assets: &mut Assets) {
+        for edit in self.edits.iter_mut().rev() {
+            edit.revert_assets(assets);
         }
     }
 
@@ -859,6 +952,7 @@ impl CostumesPanel {
             let bytes: Arc<[u8]> = Arc::from(loaded.bytes.into_boxed_slice());
             let present_before = document.assets().get(&file).is_some();
             let costume = Costume {
+                group: None,
                 name,
                 file: file.clone(),
                 center: [size[0] / 2.0, size[1] / 2.0],
@@ -920,6 +1014,7 @@ impl CostumesPanel {
             let project = document.project();
             let present_before = document.assets().get(&file).is_some();
             let costume = Costume {
+                group: None,
                 name: unique_name(project, "costume"),
                 file: file.clone(),
                 center: [0.0, 0.0],
@@ -1509,6 +1604,7 @@ mod tests {
     fn grouped_paint_edits_keep_only_the_outer_image_state() {
         let mut project = crate::document::empty_project();
         project.costumes.push(Costume {
+            group: None,
             name: "base".into(),
             file: "base.svg".into(),
             center: [5.0, 5.0],
@@ -1554,6 +1650,7 @@ mod tests {
         let mut project = crate::document::empty_project();
         for name in ["one", "two"] {
             project.costumes.push(Costume {
+                group: None,
                 name: name.into(),
                 file: format!("{name}.svg"),
                 center: [0.0, 0.0],
@@ -1597,6 +1694,7 @@ mod tests {
     fn dynamic_costume_rename_waits_for_confirmation() {
         let mut project = crate::document::empty_project();
         project.costumes.push(Costume {
+            group: None,
             name: "Text//0".into(),
             file: "text.svg".into(),
             center: [0.0, 0.0],

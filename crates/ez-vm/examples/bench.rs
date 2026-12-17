@@ -229,6 +229,7 @@ fn synthetic_project() -> Project {
         init: vec![],
         frame,
         costumes: vec![ez_core::Costume {
+            group: None,
             name: "dot".into(),
             file: "dot.svg".into(),
             center: [0.0, 0.0],

@@ -1,6 +1,9 @@
 //! コスチューム一覧。見た目は scratch-gui の asset-panel/selector に合わせる。
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 use egui::load::SizedTexture;
 use egui::{
@@ -184,10 +187,261 @@ impl CostumeThumbnails {
     }
 }
 
+/// 一覧に出す行。グループは実際の順序でばらばらでも、最初の位置へ集めて表示する。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DisplayRow {
+    Item {
+        index: usize,
+        group: Option<String>,
+    },
+    Group {
+        name: String,
+        members: Vec<usize>,
+        open: bool,
+    },
+}
+
+impl DisplayRow {
+    pub fn item_index(&self) -> Option<usize> {
+        match self {
+            Self::Item { index, .. } => Some(*index),
+            Self::Group { .. } => None,
+        }
+    }
+}
+
+/// 検索と折りたたみを反映した表示順を作る。描画ではなく計算だけをここへ置く。
+pub fn display_rows(
+    costumes: &[Costume],
+    visible: &[usize],
+    closed_groups: &HashSet<String>,
+    query: &str,
+) -> Vec<DisplayRow> {
+    let query = query.to_lowercase();
+    let matches =
+        |index: usize| query.is_empty() || costumes[index].name.to_lowercase().contains(&query);
+    let mut rows = Vec::new();
+    let mut emitted_groups = HashSet::new();
+    for &index in visible {
+        let Some(group) = costumes[index].group.as_deref() else {
+            if matches(index) {
+                rows.push(DisplayRow::Item { index, group: None });
+            }
+            continue;
+        };
+        if !emitted_groups.insert(group.to_owned()) {
+            continue;
+        }
+        let members: Vec<usize> = visible
+            .iter()
+            .copied()
+            .filter(|&member| costumes[member].group.as_deref() == Some(group) && matches(member))
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let open = !closed_groups.contains(group);
+        rows.push(DisplayRow::Group {
+            name: group.to_owned(),
+            members: members.clone(),
+            open,
+        });
+        if open {
+            rows.extend(members.into_iter().map(|index| DisplayRow::Item {
+                index,
+                group: Some(group.to_owned()),
+            }));
+        }
+    }
+    rows
+}
+
+/// 表示順に並んだコスチュームの添字。グループの見出しは含まない。
+pub fn item_order(rows: &[DisplayRow]) -> Vec<usize> {
+    rows.iter().filter_map(DisplayRow::item_index).collect()
+}
+
+/// `order` の `insertion` へ、`moving` の項目を元の相対順のまま入れる。
+/// `insertion` は移動前の位置で数え、移動分を除いた配列へはその分だけ手前へ直す。
+pub fn move_items(order: &[usize], moving: &BTreeSet<usize>, insertion: usize) -> Vec<usize> {
+    let moving_items: Vec<usize> = order
+        .iter()
+        .copied()
+        .filter(|index| moving.contains(index))
+        .collect();
+    if moving_items.is_empty() {
+        return order.to_owned();
+    }
+    let insertion = insertion.min(order.len());
+    let before_insertion = order
+        .iter()
+        .take(insertion)
+        .filter(|index| moving.contains(index))
+        .count();
+    let target = insertion - before_insertion;
+    let mut remaining: Vec<usize> = order
+        .iter()
+        .copied()
+        .filter(|index| !moving.contains(index))
+        .collect();
+    let target = target.min(remaining.len());
+    remaining.splice(target..target, moving_items);
+    remaining
+}
+
+fn digit_run(chars: &[char], start: usize) -> (usize, String) {
+    let mut end = start;
+    while end < chars.len() && chars[end].is_ascii_digit() {
+        end += 1;
+    }
+    (end, chars[start..end].iter().collect())
+}
+
+/// 数字の並びは数として比べる名前順。`item2` は `item10` より前。
+pub fn natural_name_compare(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let a: Vec<char> = a.to_lowercase().chars().collect();
+    let b: Vec<char> = b.to_lowercase().chars().collect();
+    let (mut ai, mut bi) = (0, 0);
+    let mut digit_tie = Ordering::Equal;
+    while ai < a.len() && bi < b.len() {
+        if a[ai].is_ascii_digit() && b[bi].is_ascii_digit() {
+            let (aend, arun) = digit_run(&a, ai);
+            let (bend, brun) = digit_run(&b, bi);
+            let anum = arun.trim_start_matches('0');
+            let bnum = brun.trim_start_matches('0');
+            let anum = if anum.is_empty() { "0" } else { anum };
+            let bnum = if bnum.is_empty() { "0" } else { bnum };
+            let order = anum.len().cmp(&bnum.len()).then_with(|| anum.cmp(bnum));
+            if order != Ordering::Equal {
+                return order;
+            }
+            if digit_tie == Ordering::Equal {
+                digit_tie = arun.len().cmp(&brun.len());
+            }
+            ai = aend;
+            bi = bend;
+        } else {
+            let order = a[ai].cmp(&b[bi]);
+            if order != Ordering::Equal {
+                return order;
+            }
+            ai += 1;
+            bi += 1;
+        }
+    }
+    a.len()
+        .cmp(&b.len())
+        .then(digit_tie)
+        .then_with(|| a.cmp(&b))
+}
+
+/// 名前順に並ぶ添字。同じ名前では元の順を保つ。
+pub fn name_sorted_indices(names: &[String]) -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..names.len()).collect();
+    indices.sort_by(|&a, &b| natural_name_compare(&names[a], &names[b]).then_with(|| a.cmp(&b)));
+    indices
+}
+
+fn unique_in_used(base: &str, used: &HashSet<String>) -> String {
+    let base = if base.trim().is_empty() {
+        "costume"
+    } else {
+        base.trim()
+    };
+    if !used.contains(base) {
+        return base.to_owned();
+    }
+    for number in 2.. {
+        let candidate = format!("{base}{number}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// 一括改名の連番。選んでいない名前を使わず、選んだ中でも重ねない。
+pub fn numbered_batch_names(
+    names: &[String],
+    selected: &BTreeSet<usize>,
+    prefix: &str,
+) -> Vec<(usize, String)> {
+    let prefix = if prefix.trim().is_empty() {
+        "costume"
+    } else {
+        prefix.trim()
+    };
+    let mut used: HashSet<String> = names
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !selected.contains(index))
+        .map(|(_, name)| name.clone())
+        .collect();
+    let mut out = Vec::new();
+    let mut number = 1usize;
+    for &index in selected {
+        loop {
+            let candidate = format!("{prefix}{number}");
+            number += 1;
+            if used.insert(candidate.clone()) {
+                out.push((index, candidate));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// 検索と置換の一括改名。空や重複は既存の連番ルールで避ける。
+pub fn replaced_batch_names(
+    names: &[String],
+    selected: &BTreeSet<usize>,
+    find: &str,
+    replace: &str,
+) -> Vec<(usize, String)> {
+    let mut used: HashSet<String> = names
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !selected.contains(index))
+        .map(|(_, name)| name.clone())
+        .collect();
+    let mut out = Vec::new();
+    for &index in selected {
+        let original = &names[index];
+        let base = if find.is_empty() {
+            original.clone()
+        } else {
+            original.replace(find, replace)
+        };
+        let candidate = unique_in_used(&base, &used);
+        used.insert(candidate.clone());
+        out.push((index, candidate));
+    }
+    out
+}
+
+/// 既存と重ならないグループ名。
+pub fn new_group_name(groups: &HashSet<String>) -> String {
+    if !groups.contains("Group") {
+        return "Group".into();
+    }
+    for number in 2.. {
+        let candidate = format!("Group{number}");
+        if !groups.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
 #[derive(Default)]
 pub struct CostumeListState {
     pub search: String,
     pub reveal_selected: bool,
+    pub selection: BTreeSet<usize>,
+    pub anchor: Option<usize>,
+    pub closed_groups: HashSet<String>,
     drag_from: Option<usize>,
     drag_target: Option<usize>,
 }
@@ -196,6 +450,9 @@ impl CostumeListState {
     pub fn reset(&mut self) {
         self.search.clear();
         self.reveal_selected = false;
+        self.selection.clear();
+        self.anchor = None;
+        self.closed_groups.clear();
         self.drag_from = None;
         self.drag_target = None;
     }
@@ -458,7 +715,7 @@ pub fn show(
                 }
                 let index = filtered[row];
                 let costume = &costumes[index];
-                let row_rect =
+                let (row_rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), TILE_STRIDE), Sense::hover());
                 let tile_rect = Rect::from_center_size(
                     pos2(
@@ -493,7 +750,7 @@ pub fn show(
                     hover_fill: None,
                     pane_background: Some(theme.ui_tertiary),
                 };
-                let item_id = egui::Id::new(("costume-tile", index, &costume.file));
+                let item_id = egui::Id::unique(("costume-tile", index, &costume.file));
                 let item =
                     selector_item::draw(ui, &painter, tile_rect, item_id, &item_options, theme);
 
@@ -540,4 +797,100 @@ pub fn show(
 
     paint_add_menu(ui, rect, selected, theme, &mut outcome);
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(items: &[&str]) -> Vec<String> {
+        items.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn display_rows_collects_group_members_at_first_group_row() {
+        let costumes = vec![
+            Costume {
+                name: "a".into(),
+                file: "a".into(),
+                center: [0.0, 0.0],
+                size: [1.0, 1.0],
+                group: Some("g".into()),
+            },
+            Costume {
+                name: "b".into(),
+                file: "b".into(),
+                center: [0.0, 0.0],
+                size: [1.0, 1.0],
+                group: None,
+            },
+            Costume {
+                name: "c".into(),
+                file: "c".into(),
+                center: [0.0, 0.0],
+                size: [1.0, 1.0],
+                group: Some("g".into()),
+            },
+        ];
+        let rows = display_rows(&costumes, &[0, 1, 2], &HashSet::new(), "");
+        assert_eq!(
+            rows,
+            vec![
+                DisplayRow::Group {
+                    name: "g".into(),
+                    members: vec![0, 2],
+                    open: true,
+                },
+                DisplayRow::Item {
+                    index: 0,
+                    group: Some("g".into()),
+                },
+                DisplayRow::Item {
+                    index: 2,
+                    group: Some("g".into()),
+                },
+                DisplayRow::Item {
+                    index: 1,
+                    group: None,
+                },
+            ]
+        );
+        assert_eq!(item_order(&rows), vec![0, 2, 1]);
+
+        let closed = HashSet::from(["g".to_owned()]);
+        let rows = display_rows(&costumes, &[0, 1, 2], &closed, "");
+        assert_eq!(item_order(&rows), vec![1]);
+    }
+
+    #[test]
+    fn move_items_keeps_moving_items_together_in_display_order() {
+        let order = vec![0, 1, 2, 3, 4];
+        let moving = BTreeSet::from([1, 3]);
+        assert_eq!(move_items(&order, &moving, 4), vec![0, 2, 1, 3, 4]);
+        assert_eq!(move_items(&order, &moving, 0), vec![1, 3, 0, 2, 4]);
+        assert_eq!(move_items(&order, &moving, 5), vec![0, 2, 4, 1, 3]);
+    }
+
+    #[test]
+    fn natural_name_order_compares_number_runs_as_numbers() {
+        let mut values = names(&["item10", "item2", "item1a", "item1"]);
+        let indices = name_sorted_indices(&values);
+        values.sort_by(|a, b| natural_name_compare(a, b));
+        assert_eq!(values, names(&["item1", "item1a", "item2", "item10"]));
+        assert_eq!(indices, vec![3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn batch_numbering_and_replacement_avoid_unselected_names() {
+        let all = names(&["a", "costume1", "b", "costume2"]);
+        let selected = BTreeSet::from([0, 2]);
+        assert_eq!(
+            numbered_batch_names(&all, &selected, "costume"),
+            vec![(0, "costume3".into()), (2, "costume4".into())]
+        );
+        assert_eq!(
+            replaced_batch_names(&all, &selected, "a", "costume1"),
+            vec![(0, "costume12".into()), (2, "b".into())]
+        );
+    }
 }
