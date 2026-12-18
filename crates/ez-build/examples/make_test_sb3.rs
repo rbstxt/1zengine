@@ -1440,6 +1440,59 @@ fn shapes_parity_case() -> Project {
     project
 }
 
+/// 時間の外にある衝撃波は何も描かない。そこで設定するはずだった効果に、次の描画が頼らないことを確かめる。
+fn shock_gap_case() -> Project {
+    let mut project = base_project("shockgap", vec![]);
+    let shock = |id: u32, x: f64, start: f64, length: f64| {
+        let values = [
+            start, length, x, 10.0, 90.0, 70.0, 0.0, 0.0, 0.0, 100.0, 0.0,
+        ];
+        let mut args = vec![Some(txt("Circle"))];
+        args.extend(values.map(|value| Some(num(value))));
+        args.push(Some(boolean(false)));
+        args.extend([0.0; 5].map(|value| Some(num(value))));
+        args.push(Some(boolean(true)));
+        builtin(id, Builtin::Shockwave, args, Vec::new())
+    };
+    // 細い輪は魚眼を自分の値に書き換える。
+    let ring = |id: u32| {
+        let values = [0.0, 60.0, 0.0, 90.0, 60.0, 80.0, 20.0, 80.0, 90.0, 0.0];
+        let mut args = values.map(|value| Some(num(value))).to_vec();
+        args.push(Some(boolean(true)));
+        builtin(id, Builtin::Arc, args, Vec::new())
+    };
+    let plain = |id: u32| {
+        queue(
+            id,
+            num(0.0),
+            num(0.0),
+            num(90.0),
+            num(50.0),
+            txt("Red"),
+            true,
+            false,
+        )
+    };
+    let effects = [0.0, 0.0, 0.0, 15.0, 0.0, 0.0, 0.0];
+    project.frame = vec![
+        builtin(
+            1,
+            Builtin::Effect,
+            effects.map(|value| Some(num(value))).to_vec(),
+            Vec::new(),
+        ),
+        ring(2),
+        shock(3, -60.0, 0.0, 0.5),
+        plain(4),
+        shock(5, 60.0, 0.3, 1.0),
+        shock(6, 0.0, 1.0, 0.9),
+        ring(7),
+        shock(8, 30.0, 0.8, 0.4),
+        plain(9),
+    ];
+    project
+}
+
 fn shared_effect_case() -> Project {
     let mut project = base_project("sharedeffect", vec![]);
     project.functions = vec![Function {
@@ -1518,7 +1571,7 @@ fn hsva_state_case() -> Project {
             Vec::new(),
         )
     };
-    // 黄緑では v167 を負に置き、赤紫では置かない道に入る。赤紫の色が前の値を引き継ぐことを確かめる。
+    // 元のエンジンの赤紫は、前に描いた色で色相が変わる。ここではエディターと同じ色になることを確かめる。
     project.init = vec![hsva(1, -40.0, 20.0), hsva(2, 40.0, 90.0)];
     project
 }
@@ -2213,7 +2266,6 @@ struct Interp {
     seconds: f64,
     section: f64,
     lyric: f64,
-    hv167: f64,
     steps: usize,
 }
 
@@ -2237,7 +2289,6 @@ impl Interp {
             seconds: 0.0,
             section: 0.0,
             lyric: 0.0,
-            hv167: 0.0,
             steps: 0,
         }
     }
@@ -2618,9 +2669,9 @@ impl Interp {
         let s1 = s * 0.01;
         let v1 = v * 0.01;
         let c = s1 * v1;
-        let xch = c * (1.0 - (((hdeg * 0.016666) % 2.0) - 1.0).abs());
+        let xch = c * (1.0 - (((hdeg * (1.0 / 60.0)) % 2.0) - 1.0).abs());
         let m = v1 - c;
-        let sector = (hdeg * 0.016666).floor();
+        let sector = (hdeg * (1.0 / 60.0)).floor();
         let channel = |offset: f64, m: f64, c: f64, xch: f64, sector: f64| -> f64 {
             let idx = ((sector + offset) % 6.0 + 6.0) % 6.0;
             let term = if idx == 0.0 || idx == 5.0 {
@@ -2637,32 +2688,31 @@ impl Interp {
         let b = channel(2.0, m, c, xch, sector);
         let alpha = (100.0 - a) * 0.01;
 
-        let (v163, v164, v165, v166);
-        let mut v167 = self.hv167;
+        let (v163, v164, v165, v166, v167);
         if r < g || r < b {
             if g < r || g < b {
                 v163 = b;
-                v166 = 133.3333;
+                v166 = 400.0 / 3.0;
                 if r > g {
                     v164 = r;
                     v165 = g;
-                    v167 = 33.3333;
+                    v167 = 100.0 / 3.0;
                 } else {
                     v164 = g;
                     v165 = r;
-                    v167 = -33.3333;
+                    v167 = -100.0 / 3.0;
                 }
             } else {
                 v163 = g;
-                v166 = 66.6666;
+                v166 = 200.0 / 3.0;
                 if r > b {
                     v164 = r;
                     v165 = b;
-                    v167 = -33.3333;
+                    v167 = -100.0 / 3.0;
                 } else {
                     v164 = b;
                     v165 = r;
-                    v167 = 33.3333;
+                    v167 = 100.0 / 3.0;
                 }
             }
         } else {
@@ -2671,14 +2721,14 @@ impl Interp {
                 v166 = 0.0;
                 v164 = g;
                 v165 = b;
-                v167 = 33.3333;
+                v167 = 100.0 / 3.0;
             } else {
                 v166 = 200.0;
                 v164 = b;
                 v165 = g;
+                v167 = -100.0 / 3.0;
             }
         }
-        self.hv167 = v167;
 
         let (mut v169, v170, mut v172, v168);
         if v163 < 128.0 {
@@ -3788,6 +3838,7 @@ fn main() {
         shapes_parity_case(),
         flag_lines_case(),
         shared_effect_case(),
+        shock_gap_case(),
         draw_edges_case(),
         camera_cache_case(),
         hsva_state_case(),

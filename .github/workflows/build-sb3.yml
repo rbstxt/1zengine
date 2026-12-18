@@ -79,16 +79,20 @@ jobs:
         run: npm install --prefix /tmp/vmtest github:TurboWarp/scratch-vm
       - name: スタンプを比べる
         run: |
+          failed=0
           for f in /tmp/sb3test/*.sb3; do
             name="$(basename "$f" .sb3)"
-            NODE_PATH=/tmp/vmtest/node_modules node crates/ez-build/tests/vm_compare.js "$f" "/tmp/sb3test/$name.expected.json"
+            NODE_PATH=/tmp/vmtest/node_modules node crates/ez-build/tests/vm_compare.js "$f" "/tmp/sb3test/$name.expected.json" || failed=1
           done
+          exit $failed
       - name: 題材の sb3 を読み込む
+        if: ${{ !cancelled() }}
         run: |
           for f in /tmp/ez-sb3/*.sb3; do
             NODE_PATH=/tmp/vmtest/node_modules node crates/ez-build/tests/vm_load.js "$f"
           done
       - name: 1フレームの時間とブロック数を測る
+        if: ${{ !cancelled() }}
         run: |
           rm -f /tmp/sb3-perf.jsonl
           for f in /tmp/ez-sb3/*.sb3; do
