@@ -90,6 +90,9 @@ const measure = async report => page.evaluate(report => {
             return {type: 'input_value', name, ...(token.boolean ? {check: 'Boolean'} : {})};
           case 'field_colour_slider': return {type: 'input_value', name};
           case 'field_input': return {type: 'field_input', name, text: token.text};
+          case 'field_number': return {type: 'field_number', name, value: token.text};
+          case 'field_numberdropdown':
+            return {type: 'field_numberdropdown', name, value: token.text, options: [[token.text, token.text]]};
           case 'field_label_serializable':
           case 'field_variable_getter': return {type: 'field_label_serializable', name, text: token.text};
           case 'field_dropdown':
@@ -193,7 +196,7 @@ const measure = async report => page.evaluate(report => {
         size: [svg.svgPath_.getBBox().width, svg.height],
         fill: hex(svg.svgPath_.getAttribute('fill')),
         stroke: hex(svg.svgPath_.getAttribute('stroke')),
-        texts: [], boxes: [], empty: [],
+        texts: [], boxes: [], empty: [], editors: [],
       };
       for (const input of svg.inputList) {
         for (const field of input.fieldRow) {
@@ -217,6 +220,31 @@ const measure = async report => page.evaluate(report => {
               fill: hex(field.box_.getAttribute('fill')),
               stroke: hex(field.box_.getAttribute('stroke')),
             });
+          }
+          if (field.name && field instanceof Blockly.FieldTextInput) {
+            try {
+              field.showEditor_();
+              const div = Blockly.WidgetDiv.DIV;
+              const rect = div.getBoundingClientRect();
+              const matrix = svg.getSvgRoot().getScreenCTM();
+              const scale = matrix?.a || 1;
+              if (matrix) {
+                // WidgetDiv は枠線 1px を足した外寸なので、ブロックの寸法に対応する内寸へ戻す。
+                entry.editors.push({
+                  name: field.name,
+                  rect: [
+                    (rect.left + 0.5 * scale - matrix.e) / scale,
+                    (rect.top + 0.5 * scale - matrix.f) / scale,
+                    (rect.width - scale) / scale,
+                    (rect.height - scale) / scale,
+                  ],
+                });
+              }
+              Blockly.WidgetDiv.hide(true);
+            } catch (error) {
+              result.errors.push(`${svg.type}/${field.name}: ${error.message}`);
+              Blockly.WidgetDiv.hide(true);
+            }
           }
         }
         if (input.outlinePath && input.outlinePath.style.visibility === 'visible') {
@@ -250,6 +278,11 @@ for (const {name, report} of cases) {
       continue;
     }
     compared += 1;
+    // これらは本家では入力の既定値だけに使う影ブロックで、単体のブロックにはならない。
+    // 1zengine が非影として書くと白地に白文字になっても、本家側へ同じ不正な XML を組むだけでは気付けない。
+    if (['math_number', 'math_positive_number', 'math_whole_number', 'math_integer', 'text', 'colour_picker'].includes(ours.opcode) && !ours.shadow) {
+      note('影でない入力ブロック', ours.shadow, true);
+    }
     const numbers = (what, a, b) => {
       if (a.length !== b.length || a.some((value, index) => b[index] !== null && !near(value, b[index]))) note(what, a, b);
     };
@@ -267,6 +300,13 @@ for (const {name, report} of cases) {
       numbers('文字の中心', [item.center[0]], [other.center[0]]);
       value('文字の色', item.color, other.color);
       numbers('文字の大きさ', [item.size], [other.fontSize]);
+    });
+    value('編集欄の数', ours.editors.length, theirs.editors.length);
+    ours.editors.forEach((item, index) => {
+      const other = theirs.editors[index];
+      if (!other) return;
+      value('編集欄の名前', item.name, other.name);
+      numbers('編集欄', item.rect, other.rect);
     });
     value('箱の数', ours.boxes.length, theirs.boxes.length);
     ours.boxes.forEach((item, index) => {

@@ -427,7 +427,7 @@ impl Writer<'_> {
             }
             self.write_field(&format!("OUTHOW{index}"), assign_key(output.how));
             if let Some(place_index) = &output.to.index {
-                self.write_active_input(id, &format!("OUTINDEX{index}"), place_index);
+                self.write_output_index_input(id, &format!("OUTINDEX{index}"), place_index);
             }
         }
     }
@@ -443,11 +443,22 @@ impl Writer<'_> {
         self.out.push_str("</statement>");
     }
 
-    fn write_active_input(&mut self, parent: &str, name: &str, expr: &Expr) {
+    fn write_output_index_input(&mut self, parent: &str, name: &str, expr: &Expr) {
         self.out.push_str("<value");
         push_attr(&mut self.out, "name", name);
         self.out.push('>');
-        self.write_expr(expr, &input_child(parent, name, "a"), false, &[]);
+        if is_constant(expr) {
+            self.write_expr(expr, &input_child(parent, name, "s"), true, &[]);
+        } else {
+            // 配列の添字は必須なので、式の下にも入力欄の 1 を残す。
+            self.write_expr(
+                &Expr::Num { value: 1.0 },
+                &input_child(parent, name, "s"),
+                true,
+                &[],
+            );
+            self.write_expr(expr, &input_child(parent, name, "a"), false, &[]);
+        }
         self.out.push_str("</value>");
     }
 
