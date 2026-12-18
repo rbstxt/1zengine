@@ -33,6 +33,9 @@ pub const EFF_NAMES: [&str; 7] = [
     "MOSAIC",
 ];
 
+/// 位置と大きさの制限を外すための絵の名前の頭。
+pub(crate) const SIZE_COSTUMES: &str = "size//";
+
 /// 変換の結果。
 pub struct BuiltProgram {
     pub defs: Vec<DefInfo>,
@@ -40,6 +43,8 @@ pub struct BuiltProgram {
     pub scalars: Vec<(String, String)>,
     pub lists: Vec<(String, String)>,
     pub costume_names_list: Option<(String, String)>,
+    /// 書き出すときから中身を入れておくリスト。
+    pub list_contents: HashMap<String, Vec<serde_json::Value>>,
     pub needs: ShapeNeeds,
     pub costume_exact: HashSet<String>,
     pub costume_prefixes: Vec<String>,
@@ -54,7 +59,6 @@ pub struct BuiltProgram {
 #[derive(Clone, Debug)]
 pub struct Ctx {
     pub func: Option<usize>,
-    pub in_loop: usize,
     /// 共有にした標準ブロックの手続き引数を読めるようにする。
     pub proc_args: bool,
 }
@@ -63,22 +67,13 @@ impl Ctx {
     fn top() -> Self {
         Self {
             func: None,
-            in_loop: 0,
             proc_args: false,
         }
     }
     fn in_function(index: usize) -> Self {
         Self {
             func: Some(index),
-            in_loop: 0,
             proc_args: false,
-        }
-    }
-    fn loop_ctx(&self) -> Self {
-        Self {
-            func: self.func,
-            in_loop: self.in_loop + 1,
-            proc_args: self.proc_args,
         }
     }
 }
@@ -99,13 +94,11 @@ impl CostumeUse {
     }
 }
 
-/// 効果の状態。`ez` は次に描くときに使う値、`emitted` は画面側に最後に出した定数値。
-/// `synced` は、スプライトの効果が今 `ez` と同じであること。
+/// 効果の状態。`ez` は次に描くときに使う値、`synced` は、スプライトの効果が今それと同じであること。
 /// `fx` は、Effect で変わる効果の今の値を読む式。値が読めなくなったらこれに切り替える。
 #[derive(Clone, Debug)]
 pub struct Track {
     pub ez: [Option<SExpr>; 7],
-    pub emitted: [Option<f64>; 7],
     pub synced: [bool; 7],
     fx: Rc<[Option<SExpr>; 7]>,
 }
@@ -115,7 +108,6 @@ impl Track {
     pub(crate) fn unknown() -> Self {
         Self {
             ez: std::array::from_fn(|_| None),
-            emitted: [None; 7],
             synced: [true; 7],
             fx: Rc::new(std::array::from_fn(|_| None)),
         }
@@ -129,12 +121,10 @@ impl Track {
         if self.fx[i].is_some() {
             self.ez[i] = self.fx[i].clone();
         }
-        self.emitted[i] = None;
     }
     /// 図形などが、効果 `i` を自分の値に書き換えたあと。
     pub(crate) fn overwritten(&mut self, range: std::ops::Range<usize>) {
         for i in range {
-            self.emitted[i] = None;
             self.synced[i] = false;
         }
     }
@@ -143,9 +133,6 @@ impl Track {
         for i in 0..7 {
             if a.ez[i] != b.ez[i] {
                 out.ez[i] = a.fx[i].clone();
-            }
-            if a.emitted[i] != b.emitted[i] {
-                out.emitted[i] = None;
             }
             out.synced[i] = a.synced[i] && b.synced[i];
         }
@@ -258,6 +245,20 @@ struct RestoreScalar {
     backup_name: String,
 }
 
+/// リストの ID と名前。
+type ListName = (String, String);
+
+/// 長さの変わらない配列は、全体の控えを毎フレーム書き戻す。
+#[derive(Clone, Debug)]
+struct RestoreCopy {
+    source: ListName,
+    backup: ListName,
+    len: usize,
+}
+
+/// 毎フレーム書き戻す要素の総数の上限。超える配列は、変えた要素だけを控える。
+const MAX_RESTORE_COPY: usize = 4096;
+
 #[derive(Clone)]
 struct RestoreList {
     source_id: String,
@@ -293,6 +294,10 @@ pub struct Gen<'a> {
     pub lists: Vec<(String, String)>,
     restore_scalars: Vec<RestoreScalar>,
     restore_lists: Vec<RestoreList>,
+    restore_copies: Vec<RestoreCopy>,
+    /// 長さが `init_len` から変わらない配列。
+    pub(crate) fixed_lists: HashSet<String>,
+    list_contents: HashMap<String, Vec<serde_json::Value>>,
     temps: HashMap<String, (String, String, bool)>,
     temp_lists: HashMap<String, (String, String)>,
     pub plans: HashMap<String, GlobalPlan>,
@@ -658,54 +663,13 @@ fn expr_is_integer(expr: &Expr, integer_vars: &HashSet<String>) -> bool {
     }
 }
 
-fn expr_reads_var(expr: &SExpr, var: &str) -> bool {
-    match expr {
-        SExpr::Var { id, .. } => id == var,
-        SExpr::Binary { a, b, .. } => expr_reads_var(a, var) || expr_reads_var(b, var),
-        SExpr::Not(a) | SExpr::Math { a, .. } | SExpr::Length(a) => expr_reads_var(a, var),
-        SExpr::ListItem { index, .. } => expr_reads_var(index, var),
-        SExpr::ListContains { item, .. } => expr_reads_var(item, var),
-        _ => false,
-    }
-}
+/// 区間に fps の指定がないときの細かさ。2のべきなので切り捨てのほかに誤差が出ない。
+const SMOOTH_FPS: f64 = (1u64 << 40) as f64;
+/// どの拍よりもあと。範囲の最後を閉じる。
+const END_OF_TIME: f64 = 1e9;
 
-fn stmts_read_var(stmts: &[SStmt], var: &str) -> bool {
-    let reads = |expr: &SExpr| expr_reads_var(expr, var);
-    stmts.iter().any(|stmt| match stmt {
-        SStmt::SetVar { value, .. }
-        | SStmt::SetEffect { value, .. }
-        | SStmt::PointDir { dir: value }
-        | SStmt::SetSize { size: value }
-        | SStmt::SwitchCostume { costume: value }
-        | SStmt::PlaySound { name: value }
-        | SStmt::AddToList { item: value, .. }
-        | SStmt::DeleteList { index: value, .. } => reads(value),
-        SStmt::Goto { x, y } => reads(x) || reads(y),
-        SStmt::ReplaceList { index, item, .. } => reads(index) || reads(item),
-        SStmt::Call { args, .. } => args.iter().any(reads),
-        SStmt::If { cond, then, els } => {
-            reads(cond) || stmts_read_var(then, var) || stmts_read_var(els, var)
-        }
-        SStmt::Repeat { times, body } => reads(times) || stmts_read_var(body, var),
-        SStmt::RepeatUntil { cond, body } => reads(cond) || stmts_read_var(body, var),
-        _ => false,
-    })
-}
-
-fn remove_var_writes(stmts: &mut Vec<SStmt>, var: &str) {
-    stmts.retain(|stmt| !matches!(stmt, SStmt::SetVar { id, .. } if id == var));
-    for stmt in stmts {
-        match stmt {
-            SStmt::If { then, els, .. } => {
-                remove_var_writes(then, var);
-                remove_var_writes(els, var);
-            }
-            SStmt::Repeat { body, .. } | SStmt::RepeatUntil { body, .. } => {
-                remove_var_writes(body, var);
-            }
-            _ => {}
-        }
-    }
+fn section_fps(section: &ez_core::Section) -> Option<f64> {
+    section.fps.filter(|fps| fps.is_finite() && *fps > 0.0)
 }
 
 /// 出力ブロック数の目安。定数と変数は短い入力になるので数えない。
@@ -798,6 +762,9 @@ impl<'a> Gen<'a> {
             restore_lists: Vec::new(),
             temps: HashMap::new(),
             temp_lists: HashMap::new(),
+            restore_copies: Vec::new(),
+            fixed_lists: HashSet::new(),
+            list_contents: HashMap::new(),
             plans: HashMap::new(),
             extra_defs: Vec::new(),
             extra_def_base: 0,
@@ -825,18 +792,9 @@ impl<'a> Gen<'a> {
     }
 
     pub(crate) fn next_id(&mut self) -> String {
-        const DIGITS: &[u8; 64] =
-            b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-";
-        let mut n = self.next_id;
+        let id = crate::ir::short_id(self.next_id);
         self.next_id += 1;
-        let mut chars = vec![DIGITS[n % 64]];
-        n /= 64;
-        while n > 0 {
-            chars.push(DIGITS[n % 64]);
-            n /= 64;
-        }
-        chars.reverse();
-        String::from_utf8(chars).expect("invalid ID characters")
+        id
     }
 
     pub fn error(&mut self, message: impl Into<String>) {
@@ -934,7 +892,8 @@ impl<'a> Gen<'a> {
     pub fn clock_temp_pub(&mut self, clock: Clock) -> SExpr {
         match clock {
             Clock::Beat => self.temp("clock_beat", "~beat", true),
-            Clock::Seconds => self.temp("clock_sec", "~sec", true),
+            Clock::Seconds if self.has_fps() => self.temp("clock_sec", "~sec", true),
+            Clock::Seconds => self.temp("clock_sec_raw", "~secraw", true),
             Clock::Section => self.temp("clock_section", "~section", true),
             Clock::Lyric => self.temp("clock_lyric", "~lyric", true),
         }
@@ -1783,6 +1742,8 @@ impl<'a> Gen<'a> {
         }
 
         // 計画を作って変数を割り当てる。
+        let mut resized = self.length_changes(&project.init);
+        resized.extend(self.length_changes(&project.frame));
         for var in &project.vars {
             let scan = scans.get(&var.name).cloned().unwrap_or_default();
             let is_camera = CAMERA_VARS.iter().any(|(n, _)| *n == var.name);
@@ -1811,6 +1772,14 @@ impl<'a> Gen<'a> {
                     if dynamic {
                         let init_len = (*len).max(scan.max_const);
                         let (id, name) = self.alloc_list(&var.name);
+                        // Batch Easing は足りない長さを足すので、はみ出さないと分かるときだけ。
+                        let stays = batch_list.iter().all(|(count, first)| {
+                            matches!((count, first), (Some(c), Some(f))
+                                if *f >= 1.0 && f.floor() + c.ceil() <= init_len as f64 + 1.0)
+                        });
+                        if stays && !resized.contains(&var.name) {
+                            self.fixed_lists.insert(var.name.clone());
+                        }
                         self.plans
                             .insert(var.name.clone(), GlobalPlan::List { id, name, init_len });
                     } else {
@@ -1968,8 +1937,7 @@ impl<'a> Gen<'a> {
 
         // 本体を生成する。
         let init_body = {
-            let mut stmts = self.init_prologue();
-            stmts.extend(self.effect_var_resets());
+            let mut stmts = self.effect_var_resets();
             let mut track = self.entry_track(false);
             let ctx = Ctx::top();
             let body = self.gen_stmts(&project.init.clone(), &ctx, &mut track);
@@ -1978,25 +1946,14 @@ impl<'a> Gen<'a> {
             stmts.extend(self.restore_snapshot_stmts());
             stmts
         };
-        self.function_block_counts.insert(
-            "init".to_owned(),
-            init_body.iter().map(sstmt_block_count).sum(),
-        );
-        defs[0].body = init_body;
         let frame_body = {
-            let mut stmts = self.frame_prologue();
-            stmts.extend(self.effect_var_resets());
+            let mut stmts = self.effect_var_resets();
             let mut track = self.entry_track(false);
             let ctx = Ctx::top();
             let body = self.gen_stmts(&project.frame.clone(), &ctx, &mut track);
             stmts.extend(body);
             stmts
         };
-        self.function_block_counts.insert(
-            "frame".to_owned(),
-            frame_body.iter().map(sstmt_block_count).sum(),
-        );
-        defs[1].body = frame_body;
         for &idx in &func_order {
             let body_blocks = project.functions[idx].body.clone();
             let ctx = Ctx::in_function(idx);
@@ -2010,20 +1967,42 @@ impl<'a> Gen<'a> {
             defs[def_idx].body = body;
         }
 
-        let flag_body = self.gen_flag_body(options);
+        // 先頭の準備は、本体がどの時計を読むかが決まってから作る。
+        for (index, name, prologue, body) in [
+            (1, "frame", self.frame_prologue(), frame_body),
+            (0, "init", self.init_prologue(), init_body),
+        ] {
+            let mut stmts = prologue;
+            stmts.extend(body);
+            self.function_block_counts
+                .insert(name.to_owned(), stmts.iter().map(sstmt_block_count).sum());
+            defs[index].body = stmts;
+        }
+
+        let mut flag_body = self.gen_flag_body(options);
         let _ = options;
         if !self.errors.is_empty() {
             return Err(std::mem::take(&mut self.errors));
         }
         defs.extend(std::mem::take(&mut self.extra_defs));
-        self.drop_unread_effect_vars(&mut defs);
-        crate::dedupe::share_repeated_sequences(&mut defs, &mut || self.next_id());
+        let mut scalars = std::mem::take(&mut self.scalars);
+        let mut lists = std::mem::take(&mut self.lists);
+        crate::minimize::minimize(
+            &mut defs,
+            &mut flag_body,
+            &mut crate::minimize::Names {
+                next_id: &mut || self.next_id(),
+                scalars: &mut scalars,
+                lists: &mut lists,
+            },
+        );
         Ok(BuiltProgram {
             defs,
             flag_body,
-            scalars: std::mem::take(&mut self.scalars),
-            lists: std::mem::take(&mut self.lists),
+            scalars,
+            lists,
             costume_names_list: self.temp_lists.get("costume_names").cloned(),
+            list_contents: std::mem::take(&mut self.list_contents),
             needs: std::mem::take(&mut self.needs),
             costume_exact: std::mem::take(&mut self.costume_exact),
             costume_prefixes: std::mem::take(&mut self.costume_prefixes),
@@ -2361,7 +2340,7 @@ impl<'a> Gen<'a> {
     }
 
     /// frame とそこから呼ぶ関数で、長さが変わる可能性があるリスト。
-    fn frame_length_changes(&self) -> HashSet<String> {
+    fn length_changes(&self, start: &[Block]) -> HashSet<String> {
         fn collect(stmts: &[Block], out: &mut HashSet<String>, calls: &mut Vec<String>) {
             for block in stmts {
                 match &block.stmt {
@@ -2384,7 +2363,7 @@ impl<'a> Gen<'a> {
         }
         let mut out = HashSet::new();
         let mut calls = Vec::new();
-        collect(&self.project().frame, &mut out, &mut calls);
+        collect(start, &mut out, &mut calls);
         let mut seen = HashSet::new();
         while let Some(name) = calls.pop() {
             let Some(&idx) = self.func_by_name.get(&name) else {
@@ -2403,7 +2382,7 @@ impl<'a> Gen<'a> {
         let project = self.project().clone();
         let writes = self.writes_of_top(&project.frame.clone(), None);
         let reads = self.frame_reads_before_write();
-        let length_changes = self.frame_length_changes();
+        let length_changes = self.length_changes(&project.frame);
         let mut needed: HashSet<String> = writes.intersection(&reads).cloned().collect();
         // 描画が暗に読むので、frameで書くcamera、shake、hueは必ず戻す。
         for (name, _) in CAMERA_VARS {
@@ -2446,6 +2425,29 @@ impl<'a> Gen<'a> {
                             backup_name,
                         });
                     }
+                }
+                GlobalPlan::List {
+                    id,
+                    name: real,
+                    init_len,
+                } if self.fixed_lists.contains(&name)
+                    && init_len.max(
+                        self.restore_copies
+                            .iter()
+                            .map(|copy| copy.len)
+                            .max()
+                            .unwrap_or(0),
+                    ) * (self.restore_copies.len() + 1)
+                        <= MAX_RESTORE_COPY =>
+                {
+                    let backup = self.alloc_list(&format!("~init:{real}"));
+                    self.list_contents
+                        .insert(backup.0.clone(), vec!["".into(); init_len]);
+                    self.restore_copies.push(RestoreCopy {
+                        source: (id, real),
+                        backup,
+                        len: init_len,
+                    });
                 }
                 GlobalPlan::List { id, name, .. } => {
                     let (dirty_index_id, dirty_index_name) =
@@ -2572,6 +2574,47 @@ impl<'a> Gen<'a> {
             .cloned()
     }
 
+    /// 同じ長さの組を1つの繰り返しで写す。短いほうを越えた番号への書き込みは無視される。
+    fn copy_lists(&mut self, pairs: Vec<(ListName, ListName, usize)>) -> Vec<SStmt> {
+        let items = pairs
+            .into_iter()
+            .map(|((from_id, from_name), to, len)| {
+                let index = self.temp("list_index", "~listi", true);
+                let item = SExpr::ListItem {
+                    id: from_id,
+                    name: from_name,
+                    index: Box::new(index),
+                };
+                (to, item, len)
+            })
+            .collect();
+        self.fill_lists(items)
+    }
+
+    /// 長さの決まった配列の全部の要素を書き直す。
+    fn fill_lists(&mut self, items: Vec<(ListName, SExpr, usize)>) -> Vec<SStmt> {
+        let Some(longest) = items.iter().map(|(_, _, len)| *len).max() else {
+            return Vec::new();
+        };
+        let index = self.temp("list_index", "~listi", true);
+        let mut body = vec![self.set_temp(&index, s_add(index.clone(), SExpr::Num(1.0)))];
+        for ((id, name), item, _) in items {
+            body.push(SStmt::ReplaceList {
+                id,
+                name,
+                index: index.clone(),
+                item,
+            });
+        }
+        vec![
+            self.set_temp(&index, SExpr::Num(0.0)),
+            SStmt::Repeat {
+                times: SExpr::Num(longest as f64),
+                body,
+            },
+        ]
+    }
+
     /// init の直後の長さを控え、前の frame の控えを捨てる。
     fn restore_snapshot_stmts(&mut self) -> Vec<SStmt> {
         let mut out = Vec::new();
@@ -2582,6 +2625,15 @@ impl<'a> Gen<'a> {
                 value: SExpr::var(&item.source_id, &item.source_name, false),
             });
         }
+        let copies = self.restore_copies.clone();
+        out.extend(
+            self.copy_lists(
+                copies
+                    .into_iter()
+                    .map(|copy| (copy.source, copy.backup, copy.len))
+                    .collect(),
+            ),
+        );
         for item in self.restore_lists.clone() {
             let len = SExpr::var(&item.len_id, &item.len_name, true);
             out.push(SStmt::SetVar {
@@ -2626,6 +2678,15 @@ impl<'a> Gen<'a> {
                 value: SExpr::var(&item.backup_id, &item.backup_name, false),
             });
         }
+        let copies = self.restore_copies.clone();
+        out.extend(
+            self.copy_lists(
+                copies
+                    .into_iter()
+                    .map(|copy| (copy.backup, copy.source, copy.len))
+                    .collect(),
+            ),
+        );
         for item in self.restore_lists.clone() {
             let len = SExpr::var(&item.len_id, &item.len_name, true);
             let source_len = SExpr::ListLen {
@@ -2720,122 +2781,330 @@ impl<'a> Gen<'a> {
         out
     }
 
-    fn clock_compute(&mut self, source: Option<SExpr>) -> Vec<SStmt> {
-        let project = self.project().clone();
-        let timeline = &project.timeline;
-        let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
-        let beat_raw = self.temp("clock_beat_raw", "~beatraw", true);
-        let secfps = self.temp("clock_secfps", "~secfps", true);
-        let section_var = self.clock_temp_pub(Clock::Section);
-        let sec_var = self.clock_temp_pub(Clock::Seconds);
-        let beat_var = self.clock_temp_pub(Clock::Beat);
-        let lyric_var = self.clock_temp_pub(Clock::Lyric);
-        let mut out: Vec<SStmt> = source
-            .map(|source| self.set_temp(&sec_raw, source))
-            .into_iter()
-            .collect();
-        out.push(self.set_temp(
-            &beat_raw,
-            s_div(
-                s_mul(
-                    s_sub(sec_raw.clone(), SExpr::Num(timeline.offset)),
-                    SExpr::Num(timeline.bpm),
-                ),
-                SExpr::Num(60.0),
-            ),
-        ));
-        let any_fps = timeline
+    /// 書き出した後で変わらない数の並び。
+    fn number_list(&mut self, desired: &str, values: Vec<f64>) -> (String, String) {
+        let list = self.alloc_list(desired);
+        self.list_contents.insert(
+            list.0.clone(),
+            values
+                .into_iter()
+                .map(|value| {
+                    if value.fract() == 0.0 && value.abs() < 1e15 {
+                        (value as i64).into()
+                    } else {
+                        value.into()
+                    }
+                })
+                .collect(),
+        );
+        list
+    }
+
+    /// 再生中の拍を、先に書いた区間を優先して重ならない範囲に分ける。
+    /// 返すのは範囲の終わりの拍と、区間の番号(なければ0)。
+    fn section_pieces(&self) -> Vec<(f64, usize)> {
+        let timeline = &self.project().timeline;
+        let first = -timeline.offset * timeline.bpm / 60.0;
+        let mut cuts: Vec<f64> = timeline
             .sections
             .iter()
-            .any(|section| section.fps.is_some_and(|fps| fps.is_finite() && fps > 0.0));
-        out.push(self.set_temp(&section_var, SExpr::Num(0.0)));
-        if any_fps {
-            out.push(self.set_temp(&secfps, SExpr::Num(0.0)));
-        }
-        for (i, section) in timeline.sections.iter().enumerate() {
-            let in_range = s_and(
-                s_not(s_lt(beat_raw.clone(), SExpr::Num(section.start))),
-                s_lt(beat_raw.clone(), SExpr::Num(section.end)),
-            );
-            let fps = section
-                .fps
-                .filter(|fps| fps.is_finite() && *fps > 0.0)
-                .unwrap_or(0.0);
-            let mut then = vec![self.set_temp(&section_var, SExpr::Num((i + 1) as f64))];
-            if any_fps {
-                then.push(self.set_temp(&secfps, SExpr::Num(fps)));
+            .flat_map(|section| [section.start, section.end])
+            .filter(|beat| beat.is_finite() && *beat > first && *beat < timeline.end)
+            .collect();
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        cuts.push(END_OF_TIME);
+        let mut pieces: Vec<(f64, usize)> = Vec::new();
+        let mut start = first;
+        for end in cuts {
+            let number = timeline
+                .sections
+                .iter()
+                .position(|section| section.start <= start && start < section.end)
+                .map_or(0, |index| index + 1);
+            match pieces.last_mut() {
+                Some(last) if last.1 == number => last.0 = end,
+                _ => pieces.push((end, number)),
             }
-            out.push(SStmt::If {
-                cond: s_and(s_eq(section_var.clone(), SExpr::Num(0.0)), in_range),
-                then,
-                els: Vec::new(),
-            });
+            start = end;
         }
-        out.push(self.set_temp(&sec_var, sec_raw.clone()));
-        if any_fps {
-            out.push(SStmt::If {
-                cond: s_not(s_eq(secfps.clone(), SExpr::Num(0.0))),
-                then: vec![self.set_temp(
-                    &sec_var,
-                    s_div(
-                        s_math(
-                            ez_core::MathOp::Floor,
-                            s_mul(sec_raw.clone(), secfps.clone()),
-                        ),
-                        secfps.clone(),
-                    ),
-                )],
-                els: Vec::new(),
-            });
+        pieces
+    }
+
+    /// `values` を、今の拍が入る範囲の値にする。範囲は終わりの拍で表し、最後は終わらない。
+    fn pick_by_beat(
+        &mut self,
+        beat: &SExpr,
+        ends: &[f64],
+        targets: Vec<(SExpr, Vec<f64>)>,
+    ) -> Vec<SStmt> {
+        let counts_up = |values: &[f64], from: f64| {
+            values
+                .iter()
+                .enumerate()
+                .all(|(i, value)| *value == i as f64 + from)
+        };
+        let targets: Vec<_> = targets
+            .into_iter()
+            .filter(|(_, values)| !values.is_empty())
+            .collect();
+        let chained: usize = (ends.len() - 1) * 2 + ends.len() * targets.len();
+        // 番号そのものが値になる変数があれば、それで数える。
+        let counter = targets.iter().find_map(|(place, values)| {
+            if counts_up(values, 1.0) {
+                Some((place.clone(), 1.0))
+            } else if counts_up(values, 0.0) {
+                Some((place.clone(), 0.0))
+            } else {
+                None
+            }
+        });
+        let looped = match &counter {
+            Some((_, from)) => {
+                6 + usize::from(*from == 0.0)
+                    + (targets.len() - 1) * (2 + usize::from(*from == 0.0))
+            }
+            None => 6 + targets.len() * 2,
+        };
+        if chained <= looped {
+            let mut rest: Vec<SStmt> = Vec::new();
+            for (i, end) in ends.iter().enumerate().rev() {
+                let here: Vec<SStmt> = targets
+                    .iter()
+                    .map(|(place, values)| self.set_temp(place, SExpr::Num(values[i])))
+                    .collect();
+                rest = if i + 1 == ends.len() {
+                    here
+                } else {
+                    vec![SStmt::If {
+                        cond: s_lt(beat.clone(), SExpr::Num(*end)),
+                        then: here,
+                        els: rest,
+                    }]
+                };
+            }
+            return rest;
         }
-        if any_fps {
-            out.push(self.set_temp(
-                &beat_var,
-                s_div(
-                    s_mul(
-                        s_sub(sec_var.clone(), SExpr::Num(timeline.offset)),
-                        SExpr::Num(timeline.bpm),
-                    ),
-                    SExpr::Num(60.0),
+        let (count, from) = counter
+            .clone()
+            .unwrap_or_else(|| (self.temp("clock_piece", "~piece", true), 1.0));
+        let at = s_add(count.clone(), SExpr::Num(1.0 - from));
+        let (id, name) = self.number_list("~ends", ends.to_vec());
+        let mut out = vec![
+            self.set_temp(&count, SExpr::Num(from)),
+            SStmt::RepeatUntil {
+                cond: s_lt(
+                    beat.clone(),
+                    SExpr::ListItem {
+                        id,
+                        name,
+                        index: Box::new(at.clone()),
+                    },
                 ),
+                body: vec![self.set_temp(&count, s_add(count.clone(), SExpr::Num(1.0)))],
+            },
+        ];
+        for (place, values) in targets {
+            if place == count {
+                continue;
+            }
+            let (id, name) = self.number_list("~values", values);
+            out.push(self.set_temp(
+                &place,
+                SExpr::ListItem {
+                    id,
+                    name,
+                    index: Box::new(at.clone()),
+                },
             ));
-        } else {
-            out.push(self.set_temp(&beat_var, beat_raw.clone()));
-        }
-        out.push(self.set_temp(&lyric_var, SExpr::Num(0.0)));
-        let mut lyrics: Vec<(usize, &ez_core::Lyric)> =
-            timeline.lyrics.iter().enumerate().collect();
-        lyrics.sort_by(|a, b| a.1.beat.total_cmp(&b.1.beat));
-        for (i, lyric) in lyrics {
-            out.push(SStmt::If {
-                cond: s_not(s_lt(beat_var.clone(), SExpr::Num(lyric.beat))),
-                then: vec![self.set_temp(&lyric_var, SExpr::Num((i + 1) as f64))],
-                els: Vec::new(),
-            });
         }
         out
     }
 
-    fn list_prefills(&self) -> Vec<SStmt> {
+    /// frame の時計。本体を作ったあとに呼び、読まれる時計だけを求める。
+    fn clock_compute(&mut self) -> Vec<SStmt> {
+        let timeline = self.project().timeline.clone();
+        let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
+        let beat_var = self.clock_temp_pub(Clock::Beat);
         let mut out = Vec::new();
+        let to_beat = |seconds: SExpr| {
+            let shifted = s_sub(seconds, SExpr::Num(timeline.offset));
+            let per_second = timeline.bpm / 60.0;
+            // 誤差なく表せる速さだけ先に割っておく。
+            if (per_second * 64.0).fract() == 0.0 {
+                s_mul(shifted, SExpr::Num(per_second))
+            } else {
+                s_div(s_mul(shifted, SExpr::Num(timeline.bpm)), SExpr::Num(60.0))
+            }
+        };
+        let pieces = self.section_pieces();
+        let ends: Vec<f64> = pieces.iter().map(|(end, _)| *end).collect();
+        let rates: Vec<f64> = pieces
+            .iter()
+            .map(|(_, number)| {
+                number
+                    .checked_sub(1)
+                    .and_then(|index| section_fps(&timeline.sections[index]))
+                    // 指定のない区間は、違いの見えない細かさで切り捨てて同じ式に通す。
+                    .unwrap_or(SMOOTH_FPS)
+            })
+            .collect();
+        let one_rate = rates.iter().all(|rate| *rate == rates[0]);
+        let beat_raw = if self.has_fps() {
+            self.temp("clock_beat_raw", "~beatraw", true)
+        } else {
+            beat_var.clone()
+        };
+        let mut targets = Vec::new();
+        if self.temps.contains_key("clock_section") {
+            let numbers = pieces.iter().map(|(_, number)| *number as f64).collect();
+            targets.push((self.clock_temp_pub(Clock::Section), numbers));
+        }
+        let rate = if one_rate {
+            SExpr::Num(rates[0])
+        } else {
+            let rate = self.temp("clock_secfps", "~secfps", true);
+            targets.push((rate.clone(), rates));
+            rate
+        };
+        if !targets.is_empty() || !self.has_fps() {
+            out.push(self.set_temp(&beat_raw, to_beat(sec_raw.clone())));
+        }
+        if !targets.is_empty() {
+            out.extend(self.pick_by_beat(&beat_raw, &ends, targets));
+        }
+        if self.has_fps() {
+            let sec_var = self.clock_temp_pub(Clock::Seconds);
+            let value = if rate == SExpr::Num(SMOOTH_FPS) {
+                sec_raw
+            } else {
+                s_div(s_math(MathOp::Floor, s_mul(sec_raw, rate.clone())), rate)
+            };
+            out.push(self.set_temp(&sec_var, value));
+            out.push(self.set_temp(&beat_var, to_beat(sec_var)));
+        }
+        if self.temps.contains_key("clock_lyric") {
+            let lyric_var = self.clock_temp_pub(Clock::Lyric);
+            let lyrics = self.lyrics_by_beat();
+            let mut ends: Vec<f64> = lyrics.iter().map(|lyric| lyric.0).collect();
+            ends.push(END_OF_TIME);
+            let numbers = std::iter::once(0.0)
+                .chain(lyrics.iter().map(|lyric| lyric.1))
+                .collect();
+            out.extend(self.pick_by_beat(&beat_var, &ends, vec![(lyric_var, numbers)]));
+        }
+        out
+    }
+
+    /// init の時計。時刻は0と決まっているので、値をそのまま入れる。
+    fn init_clock(&mut self) -> Vec<SStmt> {
+        let timeline = self.project().timeline.clone();
+        let beat = -timeline.offset * timeline.bpm / 60.0;
+        let section = timeline
+            .sections
+            .iter()
+            .position(|section| section.start <= beat && beat < section.end)
+            .map_or(0, |index| index + 1);
+        let lyric = self
+            .lyrics_by_beat()
+            .iter()
+            .rfind(|lyric| lyric.0 <= beat)
+            .map_or(0.0, |lyric| lyric.1);
+        let mut out = Vec::new();
+        for (clock, value) in [
+            (Clock::Section, section as f64),
+            (Clock::Seconds, 0.0),
+            (Clock::Beat, beat),
+            (Clock::Lyric, lyric),
+        ] {
+            // 切り捨てがなければ秒は旗の側で0にした変数をそのまま読む。
+            if clock != Clock::Seconds || self.has_fps() {
+                let place = self.clock_temp_pub(clock);
+                out.push(self.set_temp(&place, SExpr::Num(value)));
+            }
+        }
+        out
+    }
+
+    /// 歌詞の拍と番号を拍の順に並べる。番号は元の並びで数える。
+    fn lyrics_by_beat(&self) -> Vec<(f64, f64)> {
+        let mut lyrics: Vec<(f64, f64)> = self
+            .project()
+            .timeline
+            .lyrics
+            .iter()
+            .enumerate()
+            .map(|(index, lyric)| (lyric.beat, (index + 1) as f64))
+            .collect();
+        lyrics.sort_by(|a, b| a.0.total_cmp(&b.0));
+        lyrics
+    }
+
+    fn has_fps(&self) -> bool {
+        self.project()
+            .timeline
+            .sections
+            .iter()
+            .any(|section| section_fps(section).is_some())
+    }
+
+    /// 配列を空の文字で埋める。旗を押し直したときに前の値を残さない。
+    fn list_prefills(&mut self) -> Vec<SStmt> {
+        let mut fixed = Vec::new();
+        let mut grown: BTreeMap<usize, Vec<(String, String)>> = BTreeMap::new();
         // 計画の順序を保つため、プロジェクトの変数の順に見る。
         for var in &self.project().vars {
             if let Some(GlobalPlan::List { id, name, init_len }) = self.plans.get(&var.name)
                 && *init_len > 0
             {
+                let list = (id.clone(), name.clone());
+                if self.fixed_lists.contains(&var.name) {
+                    fixed.push((list, *init_len));
+                } else {
+                    grown.entry(*init_len).or_default().push(list);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        // 長さの決まった配列は、書き出すときから長さをそろえておけば置き換えだけで済む。
+        // 数が少ないうちは、空にして足すほうが短い。
+        let lengths: HashSet<usize> = fixed.iter().map(|(_, len)| *len).collect();
+        if 4 + fixed.len() < 2 * fixed.len() + lengths.len() {
+            for ((id, _), len) in &fixed {
+                self.list_contents.insert(id.clone(), vec!["".into(); *len]);
+            }
+            let blank = SExpr::Text(String::new());
+            out.extend(
+                self.fill_lists(
+                    fixed
+                        .into_iter()
+                        .map(|(list, len)| (list, blank.clone(), len))
+                        .collect(),
+                ),
+            );
+        } else {
+            for (list, len) in fixed {
+                grown.entry(len).or_default().push(list);
+            }
+        }
+        for (len, lists) in grown {
+            for (id, name) in &lists {
                 out.push(SStmt::ClearList {
                     id: id.clone(),
                     name: name.clone(),
                 });
-                out.push(SStmt::Repeat {
-                    times: SExpr::Num(*init_len as f64),
-                    body: vec![SStmt::AddToList {
-                        id: id.clone(),
-                        name: name.clone(),
-                        item: SExpr::Text(String::new()),
-                    }],
-                });
             }
+            out.push(SStmt::Repeat {
+                times: SExpr::Num(len as f64),
+                body: lists
+                    .into_iter()
+                    .map(|(id, name)| SStmt::AddToList {
+                        id,
+                        name,
+                        item: SExpr::Text(String::new()),
+                    })
+                    .collect(),
+            });
         }
         out
     }
@@ -2845,7 +3114,7 @@ impl<'a> Gen<'a> {
         out.extend(self.camera_resets());
         out.extend(self.camera_trig_refresh_stmts());
         out.extend(self.list_prefills());
-        out.extend(self.clock_compute(Some(SExpr::Num(0.0))));
+        out.extend(self.init_clock());
         out
     }
 
@@ -2853,7 +3122,7 @@ impl<'a> Gen<'a> {
         let mut out = vec![SStmt::ClearGfx];
         out.extend(self.restore_frame_stmts());
         out.extend(self.camera_trig_refresh_stmts());
-        out.extend(self.clock_compute(None));
+        out.extend(self.clock_compute());
         out
     }
 
@@ -2862,19 +3131,7 @@ impl<'a> Gen<'a> {
         let sec_raw = self.temp("clock_sec_raw", "~secraw", true);
         let end_sec = project.timeline.offset + project.timeline.end * 60.0 / project.timeline.bpm;
         let mut out = vec![
-            SStmt::Goto {
-                x: SExpr::Num(0.0),
-                y: SExpr::Num(0.0),
-            },
-            SStmt::PointDir {
-                dir: SExpr::Num(90.0),
-            },
-            SStmt::SetSize {
-                size: SExpr::Num(100.0),
-            },
-            SStmt::ClearGfx,
             SStmt::Hide,
-            SStmt::PenClear,
             // init では時刻 0 を使う。曲とタイマーは準備のあとでそろえる。
             self.set_temp(&sec_raw, SExpr::Num(0.0)),
             SStmt::Call {
@@ -2888,22 +3145,16 @@ impl<'a> Gen<'a> {
                 name: SExpr::Text(name),
             });
         }
-        // 繰り返しの条件は前の回の時刻を見る。そのため本体では最初に今回の
-        // timer を1度だけ読み、終わりを越えた回では絵を作らない。
+        // timer は1回の処理の間は進まないので、条件と本体は同じ時刻を読む。
+        // `timer < end` の否定は2ブロック要るため、1つ手前の数より大きいかで比べる。
         out.push(SStmt::RepeatUntil {
-            cond: s_not(s_lt(sec_raw.clone(), SExpr::Num(end_sec))),
+            cond: s_gt(SExpr::Timer, SExpr::Num(end_sec.next_down())),
             body: vec![
                 self.set_temp(&sec_raw, SExpr::Timer),
-                SStmt::If {
-                    cond: s_lt(sec_raw.clone(), SExpr::Num(end_sec)),
-                    then: vec![
-                        SStmt::PenClear,
-                        SStmt::Call {
-                            def: 1,
-                            args: Vec::new(),
-                        },
-                    ],
-                    els: Vec::new(),
+                SStmt::PenClear,
+                SStmt::Call {
+                    def: 1,
+                    args: Vec::new(),
                 },
             ],
         });
@@ -3084,16 +3335,20 @@ impl<'a> Gen<'a> {
                     },
                 };
                 let mut out = Vec::new();
+                let backup = self.restore_list_for_id(&id);
                 let simple_index =
                     matches!(index, SExpr::Num(_) | SExpr::Var { .. } | SExpr::Arg { .. });
-                let index = if simple_index {
+                // 控えを取らないなら番号は Scratch が自分で切り捨てる。
+                let index = if backup.is_none() {
+                    index
+                } else if simple_index {
                     s_math(MathOp::Floor, index)
                 } else {
                     let held = self.temp("assign_list_index", "~assigni", true);
                     out.push(self.set_temp(&held, s_math(MathOp::Floor, index)));
                     held
                 };
-                if let Some(item) = self.restore_list_for_id(&id) {
+                if let Some(item) = backup {
                     out.extend(Self::backup_list_cell_stmts(&item, index.clone()));
                 }
                 let combined = match how {
@@ -3286,8 +3541,7 @@ impl<'a> Gen<'a> {
             Stmt::Repeat { times, body } => {
                 let times_s = self.lower_ez(times, ctx);
                 let entry = track.clone();
-                let loop_ctx = ctx.loop_ctx();
-                let (body_stmts, body_track) = self.gen_loop_body(body, &loop_ctx, &entry);
+                let (body_stmts, body_track) = self.gen_loop_body(body, ctx, &entry);
                 *track = Track::merge(&entry, &body_track);
                 vec![SStmt::Repeat {
                     times: times_s,
@@ -3297,8 +3551,7 @@ impl<'a> Gen<'a> {
             Stmt::RepeatUntil { cond, body } => {
                 let cond_s = self.lower_ez(cond, ctx);
                 let entry = track.clone();
-                let loop_ctx = ctx.loop_ctx();
-                let (body_stmts, body_track) = self.gen_loop_body(body, &loop_ctx, &entry);
+                let (body_stmts, body_track) = self.gen_loop_body(body, ctx, &entry);
                 *track = Track::merge(&entry, &body_track);
                 vec![SStmt::RepeatUntil {
                     cond: cond_s,
@@ -3324,12 +3577,7 @@ impl<'a> Gen<'a> {
 
     /// 繰り返しの中身を作る。2回目からは前の回の終わりの効果で始まるので、
     /// 始まりで成り立っていたことが終わりでも成り立つようにそろえる。
-    fn gen_loop_body(
-        &mut self,
-        body: &[Block],
-        loop_ctx: &Ctx,
-        entry: &Track,
-    ) -> (Vec<SStmt>, Track) {
+    fn gen_loop_body(&mut self, body: &[Block], ctx: &Ctx, entry: &Track) -> (Vec<SStmt>, Track) {
         let mut writes = [false; 7];
         scan_effect_writes(body, &mut writes);
         let mut calls = Vec::new();
@@ -3345,14 +3593,12 @@ impl<'a> Gen<'a> {
         for (i, write) in writes.iter().enumerate() {
             if *write {
                 track.forget(i);
-            } else if !track.synced[i] {
-                track.emitted[i] = None;
             }
         }
         let start = track.synced;
-        let mut stmts = self.gen_stmts(body, loop_ctx, &mut track);
+        let mut stmts = self.gen_stmts(body, ctx, &mut track);
         let stale: Vec<usize> = (0..7).filter(|&i| start[i] && !track.synced[i]).collect();
-        stmts.extend(self.effect_catchup_only(loop_ctx, &mut track, &stale));
+        stmts.extend(self.effect_catchup_only(&mut track, &stale));
         (stmts, track)
     }
 
@@ -3414,15 +3660,11 @@ impl<'a> Gen<'a> {
                     SExpr::Num(0.0)
                 })
             }),
-            emitted: [Some(0.0); 7],
             synced: [true; 7],
             fx: Rc::clone(&self.fx),
         };
         if !self.effect_is_stable(EFF_COLOR) {
             track.synced[EFF_COLOR] = false;
-            if in_function {
-                track.emitted[EFF_COLOR] = None;
-            }
         }
         if in_function {
             for (i, fx) in self.fx.iter().enumerate() {
@@ -3434,27 +3676,9 @@ impl<'a> Gen<'a> {
         track
     }
 
-    /// どこからも読まれない効果の一時変数を消す。
-    fn drop_unread_effect_vars(&mut self, defs: &mut [DefInfo]) {
-        let ids: Vec<String> = (0..7)
-            .filter_map(|i| self.temps.get(&format!("fx_{i}")))
-            .map(|(id, _, _)| id.clone())
-            .collect();
-        for id in ids {
-            if defs.iter().any(|def| stmts_read_var(&def.body, &id)) {
-                continue;
-            }
-            for def in defs.iter_mut() {
-                remove_var_writes(&mut def.body, &id);
-            }
-            self.scalars.retain(|(var, _)| *var != id);
-        }
-    }
-
     /// 効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
     pub(crate) fn effect_catchup_only(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         indices: &[usize],
     ) -> Vec<SStmt> {
@@ -3463,28 +3687,20 @@ impl<'a> Gen<'a> {
             let Some(target) = track.ez[i].clone() else {
                 continue;
             };
-            let const_value = match target.const_val() {
-                Some(ConstVal::Num(n)) => Some(n),
-                Some(other) => Some(other.to_number()),
-                None => None,
-            };
-            let skip = (track.synced[i] && self.effect_is_stable(i))
-                || (ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value);
-            if !skip {
+            if !(track.synced[i] && self.effect_is_stable(i)) {
                 out.push(SStmt::SetEffect {
                     effect: EFF_NAMES[i],
                     value: target,
                 });
             }
-            track.emitted[i] = const_value;
             track.synced[i] = true;
         }
         out
     }
 
     /// 関数に入る前に、効果を今の状態へそろえる。関数の中では呼び出し側の効果が見える。
-    pub(crate) fn effect_catchup(&mut self, ctx: &Ctx, track: &mut Track) -> Vec<SStmt> {
-        self.effect_catchup_only(ctx, track, &[0, 1, 2, 3, 4, 5, 6])
+    pub(crate) fn effect_catchup(&mut self, track: &mut Track) -> Vec<SStmt> {
+        self.effect_catchup_only(track, &[0, 1, 2, 3, 4, 5, 6])
     }
 
     fn gen_call(
@@ -3563,7 +3779,7 @@ impl<'a> Gen<'a> {
             });
         }
         if plan.draw_writes {
-            out.extend(self.effect_catchup(ctx, track));
+            out.extend(self.effect_catchup(track));
         }
         out.push(SStmt::Call {
             def: def_idx,
@@ -4098,11 +4314,10 @@ impl<'a> Gen<'a> {
         (x2, y2, dir2, size2)
     }
 
-    /// 1回のスタンプを出す。効果の設定は「前回と同じ定数なら出さない」。
+    /// 1回のスタンプを出す。同じ値の設定し直しは、あとの `minimize` が消す。
     #[allow(clippy::too_many_arguments)]
     pub fn stamp_once(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         x: SExpr,
         y: SExpr,
@@ -4133,49 +4348,55 @@ impl<'a> Gen<'a> {
         let helper = |name: &str| SStmt::SwitchCostume {
             costume: SExpr::Text(name.to_owned()),
         };
-        let mut out: Vec<SStmt> = vec![
-            helper("size//0"),
-            SStmt::SetSize {
-                size: SExpr::Num(f64::INFINITY),
-            },
-            SStmt::Goto { x, y },
-            SStmt::PointDir { dir },
-        ];
         // size//1 は 1.4〜150%、size//2 はそれより小さい範囲で使える。
-        match size.const_val().map(|value| value.to_number()) {
-            Some(value) if value >= 125.0 => {}
-            Some(value) if value < 2.0 => out.push(helper("size//2")),
-            Some(_) => out.push(helper("size//1")),
-            None => out.push(SStmt::If {
-                cond: s_lt(size.clone(), SExpr::Num(125.0)),
-                then: vec![SStmt::If {
-                    cond: s_lt(size.clone(), SExpr::Num(2.0)),
-                    then: vec![helper("size//2")],
-                    els: vec![helper("size//1")],
-                }],
-                els: Vec::new(),
+        let fixed = size.const_val().map(|value| value.to_number());
+        let fitting = match fixed {
+            Some(value) if value >= 125.0 => None,
+            Some(value) if value < 2.0 => Some(helper("size//2")),
+            Some(_) => Some(helper("size//1")),
+            None => Some(SStmt::SwitchCostume {
+                costume: s_join(
+                    SExpr::Text(SIZE_COSTUMES.to_owned()),
+                    s_add(
+                        s_lt(size.clone(), SExpr::Num(125.0)),
+                        s_lt(size.clone(), SExpr::Num(2.0)),
+                    ),
+                ),
             }),
+        };
+        let inside = |value: &SExpr, limit: f64| {
+            value
+                .const_val()
+                .is_some_and(|value| value.to_number().abs() <= limit)
+        };
+        let mut out: Vec<SStmt> = Vec::new();
+        if fixed.is_some_and(|value| value < 125.0) && inside(&x, 240.0) && inside(&y, 180.0) {
+            // 中心が画面の中なら、中心のまわりが対称な絵は位置の制限にかからない。
+            out.extend(fitting);
+            out.push(SStmt::SetSize { size });
+            out.push(SStmt::Goto { x, y });
+            out.push(SStmt::PointDir { dir });
+        } else {
+            out.push(helper("size//0"));
+            out.push(SStmt::SetSize {
+                size: SExpr::Num(f64::INFINITY),
+            });
+            out.push(SStmt::Goto { x, y });
+            out.push(SStmt::PointDir { dir });
+            out.extend(fitting);
+            out.push(SStmt::SetSize { size });
         }
-        out.push(SStmt::SetSize { size });
         for i in 0..7 {
             let Some(target) = targets[i].clone() else {
                 continue;
             };
-            let const_value = match target.const_val() {
-                Some(ConstVal::Num(n)) => Some(n),
-                Some(other) => Some(other.to_number()),
-                None => None,
-            };
             let same = track.ez[i].as_ref() == Some(&target);
-            let skip = (same && track.synced[i] && self.effect_is_stable(i))
-                || (ctx.in_loop == 0 && const_value.is_some() && track.emitted[i] == const_value);
-            if !skip {
+            if !(same && track.synced[i] && self.effect_is_stable(i)) {
                 out.push(SStmt::SetEffect {
                     effect: EFF_NAMES[i],
                     value: target,
                 });
             }
-            track.emitted[i] = const_value;
             track.synced[i] = same;
         }
         out.push(SStmt::SwitchCostume { costume });
@@ -4187,7 +4408,6 @@ impl<'a> Gen<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn stamp_queue_core(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         raw: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
@@ -4209,25 +4429,17 @@ impl<'a> Gen<'a> {
         let mut inner_track = track.clone();
         let stmts = match no_cam.konst {
             Some(true) => {
-                self.stamp_with_color(ctx, &mut inner_track, raw, costume, no_color, overrides)
+                self.stamp_with_color(&mut inner_track, raw, costume, no_color, overrides)
             }
             Some(false) => {
                 let transformed = self.camera_transform(raw.0, raw.1, raw.2, raw.3);
-                self.stamp_with_color(
-                    ctx,
-                    &mut inner_track,
-                    transformed,
-                    costume,
-                    no_color,
-                    overrides,
-                )
+                self.stamp_with_color(&mut inner_track, transformed, costume, no_color, overrides)
             }
             None => {
                 let (x, y, d, s) = raw.clone();
                 let transformed = self.camera_transform(x, y, d, s);
                 let mut then_track = entry.clone();
                 let then_stmts = self.stamp_with_color(
-                    ctx,
                     &mut then_track,
                     raw,
                     costume.clone(),
@@ -4236,7 +4448,6 @@ impl<'a> Gen<'a> {
                 );
                 let mut else_track = entry.clone();
                 let else_stmts = self.stamp_with_color(
-                    ctx,
                     &mut else_track,
                     transformed,
                     costume,
@@ -4265,7 +4476,6 @@ impl<'a> Gen<'a> {
 
     fn stamp_with_color(
         &mut self,
-        ctx: &Ctx,
         track: &mut Track,
         coords: (SExpr, SExpr, SExpr, SExpr),
         costume: SExpr,
@@ -4274,7 +4484,6 @@ impl<'a> Gen<'a> {
     ) -> Vec<SStmt> {
         match no_color.konst {
             Some(true) => self.stamp_once(
-                ctx,
                 track,
                 coords.0,
                 coords.1,
@@ -4285,7 +4494,6 @@ impl<'a> Gen<'a> {
                 overrides,
             ),
             Some(false) => self.stamp_once(
-                ctx,
                 track,
                 coords.0,
                 coords.1,
@@ -4299,7 +4507,6 @@ impl<'a> Gen<'a> {
                 let entry = track.clone();
                 let mut then_track = entry.clone();
                 let then_stmts = self.stamp_once(
-                    ctx,
                     &mut then_track,
                     coords.0.clone(),
                     coords.1.clone(),
@@ -4311,7 +4518,6 @@ impl<'a> Gen<'a> {
                 );
                 let mut else_track = entry;
                 let else_stmts = self.stamp_once(
-                    ctx,
                     &mut else_track,
                     coords.0,
                     coords.1,

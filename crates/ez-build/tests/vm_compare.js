@@ -125,6 +125,25 @@ function close(a, b) {
   return Math.abs(a - b) <= 1e-6 + 1e-6 * Math.abs(b);
 }
 
+// 色は200で1周する。明るさは色に足されて 0〜1 に切られるので、色の値が違っても
+// 同じ色になることがある。HSVA は赤い絵を使うため、赤がどう見えるかで比べる。
+function tintedRed(color, brightness) {
+  const turn = (((color % 200) + 200) % 200) / 200 * 6;
+  return [0, 4, 2].map((shift) => {
+    const distance = Math.abs(((turn + shift) % 6) - 3);
+    const pure = Math.min(1, Math.max(0, distance - 1));
+    return Math.min(1, Math.max(0, pure + brightness / 100));
+  });
+}
+
+function sameColor(a, b) {
+  const turn = Math.abs(a.color - b.color) % 200;
+  if (close(Math.min(turn, 200 - turn), 0)) return true;
+  if (!b.brightness) return false;
+  const other = tintedRed(b.color, b.brightness);
+  return tintedRed(a.color, a.brightness).every((value, i) => close(value, other[i]));
+}
+
 function debugTarget(rec) {
   if (!rec) return;
   if (rec._vars) {
@@ -144,12 +163,15 @@ async function main() {
   const sb3Path = process.argv[2];
   const expectedPath = process.argv[3];
   const expectedFile = JSON.parse(fs.readFileSync(expectedPath, 'utf8'));
-  const expected = Array.isArray(expectedFile) ? expectedFile : expectedFile.stamps;
+  const listed = Array.isArray(expectedFile) ? expectedFile : expectedFile.stamps;
   const fps = !Array.isArray(expectedFile) && expectedFile.fps > 0 ? expectedFile.fps : 30;
-  if (!Array.isArray(expected)) {
+  if (!Array.isArray(listed)) {
     console.error('期待するスタンプの一覧がありません');
     process.exit(2);
   }
+  // 完全に透明なスタンプは、出しても出さなくても絵が同じになる。
+  const visible = (stamp) => stamp.ghost < 100;
+  const expected = listed.filter(visible);
   const data = fs.readFileSync(sb3Path);
 
   const vm = new VM();
@@ -157,7 +179,7 @@ async function main() {
   try { vm.setCompilerOptions({ enabled: false }); } catch (e) {}
   try { vm.attachRenderer(universalMock()); } catch (e) {}
 
-  const records = [];
+  let records = [];
   await vm.loadProject(data);
   // 置き換えた描画装置はフェンス計算を返せないため、比較だけで切る。
   try { vm.setRuntimeOptions({ fencing: false }); } catch (e) {}
@@ -186,7 +208,7 @@ async function main() {
   vm.runtime.currentStepTime = stepMs;
   vm.greenFlag();
 
-  const maxSteps = Math.max(1000, expected.length + 100);
+  const maxSteps = Math.max(1000, listed.length + 100);
   let steps = 0;
   while (steps < maxSteps && vm.runtime.threads.length > 0) {
     vm.runtime._step();
@@ -204,6 +226,7 @@ async function main() {
     const withVars = records.map((rec) => Object.assign({}, rec, { vars: rec._vars }));
     fs.writeFileSync(process.env.VM_COMPARE_OUT, JSON.stringify(withVars));
   }
+  records = records.filter(visible);
   if (records.length !== expected.length) {
     console.error(`スタンプの数が合いません: VM=${records.length} 期待=${expected.length}`);
     console.error('VM の先頭:', JSON.stringify(records.slice(0, 5)));
@@ -223,7 +246,7 @@ async function main() {
       process.exit(1);
     }
     for (const f of fields) {
-      if (!close(a[f], b[f])) {
+      if (f === 'color' ? !sameColor(a, b) : !close(a[f], b[f])) {
         console.error(`#${i} ${f} が合いません: VM=${a[f]} 期待=${b[f]}`);
         console.error('VM:', JSON.stringify(a));
         console.error('期待:', JSON.stringify(b));

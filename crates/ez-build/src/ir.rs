@@ -51,6 +51,18 @@ impl ConstVal {
     }
 }
 
+/// 通し番号から、できるだけ短い ID を作る。
+pub(crate) fn short_id(mut n: usize) -> String {
+    const DIGITS: &[u8; 64] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-";
+    let mut chars = vec![char::from(DIGITS[n % 64])];
+    n /= 64;
+    while n > 0 {
+        chars.push(char::from(DIGITS[n % 64]));
+        n /= 64;
+    }
+    chars.iter().rev().collect()
+}
+
 /// 数値を Scratch (JavaScript) の文字列にする。
 pub fn format_num(value: f64) -> String {
     if value.is_nan() {
@@ -272,7 +284,7 @@ impl SExpr {
     }
 }
 
-fn binary(op: BinaryOp, a: SExpr, b: SExpr) -> SExpr {
+pub(crate) fn binary(op: BinaryOp, a: SExpr, b: SExpr) -> SExpr {
     if let (Some(x), Some(y)) = (a.const_val(), b.const_val()) {
         return match const_binary(op, &x, &y) {
             ConstVal::Num(n) => SExpr::Num(n),

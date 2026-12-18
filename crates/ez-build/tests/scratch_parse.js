@@ -28,5 +28,20 @@ parser(fs.readFileSync(file), false, (err, project) => {
   }
   const root = Array.isArray(project) ? project[0] : project;
   const targets = root && root.targets ? root.targets.length : 0;
+  // proccode の %s と引数の数がずれると、エディターで定義を表示できない。
+  const bad = [];
+  for (const target of (root && root.targets) || []) {
+    for (const [id, block] of Object.entries(target.blocks || {})) {
+      if (!block || !block.mutation) continue;
+      if (block.opcode !== 'procedures_prototype' && block.opcode !== 'procedures_call') continue;
+      const holes = (block.mutation.proccode.match(/%[sbn]/g) || []).length;
+      const ids = JSON.parse(block.mutation.argumentids || '[]').length;
+      if (holes !== ids) bad.push(`${id} ${block.opcode} "${block.mutation.proccode}" 引数 ${ids}`);
+    }
+  }
+  if (bad.length) {
+    console.error(`${path.basename(file)}: %s と引数の数が合いません\n  ${bad.slice(0, 10).join('\n  ')}`);
+    process.exit(1);
+  }
   console.log(`${path.basename(file)}: scratch-parser を通りました (${targets} targets)`);
 });

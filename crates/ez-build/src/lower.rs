@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use ez_core::{BinaryOp, MathOp};
 
-use crate::ir::{DefInfo, SExpr, SStmt, format_num};
+use crate::ir::{DefInfo, SExpr, SStmt, format_num, short_id};
 
 enum ExprVal {
     Lit(String, bool),
@@ -15,22 +15,23 @@ enum ExprVal {
 pub struct Lowerer {
     blocks: Map<String, Value>,
     counter: usize,
+    /// ブロックの ID の先頭に付ける、作品ごとに違う文字。
+    prefix: String,
     defs: Vec<DefInfo>,
-    first_costume: String,
 }
 
 impl Lowerer {
-    pub fn new(defs: Vec<DefInfo>, first_costume: String) -> Self {
+    pub fn new(defs: Vec<DefInfo>, prefix: String) -> Self {
         Self {
             blocks: Map::new(),
             counter: 0,
+            prefix,
             defs,
-            first_costume,
         }
     }
 
     fn next_id(&mut self) -> String {
-        let id = self.counter.to_string();
+        let id = format!("{}{}", self.prefix, short_id(self.counter));
         self.counter += 1;
         id
     }
@@ -211,7 +212,8 @@ impl Lowerer {
             }
             SStmt::SwitchCostume { costume } => {
                 let block = self.add_block("looks_switchcostumeto", None, false);
-                let input = self.input_costume(costume, &block);
+                // 選ぶためのメニューは別のブロックになるので、名前を直接入れる。
+                let input = self.input_str(costume, &block);
                 self.set_input(&block, "COSTUME", input);
                 block
             }
@@ -222,12 +224,17 @@ impl Lowerer {
             SStmt::ClearGfx => self.add_block("looks_cleargraphiceffects", None, false),
             SStmt::PlaySound { name } => {
                 let block = self.add_block("sound_play", None, false);
-                let input = self.input_sound(name, &block);
+                let input = self.input_str(name, &block);
                 self.set_input(&block, "SOUND_MENU", input);
                 block
             }
             SStmt::If { cond, then, els } => {
-                let block = self.add_block("control_if_else", None, false);
+                let opcode = if els.is_empty() {
+                    "control_if"
+                } else {
+                    "control_if_else"
+                };
+                let block = self.add_block(opcode, None, false);
                 let cond_input = self.input_bool(cond, &block);
                 self.set_input(&block, "CONDITION", cond_input);
                 if let Some(head) = self.lower_seq(then, &block) {
@@ -391,65 +398,6 @@ impl Lowerer {
     fn input_bool(&mut self, expr: &SExpr, parent: &str) -> Value {
         let id = self.bool_block(expr, parent);
         json!([2, id])
-    }
-
-    fn input_costume(&mut self, expr: &SExpr, parent: &str) -> Value {
-        match expr {
-            SExpr::Text(name) => {
-                let block = self.add_block("looks_costume", Some(parent), true);
-                self.set_field(&block, "COSTUME", json!([name, null]));
-                json!([1, block])
-            }
-            SExpr::Num(n) => {
-                let block = self.add_block("looks_costume", Some(parent), true);
-                self.set_field(&block, "COSTUME", json!([format_num(*n), null]));
-                json!([1, block])
-            }
-            _ => {
-                let value = self.expr_val(expr, parent);
-                let shadow = self.add_block("looks_costume", Some(parent), true);
-                self.set_field(
-                    &shadow,
-                    "COSTUME",
-                    json!([self.first_costume.clone(), null]),
-                );
-                match value {
-                    ExprVal::Block(id) => json!([3, id, shadow]),
-                    ExprVal::Lit(text, _) => json!([1, [11, text]]),
-                    ExprVal::Var { id, name } => {
-                        let var = Self::var_primitive(&id, &name);
-                        json!([3, var, shadow])
-                    }
-                }
-            }
-        }
-    }
-
-    fn input_sound(&mut self, expr: &SExpr, parent: &str) -> Value {
-        match expr {
-            SExpr::Text(name) => {
-                let block = self.add_block("sound_sounds_menu", Some(parent), true);
-                self.set_field(&block, "SOUND_MENU", json!([name, null]));
-                json!([1, block])
-            }
-            _ => {
-                let value = self.expr_val(expr, parent);
-                let shadow = self.add_block("sound_sounds_menu", Some(parent), true);
-                self.set_field(
-                    &shadow,
-                    "SOUND_MENU",
-                    json!([self.first_costume.clone(), null]),
-                );
-                match value {
-                    ExprVal::Block(id) => json!([3, id, shadow]),
-                    ExprVal::Lit(text, _) => json!([1, [12, text, ""]]),
-                    ExprVal::Var { id, name } => {
-                        let var = Self::var_primitive(&id, &name);
-                        json!([3, var, shadow])
-                    }
-                }
-            }
-        }
     }
 
     fn bool_block(&mut self, expr: &SExpr, parent: &str) -> String {
