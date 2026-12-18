@@ -3654,12 +3654,10 @@ mod tests {
         }
         assert!(fill_bounds.is_positive(), "dragged block fill was not painted");
         let fill_clip = fill_clip.expect("dragged block fill has a clip rect");
-        assert!(
-            fill_clip.left() >= screen.left() + 1.0
-                && fill_clip.top() >= screen.top() + 1.0
-                && fill_clip.right() <= screen.right() - 1.0
-                && fill_clip.bottom() <= screen.bottom() - 1.0,
-            "drag surface must clip inside the injection border: {fill_clip:?}"
+        assert_eq!(
+            fill_clip,
+            screen.shrink(1.0),
+            "drag surface must clip to the injection padding box"
         );
         let text_center = moved
             .shapes
