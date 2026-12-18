@@ -652,10 +652,7 @@ fn explicit_boolean_constants_roundtrip_in_boolean_inputs() {
     ];
     let document = document_for_project(&project, &BTreeMap::new());
     assert_eq!(
-        document
-            .workspace_xml
-            .matches(r#"type="ez_bool""#)
-            .count(),
+        document.workspace_xml.matches(r#"type="ez_bool""#).count(),
         4
     );
     let (roundtrip, _, _) = roundtrip(&project);
