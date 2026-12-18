@@ -67,7 +67,8 @@ impl HeadlessGpu {
                 ..Default::default()
             })) {
                 Ok((device, queue)) => {
-                    let renderer = GpuStageRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+                    let renderer =
+                        GpuStageRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
                     return Ok(Self {
                         device,
                         queue,
@@ -94,12 +95,7 @@ impl HeadlessGpu {
     ///
     /// Pixels are straight (non-premultiplied) RGBA8, top row first, matching
     /// [`StageRenderer::render_to_rgba8`].
-    pub fn render(
-        &mut self,
-        stage: &mut StageRenderer,
-        width: u32,
-        height: u32,
-    ) -> Result<Vec<u8>, String> {
+    pub fn render(&mut self, stage: &mut StageRenderer, width: u32, height: u32) -> Result<Vec<u8>, String> {
         let (width, height) = (width.max(1), height.max(1));
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rw-stage-render/headless-target"),

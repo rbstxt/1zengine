@@ -140,10 +140,7 @@ impl Icons {
             );
             (egui::load::Bytes::from(recolored.into_bytes()), uri)
         });
-        egui::ImageSource::Bytes {
-            uri: Cow::Borrowed(*uri),
-            bytes: bytes.clone(),
-        }
+        egui::ImageSource::Bytes { uri: Cow::Borrowed(*uri), bytes: bytes.clone() }
     }
 
     /// `rect` にアイコンを描く。`opacity` は 0..1。
@@ -171,9 +168,7 @@ impl Icons {
         }
         image = image.uv(uv);
         if opacity < 1.0 {
-            image = image.tint(Color32::from_white_alpha(
-                (opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
-            ));
+            image = image.tint(Color32::from_white_alpha((opacity.clamp(0.0, 1.0) * 255.0).round() as u8));
         }
         image.paint_at(ui, rect);
     }

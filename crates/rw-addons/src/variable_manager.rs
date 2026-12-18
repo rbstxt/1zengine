@@ -312,8 +312,9 @@ impl Addons {
             self.variables.revealed.clear();
             self.variables.refresh_at = 0.0;
         }
-        let needs_poll =
-            self.variables.rows.is_empty() || target_changed || now >= self.variables.refresh_at;
+        let needs_poll = self.variables.rows.is_empty()
+            || target_changed
+            || now >= self.variables.refresh_at;
         if needs_poll {
             if let Some(value) = self.invoke("getVariables", &json!({}))
                 && let Some(parsed) = parse_variables_payload(value)
@@ -364,7 +365,8 @@ impl Addons {
         let heading_style = TextStyle::gui(HEADING_FONT_SIZE).bold();
         let query = self.variables.search.trim().to_lowercase();
         let rows_snapshot = self.variables.rows.clone();
-        let matches = |row: &VarEntry| query.is_empty() || row.name.to_lowercase().contains(&query);
+        let matches =
+            |row: &VarEntry| query.is_empty() || row.name.to_lowercase().contains(&query);
         // `fullReload()` splits the editing target's variables from the stage's
         // (userscript.js:285-294); `handleSearch()` filters by name only (userscript.js:118-127).
         let local_rows: Vec<&VarEntry> = rows_snapshot
@@ -417,7 +419,10 @@ impl Addons {
                     let (hdr_rect, _) =
                         ui.allocate_exact_size(vec2(width, HEADING_LINE_HEIGHT), Sense::hover());
                     let layout = text::layout(ui.ctx(), heading, heading_style, Overflow::Visible);
-                    let position = pos2(hdr_rect.left(), hdr_rect.center().y - layout.size.y * 0.5);
+                    let position = pos2(
+                        hdr_rect.left(),
+                        hdr_rect.center().y - layout.size.y * 0.5,
+                    );
                     layout.paint(ui.painter(), position, text_color);
                     // `.sa-var-manager-heading { margin-bottom: 6px }` — style.css:60.
                     ui.add_space(HEADING_MARGIN);
@@ -841,7 +846,10 @@ impl Addons {
                 // `.sa-var-manager-too-big:hover { text-decoration: underline }`.
                 let y = position.y + layout.size.y - 1.0;
                 ui.painter().line_segment(
-                    [pos2(position.x, y), pos2(position.x + layout.size.x, y)],
+                    [
+                        pos2(position.x, y),
+                        pos2(position.x + layout.size.x, y),
+                    ],
                     Stroke::new(1.0, color),
                 );
             }
@@ -1053,10 +1061,7 @@ mod tests {
         assert_eq!(PANEL_PADDING + PANEL_BORDER, 19.0);
         assert_eq!(CONTENT_TO_HEADING, 42.0);
         assert_eq!(PANEL_PADDING + PANEL_BORDER + CONTENT_TO_HEADING, 61.0);
-        assert_eq!(
-            92.0 + PANEL_PADDING + PANEL_BORDER + CONTENT_TO_HEADING,
-            153.0
-        );
+        assert_eq!(92.0 + PANEL_PADDING + PANEL_BORDER + CONTENT_TO_HEADING, 153.0);
     }
 
     /// The manager's own text is CanvasText, while the search box explicitly asks for

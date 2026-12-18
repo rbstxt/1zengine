@@ -99,10 +99,7 @@ pub struct StageSize {
 
 impl Default for StageSize {
     fn default() -> Self {
-        Self {
-            width: 480.0,
-            height: 360.0,
-        }
+        Self { width: 480.0, height: 360.0 }
     }
 }
 
@@ -226,12 +223,8 @@ pub struct Target {
 pub enum Command {
     GreenFlag,
     StopAll,
-    SetEditingTarget {
-        id: TargetId,
-    },
-    LoadProject {
-        bytes: Vec<u8>,
-    },
+    SetEditingTarget { id: TargetId },
+    LoadProject { bytes: Vec<u8> },
     LoadProjectUrl {
         url: String,
     },
@@ -239,15 +232,9 @@ pub enum Command {
         id: String,
     },
     SaveProject,
-    SetTurboMode {
-        enabled: bool,
-    },
-    SetFramerate {
-        fps: u32,
-    },
-    SetInterpolation {
-        enabled: bool,
-    },
+    SetTurboMode { enabled: bool },
+    SetFramerate { fps: u32 },
+    SetInterpolation { enabled: bool },
     SetHighQualityPen {
         enabled: bool,
     },
@@ -282,17 +269,10 @@ pub enum Command {
         index: usize,
     },
     /// scratch-blocks が VM に送るワークスペースイベントと同じ JSON を渡す
-    BlockEvent {
-        json: String,
-    },
-    OpenLibrary {
-        kind: LibraryKind,
-    },
+    BlockEvent { json: String },
+    OpenLibrary { kind: LibraryKind },
     /// 上に当てはまらない操作。JS 側でメソッド名と引数を解釈する
-    Raw {
-        method: String,
-        args_json: String,
-    },
+    Raw { method: String, args_json: String },
 }
 
 /// Compiler error reported by scratch-vm's `COMPILE_ERROR` event.
@@ -321,9 +301,7 @@ pub enum Event {
     ProjectLoaded,
     ProjectChanged,
     DismissPopups,
-    CostumeFontsChanged {
-        fonts: Vec<CostumeFont>,
-    },
+    CostumeFontsChanged { fonts: Vec<CostumeFont> },
     ProjectMetadata {
         title: String,
         project_id: Option<String>,
@@ -357,9 +335,7 @@ pub enum Event {
         #[serde(default)]
         project_id: Option<String>,
     },
-    UsernameChanged {
-        username: String,
-    },
+    UsernameChanged { username: String },
     OpenUsernameModal {
         #[serde(default)]
         must_change: bool,
@@ -382,9 +358,7 @@ pub enum Event {
         #[serde(default)]
         new_name: Option<String>,
     },
-    DeletionChanged {
-        kind: Option<String>,
-    },
+    DeletionChanged { kind: Option<String> },
     SecurityManagerPrompt {
         id: u64,
         kind: SecurityPromptKind,
@@ -397,9 +371,7 @@ pub enum Event {
         #[serde(default)]
         can_change_unsandboxed: bool,
     },
-    SecurityManagerClose {
-        id: u64,
-    },
+    SecurityManagerClose { id: u64 },
     UnknownPlatformPrompt {
         id: u64,
         #[serde(default)]
@@ -407,9 +379,7 @@ pub enum Event {
         #[serde(default)]
         url: Option<String>,
     },
-    UnknownPlatformClose {
-        id: u64,
-    },
+    UnknownPlatformClose { id: u64 },
     ProjectLoadStart {
         #[serde(default)]
         creating: bool,
@@ -417,47 +387,22 @@ pub enum Event {
         remote: bool,
     },
     ProjectLoadEnd,
-    ExtensionLoadError {
-        message: String,
-    },
-    AssetProgress {
-        loaded: usize,
-        total: usize,
-    },
-    CompileError {
-        sprite: String,
-        error: String,
-    },
+    ExtensionLoadError { message: String },
+    AssetProgress { loaded: usize, total: usize },
+    CompileError { sprite: String, error: String },
     ClearCompileErrors,
     FileSystemAccessChanged {
         available: bool,
         #[serde(default)]
         handle_name: Option<String>,
     },
-    WindowFullscreenChanged {
-        fullscreen: bool,
-    },
-    RestorePointsUpdated {
-        points: Vec<RestorePoint>,
-        interval_minutes: u32,
-        total_size: usize,
-    },
-    RestorePointThumbnail {
-        id: u64,
-        png: Option<Vec<u8>>,
-    },
-    RestorePointsError {
-        message: String,
-    },
-    RestorePointExported {
-        id: u64,
-    },
-    RestorePointStatus {
-        status: String,
-    },
-    PeripheralConnectionLost {
-        extension_id: String,
-    },
+    WindowFullscreenChanged { fullscreen: bool },
+    RestorePointsUpdated { points: Vec<RestorePoint>, interval_minutes: u32, total_size: usize },
+    RestorePointThumbnail { id: u64, png: Option<Vec<u8>> },
+    RestorePointsError { message: String },
+    RestorePointExported { id: u64 },
+    RestorePointStatus { status: String },
+    PeripheralConnectionLost { extension_id: String },
     PeripheralListUpdate {
         #[serde(default)]
         peripherals: Vec<PeripheralInfo>,
@@ -475,73 +420,26 @@ pub enum Event {
         #[serde(default)]
         message: String,
     },
-    ShowAlert {
-        alert_id: String,
-    },
-    CloseAlert {
-        alert_id: String,
-    },
+    ShowAlert { alert_id: String },
+    CloseAlert { alert_id: String },
     ProcedureReturnsEnabled,
-    StageColorSampled {
-        x: f32,
-        y: f32,
-        width: usize,
-        height: usize,
-        rgba: [u8; 4],
-        pixels: Vec<u8>,
-        selected: bool,
-    },
+    StageColorSampled { x: f32, y: f32, width: usize, height: usize, rgba: [u8; 4], pixels: Vec<u8>, selected: bool },
     StageEyedropperEnded,
-    AudioSupportChanged {
-        supported: bool,
-    },
+    AudioSupportChanged { supported: bool },
     SoundPreviewEnded,
     SoundRecorderOpened,
-    SoundRecorderReady {
-        sample_rate: u32,
-    },
-    SoundRecorderError {
-        message: String,
-    },
-    SoundRecorderLevel {
-        level: f32,
-    },
-    SoundRecorderStopped {
-        samples: Vec<f32>,
-        levels: Vec<f32>,
-        sample_rate: u32,
-        trim_start: f64,
-        trim_end: f64,
-    },
+    SoundRecorderReady { sample_rate: u32 },
+    SoundRecorderError { message: String },
+    SoundRecorderLevel { level: f32 },
+    SoundRecorderStopped { samples: Vec<f32>, levels: Vec<f32>, sample_rate: u32, trim_start: f64, trim_end: f64 },
     SoundRecorderPlaybackEnded,
-    SoundRecorderEncoded {
-        name: String,
-        wav: Vec<u8>,
-    },
-    TargetsUpdate {
-        targets: Vec<Target>,
-        editing_target: Option<TargetId>,
-    },
-    EditingTargetPosition {
-        target: TargetId,
-        x: f64,
-        y: f64,
-        direction: f64,
-    },
-    WorkspaceUpdate {
-        target: TargetId,
-        xml: String,
-    },
-    WorkspaceBinary {
-        target: TargetId,
-        data: Vec<u8>,
-    },
-    RunningChanged {
-        running: bool,
-    },
-    TurboModeChanged {
-        enabled: bool,
-    },
+    SoundRecorderEncoded { name: String, wav: Vec<u8> },
+    TargetsUpdate { targets: Vec<Target>, editing_target: Option<TargetId> },
+    EditingTargetPosition { target: TargetId, x: f64, y: f64, direction: f64 },
+    WorkspaceUpdate { target: TargetId, xml: String },
+    WorkspaceBinary { target: TargetId, data: Vec<u8> },
+    RunningChanged { running: bool },
+    TurboModeChanged { enabled: bool },
     FramerateChanged {
         fps: f64,
     },
@@ -920,11 +818,7 @@ impl AppState {
                 self.project_load_error = None;
                 self.player_document_error = None;
             }
-            Event::ProjectLoadError {
-                kind,
-                message,
-                more_url,
-            } => {
+            Event::ProjectLoadError { kind, message, more_url } => {
                 self.modals.hide_loader();
                 match kind {
                     ProjectLoadErrorKind::Invalid => {
@@ -1066,8 +960,7 @@ impl AppState {
                 self.modals.close_security_manager(*id);
             }
             Event::UnknownPlatformPrompt { id, name, url } => {
-                self.modals
-                    .show_unknown_platform(*id, name.clone(), url.clone());
+                self.modals.show_unknown_platform(*id, name.clone(), url.clone());
             }
             Event::UnknownPlatformClose { id } => {
                 self.modals.close_unknown_platform(*id);
@@ -1091,8 +984,7 @@ impl AppState {
             }
             Event::ExtensionLoadError { message } => {
                 self.pending_select_category = None;
-                self.modals
-                    .alert(Alert::warn(format!("Could not load extension: {message}")));
+                self.modals.alert(Alert::warn(format!("Could not load extension: {message}")));
             }
             Event::AssetProgress { loaded, total } => {
                 if self.modals.loader.visible {
@@ -1117,10 +1009,7 @@ impl AppState {
             Event::ClearCompileErrors => {
                 self.compile_errors.clear();
             }
-            Event::FileSystemAccessChanged {
-                available,
-                handle_name,
-            } => {
+            Event::FileSystemAccessChanged { available, handle_name } => {
                 self.fs_access_available = *available;
                 self.fs_handle_name.clone_from(handle_name);
             }
@@ -1153,10 +1042,7 @@ impl AppState {
                 // `lib/tw-project-meta-fetcher-hoc.jsx` for metadata) throws instead, and
                 // `containers/gui.jsx:79-91` rethrows anything that is not a friendly unshared /
                 // legal load error, so `containers/error-boundary.jsx:78-84` shows the crash screen.
-                if matches!(
-                    op,
-                    "Load project file" | "Drop project file" | "restorePoints.load"
-                ) {
+                if matches!(op, "Load project file" | "Drop project file" | "restorePoints.load") {
                     self.modals.hide_loader();
                     // プレイヤー文書（`isHomepage`）は `?project_url=` の失敗も
                     // React のエラーバウンダリで受けるので、ステージの位置に
@@ -1228,13 +1114,7 @@ impl AppState {
                     recorder.live_levels.push(*level);
                 }
             }
-            Event::SoundRecorderStopped {
-                samples,
-                levels,
-                sample_rate,
-                trim_start,
-                trim_end,
-            } => {
+            Event::SoundRecorderStopped { samples, levels, sample_rate, trim_start, trim_end } => {
                 let recorder = &mut self.modals.recorder;
                 recorder.recording = false;
                 recorder.playing = false;
@@ -1269,19 +1149,14 @@ impl AppState {
                     self.tab = EditorTab::Sounds;
                 }
             }
-            Event::RestorePointsUpdated {
-                points,
-                interval_minutes,
-                total_size,
-            } => {
+            Event::RestorePointsUpdated { points, interval_minutes, total_size } => {
                 let rp = &mut self.modals.restore_points;
                 rp.points.clone_from(points);
                 rp.interval_minutes = *interval_minutes;
                 rp.total_size = *total_size;
                 rp.loading = false;
                 rp.error = None;
-                rp.thumbnails
-                    .retain(|id, _| points.iter().any(|p| p.id == *id));
+                rp.thumbnails.retain(|id, _| points.iter().any(|p| p.id == *id));
             }
             Event::RestorePointThumbnail { id, png } => {
                 let entry = match png {
@@ -1378,36 +1253,23 @@ impl AppState {
             Event::HighQualityPenChanged { enabled } => {
                 self.modals.settings.high_quality_pen = *enabled;
             }
-            Event::CompilerOptionsChanged {
-                enabled,
-                warp_timer,
-            } => {
+            Event::CompilerOptionsChanged { enabled, warp_timer } => {
                 self.modals.settings.disable_compiler = !*enabled;
                 self.modals.settings.warp_timer = *warp_timer;
             }
-            Event::RuntimeOptionsChanged {
-                fencing,
-                misc_limits,
-                max_clones,
-            } => {
+            Event::RuntimeOptionsChanged { fencing, misc_limits, max_clones } => {
                 self.modals.settings.remove_fencing = !*fencing;
                 self.modals.settings.remove_misc_limits = !*misc_limits;
                 self.modals.settings.infinite_clones = max_clones.is_none();
             }
             Event::StageSizeChanged { width, height } => {
-                self.custom_stage_size = StageSize {
-                    width: *width as f32,
-                    height: *height as f32,
-                };
+                self.custom_stage_size = StageSize { width: *width as f32, height: *height as f32 };
                 self.modals.settings.stage_width = *width as i32;
                 self.modals.settings.stage_height = *height as i32;
                 self.modals.settings.stage_width_text = width.to_string();
                 self.modals.settings.stage_height_text = height.to_string();
             }
-            Event::TargetsUpdate {
-                targets,
-                editing_target,
-            } => {
+            Event::TargetsUpdate { targets, editing_target } => {
                 if !self.costume_thumbnails.is_empty() {
                     let next_by_id: HashMap<&str, &Target> =
                         targets.iter().map(|t| (t.id.as_str(), t)).collect();
@@ -1432,15 +1294,9 @@ impl AppState {
                 self.targets = targets.clone();
                 self.editing_target = editing_target.clone();
             }
-            Event::EditingTargetPosition {
-                target,
-                x,
-                y,
-                direction,
-            } => {
+            Event::EditingTargetPosition { target, x, y, direction } => {
                 if self.editing_target.as_ref() == Some(target)
-                    && let Some(sprite) =
-                        self.targets.iter_mut().find(|sprite| &sprite.id == target)
+                    && let Some(sprite) = self.targets.iter_mut().find(|sprite| &sprite.id == target)
                 {
                     sprite.x = *x;
                     sprite.y = *y;
@@ -1481,9 +1337,12 @@ impl AppState {
                     // A failure for an asset that already has a good raster must not erase it: a
                     // later, smaller-bucket request can fail after the sharp one succeeded.
                     let erased = image.is_none()
-                        && self.costume_thumbnails.get(&key).is_some_and(|existing| {
-                            existing.asset_id == *asset_id && existing.image.is_some()
-                        });
+                        && self
+                            .costume_thumbnails
+                            .get(&key)
+                            .is_some_and(|existing| {
+                                existing.asset_id == *asset_id && existing.image.is_some()
+                            });
                     if !erased {
                         self.next_thumbnail_gen = self.next_thumbnail_gen.wrapping_add(1);
                         self.costume_thumbnail_gen
@@ -1568,11 +1427,7 @@ mod tests {
                 rgba: vec![0u8; 8].into(),
             })),
         });
-        assert!(
-            state.costume_thumbnails[&("s".to_string(), 0)]
-                .image
-                .is_none()
-        );
+        assert!(state.costume_thumbnails[&("s".to_string(), 0)].image.is_none());
 
         // A valid reply for the current asset is kept and shares its buffer.
         let image = std::sync::Arc::new(raster(2, 2));
@@ -1613,10 +1468,7 @@ mod tests {
         );
 
         // A retry clears the previous surface, a successful load too.
-        state.apply(&Event::ProjectLoadStart {
-            creating: false,
-            remote: false,
-        });
+        state.apply(&Event::ProjectLoadStart { creating: false, remote: false });
         assert_eq!(state.player_document_error, None);
         state.player_document_error = Some("boom".into());
         state.apply(&Event::ProjectLoaded);

@@ -277,10 +277,11 @@ fn guard_target(
     }
     if let Some(lists) = target.get("lists").and_then(Value::as_object) {
         for (key, list) in lists {
-            let Some(list) = list.as_array() else {
-                continue;
-            };
-            let name = list.first().and_then(Value::as_str).unwrap_or(key.as_str());
+            let Some(list) = list.as_array() else { continue };
+            let name = list
+                .first()
+                .and_then(Value::as_str)
+                .unwrap_or(key.as_str());
             if let Some(items) = list.get(1).and_then(Value::as_array)
                 && items.len() > limits.max_list_items
             {
@@ -512,9 +513,7 @@ pub fn count_reachable_blocks(
 ) -> Result<usize, ProjectRejected> {
     let roots: Vec<&str> = blocks
         .iter()
-        .filter(|(_, block)| {
-            is_block_record(block) && block.get("topLevel") == Some(&Value::Bool(true))
-        })
+        .filter(|(_, block)| is_block_record(block) && block.get("topLevel") == Some(&Value::Bool(true)))
         .map(|(id, _)| id.as_str())
         .collect();
     walk_blocks(blocks, &roots, limits)
@@ -940,10 +939,7 @@ mod tests {
         let err = count_reachable_blocks(&blocks, ProjectLimits::default())
             .expect_err("shared suffix must be rejected");
         assert_eq!(err.message(), BLOCK_SHARED_MESSAGE);
-        assert!(
-            started.elapsed().as_millis() < 50,
-            "rejection must be immediate"
-        );
+        assert!(started.elapsed().as_millis() < 50, "rejection must be immediate");
     }
 
     #[test]
@@ -982,26 +978,20 @@ mod tests {
     fn rejects_input_nesting_beyond_the_depth_cap() {
         let mut blocks = serde_json::Map::new();
         let depth = 40usize;
-        blocks.insert(
-            "root".into(),
-            json!({
-                "next": null, "topLevel": true,
-                "inputs": {"NUM1": [3, "n0", "n0"]},
-            }),
-        );
+        blocks.insert("root".into(), json!({
+            "next": null, "topLevel": true,
+            "inputs": {"NUM1": [3, "n0", "n0"]},
+        }));
         for i in 0..depth {
             let child = if i + 1 < depth {
                 format!("n{}", i + 1)
             } else {
                 "leaf".into()
             };
-            blocks.insert(
-                format!("n{i}"),
-                json!({
-                    "next": null, "topLevel": false,
-                    "inputs": {"NUM1": [3, child, "shadowMissing"]},
-                }),
-            );
+            blocks.insert(format!("n{i}"), json!({
+                "next": null, "topLevel": false,
+                "inputs": {"NUM1": [3, child, "shadowMissing"]},
+            }));
         }
         let limits = ProjectLimits {
             max_input_depth: 10,
@@ -1123,11 +1113,7 @@ mod tests {
             ..ProjectLimits::default()
         };
         let err = count_reachable_blocks(&blocks, limits).unwrap_err();
-        assert!(
-            err.message().contains("maximum block limit"),
-            "got {}",
-            err.message()
-        );
+        assert!(err.message().contains("maximum block limit"), "got {}", err.message());
     }
 
     #[test]
@@ -1142,15 +1128,7 @@ mod tests {
             "entry above the per-entry ceiling"
         );
         assert!(guard_entry("c.svg", 10, limits.max_svg_bytes + 1, limits).is_err());
-        assert!(
-            guard_entry(
-                "project.json",
-                10,
-                limits.max_project_json_bytes + 1,
-                limits
-            )
-            .is_err()
-        );
+        assert!(guard_entry("project.json", 10, limits.max_project_json_bytes + 1, limits).is_err());
         assert!(guard_entry("ok.svg", 10, 1_000, limits).is_ok());
     }
 
@@ -1209,10 +1187,7 @@ mod tests {
             "a.svg",
             "a.svg",
         ]);
-        assert_eq!(
-            duplicates,
-            vec!["PROJECT.JSON".to_owned(), "a.svg".to_owned()]
-        );
+        assert_eq!(duplicates, vec!["PROJECT.JSON".to_owned(), "a.svg".to_owned()]);
     }
 
     #[test]
@@ -1248,31 +1223,25 @@ mod tests {
     #[test]
     fn orphan_cycles_are_rejected_by_the_project_guard() {
         // `a -> b -> b`, neither block topLevel: the root walk reaches nothing.
-        let blocks = serde_json::Map::from_iter([
-            (
-                "a".to_owned(),
-                json!({"opcode": "motion_movesteps", "next": "b", "topLevel": false, "inputs": {}}),
-            ),
-            (
-                "b".to_owned(),
-                json!({"opcode": "motion_movesteps", "next": "b", "topLevel": false, "inputs": {}}),
-            ),
-        ]);
+        let blocks = serde_json::Map::from_iter([(
+            "a".to_owned(),
+            json!({"opcode": "motion_movesteps", "next": "b", "topLevel": false, "inputs": {}}),
+        ), (
+            "b".to_owned(),
+            json!({"opcode": "motion_movesteps", "next": "b", "topLevel": false, "inputs": {}}),
+        )]);
         let project = json!({"targets": [{"isStage": true, "blocks": blocks}]});
         let err = guard_project_json(&project, ProjectLimits::default(), true).unwrap_err();
         assert_eq!(err.message(), BLOCK_CYCLE_MESSAGE);
 
         // A linear orphan chain is fine.
-        let blocks = serde_json::Map::from_iter([
-            (
-                "a".to_owned(),
-                json!({"opcode": "motion_movesteps", "next": "b", "topLevel": false, "inputs": {}}),
-            ),
-            (
-                "b".to_owned(),
-                json!({"opcode": "motion_movesteps", "next": null, "topLevel": false, "inputs": {}}),
-            ),
-        ]);
+        let blocks = serde_json::Map::from_iter([(
+            "a".to_owned(),
+            json!({"opcode": "motion_movesteps", "next": "b", "topLevel": false, "inputs": {}}),
+        ), (
+            "b".to_owned(),
+            json!({"opcode": "motion_movesteps", "next": null, "topLevel": false, "inputs": {}}),
+        )]);
         let project = json!({"targets": [{"isStage": true, "blocks": blocks}]});
         assert!(guard_project_json(&project, ProjectLimits::default(), true).is_ok());
     }
@@ -1294,9 +1263,7 @@ mod tests {
             },
         });
         assert_eq!(
-            guard_sprite_json(&cyclic, limits, true)
-                .unwrap_err()
-                .message(),
+            guard_sprite_json(&cyclic, limits, true).unwrap_err().message(),
             BLOCK_CYCLE_MESSAGE
         );
 
@@ -1344,11 +1311,7 @@ mod tests {
         };
         assert!(guard_svg_upload("big.svg", &vec![b'<'; 65], tiny).is_err());
 
-        let deep = format!(
-            "<svg>{}<rect/>{}</svg>",
-            "<g>".repeat(200),
-            "</g>".repeat(200)
-        );
+        let deep = format!("<svg>{}<rect/>{}</svg>", "<g>".repeat(200), "</g>".repeat(200));
         let err = guard_svg_upload("deep.svg", deep.as_bytes(), limits).unwrap_err();
         assert!(err.message().contains("nesting"), "got {}", err.message());
 

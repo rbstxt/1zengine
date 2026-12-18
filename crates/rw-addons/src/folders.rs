@@ -387,10 +387,7 @@ mod tests {
     #[test]
     fn moving_a_costume_replaces_or_removes_its_folder_prefix() {
         assert_eq!(set_folder_of_name("Idle", Some("Poses")), "Poses//Idle");
-        assert_eq!(
-            set_folder_of_name("Old//Idle", Some("Poses")),
-            "Poses//Idle"
-        );
+        assert_eq!(set_folder_of_name("Old//Idle", Some("Poses")), "Poses//Idle");
         assert_eq!(set_folder_of_name("Poses//Idle", None), "Idle");
     }
 
@@ -398,14 +395,7 @@ mod tests {
     fn contiguous_grouping_and_plan_reorder() {
         let mut store = SettingsStore::default();
         store.set_enabled("folders", Some(true)).unwrap();
-        let names = [
-            "RootA",
-            "Hero//Cat",
-            "Hero//Dog",
-            "RootB",
-            "Closed//X",
-            "Closed//Y",
-        ];
+        let names = ["RootA", "Hero//Cat", "Hero//Dog", "RootB", "Closed//X", "Closed//Y"];
         let mut open = HashSet::new();
         open.insert("Hero".to_owned());
         let display = store.folder_display_items(&names, &open);

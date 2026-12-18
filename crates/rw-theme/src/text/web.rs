@@ -28,7 +28,10 @@
 
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
-use egui::{Color32, ColorImage, Painter, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
+use egui::{
+    Color32, ColorImage, Painter, Pos2, Rect, TextureHandle, TextureOptions,
+    pos2, vec2,
+};
 use unicode_segmentation::UnicodeSegmentation as _;
 use wasm_bindgen::JsCast as _;
 use web_sys::{
@@ -366,8 +369,8 @@ pub(super) fn measure(value: &str, style: TextStyle) -> Option<RunMetrics> {
 
 pub(super) fn measure_ink(value: &str, style: TextStyle) -> Option<super::TextInk> {
     let m = measurements(&RunKey::new(value, style), style)?;
-    let (line_height, baseline) =
-        line_metrics(value, style, style.line_height).unwrap_or_else(|| {
+    let (line_height, baseline) = line_metrics(value, style, style.line_height)
+        .unwrap_or_else(|| {
             let natural = m.metrics.ascent + m.metrics.descent;
             (natural, m.metrics.ascent)
         });
@@ -537,9 +540,7 @@ fn measure_spans(
     // Range offsets count UTF-16 units. Split only at standalone ASCII space graphemes,
     // so (for example) a combining mark attached to a space stays in its original run.
     if !value.is_ascii()
-        && value
-            .graphemes(true)
-            .any(|grapheme| grapheme != " " && grapheme.contains(' '))
+        && value.graphemes(true).any(|grapheme| grapheme != " " && grapheme.contains(' '))
     {
         return None;
     }
@@ -754,12 +755,7 @@ pub(super) fn paint(
             };
             let handle = ctx.load_texture("Scratch GUI text", image, TextureOptions::NEAREST);
             let texture = RunTexture { handle, offset };
-            ctx.memory_mut(|memory| {
-                memory
-                    .caches
-                    .cache::<TextureCache>()
-                    .set(key, texture.clone())
-            });
+            ctx.memory_mut(|memory| memory.caches.cache::<TextureCache>().set(key, texture.clone()));
             texture
         }
     };
@@ -791,10 +787,7 @@ const Y_PHASES: f32 = 1.0;
 fn pixel_phase_x(coordinate: f32) -> (i32, u8) {
     let bucket = (coordinate * X_PHASES).round() as i64;
     let step = X_PHASES as i64;
-    (
-        bucket.div_euclid(step) as i32,
-        bucket.rem_euclid(step) as u8,
-    )
+    (bucket.div_euclid(step) as i32, bucket.rem_euclid(step) as u8)
 }
 
 fn pixel_phase_y(coordinate: f32) -> (i32, u8) {

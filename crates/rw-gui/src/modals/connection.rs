@@ -74,7 +74,8 @@ pub fn hardware_extension_info(ext_id: &str) -> Option<HardwareExtensionInfo> {
             name: "LEGO MINDSTORMS EV3",
             use_auto_scan: false,
             connecting_msg_key: "gui.extension.ev3.connectingMessage",
-            connecting_msg_default: "Connecting. Make sure the pin on your EV3 is set to 1234.",
+            connecting_msg_default:
+                "Connecting. Make sure the pin on your EV3 is set to 1234.",
             help_link: "https://scratch.mit.edu/ev3",
             illustration: rw_theme::gui_asset!(
                 "lib/libraries/extensions/ev3/ev3-hub-illustration.svg"
@@ -368,17 +369,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             );
 
             // Bottom Area (`padding: 16px 12px 12px 12px`, centered stack with 16px gaps)
-            paint_bottom_area(
-                ui,
-                &info,
-                phase,
-                scanning,
-                &peripherals,
-                theme,
-                &pal,
-                rtl,
-                &mut action,
-            );
+            paint_bottom_area(ui, &info, phase, scanning, &peripherals, theme, &pal, rtl, &mut action);
         });
 
     if response.should_close() && action.is_none() {
@@ -693,11 +684,8 @@ fn paint_peripheral_tile(
     action: &mut Option<ModalAction>,
 ) {
     let (tile, _) = ui.allocate_exact_size(vec2(width, PERIPHERAL_TILE_HEIGHT), Sense::hover());
-    ui.painter().rect_filled(
-        tile,
-        CornerRadius::same(PERIPHERAL_BTN_RADIUS),
-        pal.ui_white,
-    );
+    ui.painter()
+        .rect_filled(tile, CornerRadius::same(PERIPHERAL_BTN_RADIUS), pal.ui_white);
 
     let connect_label = rw_i18n::t("gui.connection.connect", "Connect");
     // scratch-gui components/connection-modal/connection-modal.css:82-83 (font-weight: 600; font-size: 0.85rem)
@@ -754,7 +742,10 @@ fn paint_peripheral_tile(
         );
         name_layout.paint(
             ui.painter(),
-            pos2(text_right - name_layout.size.x, tile.center().y + 1.0),
+            pos2(
+                text_right - name_layout.size.x,
+                tile.center().y + 1.0,
+            ),
             pal.text_primary,
         );
     } else {
@@ -973,7 +964,9 @@ fn paint_bottom_area(
             Overflow::Wrap(content_w),
         )
     });
-    let inst_h = inst_layout.as_ref().map_or(0.0, |l| l.size.y + 16.0);
+    let inst_h = inst_layout
+        .as_ref()
+        .map_or(0.0, |l| l.size.y + 16.0);
     let dots_h = 16.0;
     let buttons_h = 40.0;
     let total_h = 16.0 + inst_h + dots_h + 16.0 + buttons_h + 12.0;
@@ -1035,10 +1028,7 @@ fn paint_bottom_area(
             }
         }
         ConnectionPhase::AutoPreScan => {
-            let label = rw_i18n::t(
-                "gui.connection.auto-scanning.start-search",
-                "Start Searching",
-            );
+            let label = rw_i18n::t("gui.connection.auto-scanning.start-search", "Start Searching");
             let w = measure_icon_button(ui.ctx(), &label, false);
             let rect = Rect::from_min_size(pos2(area.center().x - w * 0.5, btn_y), vec2(w, btn_h));
             paint_action_button(
@@ -1054,16 +1044,7 @@ fn paint_bottom_area(
         }
         ConnectionPhase::AutoPressButton => {
             let label = rw_i18n::t("gui.connection.connecting-searchbutton", "Searching...");
-            if paint_segmented_abort_button(
-                ui,
-                area.center().x,
-                btn_y,
-                btn_h,
-                &label,
-                "conn-abort-scan",
-                pal,
-                rtl,
-            ) {
+            if paint_segmented_abort_button(ui, area.center().x, btn_y, btn_h, &label, "conn-abort-scan", pal, rtl) {
                 *action = Some(ModalAction::Refresh);
             }
         }
@@ -1089,16 +1070,7 @@ fn paint_bottom_area(
         }
         ConnectionPhase::Connecting => {
             let label = rw_i18n::t("gui.connection.connecting-cancelbutton", "Connecting...");
-            if paint_segmented_abort_button(
-                ui,
-                area.center().x,
-                btn_y,
-                btn_h,
-                &label,
-                "conn-abort-connect",
-                pal,
-                rtl,
-            ) {
+            if paint_segmented_abort_button(ui, area.center().x, btn_y, btn_h, &label, "conn-abort-connect", pal, rtl) {
                 *action = Some(ModalAction::Disconnect);
             }
         }
@@ -1110,19 +1082,13 @@ fn paint_bottom_area(
             let inset = 28.0;
             let (disc_rect, editor_rect) = if rtl {
                 (
-                    Rect::from_min_size(
-                        pos2(area.right() - inset - disc_w, btn_y),
-                        vec2(disc_w, btn_h),
-                    ),
+                    Rect::from_min_size(pos2(area.right() - inset - disc_w, btn_y), vec2(disc_w, btn_h)),
                     Rect::from_min_size(pos2(area.left() + inset, btn_y), vec2(editor_w, btn_h)),
                 )
             } else {
                 (
                     Rect::from_min_size(pos2(area.left() + inset, btn_y), vec2(disc_w, btn_h)),
-                    Rect::from_min_size(
-                        pos2(area.right() - inset - editor_w, btn_y),
-                        vec2(editor_w, btn_h),
-                    ),
+                    Rect::from_min_size(pos2(area.right() - inset - editor_w, btn_y), vec2(editor_w, btn_h)),
                 )
             };
             paint_action_button(
@@ -1265,11 +1231,7 @@ fn paint_action_button(
     enabled: bool,
     on_click: impl FnOnce(),
 ) {
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
     let mut resp = ui.interact(rect, ui.scope_id().with(id_salt), sense);
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -1317,10 +1279,7 @@ fn paint_icon_button(
         let icon_on_left = leading ^ rtl;
         let (icon_rect, text_x, align) = if icon_on_left {
             (
-                Rect::from_center_size(
-                    pos2(start_x + icon_s * 0.5, rect.center().y),
-                    vec2(icon_s, icon_s),
-                ),
+                Rect::from_center_size(pos2(start_x + icon_s * 0.5, rect.center().y), vec2(icon_s, icon_s)),
                 start_x + icon_s + gap,
                 Align2::LEFT_CENTER,
             )
@@ -1386,35 +1345,15 @@ fn paint_segmented_abort_button(
         (
             Rect::from_min_size(pos2(start_x + abort_w + 1.0, y), vec2(label_w, height)),
             Rect::from_min_size(pos2(start_x, y), vec2(abort_w, height)),
-            CornerRadius {
-                nw: 0,
-                ne: 8,
-                sw: 0,
-                se: 8,
-            },
-            CornerRadius {
-                nw: 8,
-                ne: 0,
-                sw: 8,
-                se: 0,
-            },
+            CornerRadius { nw: 0, ne: 8, sw: 0, se: 8 },
+            CornerRadius { nw: 8, ne: 0, sw: 8, se: 0 },
         )
     } else {
         (
             Rect::from_min_size(pos2(start_x, y), vec2(label_w, height)),
             Rect::from_min_size(pos2(start_x + label_w + 1.0, y), vec2(abort_w, height)),
-            CornerRadius {
-                nw: 8,
-                ne: 0,
-                sw: 8,
-                se: 0,
-            },
-            CornerRadius {
-                nw: 0,
-                ne: 8,
-                sw: 0,
-                se: 8,
-            },
+            CornerRadius { nw: 8, ne: 0, sw: 8, se: 0 },
+            CornerRadius { nw: 0, ne: 8, sw: 0, se: 8 },
         )
     };
     ui.painter()

@@ -2,9 +2,7 @@
 
 use std::time::Duration;
 
-use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, SecurityPromptKind};
 use rw_theme::{
@@ -46,70 +44,12 @@ fn danger_bg() -> Color32 {
 }
 
 const DEFINITELY_EXECUTABLE: &[&str] = &[
-    "exe",
-    "msi",
-    "msix",
-    "msixbundle",
-    "com",
-    "scf",
-    "scr",
-    "sct",
-    "dll",
-    "appx",
-    "appxbundle",
-    "reg",
-    "iso",
-    "drv",
-    "sys",
-    "app",
-    "dmg",
-    "pkg",
-    "so",
-    "a",
-    "run",
-    "appimage",
-    "deb",
-    "rpm",
-    "snap",
-    "flatpakref",
-    "jar",
-    "crx",
-    "xpi",
-    "url",
-    "webloc",
-    "inetloc",
-    "lnk",
-    "shortcut",
-    "bat",
-    "cmd",
-    "ps1",
-    "psm1",
-    "asp",
-    "vbs",
-    "vbe",
-    "ws",
-    "wsf",
-    "wsc",
-    "ahk",
-    "docm",
-    "dotm",
-    "xlm",
-    "xlsm",
-    "xltm",
-    "xla",
-    "xlam",
-    "pptm",
-    "potm",
-    "ppsm",
-    "sldm",
-    "sh",
-    "js",
-    "jse",
-    "wsh",
-    "py",
-    "apk",
-    "hta",
-    "dylib",
+    "exe", "msi", "msix", "msixbundle", "com", "scf", "scr", "sct", "dll", "appx", "appxbundle",
+    "reg", "iso", "drv", "sys", "app", "dmg", "pkg", "so", "a", "run", "appimage", "deb", "rpm",
+    "snap", "flatpakref", "jar", "crx", "xpi", "url", "webloc", "inetloc", "lnk", "shortcut",
+    "bat", "cmd", "ps1", "psm1", "asp", "vbs", "vbe", "ws", "wsf", "wsc", "ahk", "docm", "dotm",
+    "xlm", "xlsm", "xltm", "xla", "xlam", "pptm", "potm", "ppsm", "sldm", "sh", "js", "jse",
+    "wsh", "py", "apk", "hta", "dylib",
 ];
 
 fn is_definitely_executable(name: &str) -> bool {
@@ -128,17 +68,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
 
     let now = ctx.input(|i| i.time);
     let enabled = {
-        let sm = state
-            .modals
-            .security_manager
-            .as_mut()
-            .expect("security_manager");
+        let sm = state.modals.security_manager.as_mut().expect("security_manager");
         let opened_at = *sm.opened_at.get_or_insert(now);
         let elapsed = (now - opened_at).max(0.0);
         if elapsed < BUTTON_DELAY_SECS {
-            ctx.request_repaint_after(Duration::from_secs_f64(
-                (BUTTON_DELAY_SECS - elapsed).max(0.02),
-            ));
+            ctx.request_repaint_after(Duration::from_secs_f64((BUTTON_DELAY_SECS - elapsed).max(0.02)));
             false
         } else {
             true
@@ -153,11 +87,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
 
     let mut decision: Option<(bool, bool)> = None;
     {
-        let sm = state
-            .modals
-            .security_manager
-            .as_mut()
-            .expect("security_manager");
+        let sm = state.modals.security_manager.as_mut().expect("security_manager");
         let frame_res = frame::modal(ctx, theme, "security-manager-modal", &spec, |ui, body| {
             let content = Rect::from_min_size(
                 pos2(body.left() + PADDING_X, body.top() + PADDING_Y),
@@ -527,11 +457,7 @@ fn url_box(ui: &Ui, content: Rect, y: f32, url: &str, pal: &Palette) -> f32 {
         Stroke::new(1.0, pal.ui_black_transparent),
         StrokeKind::Inside,
     );
-    galley.paint(
-        ui.painter(),
-        pos2(rect.left() + 8.0, rect.top() + 8.0),
-        pal.text_primary,
-    );
+    galley.paint(ui.painter(), pos2(rect.left() + 8.0, rect.top() + 8.0), pal.text_primary);
     h + SECTION_GAP
 }
 

@@ -13,7 +13,9 @@
 
 use egui::{Color32, Pos2, Rect, TextureHandle, TextureOptions, Vec2, pos2};
 use wasm_bindgen::JsCast as _;
-use web_sys::{CanvasRenderingContext2d, ContextAttributes2d, HtmlCanvasElement, ImageData};
+use web_sys::{
+    CanvasRenderingContext2d, ContextAttributes2d, HtmlCanvasElement, ImageData,
+};
 
 use super::TextLayout;
 
@@ -122,9 +124,7 @@ fn tile(
         Some(texture) => texture,
         None => {
             let [w, h] = size.map(|edge| edge as u32);
-            let image = rasterize(
-                w, h, ppp, offset, &font, rtl, layout, foreground, background,
-            )?;
+            let image = rasterize(w, h, ppp, offset, &font, rtl, layout, foreground, background)?;
             let texture = ctx.load_texture("opaque text", image, TextureOptions::NEAREST);
             ctx.memory_mut(|mem| mem.caches.cache::<TileCache>().set(id, texture.clone()));
             texture

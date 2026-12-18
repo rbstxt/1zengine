@@ -21,10 +21,7 @@ pub struct AudioBuffer {
 
 impl AudioBuffer {
     pub fn new(samples: Vec<f32>, sample_rate: u32) -> Self {
-        Self {
-            samples,
-            sample_rate,
-        }
+        Self { samples, sample_rate }
     }
 
     pub fn duration(&self) -> f64 {
@@ -93,10 +90,7 @@ impl AudioBuffer {
 
     /// `downsampleIfNeeded`。5,000,000 サンプル（16bit で 10MB）以上なら 22050Hz へ。
     pub fn downsample_if_needed(self) -> Self {
-        if self.sample_rate == 0
-            || self.samples.is_empty()
-            || self.samples.len() * 2 < SOUND_BYTE_LIMIT
-        {
+        if self.sample_rate == 0 || self.samples.is_empty() || self.samples.len() * 2 < SOUND_BYTE_LIMIT {
             return self;
         }
         self.resample_to(DOWNSAMPLE_RATE)
@@ -165,11 +159,7 @@ fn js_round(value: f64) -> f64 {
 /// wav-encoder の `pcm16` と同じ変換。
 fn encode_pcm16(sample: f32) -> i16 {
     let value = (sample as f64).clamp(-1.0, 1.0);
-    let value = if value < 0.0 {
-        value * 32768.0
-    } else {
-        value * 32767.0
-    };
+    let value = if value < 0.0 { value * 32768.0 } else { value * 32767.0 };
     js_round(value) as i16
 }
 
@@ -222,10 +212,7 @@ mod tests {
         let expected: [i16; 5] = [0, 32767, -32768, 16384, -16384];
         for (i, &value) in expected.iter().enumerate() {
             let offset = 44 + i * 2;
-            assert_eq!(
-                i16::from_le_bytes(wav[offset..offset + 2].try_into().unwrap()),
-                value
-            );
+            assert_eq!(i16::from_le_bytes(wav[offset..offset + 2].try_into().unwrap()), value);
         }
     }
 

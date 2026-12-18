@@ -626,7 +626,9 @@ mod tests {
         for stage_left in [false, true] {
             for rtl in [false, true] {
                 let mut settings = SettingsStore::default();
-                settings.set_enabled("hide-stage", Some(true)).unwrap();
+                settings
+                    .set_enabled("hide-stage", Some(true))
+                    .unwrap();
                 if stage_left {
                     settings
                         .set_enabled("editor-stage-left", Some(true))
@@ -644,19 +646,13 @@ mod tests {
                 // Hidden: every corner becomes square.
                 assert_eq!(settings.editor_panel_radius_when(rtl, 8, true), [0; 4]);
                 assert_eq!(settings.backpack_header_radius_when(rtl, 16, true), [0; 4]);
-                assert_eq!(
-                    settings.editor_panel_content_radius(rtl, true, !rtl),
-                    [0; 4]
-                );
+                assert_eq!(settings.editor_panel_content_radius(rtl, true, !rtl), [0; 4]);
             }
         }
 
         // The override only exists while the addon is enabled.
         let mut settings = SettingsStore::default();
-        assert_eq!(
-            settings.editor_panel_radius_when(false, 8, true),
-            [0, 8, 0, 8]
-        );
+        assert_eq!(settings.editor_panel_radius_when(false, 8, true), [0, 8, 0, 8]);
         assert_eq!(
             settings.backpack_header_radius_when(false, 16, true),
             [0, 16, 0, 0]
@@ -675,19 +671,13 @@ mod tests {
             settings.editor_panel_content_radius(false, false, true),
             [0, 7, 0, 7]
         );
-        assert_eq!(
-            settings.editor_panel_content_radius(false, false, false),
-            [0; 4]
-        );
+        assert_eq!(settings.editor_panel_content_radius(false, false, false), [0; 4]);
         // RTL mirrors both.
         assert_eq!(
             settings.editor_panel_content_radius(true, false, false),
             [7, 0, 7, 0]
         );
-        assert_eq!(
-            settings.editor_panel_content_radius(true, false, true),
-            [0; 4]
-        );
+        assert_eq!(settings.editor_panel_content_radius(true, false, true), [0; 4]);
 
         settings
             .set_enabled("editor-stage-left", Some(true))

@@ -11,8 +11,8 @@
 //! SPDX-License-Identifier: GPL-3.0-only
 
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, Id, Layout, Rect, Sense, Stroke, StrokeKind, Ui,
-    Vec2, pos2, vec2,
+    Align, Color32, CornerRadius, CursorIcon, Id, Layout, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    pos2, vec2,
 };
 use rw_theme::{
     Theme,
@@ -609,9 +609,13 @@ pub fn show(
             // before the tab pills so a press on a pill still becomes a tab click; egui gives the
             // later-registered widget the hit.
             let header_height = TABS_PAD_Y * 2.0 + TAB_ICON + TAB_PAD_Y_EM * TAB_FONT_SIZE * 2.0;
-            let header_rect = Rect::from_min_size(rect.min, vec2(rect.width(), header_height));
-            let header_resp =
-                ui.interact(header_rect, id.with("header-drag"), Sense::click_and_drag());
+            let header_rect =
+                Rect::from_min_size(rect.min, vec2(rect.width(), header_height));
+            let header_resp = ui.interact(
+                header_rect,
+                id.with("header-drag"),
+                Sense::click_and_drag(),
+            );
             if header_resp.dragged() {
                 geometry.position += ui.input(|i| i.pointer.delta());
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -626,7 +630,12 @@ pub fn show(
             content.set_clip_rect(inner.intersect(content.clip_rect()));
             content.spacing_mut().item_spacing = Vec2::ZERO;
 
-            let header = header(&mut content, &palette, tab, &mut action);
+            let header = header(
+                &mut content,
+                &palette,
+                tab,
+                &mut action,
+            );
             let warning_height = if input.compiler_enabled && *tab != DebuggerTab::Timing {
                 WARNING_MIN_HEIGHT
             } else {
@@ -680,8 +689,10 @@ pub fn show(
             }
 
             if footer > 0.0 {
-                let footer_rect =
-                    Rect::from_min_max(pos2(inner.left(), inner.bottom() - footer), inner.max);
+                let footer_rect = Rect::from_min_max(
+                    pos2(inner.left(), inner.bottom() - footer),
+                    inner.max,
+                );
                 footer_bar(
                     &mut content,
                     &palette,
@@ -728,12 +739,7 @@ pub fn show(
 /// `.header-buttons { width: 100%; display: flex; justify-content: space-between; align-items:
 /// center }` — cards/card.css:100-108; `.sa-debugger-tabs { flex-wrap: wrap; gap: 10px; padding:
 /// 8px 15px }` (style.css:56-66) makes the pills wrap at the 300px minimum width.
-fn header(
-    ui: &mut Ui,
-    palette: &Colors,
-    tab: &mut DebuggerTab,
-    action: &mut DebuggerAction,
-) -> Rect {
+fn header(ui: &mut Ui, palette: &Colors, tab: &mut DebuggerTab, action: &mut DebuggerAction) -> Rect {
     let width = ui.available_width();
     let pill_height = TAB_ICON + TAB_PAD_Y_EM * TAB_FONT_SIZE * 2.0;
     let label_style = gui(TAB_FONT_SIZE).bold();
@@ -801,20 +807,13 @@ fn header(
                 rect.top() + TABS_PAD_Y + line as f32 * (pill_height + TABS_GAP),
             ),
             vec2(
-                pad_x * 2.0
-                    + TAB_ICON
-                    + TAB_ICON_GAP
-                    + text::measure_width(ui.ctx(), title, label_style),
+                pad_x * 2.0 + TAB_ICON + TAB_ICON_GAP + text::measure_width(ui.ctx(), title, label_style),
                 pill_height,
             ),
         );
         let selected = *tab == kind;
         let resp = ui
-            .interact(
-                pill,
-                ui.scope_id().with(("debugger-tab", name)),
-                Sense::click(),
-            )
+            .interact(pill, ui.scope_id().with(("debugger-tab", name)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if selected {
             // `.sa-debugger-tabs li.sa-debugger-tab-selected { background-color:
@@ -847,11 +846,7 @@ fn header(
             pos2(pill.left() + pad_x, pill.center().y - TAB_ICON / 2.0),
             Vec2::splat(TAB_ICON),
         );
-        let tint = if selected {
-            palette.accent
-        } else {
-            Color32::WHITE
-        };
+        let tint = if selected { palette.accent } else { Color32::WHITE };
         egui::Image::new(recolor_icon(name, svg, tint)).paint_at(ui, icon_rect);
         let layout = text::layout(ui.ctx(), title, label_style, Overflow::Visible);
         layout.paint(
@@ -860,11 +855,7 @@ fn header(
                 icon_rect.right() + TAB_ICON_GAP,
                 pill.center().y - layout.size.y / 2.0,
             ),
-            if selected {
-                palette.accent
-            } else {
-                Color32::WHITE
-            },
+            if selected { palette.accent } else { Color32::WHITE },
         );
         if resp.clicked() {
             *tab = kind;
@@ -879,11 +870,7 @@ fn header(
     );
     let close_rect = Rect::from_center_size(close_center, Vec2::splat(CLOSE_SIZE));
     let close_resp = ui
-        .interact(
-            close_rect,
-            ui.scope_id().with("debugger-close"),
-            Sense::click(),
-        )
+        .interact(close_rect, ui.scope_id().with("debugger-close"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         // `userscript.js:285` (`title: msg("close")`).
         .on_hover_text(rw_i18n::addon_msg_or("debugger/close", "Close"));
@@ -1016,7 +1003,11 @@ fn footer_items(
                 FooterButton::Heatmap => timing.show_heatmap,
                 _ => false,
             };
-            let checkbox_w = if checkbox { CHECKBOX_SIZE + 4.0 } else { 0.0 };
+            let checkbox_w = if checkbox {
+                CHECKBOX_SIZE + 4.0
+            } else {
+                0.0
+            };
             FooterItem {
                 button,
                 width: FOOTER_BUTTON_PAD_X * 2.0 + checkbox_w + icon_w + text_w,
@@ -1070,7 +1061,9 @@ fn footer_height(
     let rows = footer_rows(&items, width);
     let mut height = 1.0 + FOOTER_PAD_Y * 2.0;
     for (index, row) in rows.iter().enumerate() {
-        let slider = row.iter().any(|&i| items[i].slider && items[i].checked);
+        let slider = row
+            .iter()
+            .any(|&i| items[i].slider && items[i].checked);
         let row_h = if slider {
             FOOTER_BUTTON_HEIGHT + SLIDER_ROW_HEIGHT
         } else {
@@ -1152,8 +1145,7 @@ fn footer_item(
     let mut resp = ui
         .interact(
             pill,
-            ui.scope_id()
-                .with(("debugger-footer", x.to_bits(), y.to_bits())),
+            ui.scope_id().with(("debugger-footer", x.to_bits(), y.to_bits())),
             Sense::click(),
         )
         .on_hover_cursor(if item.enabled {
@@ -1185,8 +1177,7 @@ fn footer_item(
             pos2(inner_x, pill.center().y - CHECKBOX_SIZE / 2.0),
             Vec2::splat(CHECKBOX_SIZE),
         );
-        ui.painter()
-            .rect_filled(checkbox, CHECKBOX_RADIUS, Color32::WHITE);
+        ui.painter().rect_filled(checkbox, CHECKBOX_RADIUS, Color32::WHITE);
         if item.checked {
             let color = Color32::from_rgb(0x29, 0xBE, 0xB8);
             let left = checkbox.left() + 3.75;
@@ -1250,17 +1241,9 @@ fn heatmap_slider(ui: &mut Ui, palette: &Colors, pill: Rect, timing: &mut Timing
     let thumb = pos2(thumb_x, track.center().y);
     ui.painter().circle_filled(thumb, 5.0, Color32::WHITE);
     // `sliderTrack` drag handler (`createTimingTab.js:142-177`).
-    let hit = Rect::from_min_max(
-        pos2(track.left(), track.top() - 6.0),
-        pos2(track.right(), track.bottom() + 6.0),
-    );
+    let hit = Rect::from_min_max(pos2(track.left(), track.top() - 6.0), pos2(track.right(), track.bottom() + 6.0));
     let resp = ui
-        .interact(
-            hit,
-            ui.scope_id()
-                .with(("debugger-heatmap-slider", pill.left().to_bits())),
-            Sense::click_and_drag(),
-        )
+        .interact(hit, ui.scope_id().with(("debugger-heatmap-slider", pill.left().to_bits())), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::Grab);
     if (resp.dragged() || resp.clicked())
         && let Some(pos) = resp.interact_pointer_pos()
@@ -1356,10 +1339,7 @@ fn log_row(
     // type (`style.css:257-270`).
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(
-            1.0,
-            row.map_or(palette.black_transparent, |(border, _, _)| border),
-        ),
+        Stroke::new(1.0, row.map_or(palette.black_transparent, |(border, _, _)| border)),
     );
 
     let mut x = rect.left() + LOG_PAD_LEFT;
@@ -1392,8 +1372,11 @@ fn log_row(
             pos2(x, rect.center().y - pill_h / 2.0),
             vec2(pill_w, pill_h),
         );
-        ui.painter()
-            .rect_filled(pill, 100.0, Color32::from_rgb(0x29, 0xBE, 0xB8));
+        ui.painter().rect_filled(
+            pill,
+            100.0,
+            Color32::from_rgb(0x29, 0xBE, 0xB8),
+        );
         let layout = text::layout(ui.ctx(), &label, style, Overflow::Visible);
         layout.paint(
             ui.painter(),
@@ -1568,7 +1551,12 @@ fn thread_rows(threads: &[DebuggerThread]) -> Vec<ThreadRow<'_>> {
     rows
 }
 
-fn thread_row(ui: &mut Ui, palette: &Colors, row: &ThreadRow<'_>, action: &mut DebuggerAction) {
+fn thread_row(
+    ui: &mut Ui,
+    palette: &Colors,
+    row: &ThreadRow<'_>,
+    action: &mut DebuggerAction,
+) {
     // `.sa-debugger-log { height: 20px; ... font-family: monospace }` with the 12px size from
     // `.sa-debugger-log-inner` — style.css:216-260; the Threads tab reuses those rows.
     let mono_style = mono(LOG_FONT_SIZE);
@@ -1592,12 +1580,8 @@ fn thread_row(ui: &mut Ui, palette: &Colors, row: &ThreadRow<'_>, action: &mut D
             // `.sa-debugger-thread-indent { width: calc(16px * var(--level)) }` — style.css:329.
             let mut x = rect.left() + LOG_PAD_LEFT + THREAD_INDENT * *depth as f32;
             // `.sa-debugger-thread-target-name { font-weight: bold; margin-right: 8px }`.
-            let name = text::layout(
-                ui.ctx(),
-                &thread.target_name,
-                mono_style.bold(),
-                Overflow::Visible,
-            );
+            let name =
+                text::layout(ui.ctx(), &thread.target_name, mono_style.bold(), Overflow::Visible);
             name.paint(
                 ui.painter(),
                 pos2(x, rect.center().y - name.size.y / 2.0),
@@ -1724,10 +1708,7 @@ fn performance_body(ui: &mut Ui, palette: &Colors, input: &DebuggerInput<'_>) {
     // `.sa-performance-tab-content { padding: 15px }` — style.css:212-214.
     let outer = ui.available_rect_before_wrap();
     let content = Rect::from_min_max(
-        pos2(
-            outer.left() + PERFORMANCE_PAD,
-            outer.top() + PERFORMANCE_PAD,
-        ),
+        pos2(outer.left() + PERFORMANCE_PAD, outer.top() + PERFORMANCE_PAD),
         pos2(
             outer.right() - PERFORMANCE_PAD,
             outer.bottom() - PERFORMANCE_PAD,
@@ -1816,17 +1797,18 @@ fn chart(
 ) {
     let title_style = gui(CHART_TITLE_SIZE).bold();
     ui.add_space(CHART_TITLE_MARGIN);
-    let (title_rect, _) = ui.allocate_exact_size(vec2(width, CHART_TITLE_LINE), Sense::hover());
+    let (title_rect, _) = ui.allocate_exact_size(
+        vec2(width, CHART_TITLE_LINE),
+        Sense::hover(),
+    );
     let layout = text::layout(ui.ctx(), title, title_style, Overflow::Ellipsis(width));
     layout.paint(
         ui.painter(),
-        pos2(
-            title_rect.left(),
-            title_rect.center().y - layout.size.y / 2.0,
-        ),
+        pos2(title_rect.left(), title_rect.center().y - layout.size.y / 2.0),
         palette.foreground,
     );
-    let (chart_rect, resp) = ui.allocate_exact_size(vec2(width, CHART_HEIGHT), Sense::hover());
+    let (chart_rect, resp) =
+        ui.allocate_exact_size(vec2(width, CHART_HEIGHT), Sense::hover());
     ui.add_space(CHART_TITLE_MARGIN);
     if !ui.is_rect_visible(chart_rect) {
         return;
@@ -2104,7 +2086,10 @@ fn timing_body(
     }
 
     let rows = timing_rows(input.timers, timing, input.show_ratio);
-    let list_rect = Rect::from_min_max(pos2(outer.left(), header_rect.bottom()), outer.max);
+    let list_rect = Rect::from_min_max(
+        pos2(outer.left(), header_rect.bottom()),
+        outer.max,
+    );
     if !list_rect.is_positive() {
         return;
     }
@@ -2182,7 +2167,10 @@ fn timing_row(
     let hovered = resp.as_ref().is_some_and(|response| response.hovered());
     layout.paint(
         ui.painter(),
-        pos2(label_rect.left(), rect.center().y - layout.size.y / 2.0),
+        pos2(
+            label_rect.left(),
+            rect.center().y - layout.size.y / 2.0,
+        ),
         if clickable {
             if hovered {
                 palette.accent
@@ -2220,8 +2208,7 @@ fn timing_row(
         },
     ];
     for cell in cells {
-        let cell_rect =
-            Rect::from_min_size(pos2(x, rect.top()), vec2(TIMING_CELL_WIDTH, rect.height()));
+        let cell_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(TIMING_CELL_WIDTH, rect.height()));
         // `> span { width: 95px; text-align: center }` — style.css:398-401.
         let layout = text::layout(
             ui.ctx(),
@@ -2293,9 +2280,7 @@ mod tests {
         }
         assert!(is_addon_block("\u{200B}\u{200B}log\u{200B}\u{200B} %s"));
         assert!(!is_addon_block("my custom block"));
-        assert!(!is_addon_block(
-            "\u{200B}\u{200B}not a debugger block\u{200B}\u{200B}"
-        ));
+        assert!(!is_addon_block("\u{200B}\u{200B}not a debugger block\u{200B}\u{200B}"));
         // The hidden `sa-pause` alias is an addon block without a display name.
         assert!(is_addon_block(HIDDEN_PAUSE_BLOCK));
         assert!(addon_block_display(HIDDEN_PAUSE_BLOCK).is_none());
@@ -2354,9 +2339,7 @@ mod tests {
         // `{ sortHeader: null, sortDirection: "descending" }` keeps creation order.
         let rows = timing_rows(&timers, &timing, false);
         assert_eq!(
-            rows.iter()
-                .map(|row| row.label.as_str())
-                .collect::<Vec<_>>(),
+            rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(),
             ["first", "second", "third"]
         );
         assert!((rows[0].percent - 14.285_714).abs() < 1e-6);
@@ -2482,16 +2465,7 @@ mod tests {
         pointer: egui::Pos2,
     ) {
         for _ in 0..3 {
-            run_frame(
-                ctx,
-                theme,
-                geometry,
-                tab,
-                timing,
-                input,
-                vec![],
-                Some(pointer),
-            );
+            run_frame(ctx, theme, geometry, tab, timing, input, vec![], Some(pointer));
         }
     }
 
@@ -2724,14 +2698,7 @@ mod tests {
                         show_ratio: false,
                         profiling_available: true,
                     };
-                    show(
-                        ui.ctx(),
-                        &theme,
-                        &mut geometry,
-                        &mut tab,
-                        &mut timing,
-                        &input,
-                    );
+                    show(ui.ctx(), &theme, &mut geometry, &mut tab, &mut timing, &input);
                     rect = rw_theme::foreground_popups(ui.ctx())
                         .first()
                         .map(|[x, y, w, h]| Rect::from_min_size(pos2(*x, *y), vec2(*w, *h)))

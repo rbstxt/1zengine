@@ -67,16 +67,7 @@ pub fn show(
             pos2(ui.max_rect().right().max(origin.x), origin.y + HEIGHT),
         )
     };
-    show_with_addons(
-        ui,
-        state,
-        rt,
-        theme,
-        bounds,
-        small,
-        ProjectMode::Editor,
-        None,
-    );
+    show_with_addons(ui, state, rt, theme, bounds, small, ProjectMode::Editor, None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -207,11 +198,7 @@ pub(super) fn show_with_addons(
                         .rect_filled(rect, CornerRadius::same(BUTTON_RADIUS), hover_bg);
                 }
                 // scratch-gui components/stop-all/stop-all.css:16-22 (opacity: 0.5 inactive, 1 active)
-                let opacity = if state.running {
-                    255
-                } else {
-                    STOP_INACTIVE_ALPHA
-                };
+                let opacity = if state.running { 255 } else { STOP_INACTIVE_ALPHA };
                 icons::paint_tinted(
                     ui,
                     Icon::StopAll,
@@ -277,10 +264,7 @@ pub(super) fn show_with_addons(
             let container = next_rect(&mut cursor, total_w, HEIGHT, 0.0);
             let icon = if flow_rtl {
                 Rect::from_min_size(
-                    pos2(
-                        container.right() - icon_inset - TURBO_ICON_SIZE,
-                        y + icon_inset,
-                    ),
+                    pos2(container.right() - icon_inset - TURBO_ICON_SIZE, y + icon_inset),
                     vec2(TURBO_ICON_SIZE, TURBO_ICON_SIZE),
                 )
             } else {
@@ -289,24 +273,12 @@ pub(super) fn show_with_addons(
                     vec2(TURBO_ICON_SIZE, TURBO_ICON_SIZE),
                 )
             };
-            icons::paint(
-                &ind_ui,
-                Icon::Turbo,
-                Filter::None,
-                theme.looks_secondary,
-                icon,
-            );
+            icons::paint(&ind_ui, Icon::Turbo, Filter::None, theme.looks_secondary, icon);
             if let Some(label) = label {
                 let (pos, align) = if flow_rtl {
-                    (
-                        pos2(icon.left() - TURBO_ICON_MARGIN, y + HEIGHT / 2.0),
-                        Align2::RIGHT_CENTER,
-                    )
+                    (pos2(icon.left() - TURBO_ICON_MARGIN, y + HEIGHT / 2.0), Align2::RIGHT_CENTER)
                 } else {
-                    (
-                        pos2(icon.right() + TURBO_ICON_MARGIN, y + HEIGHT / 2.0),
-                        Align2::LEFT_CENTER,
-                    )
+                    (pos2(icon.right() + TURBO_ICON_MARGIN, y + HEIGHT / 2.0), Align2::LEFT_CENTER)
                 };
                 text::paint_aligned(
                     ind_ui.painter(),
@@ -336,8 +308,7 @@ pub(super) fn show_with_addons(
             } else {
                 raw_label
             };
-            let needed_w =
-                text::measure(ui.ctx(), &label, indicator_style).x + INDICATOR_PADDING * 2.0;
+            let needed_w = text::measure(ui.ctx(), &label, indicator_style).x + INDICATOR_PADDING * 2.0;
             if remaining_w(cursor) >= needed_w {
                 let container = next_rect(&mut cursor, needed_w, HEIGHT, 0.0);
                 text::paint_aligned(
@@ -352,8 +323,7 @@ pub(super) fn show_with_addons(
         }
         if state.modals.settings.interpolation {
             let label = rw_i18n::t("tw.interpolationEnabled", "Interpolation");
-            let needed_w =
-                text::measure(ui.ctx(), &label, indicator_style).x + INDICATOR_PADDING * 2.0;
+            let needed_w = text::measure(ui.ctx(), &label, indicator_style).x + INDICATOR_PADDING * 2.0;
             if remaining_w(cursor) >= needed_w {
                 let container = next_rect(&mut cursor, needed_w, HEIGHT, 0.0);
                 text::paint_aligned(

@@ -139,7 +139,9 @@ pub(crate) fn poll_folder_prompt(
             select_open,
             ..
         } => {
-            if select_open && let Some(ref folder) = folder_val {
+            if select_open
+                && let Some(ref folder) = folder_val
+            {
                 pane.open_folders.insert(folder.clone());
             }
             rt.send(raw(
@@ -154,7 +156,9 @@ pub(crate) fn poll_folder_prompt(
             ..
         } => {
             let was_open = pane.open_folders.remove(&old_folder);
-            if was_open && let Some(ref next) = folder_val {
+            if was_open
+                && let Some(ref next) = folder_val
+            {
                 pane.open_folders.insert(next.clone());
             }
             rt.send(raw(
@@ -244,13 +248,7 @@ pub(crate) fn handle_folder_menu_action(
         pane.open_folders.remove(old_folder);
         rt.send(raw(
             "renameFolder",
-            json!([
-                kind.as_str(),
-                target_id,
-                old_folder,
-                serde_json::Value::Null
-            ])
-            .to_string(),
+            json!([kind.as_str(), target_id, old_folder, serde_json::Value::Null]).to_string(),
         ));
     } else if let Some(item_key) = action.strip_prefix("folder:create:") {
         let title = rw_i18n::addon_msg_or("folders/name-prompt-title", "Create Folder");

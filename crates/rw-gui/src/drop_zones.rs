@@ -41,8 +41,7 @@ impl DropZones {
     }
 
     pub fn get(ctx: &Context) -> Self {
-        ctx.data(|d| d.get_temp::<Self>(registry_id()))
-            .unwrap_or_default()
+        ctx.data(|d| d.get_temp::<Self>(registry_id())).unwrap_or_default()
     }
 
     /// Hit-test specific drop zones in priority order, falling back to `EditorRoot`.

@@ -199,7 +199,10 @@ fn raster_target(ui: &Ui, rect: Rect) -> (Rect, Raster) {
     let y0 = (rect.min.y * ppp).round();
     let w = ((rect.max.x * ppp).round() - x0).max(1.0);
     let h = ((rect.max.y * ppp).round() - y0).max(1.0);
-    let target = Rect::from_min_size(egui::pos2(x0 / ppp, y0 / ppp), egui::vec2(w / ppp, h / ppp));
+    let target = Rect::from_min_size(
+        egui::pos2(x0 / ppp, y0 / ppp),
+        egui::vec2(w / ppp, h / ppp),
+    );
     (
         target,
         Raster {
@@ -219,7 +222,9 @@ fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
             .next_back()
             .is_none_or(|c| c.is_whitespace());
         let rest = tag[start + name.len()..].trim_start();
-        if boundary && let Some(rest) = rest.strip_prefix('=') {
+        if boundary
+            && let Some(rest) = rest.strip_prefix('=')
+        {
             let rest = rest.trim_start();
             let quote = rest.chars().next()?;
             return if quote == '"' || quote == '\'' {
@@ -300,7 +305,10 @@ fn strip_layout_attrs(tag: &str) -> String {
                 i += 1;
             }
         }
-        let dropped = matches!(name, "width" | "height" | "viewBox" | "preserveAspectRatio");
+        let dropped = matches!(
+            name,
+            "width" | "height" | "viewBox" | "preserveAspectRatio"
+        );
         if !dropped {
             out.push_str(&tag[start..i]);
         }
@@ -322,8 +330,8 @@ fn fitted_svg(svg: &str, raster: Raster) -> String {
     let tag_end = open + rel_end;
     let tag = &svg[open + 4..tag_end];
     let (w, h) = (raster.w as f32, raster.h as f32);
-    let (min_x, min_y, vb_w, vb_h) = view_box(tag)
-        .or_else(|| {
+    let (min_x, min_y, vb_w, vb_h) =
+        view_box(tag).or_else(|| {
             Some((
                 0.0,
                 0.0,
@@ -407,9 +415,7 @@ pub fn paint_flipped(ui: &Ui, icon: Icon, filter: Filter, accent: Color32, rect:
 
 /// 任意の `egui::Image` を左右反転して `rect` に描く。
 pub fn paint_image_flipped(ui: &Ui, image: egui::Image<'_>, rect: Rect, tint: Color32) {
-    if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        image.load_for_size(ui.ctx(), rect.size())
-    {
+    if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size()) {
         let mut mesh = egui::epaint::Mesh::with_texture(texture.id);
         let tl = egui::epaint::Vertex {
             pos: rect.left_top(),

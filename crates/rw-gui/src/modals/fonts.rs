@@ -143,12 +143,7 @@ fn show_main(
                 );
                 let name_style = TextStyle::custom_family(&font.family, 15.0);
                 let max_name_w = (width - 90.0).max(60.0);
-                let layout = text::layout(
-                    ui.ctx(),
-                    &font.name,
-                    name_style,
-                    Overflow::Ellipsis(max_name_w),
-                );
+                let layout = text::layout(ui.ctx(), &font.name, name_style, Overflow::Ellipsis(max_name_w));
                 layout.paint(
                     ui.painter(),
                     pos2(row.left() + 12.0, row.top() + 8.0),
@@ -173,11 +168,7 @@ fn show_main(
                     vec2(58.0, 28.0),
                 );
                 let del_resp = ui
-                    .interact(
-                        del_rect,
-                        ui.scope_id().with(("font-del", index)),
-                        Sense::click(),
-                    )
+                    .interact(del_rect, ui.scope_id().with(("font-del", index)), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
                 ui.painter().rect(
                     del_rect,
@@ -319,21 +310,11 @@ fn show_system(
     // Action buttons (Back / Add)
     let (btn_row, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
     let can_add = !state.modals.fonts.name.trim().is_empty();
-    let add_rect = Rect::from_min_size(
-        pos2(btn_row.right() - 88.0, btn_row.top()),
-        vec2(88.0, 34.0),
-    );
-    let back_rect = Rect::from_min_size(
-        pos2(add_rect.left() - 96.0, btn_row.top()),
-        vec2(88.0, 34.0),
-    );
+    let add_rect = Rect::from_min_size(pos2(btn_row.right() - 88.0, btn_row.top()), vec2(88.0, 34.0));
+    let back_rect = Rect::from_min_size(pos2(add_rect.left() - 96.0, btn_row.top()), vec2(88.0, 34.0));
 
     let back_resp = ui
-        .interact(
-            back_rect,
-            ui.scope_id().with("tw-fonts-back"),
-            Sense::click(),
-        )
+        .interact(back_rect, ui.scope_id().with("tw-fonts-back"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     ui.painter().rect(
         back_rect,
@@ -357,11 +338,7 @@ fn show_system(
     let add_resp = ui.interact(
         add_rect,
         ui.scope_id().with("tw-fonts-add"),
-        if can_add {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
+        if can_add { Sense::click() } else { Sense::hover() },
     );
     let add_resp = if can_add {
         add_resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -388,15 +365,20 @@ fn show_system(
     if can_add && add_resp.clicked() {
         rt.send(Command::Raw {
             method: "addSystemFont".into(),
-            args_json: json!([state.modals.fonts.name.trim(), state.modals.fonts.fallback])
-                .to_string(),
+            args_json: json!([state.modals.fonts.name.trim(), state.modals.fonts.fallback]).to_string(),
         });
         state.modals.fonts.name.clear();
         state.modals.fonts.screen = FontsModalScreen::Main;
     }
 }
 
-fn action_card(ui: &mut Ui, width: f32, title: &str, subtitle: &str, pal: &frame::Palette) -> bool {
+fn action_card(
+    ui: &mut Ui,
+    width: f32,
+    title: &str,
+    subtitle: &str,
+    pal: &frame::Palette,
+) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let hovered = response.hovered();

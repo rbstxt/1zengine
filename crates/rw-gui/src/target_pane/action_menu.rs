@@ -400,9 +400,7 @@ where
     // `editor-compact` restates it as `1.5rem` for its 2rem button
     // (`addons/editor-compact/userstyle.css:196-203`).
     let compact = rw_addons::Addons::settings_for(ui.ctx())
-        .map_or(rw_addons::theme::CompactMetrics::NORMAL, |settings| {
-            settings.compact()
-        })
+        .map_or(rw_addons::theme::CompactMetrics::NORMAL, |settings| settings.compact())
         .active;
     let main_icon_size = if compact {
         MAIN_ICON_COMPACT
@@ -603,11 +601,7 @@ mod tests {
         let gone_wall = 300 + (TRANSITION_SECS * 1000.0) as u32;
         assert_eq!(gone_wall, 1300);
         assert_eq!(
-            revealed_height(
-                max_height_at(MAX_HEIGHT, 0.0, TRANSITION_SECS),
-                content,
-                false
-            ),
+            revealed_height(max_height_at(MAX_HEIGHT, 0.0, TRANSITION_SECS), content, false),
             0.0
         );
 

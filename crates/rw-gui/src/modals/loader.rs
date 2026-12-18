@@ -55,23 +55,16 @@ pub fn show_in(ui: &mut egui::Ui, rect: Rect, state: &AppState, theme: &Theme) {
 
     let mut surface = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     surface.set_clip_rect(clip);
-    surface.interact(
-        rect,
-        surface.id().with("loader-background"),
-        egui::Sense::click(),
-    );
+    surface.interact(rect, surface.id().with("loader-background"), egui::Sense::click());
     let ui = &mut surface;
     // scratch-gui components/loader/loader.css:5-19.
     ui.painter().rect_filled(rect, 0, theme.menu_bar_background);
-    let container =
-        Rect::from_center_size(rect.center(), vec2(BAR_WIDTH, 246.0)).translate(vec2(0.0, 23.0));
+    let container = Rect::from_center_size(rect.center(), vec2(BAR_WIDTH, 246.0))
+        .translate(vec2(0.0, 23.0));
 
     // ブロックアニメーション（1.5s ease のループ）
     let animation = Rect::from_min_size(
-        pos2(
-            container.center().x - ANIMATION_WIDTH * 0.5,
-            container.top(),
-        ),
+        pos2(container.center().x - ANIMATION_WIDTH * 0.5, container.top()),
         vec2(ANIMATION_WIDTH, ANIMATION_HEIGHT),
     );
     let phase = if capture {
@@ -138,7 +131,9 @@ pub fn show_in(ui: &mut egui::Ui, rect: Rect, state: &AppState, theme: &Theme) {
 
     let title = match loader.title {
         LoaderTitle::LoadingProject => rw_i18n::t("gui.loader.headline", "Loading Project"),
-        LoaderTitle::CreatingProject => rw_i18n::t("gui.loader.creating", "Creating Project"),
+        LoaderTitle::CreatingProject => {
+            rw_i18n::t("gui.loader.creating", "Creating Project")
+        }
     };
     let title_y = animation.bottom() + TITLE_MARGIN_Y;
     text::paint_aligned(
@@ -153,24 +148,11 @@ pub fn show_in(ui: &mut egui::Ui, rect: Rect, state: &AppState, theme: &Theme) {
     let message = if let Some((complete, total)) = loader.asset_counts {
         // scratch-gui components/loader/loader.jsx:36-45,87-93.
         let (id, fallback) = if loader.remote {
-            (
-                "tw.loader.downloadingAssets",
-                "Downloading assets ({complete}/{total}) …",
-            )
+            ("tw.loader.downloadingAssets", "Downloading assets ({complete}/{total}) …")
         } else {
-            (
-                "tw.loader.loadingAssets",
-                "Loading assets ({complete}/{total}) …",
-            )
+            ("tw.loader.loadingAssets", "Loading assets ({complete}/{total}) …")
         };
-        rw_i18n::t_args(
-            id,
-            fallback,
-            &[
-                ("complete", &complete.to_string()),
-                ("total", &total.to_string()),
-            ],
-        )
+        rw_i18n::t_args(id, fallback, &[("complete", &complete.to_string()), ("total", &total.to_string())])
     } else if loader.message.is_empty() {
         rw_i18n::t("tw.loader.projectData", "Loading project …")
     } else {
@@ -187,18 +169,17 @@ pub fn show_in(ui: &mut egui::Ui, rect: Rect, state: &AppState, theme: &Theme) {
 
     // scratch-gui components/loader/loader.css:176-192 (.bar-outer, .bar-inner)
     let bar = Rect::from_min_size(
-        pos2(
-            container.center().x - BAR_WIDTH * 0.5,
-            title_y + 51.0 + 25.0,
-        ),
+        pos2(container.center().x - BAR_WIDTH * 0.5, title_y + 51.0 + 25.0),
         vec2(BAR_WIDTH, BAR_HEIGHT),
     );
     ui.painter()
         .rect_filled(bar, egui::CornerRadius::same(BAR_RADIUS), bar_track_color());
     if loader.progress > 0.0 {
         // The straight edge of .bar-inner is clipped by the rounded .bar-outer.
-        let filled =
-            Rect::from_min_size(bar.min, vec2(bar.width() * loader.progress, bar.height()));
+        let filled = Rect::from_min_size(
+            bar.min,
+            vec2(bar.width() * loader.progress, bar.height()),
+        );
         ui.painter().with_clip_rect(filled).rect_filled(
             bar,
             egui::CornerRadius::same(BAR_RADIUS),

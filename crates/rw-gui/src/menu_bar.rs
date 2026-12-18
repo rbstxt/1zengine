@@ -589,9 +589,9 @@ fn show_mode(
     // `.main-menu` is `flex-grow: 1` with the title field `flex: 1`, so the extra child eats into
     // the growable title slot instead of moving `.community-button`/`.feedback-button`
     // (components/menu-bar/menu-bar.css:38-46,70-85).
-    let block_count_width = block_count_label.as_ref().map_or(0.0, |label| {
-        text_width(&ctx, label) + gap + hidden_feedback_gap
-    });
+    let block_count_width = block_count_label
+        .as_ref()
+        .map_or(0.0, |label| text_width(&ctx, label) + gap + hidden_feedback_gap);
     if let Some(inline) = state
         .modals
         .alerts
@@ -826,8 +826,7 @@ fn show_mode(
     let right_start = crate::perf::start();
     let community_rect = centered_bar_child(
         bar_rect,
-        community_x,
-        Vec2::new(community_width, metrics::MENU_BAR_BUTTON_SIZE * rem),
+        community_x,        Vec2::new(community_width, metrics::MENU_BAR_BUTTON_SIZE * rem),
     );
     let community_surface =
         bar_run_surface(theme, theme.menu_bar_foreground, community_rect, bar_rect);
@@ -870,11 +869,7 @@ fn show_mode(
     // edge runs past the viewport and the group follows it off screen.
     let main_menu_edge = if rtl {
         // RTL: the trailing edge is the leftmost content x (rects are built with `min_size`).
-        let base_left = if show_feedback {
-            feedback_x
-        } else {
-            community_x
-        };
+        let base_left = if show_feedback { feedback_x } else { community_x };
         let mut left = base_left;
         // block-count's span hangs one `.main-menu` gap plus the hidden-feedback gap to the left
         // (addons/block-count/blockcount.js:31-35).
@@ -922,8 +917,7 @@ fn show_mode(
         paint_run(
             ui.painter(),
             Pos2::new(anchor_x, bar_rect.center().y),
-            text_align,
-            label,
+            text_align,            label,
             font,
             fg,
             Some(bar_run_surface(theme, fg, count_rect, bar_rect)),
@@ -952,8 +946,9 @@ fn show_mode(
         let pad = INLINE_MESSAGE_PAD_X;
         // The whole inline message is one `.account-info-group` child; size it to clamp on either
         // side (`.menu-bar { gap }` after the main menu, menu-bar.css:3-11).
-        let inline_w =
-            text::measure(&ctx, &label, style).x + 2.0 * pad + if has_spinner { 28.0 } else { 0.0 };
+        let inline_w = text::measure(&ctx, &label, style).x
+            + 2.0 * pad
+            + if has_spinner { 28.0 } else { 0.0 };
         if rtl {
             // Normal: text starts `pad` in from the left edge. Overflow: the group follows the
             // main menu one bar gap to its left instead of sliding back over the icon menus.
@@ -2034,8 +2029,7 @@ fn draw_community(
             ui,
             centered_bar_child(
                 rect,
-                rect.right() - padding - icon_size,
-                Vec2::splat(icon_size),
+                rect.right() - padding - icon_size,                Vec2::splat(icon_size),
             ),
             None,
         );
@@ -2054,8 +2048,7 @@ fn draw_community(
     } else {
         Icon::Community.paint(
             ui,
-            centered_bar_child(rect, rect.left() + padding, Vec2::splat(icon_size)),
-            None,
+            centered_bar_child(rect, rect.left() + padding, Vec2::splat(icon_size)),            None,
         );
         paint_run(
             ui.painter(),

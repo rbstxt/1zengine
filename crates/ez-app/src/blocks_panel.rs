@@ -186,6 +186,14 @@ impl BlocksPanel {
     }
 
     fn cached_find_items(&mut self, document: &Document, generation: u64) -> Rc<Vec<FindItem>> {
+        if self
+            .find_items
+            .as_ref()
+            .is_some_and(|(cached_generation, _, _)| *cached_generation != generation)
+        {
+            // 開き直した作品の位置を古い履歴へ混ぜない。
+            self.find_addons = BlockAddons::default();
+        }
         let revision = document.revision();
         if let Some((cached_generation, cached_revision, items)) = &self.find_items
             && *cached_generation == generation

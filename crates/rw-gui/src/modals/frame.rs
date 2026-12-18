@@ -282,7 +282,12 @@ pub fn modal<R>(
             // タイトル（左右 320px を無視して画面中央に置く）
             // `components/modal/modal.css:100-107` (`.header-item-title { letter-spacing: 0.4px }`).
             let title_style = TextStyle::gui(16.0).letter_spacing(0.4);
-            let title_layout = text::layout(ui.ctx(), &spec.title, title_style, Overflow::Visible);
+            let title_layout = text::layout(
+                ui.ctx(),
+                &spec.title,
+                title_style,
+                Overflow::Visible,
+            );
             let title_pos = pos2(
                 center.x - title_layout.size.x / 2.0,
                 // modal.css:78-82 centers the line box in the header. Blink pixel-snaps
@@ -429,8 +434,13 @@ pub fn modal<R>(
                         help_clicked = true;
                     }
                 }
-                close |=
-                    draw_close_button(ui, &pal, header, "modal-close", spec.prompt_width.is_some());
+                close |= draw_close_button(
+                    ui,
+                    &pal,
+                    header,
+                    "modal-close",
+                    spec.prompt_width.is_some(),
+                );
             }
 
             // Area の前フレームの矩形に引きずられないよう、本文の領域は画面から計算する。
@@ -598,8 +608,7 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str)
         resp.request_focus();
     }
     // scratch-gui components/tw-fancy-checkbox/checkbox.css:12,15-17
-    let highlight =
-        checked || resp.hovered() || resp.has_focus() || resp.is_pointer_button_down_on();
+    let highlight = checked || resp.hovered() || resp.has_focus() || resp.is_pointer_button_down_on();
     let stroke_color = if highlight {
         pal.looks_secondary
     } else {

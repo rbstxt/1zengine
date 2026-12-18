@@ -533,9 +533,7 @@ impl Alert {
             ),
             "cloudInfo" => (
                 Self {
-                    message:
-                        "Please note, cloud variables only support numbers, not letters or symbols."
-                            .into(),
+                    message: "Please note, cloud variables only support numbers, not letters or symbols.".into(),
                     close_button: true,
                     link_label: Some("Learn more.".into()),
                     link_url: Some("https://scratch.mit.edu/info/faq/#clouddata".into()),
@@ -1103,8 +1101,7 @@ impl Modals {
 
     /// ペリフェラル切断アラートを表示する。
     pub fn show_extension_alert(&mut self, extension_id: &str) {
-        self.alerts
-            .push(Alert::extension_connection_lost(extension_id));
+        self.alerts.push(Alert::extension_connection_lost(extension_id));
     }
 
     /// 指定 ID のアラートをすべて閉じる。

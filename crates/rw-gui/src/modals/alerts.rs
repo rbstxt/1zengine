@@ -258,8 +258,8 @@ fn layout_buttons(
     let gaps_count = count.saturating_sub(1) + usize::from(has_close);
     let gaps_w = gaps_count as f32 * ACTION_BUTTON_GAP;
     let min_msg_w = 80.0_f32.min((card_width - 34.0 - icon_w).max(40.0));
-    let max_btns_w =
-        (card_width - 34.0 - icon_w - close_w - gaps_w - 8.0 - min_msg_w).max(40.0 * count as f32);
+    let max_btns_w = (card_width - 34.0 - icon_w - close_w - gaps_w - 8.0 - min_msg_w)
+        .max(40.0 * count as f32);
     let total_desired: f32 = desired.iter().sum();
     let scale = if total_desired > max_btns_w && total_desired > 0.0 {
         max_btns_w / total_desired
@@ -353,7 +353,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 .clamp(ALERTS_INNER_MIN_WIDTH, ALERTS_INNER_MAX_WIDTH);
             inner_w + ALERT_BOX_EXTRA_WIDTH
         })
-        .fold(ALERTS_INNER_MIN_WIDTH + ALERT_BOX_EXTRA_WIDTH, f32::max)
+        .fold(
+            ALERTS_INNER_MIN_WIDTH + ALERT_BOX_EXTRA_WIDTH,
+            f32::max,
+        )
         .min(screen.width());
     let pos = pos2(clamped_alerts_x(screen, width, rtl), ALERT_TOP_OFFSET);
 
@@ -391,9 +394,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 // Blink paints the border box snapped down to the device pixel grid: the DOM's
                 // 62.59375px warn card shows its 1px bottom border in row 114 (top 53), while the
                 // "Importing…" card is exactly 56px and its border sits in row 108.
-                let card_h = (content_h + 2.0 * ALERT_PAD_Y + 2.0 * ALERT_BORDER_WIDTH).floor();
-                let (rect, _) = ui
-                    .allocate_exact_size(vec2(width, card_h + ALERT_MARGIN_BOTTOM), Sense::hover());
+                let card_h =
+                    (content_h + 2.0 * ALERT_PAD_Y + 2.0 * ALERT_BORDER_WIDTH).floor();
+                let (rect, _) = ui.allocate_exact_size(
+                    vec2(width, card_h + ALERT_MARGIN_BOTTOM),
+                    Sense::hover(),
+                );
                 let card = Rect::from_min_size(rect.min, vec2(width, card_h));
                 alert_card(
                     ui,
@@ -452,7 +458,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
 
 /// Width available to the message block: the card minus both insets, the icon section, the
 /// trailing buttons and `.alert-message { padding-right: .5rem }` (alert.css:53).
-fn alert_message_width(width: f32, icon_w: f32, has_close: bool, buttons: &[LaidOutButton]) -> f32 {
+fn alert_message_width(
+    width: f32,
+    icon_w: f32,
+    has_close: bool,
+    buttons: &[LaidOutButton],
+) -> f32 {
     let btn_widths: Vec<f32> = buttons.iter().map(|b| b.width).collect();
     let trailing_w = buttons_total_width(&btn_widths, has_close);
     (width - 2.0 * ALERT_SIDE_INSET - icon_w - trailing_w - ALERT_MSG_PAD_RIGHT).max(60.0)
@@ -461,10 +472,12 @@ fn alert_message_width(width: f32, icon_w: f32, has_close: bool, buttons: &[Laid
 /// CSS content-box height of one alert (`alert.css:11-16`): `.alert` is a flex row, so its content
 /// box is as tall as the tallest child — the icon section, the message line box, the button row —
 /// and never shorter than `min-height: 1.5rem`.
-fn alert_content_height(alert: &Alert, msg: &text::TextLayout, buttons: &[LaidOutButton]) -> f32 {
-    let mut height = ALERT_MIN_CONTENT_HEIGHT
-        .max(icon_slot_height(alert))
-        .max(msg.size.y);
+fn alert_content_height(
+    alert: &Alert,
+    msg: &text::TextLayout,
+    buttons: &[LaidOutButton],
+) -> f32 {
+    let mut height = ALERT_MIN_CONTENT_HEIGHT.max(icon_slot_height(alert)).max(msg.size.y);
     // `.alert-close-button-container { width: 30px; height: 30px }` (alert.css:69-70) is a
     // flex item of `.alert-buttons`, so it lifts the alert's content box to 30px when it is the
     // tallest child.
@@ -674,7 +687,10 @@ fn alert_card(
         // fractional 32.59375px box is painted snapped down to whole rows like Blink.
         let btn_h = laid_out.height.floor();
         let btn_rect = if rtl {
-            let r = Rect::from_min_size(pos2(cursor - btn_w, content_top), vec2(btn_w, btn_h));
+            let r = Rect::from_min_size(
+                pos2(cursor - btn_w, content_top),
+                vec2(btn_w, btn_h),
+            );
             cursor -= btn_w + ACTION_BUTTON_GAP;
             r
         } else {

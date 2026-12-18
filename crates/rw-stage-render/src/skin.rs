@@ -392,14 +392,7 @@ impl BitmapSkin {
         costume_resolution: Option<u32>,
         rotation_center: Option<[f64; 2]>,
     ) {
-        self.set_bitmap_with_alpha_mode(
-            width,
-            height,
-            rgba8,
-            false,
-            costume_resolution,
-            rotation_center,
-        );
+        self.set_bitmap_with_alpha_mode(width, height, rgba8, false, costume_resolution, rotation_center);
     }
 
     /// Update bitmap pixels with explicit straight or premultiplied alpha flag
@@ -428,8 +421,7 @@ impl BitmapSkin {
         };
         self.costume_resolution = res;
         self.texture_size = [width, height];
-        self.silhouette
-            .update(width, height, rgba8, is_premultiplied);
+        self.silhouette.update(width, height, rgba8, is_premultiplied);
 
         let rc = rotation_center.unwrap_or_else(|| self.calculate_rotation_center());
         self.rotation_center = rc;
@@ -512,8 +504,7 @@ impl BitmapSkin {
             return;
         }
         self.texture_size = [width, height];
-        self.silhouette
-            .update(width, height, rgba8, is_premultiplied);
+        self.silhouette.update(width, height, rgba8, is_premultiplied);
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -1056,8 +1047,7 @@ impl SvgSkin {
         let rc = rotation_center.unwrap_or_else(|| self.calculate_rotation_center());
         self.rotation_center = [rc[0] - viewbox_origin[0], rc[1] - viewbox_origin[1]];
 
-        let level =
-            (mip_scale.max(1e-3).log2().ceil() as i32 + SVG_MIP_INDEX_OFFSET).max(0) as usize;
+        let level = (mip_scale.max(1e-3).log2().ceil() as i32 + SVG_MIP_INDEX_OFFSET).max(0) as usize;
         self.insert_mip_image(level, mip_scale, image);
     }
 
@@ -1458,14 +1448,7 @@ mod tests {
         let requested = || recorder.scales.lock().unwrap().clone();
         let mut skin = BitmapSkin::new(1);
         skin.set_bitmap(21, 12, vec![0; 21 * 12 * 4], Some(1), Some([0.0, 0.0]));
-        skin.set_text_bubble(
-            TextBubbleKind::Say,
-            "hi".to_owned(),
-            false,
-            size,
-            1.0,
-            handle,
-        );
+        skin.set_text_bubble(TextBubbleKind::Say, "hi".to_owned(), false, size, 1.0, handle);
 
         // Same scale as the initial texture: no redraw (`_renderedScale` unchanged).
         skin.ensure_text_scale([100.0, 100.0]);

@@ -30,6 +30,7 @@ mod dialogs;
 mod extension_gallery;
 mod fonts;
 pub mod frame;
+pub mod stage_recording;
 mod library;
 pub mod loader;
 pub mod project_load_error;
@@ -37,7 +38,6 @@ mod prompt;
 mod security_manager;
 mod settings;
 mod sound_recorder;
-pub mod stage_recording;
 mod unknown_platform;
 
 use rw_bridge::Runtime;
@@ -221,9 +221,14 @@ pub(crate) fn paint_spinner(
     // inner edge; a centred path would grow the ring by one stroke width (the menu-bar
     // spinner measured 18px instead of 14px).
     let track_radius = (ring_radius - ring_width / 2.0).max(0.0);
-    painter.circle_stroke(center, track_radius, egui::Stroke::new(ring_width, track));
+    painter.circle_stroke(
+        center,
+        track_radius,
+        egui::Stroke::new(ring_width, track),
+    );
     let time = painter.ctx().input(|i| i.time);
-    let start = -3.0 * std::f32::consts::FRAC_PI_4 + spinner_rotation(time) * std::f32::consts::TAU;
+    let start = -3.0 * std::f32::consts::FRAC_PI_4
+        + spinner_rotation(time) * std::f32::consts::TAU;
     let arc: Vec<_> = (0..=16)
         .map(|step| {
             let angle = start + std::f32::consts::FRAC_PI_2 * (step as f32 / 16.0);

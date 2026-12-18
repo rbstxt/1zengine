@@ -19,9 +19,9 @@
 //! (scratch-blocks/core/css.js:859-865,1330-1342).
 
 #[cfg(target_arch = "wasm32")]
-use egui::cache::FramePublisher;
-#[cfg(target_arch = "wasm32")]
 use egui::{Align2, Color32, Painter, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
+#[cfg(target_arch = "wasm32")]
+use egui::cache::FramePublisher;
 #[cfg(target_arch = "wasm32")]
 use js_sys::{
     Array, Function, Reflect, Uint8ClampedArray,
@@ -92,12 +92,14 @@ impl Surface {
 
     /// Layer the theme's `background-image` over the flat fill when there is one.
     pub(super) fn with_bar_gradient(mut self, theme: &rw_theme::Theme, bar: egui::Rect) -> Self {
-        self.gradient = theme.menu_bar_background_image.map(|gradient| Backdrop {
-            gradient,
-            bar,
-            base: theme.menu_bar_background,
-            veil: None,
-        });
+        self.gradient = theme
+            .menu_bar_background_image
+            .map(|gradient| Backdrop {
+                gradient,
+                bar,
+                base: theme.menu_bar_background,
+                veil: None,
+            });
         self
     }
 
@@ -154,10 +156,7 @@ pub(super) fn paint_opaque_at(
         gradient,
         clip,
     } = surface;
-    if background.a() != u8::MAX
-        || !clip.is_positive()
-        || layout.size.x <= 0.0
-        || layout.size.y <= 0.0
+    if background.a() != u8::MAX || !clip.is_positive() || layout.size.x <= 0.0 || layout.size.y <= 0.0
     {
         return None;
     }
@@ -214,7 +213,8 @@ pub(super) fn paint_opaque_at(
         id = id.with((&line.text, line.baseline.to_bits(), line.height.to_bits()));
     }
 
-    let cached = ctx.memory_mut(|mem| mem.caches.cache::<LabelTiles>().get(&id).cloned());
+    let cached = ctx
+        .memory_mut(|mem| mem.caches.cache::<LabelTiles>().get(&id).cloned());
     let texture = match cached {
         Some(texture) => texture,
         None => {
@@ -236,11 +236,7 @@ pub(super) fn paint_opaque_at(
             // surface starts from its `background-color` and gets the stops painted below.
             let base = gradient.map_or(background, |backdrop| backdrop.base);
             set(&context, "fillStyle", css_color(base))?;
-            call(
-                &context,
-                "fillRect",
-                [0.into(), 0.into(), w.into(), h.into()],
-            )?;
+            call(&context, "fillRect", [0.into(), 0.into(), w.into(), h.into()])?;
             // User space is CSS px with the tile's device-pixel origin as the translation.
             call(
                 &context,
@@ -311,9 +307,7 @@ pub(super) fn paint_opaque_at(
                 "getImageData",
                 [0.into(), 0.into(), w.into(), h.into()],
             )?;
-            let pixels = property(&data, "data")?
-                .dyn_into::<Uint8ClampedArray>()
-                .ok()?;
+            let pixels = property(&data, "data")?.dyn_into::<Uint8ClampedArray>().ok()?;
             let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels.to_vec());
             ctx.load_texture("menu bar label", image, TextureOptions::NEAREST)
         }
@@ -383,14 +377,16 @@ fn property(target: &JsValue, name: &str) -> Option<JsValue> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn call(target: &JsValue, name: &str, args: impl IntoIterator<Item = JsValue>) -> Option<JsValue> {
+fn call(
+    target: &JsValue,
+    name: &str,
+    args: impl IntoIterator<Item = JsValue>,
+) -> Option<JsValue> {
     let method: Function = property(target, name)?.dyn_into().ok()?;
     method.apply(target, &Array::from_iter(args)).ok()
 }
 
 #[cfg(target_arch = "wasm32")]
 fn set(target: &JsValue, name: &str, value: impl Into<JsValue>) -> Option<()> {
-    Reflect::set(target, &name.into(), &value.into())
-        .ok()?
-        .then_some(())
+    Reflect::set(target, &name.into(), &value.into()).ok()?.then_some(())
 }

@@ -46,13 +46,7 @@ impl Recording {
                 trim_end = end as f64 / buffers as f64;
             }
         }
-        Self {
-            samples,
-            levels,
-            sample_rate,
-            trim_start,
-            trim_end,
-        }
+        Self { samples, levels, sample_rate, trim_start, trim_end }
     }
 
     pub fn selection(&self, start: f64, end: f64) -> Option<&[f32]> {
@@ -68,8 +62,8 @@ impl Recording {
 
 fn record_level(samples: &[f32]) -> f32 {
     // scratch-gui src/lib/audio/audio-util.js::_computeRMS
-    let rms =
-        (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / samples.len() as f64).sqrt();
+    let rms = (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>()
+        / samples.len() as f64).sqrt();
     (rms / 0.55).sqrt() as f32
 }
 
@@ -142,10 +136,7 @@ pub struct Microphone {
 
 impl Default for Microphone {
     fn default() -> Self {
-        Self {
-            state: Arc::default(),
-            run_worker,
-        }
+        Self { state: Arc::default(), run_worker }
     }
 }
 
@@ -156,8 +147,7 @@ impl Microphone {
         let (tx, rx) = mpsc::channel();
         let shared = self.state.clone();
         let worker = self.run_worker;
-        match std::thread::Builder::new()
-            .name("scratch-microphone".into())
+        match std::thread::Builder::new().name("scratch-microphone".into())
             .spawn(move || worker(shared, generation, rx))
         {
             Ok(_) => {
@@ -200,9 +190,7 @@ impl Microphone {
 
     pub fn stop_recording(&self) -> Option<Recording> {
         let mut state = self.state.lock().unwrap();
-        let InputStatus::Ready(sample_rate) = state.status else {
-            return None;
-        };
+        let InputStatus::Ready(sample_rate) = state.status else { return None };
         let samples = state.recording.take()?;
         if samples.len() >= RECORD_CHUNK {
             state.listening = false;
@@ -255,9 +243,7 @@ fn run_worker(state: Arc<Mutex<Capture>>, generation: u64, stop: mpsc::Receiver<
 
     match open_stream(&state, generation) {
         Ok((stream, rate)) => {
-            let result = stream
-                .play()
-                .map(|()| InputStatus::Ready(rate))
+            let result = stream.play().map(|()| InputStatus::Ready(rate))
                 .unwrap_or_else(|err| InputStatus::Failed(err.to_string()));
             let mut capture = state.lock().unwrap();
             if capture.generation != generation || capture.status != InputStatus::Opening {
@@ -276,11 +262,7 @@ fn run_worker(state: Arc<Mutex<Capture>>, generation: u64, stop: mpsc::Receiver<
 
 #[cfg(not(feature = "hardware-input"))]
 fn run_worker(state: Arc<Mutex<Capture>>, generation: u64, _stop: mpsc::Receiver<()>) {
-    fail(
-        &state,
-        generation,
-        "Microphone input is disabled in this build.".into(),
-    );
+    fail(&state, generation, "Microphone input is disabled in this build.".into());
 }
 
 fn fail(state: &Mutex<Capture>, generation: u64, error: String) {
@@ -292,19 +274,13 @@ fn fail(state: &Mutex<Capture>, generation: u64, error: String) {
 }
 
 #[cfg(feature = "hardware-input")]
-fn open_stream(
-    state: &Arc<Mutex<Capture>>,
-    generation: u64,
-) -> Result<(cpal::Stream, u32), String> {
+fn open_stream(state: &Arc<Mutex<Capture>>, generation: u64) -> Result<(cpal::Stream, u32), String> {
     use cpal::traits::{DeviceTrait, HostTrait};
     use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 
-    let device = cpal::default_host()
-        .default_input_device()
+    let device = cpal::default_host().default_input_device()
         .ok_or_else(|| "No default microphone is available.".to_owned())?;
-    let supported = device
-        .default_input_config()
-        .map_err(|err| err.to_string())?;
+    let supported = device.default_input_config().map_err(|err| err.to_string())?;
     let rate = supported.sample_rate();
     let config: cpal::StreamConfig = supported.clone().into();
 
@@ -321,23 +297,20 @@ fn open_stream(
         let channels = usize::from(config.channels.max(1));
         let data_state = Arc::clone(state);
         let error_state = Arc::clone(state);
-        device
-            .build_input_stream(
-                config,
-                move |data: &[T], _| {
-                    if let Ok(mut state) = data_state.try_lock()
-                        && state.generation == generation
-                    {
-                        state.ingest(data.chunks_exact(channels).map(|frame| {
-                            frame.iter().copied().map(f32::from_sample).sum::<f32>()
-                                / channels as f32
-                        }));
-                    }
-                },
-                move |err| fail(&error_state, generation, err.to_string()),
-                None,
-            )
-            .map_err(|err| err.to_string())
+        device.build_input_stream(
+            config,
+            move |data: &[T], _| {
+                if let Ok(mut state) = data_state.try_lock()
+                    && state.generation == generation
+                {
+                    state.ingest(data.chunks_exact(channels).map(|frame| {
+                        frame.iter().copied().map(f32::from_sample).sum::<f32>() / channels as f32
+                    }));
+                }
+            },
+            move |err| fail(&error_state, generation, err.to_string()),
+            None,
+        ).map_err(|err| err.to_string())
     }
 
     let stream = match supported.sample_format() {
@@ -388,10 +361,7 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(mic.loudness(), 64.0);
-        mic.state
-            .lock()
-            .unwrap()
-            .ingest(std::iter::repeat_n(0.0, ANALYSER_FRAMES));
+        mic.state.lock().unwrap().ingest(std::iter::repeat_n(0.0, ANALYSER_FRAMES));
         assert_eq!(mic.loudness(), 49.0);
         mic.reset();
         assert_eq!(mic.status(), InputStatus::Closed);
@@ -418,9 +388,6 @@ mod tests {
         assert_eq!(recording.levels.len(), 64);
         // Upstream mixes waveform-chunk indices and capture-buffer counts.
         assert_eq!((recording.trim_start, recording.trim_end), (0.0, 1.0));
-        assert_eq!(
-            recording.selection(0.25, 0.75),
-            Some(&vec![0.5; RECORD_CHUNK * 4][..])
-        );
+        assert_eq!(recording.selection(0.25, 0.75), Some(&vec![0.5; RECORD_CHUNK * 4][..]));
     }
 }

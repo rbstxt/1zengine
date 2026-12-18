@@ -77,10 +77,7 @@ impl fmt::Display for Sb3Error {
         match self {
             Self::InvalidZip(msg) => write!(f, "invalid ZIP archive: {msg}"),
             Self::UnsupportedCompression { entry, method } => {
-                write!(
-                    f,
-                    "unsupported ZIP compression method {method} for entry '{entry}'"
-                )
+                write!(f, "unsupported ZIP compression method {method} for entry '{entry}'")
             }
             Self::DecompressionFailed { entry, message } => {
                 write!(f, "failed to decompress entry '{entry}': {message}")
@@ -193,18 +190,15 @@ fn parse_central_directory(bytes: &[u8]) -> Result<Vec<ZipCentralEntry>, Sb3Erro
     if bytes.len() < 22 {
         return Err(Sb3Error::InvalidZip("archive shorter than 22 bytes".into()));
     }
-    let eocd = find_eocd(bytes).ok_or_else(|| {
-        Sb3Error::InvalidZip("end of central directory signature not found".into())
-    })?;
+    let eocd = find_eocd(bytes)
+        .ok_or_else(|| Sb3Error::InvalidZip("end of central directory signature not found".into()))?;
 
     let entry_count = read_u16_le(bytes, eocd + 10)?;
     let cd_size = read_u32_le(bytes, eocd + 12)?;
     let cd_offset = read_u32_le(bytes, eocd + 16)?;
 
     if entry_count == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {
-        return Err(Sb3Error::InvalidZip(
-            "Zip64 archives are not supported".into(),
-        ));
+        return Err(Sb3Error::InvalidZip("Zip64 archives are not supported".into()));
     }
 
     let cd_start = cd_offset as usize;
@@ -235,9 +229,7 @@ fn parse_central_directory(bytes: &[u8]) -> Result<Vec<ZipCentralEntry>, Sb3Erro
         let local_offset = read_u32_le(bytes, pos + 42)?;
 
         if comp_size == 0xffff_ffff || uncomp_size == 0xffff_ffff || local_offset == 0xffff_ffff {
-            return Err(Sb3Error::InvalidZip(
-                "Zip64 entry fields are not supported".into(),
-            ));
+            return Err(Sb3Error::InvalidZip("Zip64 entry fields are not supported".into()));
         }
 
         let name_start = pos + 46;
@@ -247,9 +239,7 @@ fn parse_central_directory(bytes: &[u8]) -> Result<Vec<ZipCentralEntry>, Sb3Erro
         let next_pos = name_end
             .checked_add(extra_len)
             .and_then(|v| v.checked_add(comment_len))
-            .ok_or_else(|| {
-                Sb3Error::InvalidZip("central directory entry length overflow".into())
-            })?;
+            .ok_or_else(|| Sb3Error::InvalidZip("central directory entry length overflow".into()))?;
         if next_pos > cd_end {
             return Err(Sb3Error::InvalidZip(
                 "central directory entry extends past central directory".into(),
@@ -283,12 +273,7 @@ fn extract_entry_limited(
     entry: &ZipCentralEntry,
     limits: ProjectLimits,
 ) -> Result<Vec<u8>, Sb3Error> {
-    guard_entry(
-        &entry.name,
-        entry.comp_size as usize,
-        entry.uncomp_size as usize,
-        limits,
-    )?;
+    guard_entry(&entry.name, entry.comp_size as usize, entry.uncomp_size as usize, limits)?;
     let off = entry.local_offset as usize;
     if off.checked_add(30).is_none_or(|end| end > bytes.len())
         || read_u32_le(bytes, off)? != LOCAL_SIG
@@ -526,18 +511,18 @@ fn write_zip_entries(
             ZipCompression::Stored => (METHOD_STORED, Vec::new()),
             ZipCompression::Deflate => {
                 let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-                encoder
-                    .write_all(data)
-                    .map_err(|e| Sb3Error::DecompressionFailed {
+                encoder.write_all(data).map_err(|e| {
+                    Sb3Error::DecompressionFailed {
                         entry: name.to_owned(),
                         message: e.to_string(),
-                    })?;
-                let deflated = encoder
-                    .finish()
-                    .map_err(|e| Sb3Error::DecompressionFailed {
+                    }
+                })?;
+                let deflated = encoder.finish().map_err(|e| {
+                    Sb3Error::DecompressionFailed {
                         entry: name.to_owned(),
                         message: e.to_string(),
-                    })?;
+                    }
+                })?;
                 (METHOD_DEFLATE, deflated)
             }
         };
@@ -1351,9 +1336,8 @@ mod tests {
         let eocd = find_eocd(&bytes).unwrap();
         let cd_offset = read_u32_le(&bytes, eocd + 16).unwrap() as usize;
         // project.json is written first.
-        bytes[cd_offset + 24..cd_offset + 28].copy_from_slice(
-            &((ProjectLimits::default().max_project_json_bytes as u32) + 1).to_le_bytes(),
-        );
+        bytes[cd_offset + 24..cd_offset + 28]
+            .copy_from_slice(&((ProjectLimits::default().max_project_json_bytes as u32) + 1).to_le_bytes());
         let err = Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), false)
             .expect_err("an oversized project.json must be rejected");
         assert!(matches!(err, Sb3Error::Rejected(_)), "got {err:?}");
@@ -1424,26 +1408,17 @@ mod tests {
         // the reader selects it. The guard must refuse a second candidate, or the benign copy is
         // validated while `scratch-parser` opens the malicious one (#37).
         let bytes = zip_from_entries(&[
-            (
-                "/project.json",
-                br#"{"targets":[{"blocks":{"a":{"next":"a","topLevel":true}}}]}"#.to_vec(),
-            ),
+            ("/project.json", br#"{"targets":[{"blocks":{"a":{"next":"a","topLevel":true}}}]}"#.to_vec()),
             ("project.json", br#"{"targets":[]}"#.to_vec()),
         ]);
         let err = Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), true)
             .expect_err("a `/project.json` shadow must be rejected");
-        assert_eq!(
-            err.to_string(),
-            "The archive contains more than one project.json."
-        );
+        assert_eq!(err.to_string(), "The archive contains more than one project.json.");
 
         // The other order must be refused too: the guard cannot depend on entry order.
         let bytes = zip_from_entries(&[
             ("project.json", br#"{"targets":[]}"#.to_vec()),
-            (
-                "/project.json",
-                br#"{"targets":[{"blocks":{"a":{"next":"a","topLevel":true}}}]}"#.to_vec(),
-            ),
+            ("/project.json", br#"{"targets":[{"blocks":{"a":{"next":"a","topLevel":true}}}]}"#.to_vec()),
         ]);
         assert_eq!(
             Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), true)
@@ -1463,8 +1438,12 @@ mod tests {
         });
         let sprite_bytes = serde_json::to_vec(&sprite).unwrap();
         let bytes = zip_from_entries(&[("sprite.json", sprite_bytes.clone())]);
-        let err = Sb3Project::sprite_from_zip_bytes_limited(&bytes, ProjectLimits::default(), true)
-            .expect_err("a sprite with an oversized list must be rejected");
+        let err = Sb3Project::sprite_from_zip_bytes_limited(
+            &bytes,
+            ProjectLimits::default(),
+            true,
+        )
+        .expect_err("a sprite with an oversized list must be rejected");
         assert!(err.to_string().contains("items"), "got {err}");
     }
 
@@ -1480,8 +1459,12 @@ mod tests {
         });
         let sprite_bytes = serde_json::to_vec(&sprite).unwrap();
         let bytes = zip_from_entries(&[("sprite.json", sprite_bytes.clone())]);
-        let err = Sb3Project::sprite_from_zip_bytes_limited(&bytes, ProjectLimits::default(), true)
-            .expect_err("a cyclic sprite script must be rejected");
+        let err = Sb3Project::sprite_from_zip_bytes_limited(
+            &bytes,
+            ProjectLimits::default(),
+            true,
+        )
+        .expect_err("a cyclic sprite script must be rejected");
         assert_eq!(err.to_string(), "Project contains a loop in its scripts.");
     }
 
@@ -1492,13 +1475,13 @@ mod tests {
             ("dir/sprite.json", sprite.to_vec()),
             ("sprite.json", sprite.to_vec()),
         ]);
-        let err =
-            Sb3Project::sprite_from_zip_bytes_limited(&bytes, ProjectLimits::default(), false)
-                .expect_err("a shadowed sprite.json must be rejected");
-        assert!(
-            err.to_string().contains("more than one sprite.json"),
-            "got {err}"
-        );
+        let err = Sb3Project::sprite_from_zip_bytes_limited(
+            &bytes,
+            ProjectLimits::default(),
+            false,
+        )
+        .expect_err("a shadowed sprite.json must be rejected");
+        assert!(err.to_string().contains("more than one sprite.json"), "got {err}");
     }
 
     #[test]
@@ -1529,9 +1512,12 @@ mod tests {
             }
             pos += 46 + name_len + extra_len + comment_len;
         }
-        let err =
-            Sb3Project::sprite_from_zip_bytes_limited(&bytes, ProjectLimits::default(), false)
-                .expect_err("an oversized SVG costume must be rejected");
+        let err = Sb3Project::sprite_from_zip_bytes_limited(
+            &bytes,
+            ProjectLimits::default(),
+            false,
+        )
+        .expect_err("an oversized SVG costume must be rejected");
         assert!(err.to_string().contains("SVG"), "got {err}");
     }
 
@@ -1544,14 +1530,14 @@ mod tests {
         let sprite_bytes = serde_json::to_vec(&sprite).unwrap();
         let bytes = zip_from_entries(&[
             ("sprite.json", sprite_bytes.clone()),
-            (
-                "c.svg",
-                b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec(),
-            ),
+            ("c.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
         ]);
-        let parsed =
-            Sb3Project::sprite_from_zip_bytes_limited(&bytes, ProjectLimits::default(), true)
-                .expect("a normal sprite must be accepted");
+        let parsed = Sb3Project::sprite_from_zip_bytes_limited(
+            &bytes,
+            ProjectLimits::default(),
+            true,
+        )
+        .expect("a normal sprite must be accepted");
         assert_eq!(parsed.project_json["targets"][0]["name"], json!("Sprite1"));
         assert!(parsed.assets.contains_key("c.svg"));
     }

@@ -146,8 +146,12 @@ pub fn get_initial_position(
             last_y = Some(y);
 
             let monitor_rect = MonitorRect::new(x + PADDING, y + PADDING, elt_width, elt_height);
-            let padded_rect =
-                MonitorRect::new(x, y, elt_width + 2.0 * PADDING, elt_height + 2.0 * PADDING);
+            let padded_rect = MonitorRect::new(
+                x,
+                y,
+                elt_width + 2.0 * PADDING,
+                elt_height + 2.0 * PADDING,
+            );
 
             for other in existing {
                 if other.intersects(&padded_rect) {
@@ -289,10 +293,7 @@ impl MonitorLayout {
 
     /// Resize an existing monitor while preserving its top-left origin.
     pub fn resize_monitor(&mut self, id: &str, new_width: f64, new_height: f64) -> bool {
-        if !new_width.is_finite()
-            || !new_height.is_finite()
-            || new_width <= 0.0
-            || new_height <= 0.0
+        if !new_width.is_finite() || !new_height.is_finite() || new_width <= 0.0 || new_height <= 0.0
         {
             return false;
         }
@@ -320,11 +321,7 @@ impl MonitorLayout {
     }
 
     /// Compute initial placement for `id` and add it to the layout.
-    pub fn place_and_add_monitor(
-        &mut self,
-        id: impl Into<String>,
-        size: (f64, f64),
-    ) -> MonitorRect {
+    pub fn place_and_add_monitor(&mut self, id: impl Into<String>, size: (f64, f64)) -> MonitorRect {
         let id = id.into();
         let rect = self.get_initial_position_for(&id, size);
         self.monitors.insert(id, rect);

@@ -643,11 +643,10 @@ impl BlocksEditor {
                     }
                 }
                 "ez_go_to_function_definition" => {
-                    if let Some(index) = block_id
-                        .as_deref()
-                        .and_then(|block| self.call_function_index(block))
+                    if let Some(block) = block_id
+                        && let Some(index) = self.call_function_index(&block)
                     {
-                        self.open_function(index, false);
+                        self.open_function_jump(index, block, &mut events);
                     }
                 }
                 _ => {
@@ -671,17 +670,7 @@ impl BlocksEditor {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for (index, source_block) in jumps {
-            let source = rw_addons::blocks::Location::Block {
-                target: self.section.target_id(),
-                block: source_block,
-            };
-            let definition = rw_addons::blocks::Location::Block {
-                target: BlockSection::Function(index).target_id(),
-                block: schema::root_function(index),
-            };
-            if self.open_function(index, false) {
-                events.push(BlocksEvent::JumpedToDefinition { source, definition });
-            }
+            self.open_function_jump(index, source_block, &mut events);
         }
 
         let selected = self
@@ -759,6 +748,26 @@ impl BlocksEditor {
             .get(index)
             .filter(|function| is_openable_function(function))
             .map(|_| index)
+    }
+
+    /// 呼び出し元から関数定義へ移り、find-bar の履歴へ残せるようにイベントへ載せる。
+    fn open_function_jump(
+        &mut self,
+        index: usize,
+        source_block: String,
+        events: &mut Vec<BlocksEvent>,
+    ) {
+        let source = rw_addons::blocks::Location::Block {
+            target: self.section.target_id(),
+            block: source_block,
+        };
+        let definition = rw_addons::blocks::Location::Block {
+            target: BlockSection::Function(index).target_id(),
+            block: schema::root_function(index),
+        };
+        if self.open_function(index, false) {
+            events.push(BlocksEvent::JumpedToDefinition { source, definition });
+        }
     }
 
     fn open_function(&mut self, index: usize, edit: bool) -> bool {

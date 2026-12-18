@@ -502,12 +502,14 @@ pub fn request_at(
     // requests sent since the last reply for this asset; a reply (success or failure) resets it.
     let (attempts, next_at) = REQUESTED.with(|requests| {
         let mut requests = requests.borrow_mut();
-        let entry = requests.entry(key.clone()).or_insert_with(|| RequestState {
-            asset_id: asset_id.to_owned(),
-            last_at: f64::NEG_INFINITY,
-            attempts: 0,
-            last_answered_gen: 0,
-        });
+        let entry = requests
+            .entry(key.clone())
+            .or_insert_with(|| RequestState {
+                asset_id: asset_id.to_owned(),
+                last_at: f64::NEG_INFINITY,
+                attempts: 0,
+                last_answered_gen: 0,
+            });
         if entry.asset_id != asset_id {
             *entry = RequestState {
                 asset_id: asset_id.to_owned(),
@@ -654,8 +656,8 @@ fn costume_thumb_image(source: &ImageSource<'_>) -> Option<rw_core::ThumbnailIma
 mod native {
     use std::cell::RefCell;
 
-    use egui::TextureHandle;
     use egui::load::{SizedTexture, TextureLoadResult, TexturePoll};
+    use egui::TextureHandle;
 
     /// Uploaded costume textures, in most-recently-used order, with a byte budget.
     ///
@@ -700,12 +702,7 @@ mod native {
 
     /// A texture already uploaded for this URI.
     pub(super) fn cached(uri: &str) -> Option<SizedTexture> {
-        CACHE.with(|cache| {
-            cache
-                .borrow_mut()
-                .touch(uri)
-                .map(|handle| SizedTexture::from_handle(&handle))
-        })
+        CACHE.with(|cache| cache.borrow_mut().touch(uri).map(|handle| SizedTexture::from_handle(&handle)))
     }
 
     /// Upload a costume thumbnail that the native runtime already rasterized.
@@ -725,9 +722,7 @@ mod native {
             );
             let bytes = color.pixels.len() * size_of::<egui::Color32>();
             let handle = ctx.load_texture(uri.to_owned(), color, Default::default());
-            cache
-                .borrow_mut()
-                .insert(uri.to_owned(), handle.clone(), bytes);
+            cache.borrow_mut().insert(uri.to_owned(), handle.clone(), bytes);
             handle
         });
         Ok(TexturePoll::Ready {
@@ -969,7 +964,10 @@ mod eviction_policy_tests {
         let bytes = [1; 3];
         assert!(eviction_victims(&last_used, &bytes, 9, 1, 1).is_empty());
         // One pass later, tile 2 (stored at pass 8) is cold and can go.
-        assert_eq!(eviction_victims(&last_used, &bytes, 10, 2, 100), vec![2]);
+        assert_eq!(
+            eviction_victims(&last_used, &bytes, 10, 2, 100),
+            vec![2]
+        );
     }
 }
 
@@ -1183,9 +1181,7 @@ mod deferred {
                 })
                 .filter(|id| *id != key);
             let stale_texture = previous.and_then(|id| match cache.entries.get(&id) {
-                Some(Tile::Ready(handle, size)) => {
-                    Some((id, SizedTexture::new(handle.id(), *size)))
-                }
+                Some(Tile::Ready(handle, size)) => Some((id, SizedTexture::new(handle.id(), *size))),
                 _ => None,
             });
             if let Some((previous, texture)) = stale_texture
@@ -1231,9 +1227,10 @@ mod deferred {
             } else {
                 match ctx.try_load_bytes(&uri)? {
                     egui::load::BytesPoll::Pending { size } => {
-                        return Ok(stale.map_or(TexturePoll::Pending { size }, |texture| {
-                            TexturePoll::Ready { texture }
-                        }));
+                        return Ok(stale.map_or(
+                            TexturePoll::Pending { size },
+                            |texture| TexturePoll::Ready { texture },
+                        ));
                     }
                     egui::load::BytesPoll::Ready { .. } => {}
                 }
@@ -1253,20 +1250,18 @@ mod deferred {
                 baseline,
             });
             if cache.scheduled {
-                return Ok(
-                    stale.map_or(TexturePoll::Pending { size: None }, |texture| {
-                        TexturePoll::Ready { texture }
-                    }),
-                );
+                return Ok(stale.map_or(
+                    TexturePoll::Pending { size: None },
+                    |texture| TexturePoll::Ready { texture },
+                ));
             }
             cache.scheduled = true;
         }
         schedule(ctx.clone(), cache);
-        Ok(
-            stale.map_or(TexturePoll::Pending { size: None }, |texture| {
-                TexturePoll::Ready { texture }
-            }),
-        )
+        Ok(stale.map_or(
+            TexturePoll::Pending { size: None },
+            |texture| TexturePoll::Ready { texture },
+        ))
     }
 
     fn schedule(ctx: Context, cache: SharedCache) {
@@ -1284,13 +1279,12 @@ mod deferred {
         let start = clock.as_ref().map_or(0.0, web_sys::Performance::now);
         // A wheel/pointer gesture must stay smooth; an idle page can spend the whole task on its
         // thumbnails, which is the common case right after a project load.
-        let budget =
-            if ctx.input(|i| i.pointer.any_down() || i.smooth_scroll_delta != egui::Vec2::ZERO) {
-                LOAD_BUDGET_MS
-            } else {
-                IDLE_BUDGET_MS
-            };
-        let mut repaint = false;
+        let budget = if ctx.input(|i| i.pointer.any_down() || i.smooth_scroll_delta != egui::Vec2::ZERO)
+        {
+            LOAD_BUDGET_MS
+        } else {
+            IDLE_BUDGET_MS
+        };        let mut repaint = false;
         loop {
             let job = cache.lock().unwrap().jobs.pop_front();
             let Some(Job {
@@ -1364,8 +1358,8 @@ mod deferred {
                 let ctx = ctx.clone();
                 let cache = cache.clone();
                 spawn_local(async move {
-                    let image =
-                        decode_raster(&bytes, hint, box_rect, pixels_per_point, baseline).await;
+                    let image = decode_raster(&bytes, hint, box_rect, pixels_per_point, baseline)
+                        .await;
                     let _perf = crate::scroll_span("thumbnail-decode-upload");
                     let image = image.or_else(|| match ctx.try_load_image(&uri, hint) {
                         Ok(ImagePoll::Ready { image }) => Some(image),
@@ -1794,7 +1788,9 @@ mod deferred {
         fn natural(&self) -> Vec2 {
             match self {
                 Self::Bitmap(bitmap) => Vec2::new(bitmap.width() as f32, bitmap.height() as f32),
-                Self::Canvas(canvas) => Vec2::new(canvas.width() as f32, canvas.height() as f32),
+                Self::Canvas(canvas) => {
+                    Vec2::new(canvas.width() as f32, canvas.height() as f32)
+                }
             }
         }
     }
@@ -1941,9 +1937,7 @@ mod request_backoff_tests {
 
 #[cfg(test)]
 mod raster_size_tests {
-    use super::{
-        THUMBNAIL_MAX_PX, costume_thumb_identity, costume_thumb_size, thumbnail_raster_size,
-    };
+    use super::{THUMBNAIL_MAX_PX, costume_thumb_identity, costume_thumb_size, thumbnail_raster_size};
 
     /// `source` encodes the raster size in the URI and the loader reads it back; if these two
     /// disagree every costume tile silently drops to "decode failed".
@@ -1963,10 +1957,7 @@ mod raster_size_tests {
             None
         );
         assert_eq!(costume_thumb_size("bytes://backpack/1.png"), None);
-        assert_eq!(
-            costume_thumb_size("bytes://costume-thumb/a/1/96x.rgba"),
-            None
-        );
+        assert_eq!(costume_thumb_size("bytes://costume-thumb/a/1/96x.rgba"), None);
     }
 
     /// Two rasters of the same costume share an identity even though their URIs (which carry the
@@ -1983,10 +1974,7 @@ mod raster_size_tests {
         );
         assert_eq!(costume_thumb_identity("https://cdn.example/x.svg"), None);
         assert_eq!(costume_thumb_identity("bytes://backpack/1.png"), None);
-        assert_eq!(
-            costume_thumb_identity("bytes://costume-thumb/noasset"),
-            None
-        );
+        assert_eq!(costume_thumb_identity("bytes://costume-thumb/noasset"), None);
     }
 
     /// The 32px tile (`sprite-selector-item.css:57-62`) needs `max(96, 32 × ppp)` device pixels:

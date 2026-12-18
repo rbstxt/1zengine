@@ -108,9 +108,7 @@ fn plan(buffer: &AudioBuffer, effect: Effect, trim_start: f64, trim_end: f64) ->
 
     let trim_start_seconds = trim_start * len as f64 / rate;
     let trim_end_seconds = trim_end * len as f64 / rate;
-    let affected_sample_count = ((trim_end_seconds - trim_start_seconds) * rate)
-        .floor()
-        .max(0.0) as usize;
+    let affected_sample_count = ((trim_end_seconds - trim_start_seconds) * rate).floor().max(0.0) as usize;
     let unaffected_sample_count = len.saturating_sub(affected_sample_count);
 
     let mut playback_rate = 1.0;
@@ -118,22 +116,16 @@ fn plan(buffer: &AudioBuffer, effect: Effect, trim_start: f64, trim_end: f64) ->
     let mut sample_count = len;
     match effect {
         Effect::Echo => {
-            sample_count = len.max(
-                ((trim_end_seconds + ECHO_TAIL_SECONDS) * rate)
-                    .floor()
-                    .max(0.0) as usize,
-            );
+            sample_count = len.max(((trim_end_seconds + ECHO_TAIL_SECONDS) * rate).floor().max(0.0) as usize);
         }
         Effect::Faster => {
             playback_rate = PITCH_RATIO;
-            adjusted_affected_sample_count =
-                (affected_sample_count as f64 / playback_rate).floor() as usize;
+            adjusted_affected_sample_count = (affected_sample_count as f64 / playback_rate).floor() as usize;
             sample_count = unaffected_sample_count + adjusted_affected_sample_count;
         }
         Effect::Slower => {
             playback_rate = 1.0 / PITCH_RATIO;
-            adjusted_affected_sample_count =
-                (affected_sample_count as f64 / playback_rate).floor() as usize;
+            adjusted_affected_sample_count = (affected_sample_count as f64 / playback_rate).floor() as usize;
             sample_count = unaffected_sample_count + adjusted_affected_sample_count;
         }
         _ => {}
@@ -154,12 +146,7 @@ fn plan(buffer: &AudioBuffer, effect: Effect, trim_start: f64, trim_end: f64) ->
 
 /// `new AudioEffects(buffer, name, trimStart, trimEnd).process()` 相当。
 /// `samples.len() < 2` のときは scratch-gui と同じく何もしない（`None`）。
-pub fn apply(
-    effect: Effect,
-    buffer: &AudioBuffer,
-    trim_start: f64,
-    trim_end: f64,
-) -> Option<Processed> {
+pub fn apply(effect: Effect, buffer: &AudioBuffer, trim_start: f64, trim_end: f64) -> Option<Processed> {
     if buffer.samples.len() < 2 || buffer.sample_rate == 0 {
         return None;
     }
@@ -188,16 +175,8 @@ pub fn apply(
 
     Some(Processed {
         buffer: AudioBuffer::new(samples, buffer.sample_rate),
-        adjusted_trim_start: if duration > 0.0 {
-            plan.adjusted_start_seconds / duration
-        } else {
-            0.0
-        },
-        adjusted_trim_end: if duration > 0.0 {
-            plan.adjusted_end_seconds / duration
-        } else {
-            0.0
-        },
+        adjusted_trim_start: if duration > 0.0 { plan.adjusted_start_seconds / duration } else { 0.0 },
+        adjusted_trim_end: if duration > 0.0 { plan.adjusted_end_seconds / duration } else { 0.0 },
     })
 }
 
@@ -261,13 +240,7 @@ fn volume(buffer: &AudioBuffer, plan: &Plan, volume: f64) -> Vec<f32> {
     let mut out = Vec::with_capacity(len);
     for (n, &sample) in buffer.samples.iter().enumerate() {
         let t = n as f64 / rate;
-        let gain = volume_gain(
-            t,
-            plan.adjusted_start_seconds,
-            plan.adjusted_end_seconds,
-            volume,
-            0.01,
-        );
+        let gain = volume_gain(t, plan.adjusted_start_seconds, plan.adjusted_end_seconds, volume, 0.01);
         out.push((sample as f64 * gain) as f32);
     }
     out
@@ -279,12 +252,7 @@ fn fade(buffer: &AudioBuffer, plan: &Plan, fade_in: bool) -> Vec<f32> {
     let mut out = Vec::with_capacity(len);
     for (n, &sample) in buffer.samples.iter().enumerate() {
         let t = n as f64 / rate;
-        let gain = fade_gain(
-            t,
-            plan.adjusted_start_seconds,
-            plan.adjusted_end_seconds,
-            fade_in,
-        );
+        let gain = fade_gain(t, plan.adjusted_start_seconds, plan.adjusted_end_seconds, fade_in);
         out.push((sample as f64 * gain) as f32);
     }
     out
@@ -296,12 +264,7 @@ fn mute(buffer: &AudioBuffer, plan: &Plan) -> Vec<f32> {
     let mut out = Vec::with_capacity(len);
     for (n, &sample) in buffer.samples.iter().enumerate() {
         let t = n as f64 / rate;
-        let gain = mute_gain(
-            t,
-            plan.adjusted_start_seconds,
-            plan.adjusted_end_seconds,
-            0.001,
-        );
+        let gain = mute_gain(t, plan.adjusted_start_seconds, plan.adjusted_end_seconds, 0.001);
         out.push((sample as f64 * gain) as f32);
     }
     out
@@ -317,22 +280,14 @@ fn echo(buffer: &AudioBuffer, plan: &Plan) -> Vec<f32> {
 
     for n in 0..plan.sample_count {
         let t = n as f64 / rate;
-        let x = if n < len {
-            buffer.samples[n] as f64
-        } else {
-            0.0
-        };
+        let x = if n < len { buffer.samples[n] as f64 } else { 0.0 };
         let gate = if t >= plan.adjusted_start_seconds && t < plan.adjusted_end_seconds {
             0.75
         } else {
             0.0
         };
         let read_pos = n as f64 - delay_samples;
-        let delayed = if read_pos < 0.0 {
-            0.0
-        } else {
-            read_interp(&delay_line, read_pos)
-        };
+        let delayed = if read_pos < 0.0 { 0.0 } else { read_interp(&delay_line, read_pos) };
         compressor_input.push((x + delayed) as f32);
         let feedback = if n >= WEBAUDIO_RENDER_QUANTUM {
             0.3 * feedback_line[n - WEBAUDIO_RENDER_QUANTUM]
@@ -529,19 +484,24 @@ const RELEASE_ZONE1: f32 = 0.09;
 const RELEASE_ZONE2: f32 = 0.16;
 const RELEASE_ZONE3: f32 = 0.42;
 const RELEASE_ZONE4: f32 = 0.98;
-const A_BASE: f32 = 0.9999999999999998 * RELEASE_ZONE1 + 1.8432219684323923e-16 * RELEASE_ZONE2
+const A_BASE: f32 = 0.9999999999999998 * RELEASE_ZONE1
+    + 1.8432219684323923e-16 * RELEASE_ZONE2
     - 1.9373394351676423e-16 * RELEASE_ZONE3
     + 8.824516011816245e-18 * RELEASE_ZONE4;
-const B_BASE: f32 = -1.5788320352845888 * RELEASE_ZONE1 + 2.3305837032074286 * RELEASE_ZONE2
+const B_BASE: f32 = -1.5788320352845888 * RELEASE_ZONE1
+    + 2.3305837032074286 * RELEASE_ZONE2
     - 0.9141194204840429 * RELEASE_ZONE3
     + 0.1623677525612032 * RELEASE_ZONE4;
-const C_BASE: f32 = 0.5334142869106424 * RELEASE_ZONE1 - 1.272736789213631 * RELEASE_ZONE2
+const C_BASE: f32 = 0.5334142869106424 * RELEASE_ZONE1
+    - 1.272736789213631 * RELEASE_ZONE2
     + 0.9258856042207512 * RELEASE_ZONE3
     - 0.18656310191776226 * RELEASE_ZONE4;
-const D_BASE: f32 = 0.08783463138207234 * RELEASE_ZONE1 - 0.1694162967925622 * RELEASE_ZONE2
+const D_BASE: f32 = 0.08783463138207234 * RELEASE_ZONE1
+    - 0.1694162967925622 * RELEASE_ZONE2
     + 0.08588057951595272 * RELEASE_ZONE3
     - 0.00429891410546283 * RELEASE_ZONE4;
-const E_BASE: f32 = -0.042416883008123074 * RELEASE_ZONE1 + 0.1115693827987602 * RELEASE_ZONE2
+const E_BASE: f32 = -0.042416883008123074 * RELEASE_ZONE1
+    + 0.1115693827987602 * RELEASE_ZONE2
     - 0.09764676325265872 * RELEASE_ZONE3
     + 0.028494263462021576 * RELEASE_ZONE4;
 const PI_OVER_TWO: f32 = 1.570_796_4;
@@ -633,11 +593,7 @@ impl Compressor {
 
                 let abs_input = compressor_input;
                 let shaped_input = self.saturate(abs_input, self.knee);
-                let attenuation = if abs_input <= 0.0001 {
-                    1.0
-                } else {
-                    shaped_input / abs_input
-                };
+                let attenuation = if abs_input <= 0.0001 { 1.0 } else { shaped_input / abs_input };
                 let db_attenuation = (-linear_to_decibels(attenuation)).max(2.0);
                 let db_per_frame = db_attenuation / sat_release_frames;
                 let sat_release_rate = decibels_to_linear(db_per_frame) - 1.0;
@@ -648,8 +604,7 @@ impl Compressor {
                 self.detector_average = ensure_finite(self.detector_average, 1.0);
 
                 if envelope_rate < 1.0 {
-                    self.compressor_gain +=
-                        (scaled_desired_gain - self.compressor_gain) * envelope_rate;
+                    self.compressor_gain += (scaled_desired_gain - self.compressor_gain) * envelope_rate;
                 } else {
                     self.compressor_gain *= envelope_rate;
                     self.compressor_gain = self.compressor_gain.min(1.0);
@@ -662,16 +617,13 @@ impl Compressor {
                 if db_real_gain < self.metering_gain {
                     self.metering_gain = db_real_gain;
                 } else {
-                    self.metering_gain +=
-                        (db_real_gain - self.metering_gain) * self.metering_release_k;
+                    self.metering_gain += (db_real_gain - self.metering_gain) * self.metering_release_k;
                 }
 
                 out[frame_index] = self.pre_delay_buffer[self.pre_delay_read_index] * total_gain;
                 frame_index += 1;
-                self.pre_delay_read_index =
-                    (self.pre_delay_read_index + 1) & MAX_PRE_DELAY_FRAMES_MASK;
-                self.pre_delay_write_index =
-                    (self.pre_delay_write_index + 1) & MAX_PRE_DELAY_FRAMES_MASK;
+                self.pre_delay_read_index = (self.pre_delay_read_index + 1) & MAX_PRE_DELAY_FRAMES_MASK;
+                self.pre_delay_write_index = (self.pre_delay_write_index + 1) & MAX_PRE_DELAY_FRAMES_MASK;
             }
         }
         out
@@ -798,9 +750,7 @@ impl Highpass {
     }
 
     fn process(&mut self, x: f64) -> f64 {
-        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
-            - self.a1 * self.y1
-            - self.a2 * self.y2;
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
@@ -910,16 +860,8 @@ mod tests {
         let trim_start = 178.0 / 595.0;
         let processed = apply(Effect::Faster, &buffer, trim_start, 0.6).unwrap();
         assert_eq!(processed.buffer.samples.len(), 41_363);
-        assert!(
-            (processed.adjusted_trim_start - 0.318_956).abs() < 1e-5,
-            "{}",
-            processed.adjusted_trim_start
-        );
-        assert!(
-            (processed.adjusted_trim_end - 0.573_531).abs() < 1e-5,
-            "{}",
-            processed.adjusted_trim_end
-        );
+        assert!((processed.adjusted_trim_start - 0.318_956).abs() < 1e-5, "{}", processed.adjusted_trim_start);
+        assert!((processed.adjusted_trim_end - 0.573_531).abs() < 1e-5, "{}", processed.adjusted_trim_end);
     }
 
     #[test]
@@ -936,45 +878,17 @@ mod tests {
         // scratch-gui/src/lib/audio/audio-effects.js in Chromium 159.0.8154.6.
         // The sawtooth input exposes phase errors and end-of-buffer handling.
         let cases = [
-            (
-                44_100,
-                44_100,
-                0.2,
-                0.6,
-                [(40_460, 0xe7ba66d4), (48_685, 0x13128c64)],
-            ),
-            (
-                1_003,
-                22_050,
-                0.0,
-                1.0,
-                [(796, 0xa857accf), (1_263, 0x9b4341b9)],
-            ),
-            (
-                2_000,
-                8_000,
-                0.064,
-                0.512,
-                [(1_815, 0x9705c1bd), (2_232, 0x105ef5c7)],
-            ),
+            (44_100, 44_100, 0.2, 0.6, [(40_460, 0xe7ba66d4), (48_685, 0x13128c64)]),
+            (1_003, 22_050, 0.0, 1.0, [(796, 0xa857accf), (1_263, 0x9b4341b9)]),
+            (2_000, 8_000, 0.064, 0.512, [(1_815, 0x9705c1bd), (2_232, 0x105ef5c7)]),
             (2, 8_000, 0.0, 1.0, [(1, 0xfbd15d1f), (2, 0xa1baaaf2)]),
             (100, 8_000, 0.9, 0.99, [(98, 0x9a67974d), (102, 0x374bff1d)]),
-            (
-                4_400,
-                22_050,
-                0.37,
-                1.0,
-                [(3_828, 0xa2da6705), (5_120, 0x12cc3ce3)],
-            ),
+            (4_400, 22_050, 0.37, 1.0, [(3_828, 0xa2da6705), (5_120, 0x12cc3ce3)]),
         ];
         for (len, rate, start, end, expected) in cases {
-            let samples = (0..len)
-                .map(|i| ((i * 671 % 1021) - 510) as f32 / 512.0)
-                .collect();
+            let samples = (0..len).map(|i| ((i * 671 % 1021) - 510) as f32 / 512.0).collect();
             let buffer = buffer(samples, rate);
-            for (effect, (length, hash)) in
-                [Effect::Faster, Effect::Slower].into_iter().zip(expected)
-            {
+            for (effect, (length, hash)) in [Effect::Faster, Effect::Slower].into_iter().zip(expected) {
                 let processed = apply(effect, &buffer, start, end).unwrap();
                 let samples = processed.buffer.samples;
                 assert_eq!(samples.len(), length, "{effect:?} {len}");
@@ -1032,11 +946,7 @@ mod tests {
             );
         }
         // Verify no premature 2nd echo at 5096 + 4000 = 9096
-        assert!(
-            s[9096].abs() < 1e-4,
-            "unexpected premature echo at 9096: {}",
-            s[9096]
-        );
+        assert!(s[9096].abs() < 1e-4, "unexpected premature echo at 9096: {}", s[9096]);
     }
 
     #[test]
@@ -1073,29 +983,18 @@ mod tests {
             (4409, -0.012529665),
         ];
         for (index, value) in expected {
-            assert!(
-                (s[index] - value).abs() < 1e-6,
-                "index {index}: {} != {value}",
-                s[index]
-            );
+            assert!((s[index] - value).abs() < 1e-6, "index {index}: {} != {value}", s[index]);
         }
     }
 
     #[test]
     fn robot_passes_through_outside_selection() {
-        let samples: Vec<f32> = (0..44_100)
-            .map(|i| ((i as f32) * 0.001).sin() * 0.2)
-            .collect();
+        let samples: Vec<f32> = (0..44_100).map(|i| ((i as f32) * 0.001).sin() * 0.2).collect();
         let buffer = buffer(samples, 44_100);
         let processed = apply(Effect::Robot, &buffer, 0.25, 0.75).unwrap();
         let s = &processed.buffer.samples;
         for n in [0usize, 1, 100, 1000, 11_000] {
-            assert!(
-                (s[n] - buffer.samples[n]).abs() < 1e-9,
-                "n={n} {} {}",
-                s[n],
-                buffer.samples[n]
-            );
+            assert!((s[n] - buffer.samples[n]).abs() < 1e-9, "n={n} {} {}", s[n], buffer.samples[n]);
         }
         // 選択範囲内では入力と異なる（リングモジュレートされる）
         let changed = (22_050..33_000).any(|n| (s[n] - buffer.samples[n]).abs() > 1e-4);
@@ -1110,8 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn effect_ids_round_trip() {
-        for effect in [
+    fn effect_ids_round_trip() {        for effect in [
             Effect::Robot,
             Effect::Reverse,
             Effect::Louder,

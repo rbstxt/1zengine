@@ -20,10 +20,7 @@ pub(crate) fn decode_data_url(url: &str) -> Result<Vec<u8>, String> {
 }
 
 fn encode_png(image: &RgbaImage) -> Result<String, String> {
-    Ok(format!(
-        "data:image/png;base64,{}",
-        STANDARD.encode(png_bytes(image)?)
-    ))
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(png_bytes(image)?)))
 }
 
 pub(crate) fn png_bytes(image: &RgbaImage) -> Result<Vec<u8>, String> {
@@ -429,19 +426,9 @@ impl Bitmap {
         dirty
     }
 
-    pub fn shape(
-        &mut self,
-        rect: Rect,
-        oval: bool,
-        filled: bool,
-        width: f64,
-        paint: Paint,
-    ) -> Option<Rect> {
+    pub fn shape(&mut self, rect: Rect, oval: bool, filled: bool, width: f64, paint: Paint) -> Option<Rect> {
         let (rendered, origin) = render_shape_image(rect, oval, filled, width, paint)?;
-        let bounds = Rect::from_origin_size(
-            origin,
-            (f64::from(rendered.width()), f64::from(rendered.height())),
-        );
+        let bounds = Rect::from_origin_size(origin, (f64::from(rendered.width()), f64::from(rendered.height())));
         self.place(&rendered, Affine::translate(origin.to_vec2()));
         Some(pixel_rect(bounds, self.board()))
     }
@@ -544,11 +531,7 @@ pub(crate) fn render_shape_image(
         return None;
     }
     let thickness = width.round().max(1.0) as u32;
-    let radius = if filled {
-        0.0
-    } else {
-        f64::from(thickness) / 2.0
-    };
+    let radius = if filled { 0.0 } else { f64::from(thickness) / 2.0 };
     let outer = rect.inflate(radius, radius);
     let x0 = outer.x0.floor();
     let y0 = outer.y0.floor();
@@ -561,7 +544,12 @@ pub(crate) fn render_shape_image(
     }
     let mut img = RgbaImage::new(w, h);
     let origin = Point::new(x0, y0);
-    let local_outer = Rect::new(outer.x0 - x0, outer.y0 - y0, outer.x1 - x0, outer.y1 - y0);
+    let local_outer = Rect::new(
+        outer.x0 - x0,
+        outer.y0 - y0,
+        outer.x1 - x0,
+        outer.y1 - y0,
+    );
 
     if !oval && !filled {
         // Outlined Rect: brush-stamp the 4 edges into a 1-bit mask so outer corners are rounded
@@ -595,7 +583,8 @@ pub(crate) fn render_shape_image(
     for y in 0..h {
         for x in 0..w {
             let point = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
-            if contains(local_outer, point, oval) && (filled || !contains(local_inner, point, oval))
+            if contains(local_outer, point, oval)
+                && (filled || !contains(local_inner, point, oval))
             {
                 img.put_pixel(x, y, paint_at(paint, local_outer, None, point));
             }
@@ -1071,16 +1060,10 @@ mod tests {
             Paint::solid(Some(Color32::RED)),
         );
         bitmap.flip_canvas(true);
-        assert_eq!(
-            bitmap.pixel(Point::new(150.0, 150.0)),
-            Some(Color32::TRANSPARENT)
-        );
+        assert_eq!(bitmap.pixel(Point::new(150.0, 150.0)), Some(Color32::TRANSPARENT));
         assert_eq!(bitmap.pixel(Point::new(810.0, 150.0)), Some(Color32::RED));
         bitmap.flip_canvas(false);
-        assert_eq!(
-            bitmap.pixel(Point::new(810.0, 150.0)),
-            Some(Color32::TRANSPARENT)
-        );
+        assert_eq!(bitmap.pixel(Point::new(810.0, 150.0)), Some(Color32::TRANSPARENT));
         assert_eq!(bitmap.pixel(Point::new(810.0, 570.0)), Some(Color32::RED));
     }
 

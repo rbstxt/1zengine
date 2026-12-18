@@ -143,7 +143,10 @@ impl RestoreStore {
             .iter()
             .map(|entry| entry.id.to_string())
             .collect();
-        for (dir, extension) in [(self.archive_dir(), "sb3"), (self.thumbnail_dir(), "png")] {
+        for (dir, extension) in [
+            (self.archive_dir(), "sb3"),
+            (self.thumbnail_dir(), "png"),
+        ] {
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
             };

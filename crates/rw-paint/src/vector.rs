@@ -771,8 +771,8 @@ impl Element {
                 p
             }
             "ellipse" => {
-                let mut p = kurbo::Ellipse::new(point("cx", "cy"), (num("rx"), num("ry")), 0.0)
-                    .to_path(0.1);
+                let mut p =
+                    kurbo::Ellipse::new(point("cx", "cy"), (num("rx"), num("ry")), 0.0).to_path(0.1);
                 if !matches!(p.elements().last(), Some(kurbo::PathEl::ClosePath)) {
                     p.close_path();
                 }
@@ -891,14 +891,8 @@ impl Element {
         let local_tol = tolerance / transform.determinant().abs().sqrt();
 
         // Snapshot resolved style strings before mutating `self` or children.
-        let eff_fill = self
-            .property("fill")
-            .map(str::to_owned)
-            .or_else(|| inherited.fill.map(str::to_owned));
-        let eff_stroke = self
-            .property("stroke")
-            .map(str::to_owned)
-            .or_else(|| inherited.stroke.map(str::to_owned));
+        let eff_fill = self.property("fill").map(str::to_owned).or_else(|| inherited.fill.map(str::to_owned));
+        let eff_stroke = self.property("stroke").map(str::to_owned).or_else(|| inherited.stroke.map(str::to_owned));
         let eff_width = self
             .property("stroke-width")
             .and_then(|v| v.trim_end_matches("px").parse().ok())
@@ -1507,7 +1501,11 @@ pub(crate) fn format_num(value: f64) -> String {
             s.pop();
         }
     }
-    if s == "-0" { "0".to_owned() } else { s }
+    if s == "-0" {
+        "0".to_owned()
+    } else {
+        s
+    }
 }
 
 /// Parse an SVG/CSS length with unit conversion (`px`, `pt`, `pc`, `in`, `cm`, `mm`, `%`, `em`, `rem`).
@@ -1667,7 +1665,9 @@ impl Item {
         let size = node.text_size();
         let scale = (transform * Point::new(0.0, 1.0) - transform * Point::ORIGIN).hypot();
         let raw_family = node.property("font-family").unwrap_or(fonts::FAMILIES[0]);
-        let family = raw_family.trim().trim_matches(|c| c == '"' || c == '\'');
+        let family = raw_family
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'');
         let family = if fonts::CJK_FAMILIES.iter().any(|&(_, f)| f == raw_family) {
             raw_family
         } else {
@@ -2041,11 +2041,9 @@ impl Vector {
 
     pub(crate) fn has_independent_items(&self) -> bool {
         fn has_references(node: &Element) -> bool {
-            node.tag == "use"
-                || node.tag == "style"
-                || node.children.iter().any(
-                    |child| matches!(child, Content::Element(element) if has_references(element)),
-                )
+            node.tag == "use" || node.tag == "style" || node.children.iter().any(|child| {
+                matches!(child, Content::Element(element) if has_references(element))
+            })
         }
         self.root_attrs.is_empty()
             && !self.resources.iter().any(has_references)
@@ -2336,12 +2334,7 @@ impl Vector {
         }
     }
 
-    pub(crate) fn apply_paint_preview(
-        &mut self,
-        selection: &[usize],
-        property: &str,
-        paint: Paint,
-    ) {
+    pub(crate) fn apply_paint_preview(&mut self, selection: &[usize], property: &str, paint: Paint) {
         let (value, opacity) = self.paint_parts(paint);
         for &index in selection {
             if let Some(item) = self.items.get_mut(index) {
@@ -2504,9 +2497,9 @@ impl Vector {
                     next.push(item.clone());
                     continue;
                 }
-                if let Some((pieces, item_changed)) = item
-                    .node
-                    .erase(&(transform.inverse() * eraser), InheritedStyle::default())
+                if let Some((pieces, item_changed)) =
+                    item.node
+                        .erase(&(transform.inverse() * eraser), InheritedStyle::default())
                 {
                     changed |= item_changed;
                     for node in pieces {
@@ -3010,21 +3003,10 @@ impl Vector {
         let first = geometry::endpoint(elements[0])?;
         let last = geometry::endpoint(elements[elements.len() - 1])?;
         let len = elements.len();
-        Some((
-            path.clone(),
-            transform,
-            transform * first,
-            transform * last,
-            len,
-        ))
+        Some((path.clone(), transform, transform * first, transform * last, len))
     }
 
-    fn open_path_endpoints(
-        &self,
-        index: usize,
-        point: Point,
-        tolerance: f64,
-    ) -> Option<(Point, Point)> {
+    fn open_path_endpoints(&self, index: usize, point: Point, tolerance: f64) -> Option<(Point, Point)> {
         let item = self.items.get(index)?;
         let (node, transform) = item.single_shape();
         match node.tag.as_str() {
@@ -3032,9 +3014,7 @@ impl Vector {
             _ => return None,
         }
         let (path, local_bbox) = node.bezier_cached()?;
-        let world_bbox = transform
-            .transform_rect_bbox(local_bbox)
-            .inflate(tolerance, tolerance);
+        let world_bbox = transform.transform_rect_bbox(local_bbox).inflate(tolerance, tolerance);
         if !world_bbox.contains(point) {
             return None;
         }
@@ -3309,7 +3289,11 @@ fn collect_visual_bounds(tree: &usvg::Tree, item_count: usize) -> Vec<Option<Rec
 pub(crate) fn compute_scene_bounds(tree: &usvg::Tree, item_count: usize) -> SceneBounds {
     let mut visual = vec![None; item_count];
     let mut geometry = vec![None; item_count];
-    fn walk(group: &usvg::Group, visual: &mut [Option<Rect>], geometry: &mut [Option<Rect>]) {
+    fn walk(
+        group: &usvg::Group,
+        visual: &mut [Option<Rect>],
+        geometry: &mut [Option<Rect>],
+    ) {
         for node in group.children() {
             if let Some(index) = parse_paint_item_id(node.id())
                 && index < visual.len()
@@ -3380,24 +3364,18 @@ pub(crate) fn visual_bounds(tree: &usvg::Tree, index: usize) -> Option<Rect> {
 /// Iterate annotated top-level items in one pass. Looking up every ID separately scans
 /// the tree once per item.
 pub(crate) fn artwork_bounds(tree: &usvg::Tree) -> Option<Rect> {
-    union_bounds(
-        tree.root()
-            .children()
-            .iter()
-            .filter_map(|node| node_bounds(node, true)),
-    )
+    union_bounds(tree.root().children().iter().filter_map(|node| node_bounds(node, true)))
 }
 
 /// Cropped rendering changes resvg's layer allocation limits. Keep the viewport-sized
 /// render for SVGs with isolated groups (filters, masks, blend modes, etc.).
 pub(crate) fn supports_partial_render(tree: &usvg::Tree) -> bool {
     fn simple_group(group: &usvg::Group) -> bool {
-        !group.should_isolate()
-            && group.children().iter().all(|node| match node {
-                usvg::Node::Group(child) => simple_group(child),
-                usvg::Node::Text(_) | usvg::Node::Image(_) => false,
-                usvg::Node::Path(_) => true,
-            })
+        !group.should_isolate() && group.children().iter().all(|node| match node {
+            usvg::Node::Group(child) => simple_group(child),
+            usvg::Node::Text(_) | usvg::Node::Image(_) => false,
+            usvg::Node::Path(_) => true,
+        })
     }
     simple_group(tree.root())
 }
@@ -3417,10 +3395,7 @@ fn node_bounds(node: &usvg::Node, include_stroke: bool) -> Option<Rect> {
         // one empty path or group cannot expand the artwork bounds.
         usvg::Node::Group(group) => {
             return union_bounds(
-                group
-                    .children()
-                    .iter()
-                    .filter_map(|child| node_bounds(child, include_stroke)),
+                group.children().iter().filter_map(|child| node_bounds(child, include_stroke)),
             );
         }
         usvg::Node::Path(path) if !path.is_visible() => return None,
@@ -3515,12 +3490,7 @@ impl HitTest<'_> {
                 continue;
             }
             let mut path = vec![index];
-            if self.walk(
-                &item.node,
-                item.transform,
-                InheritedStyle::default(),
-                &mut path,
-            ) {
+            if self.walk(&item.node, item.transform, InheritedStyle::default(), &mut path) {
                 return Some(NodePath(path));
             }
         }
@@ -3593,7 +3563,12 @@ impl HitTest<'_> {
     }
 }
 
-fn placed_bounds(node: &Element, world: Affine, tree: &usvg::Tree, index: usize) -> Option<Rect> {
+fn placed_bounds(
+    node: &Element,
+    world: Affine,
+    tree: &usvg::Tree,
+    index: usize,
+) -> Option<Rect> {
     if node.tag == "image" {
         let length = |key: &str| node.get(key).and_then(|v| parse_css_length(v, 0.0));
         let x = length("x").unwrap_or(0.0);
@@ -3605,9 +3580,7 @@ fn placed_bounds(node: &Element, world: Affine, tree: &usvg::Tree, index: usize)
         return None;
     }
     #[cfg(target_arch = "wasm32")]
-    if node.is_point_text()
-        && let Some(width) = text_raster::measured_width(node)
-    {
+    if node.is_point_text() && let Some(width) = text_raster::measured_width(node) {
         return Some(text_raster::measured_bounds(node, width));
     }
 
@@ -3618,30 +3591,19 @@ fn placed_bounds(node: &Element, world: Affine, tree: &usvg::Tree, index: usize)
         origin: [Option<f64>; 2],
     ) -> Option<&'a usvg::Text> {
         match node {
-            usvg::Node::Group(group) => group
-                .children()
-                .iter()
+            usvg::Node::Group(group) => group.children().iter()
                 .find_map(|child| find_text(child, world, content, origin)),
             usvg::Node::Text(text) => {
                 let t = text.abs_transform();
                 let coefficients = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty];
-                let same_transform = world
-                    .as_coeffs()
-                    .into_iter()
-                    .zip(coefficients)
-                    .all(|(a, b)| (a - f64::from(b)).abs() <= 1e-5 * a.abs().max(1.0));
+                let same_transform = world.as_coeffs().into_iter().zip(coefficients).all(
+                    |(a, b)| (a - f64::from(b)).abs() <= 1e-5 * a.abs().max(1.0),
+                );
                 let chunk = text.chunks().first()?;
-                let same_origin = origin
-                    .into_iter()
-                    .zip([chunk.x(), chunk.y()])
-                    .all(|(a, b)| {
-                        a.zip(b)
-                            .is_none_or(|(a, b)| (a - f64::from(b)).abs() <= 1e-3)
-                    });
-                let same_content = text
-                    .chunks()
-                    .iter()
-                    .map(usvg::TextChunk::text)
+                let same_origin = origin.into_iter().zip([chunk.x(), chunk.y()]).all(
+                    |(a, b)| a.zip(b).is_none_or(|(a, b)| (a - f64::from(b)).abs() <= 1e-3),
+                );
+                let same_content = text.chunks().iter().map(usvg::TextChunk::text)
                     .eq(content.lines());
                 (same_transform && same_origin && same_content).then_some(text)
             }
@@ -3824,10 +3786,7 @@ pub(crate) fn rasterize_svg(svg: &str, width: u32, height: u32) -> Option<egui::
             Color32::from_rgba_unmultiplied(color.red(), color.green(), color.blue(), color.alpha())
         })
         .collect();
-    Some(egui::ColorImage::new(
-        [width as usize, height as usize],
-        pixels,
-    ))
+    Some(egui::ColorImage::new([width as usize, height as usize], pixels))
 }
 
 pub(crate) type Scene = Arc<usvg::Tree>;
@@ -3865,17 +3824,14 @@ mod tests {
         let (svg, center) = vector.export(Some(&tree));
         let document = roxmltree::Document::parse(&svg).unwrap();
         let root = document.root_element();
-        let size =
-            ["width", "height"].map(|attr| root.attribute(attr).unwrap().parse::<f64>().unwrap());
+        let size = ["width", "height"]
+            .map(|attr| root.attribute(attr).unwrap().parse::<f64>().unwrap());
         let view_box = parse_view_box(root.attribute("viewBox").unwrap()).unwrap();
         assert_eq!(view_box, [0.0, 0.0, size[0], size[1]]);
         // Measured in 120-after-small-move-tw.sb3 from the audit.
         assert!((size[0] - 65.53276).abs() < 0.001, "size={size:?}");
         assert!((size[1] - 117.72954).abs() < 0.001, "size={size:?}");
-        assert!(
-            center.distance(ROTATION_CENTER) < 0.001,
-            "center={center:?}"
-        );
+        assert!(center.distance(ROTATION_CENTER) < 0.001, "center={center:?}");
 
         let reopened = Vector::import(&svg, center, ARTBOARD).unwrap();
         let reopened_tree = reopened.tree().unwrap();
@@ -3930,10 +3886,7 @@ mod tests {
         let svg = r##"<svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100"><g transform="translate(0,0)"><g><rect x="10" y="10" width="80" height="80" fill="#ff3333" stroke="#000000" stroke-width="1"/></g></g></svg>"##;
         let mut v = Vector::import(svg, (100.0, 100.0).into(), ARTBOARD).unwrap();
         assert_eq!(v.items.len(), 1);
-        assert!(
-            !v.is_group(0),
-            "Scratch double-<g> wrapper should be unwrapped"
-        );
+        assert!(!v.is_group(0), "Scratch double-<g> wrapper should be unwrapped");
         let tree = v.tree().unwrap();
         let (out1, c1) = v.export(Some(&tree));
         assert!(out1.contains(r#"width="162" height="162""#), "out1={out1}");
@@ -3946,10 +3899,7 @@ mod tests {
             v.items[0].apply_transform(Affine::translate((2.0, 0.0)));
             let t = v.tree().unwrap();
             let (next_svg, next_c) = v.export(Some(&t));
-            assert!(
-                next_svg.contains(r#"width="162" height="162""#),
-                "next={next_svg}"
-            );
+            assert!(next_svg.contains(r#"width="162" height="162""#), "next={next_svg}");
             cur_svg = next_svg;
             cur_c = next_c;
         }
@@ -3987,8 +3937,7 @@ mod tests {
             let tree = vector.tree().unwrap();
             let (exported, center) = vector.export(Some(&tree));
             let document = roxmltree::Document::parse(&exported).unwrap();
-            let view_box =
-                parse_view_box(document.root_element().attribute("viewBox").unwrap()).unwrap();
+            let view_box = parse_view_box(document.root_element().attribute("viewBox").unwrap()).unwrap();
             (vector, tree, exported, center, view_box)
         };
         let (_, _, plain_svg, _, plain_box) = export_size(plain);
@@ -4003,11 +3952,7 @@ mod tests {
         let reopened_tree = reopened.tree().unwrap();
         let before = render(&tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
         let after = render(&reopened_tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
-        assert_eq!(
-            before.data(),
-            after.data(),
-            "影つきSVGの見た目が変わりました"
-        );
+        assert_eq!(before.data(), after.data(), "影つきSVGの見た目が変わりました");
     }
 
     #[test]
@@ -4099,15 +4044,9 @@ mod tests {
         el.set("ry", "10");
         let bez = el.bezier().unwrap();
         // Top-left horizontal segment starts at x = 10 + 30 = 40, y = 10
-        assert_eq!(
-            geometry::endpoint(bez.elements()[0]).unwrap(),
-            Point::new(40.0, 10.0)
-        );
+        assert_eq!(geometry::endpoint(bez.elements()[0]).unwrap(), Point::new(40.0, 10.0));
         // Top-right curve ends at x = 130, y = 10 + 10 = 20
-        assert_eq!(
-            geometry::endpoint(bez.elements()[2]).unwrap(),
-            Point::new(130.0, 20.0)
-        );
+        assert_eq!(geometry::endpoint(bez.elements()[2]).unwrap(), Point::new(130.0, 20.0));
     }
 
     #[test]
@@ -4209,10 +4148,7 @@ mod tests {
         node.set("stroke-width", "0.02");
         vector.items.push(Item::new(node));
         let tree = vector.tree().unwrap();
-        assert_eq!(
-            hit(&tree, &vector.items, (315.0, 148.12).into(), 2.0),
-            Some(0)
-        );
+        assert_eq!(hit(&tree, &vector.items, (315.0, 148.12).into(), 2.0), Some(0));
         assert_eq!(hit(&tree, &vector.items, (315.0, 148.11).into(), 2.0), None);
     }
 
@@ -4225,10 +4161,7 @@ mod tests {
         let mut node = Element::path(&path);
         node.set("fill", "none");
         let world = Affine::scale_non_uniform(10.0, 0.25);
-        vector.items.push(Item {
-            node,
-            transform: world,
-        });
+        vector.items.push(Item { node, transform: world });
         let tree = vector.tree().unwrap();
         for (distance, expected) in [(6.0, true), (6.5, false)] {
             let point = Point::new(100.0, distance);
@@ -4249,17 +4182,11 @@ mod tests {
         image.set("width", "40");
         image.set("height", "10");
         let world = Affine::translate((100.0, 120.0)) * Affine::rotate(std::f64::consts::FRAC_PI_4);
-        vector.items.push(Item {
-            node: image,
-            transform: world,
-        });
+        vector.items.push(Item { node: image, transform: world });
         let tree = vector.tree().unwrap();
         let inside = world * Point::new(40.0, 35.0);
         let outside = world * Point::new(40.0, 45.0);
-        assert_eq!(
-            vector.hit_leaf(&tree, inside, 6.25),
-            Some(NodePath(vec![0]))
-        );
+        assert_eq!(vector.hit_leaf(&tree, inside, 6.25), Some(NodePath(vec![0])));
         assert_eq!(vector.hit_leaf(&tree, outside, 6.25), None);
     }
 
@@ -4372,11 +4299,7 @@ mod tests {
         let rerender = round_trip.tree().unwrap();
         let before_px = render(&tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
         let after_px = render(&rerender, 480, 360, 0.5, 0.0, 0.0).unwrap();
-        assert_eq!(
-            before_px.data(),
-            after_px.data(),
-            "group viewBox export must round-trip with zero drift"
-        );
+        assert_eq!(before_px.data(), after_px.data(), "group viewBox export must round-trip with zero drift");
     }
 
     /// 1×1 PNG. Display size equals the pixel size so usvg 0.45's doubled origin is (2x, 2y).

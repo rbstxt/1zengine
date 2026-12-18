@@ -13,7 +13,8 @@ use resvg::usvg;
 use crate::{
     ARTBOARD,
     bitmap::Bitmap,
-    geometry, onion,
+    geometry,
+    onion,
     vector::{self, Element, Item, Vector},
 };
 
@@ -56,8 +57,7 @@ pub fn rect_path(a: (f64, f64), b: (f64, f64)) -> String {
 /// Parsed path, or `None` when `d` is not valid SVG path data.
 pub fn parse_path(d: &str) -> Option<BezPath> {
     BezPath::from_svg(d).ok()
-}
-/// Stroke-free bounding box of `d`.
+}/// Stroke-free bounding box of `d`.
 pub fn path_bounds(d: &str) -> Option<Bounds> {
     parse_path(d).map(|path| bounds(path.bounding_box()))
 }
@@ -229,11 +229,7 @@ impl TestBitmap {
     /// `Bitmap::fill` with a solid colour; returns the repainted bounds.
     pub fn fill(&mut self, x: f64, y: f64, color: [u8; 4], global: bool) -> Option<Bounds> {
         self.0
-            .fill(
-                Point::new(x, y),
-                vector::Paint::solid(color32(color)),
-                global,
-            )
+            .fill(Point::new(x, y), vector::Paint::solid(color32(color)), global)
             .map(bounds)
     }
 
@@ -287,8 +283,7 @@ fn color32(color: [u8; 4]) -> Option<Color32> {
 }
 
 /// Decode the base64 payload of a `data:` URL (no external crates in the test crate).
-pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut bits = 0u32;
     let mut count = 0u32;
     let mut out = Vec::with_capacity(text.len() * 3 / 4);

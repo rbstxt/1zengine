@@ -1430,7 +1430,11 @@ struct SnapOrigin {
 }
 
 /// Build the `snapTo` candidate set for a move drag, in the reference's stable insertion order.
-fn snap_targets(state: &PaintSnapState, board: [f64; 4], siblings: &[[f64; 4]]) -> Vec<SnapTarget> {
+fn snap_targets(
+    state: &PaintSnapState,
+    board: [f64; 4],
+    siblings: &[[f64; 4]],
+) -> Vec<SnapTarget> {
     let [bx0, by0, bx1, by1] = board;
     let bcx = (bx0 + bx1) * 0.5;
     let bcy = (by0 + by1) * 0.5;
@@ -1459,71 +1463,23 @@ fn snap_targets(state: &PaintSnapState, board: [f64; 4], siblings: &[[f64; 4]]) 
     // genSnapPoints.js:43-81 — page edges and their midpoints.
     if state.page_edges {
         targets.extend([
-            SnapTarget {
-                priority: SnapPriority::Vertical,
-                x: bx0,
-                y: 0.0,
-            },
-            SnapTarget {
-                priority: SnapPriority::Vertical,
-                x: bx1,
-                y: 0.0,
-            },
-            SnapTarget {
-                priority: SnapPriority::Horizontal,
-                x: 0.0,
-                y: by0,
-            },
-            SnapTarget {
-                priority: SnapPriority::Horizontal,
-                x: 0.0,
-                y: by1,
-            },
-            SnapTarget {
-                priority: SnapPriority::Point,
-                x: bx0,
-                y: bcy,
-            },
-            SnapTarget {
-                priority: SnapPriority::Point,
-                x: bx1,
-                y: bcy,
-            },
-            SnapTarget {
-                priority: SnapPriority::Point,
-                x: bcx,
-                y: by0,
-            },
-            SnapTarget {
-                priority: SnapPriority::Point,
-                x: bcx,
-                y: by1,
-            },
+            SnapTarget { priority: SnapPriority::Vertical, x: bx0, y: 0.0 },
+            SnapTarget { priority: SnapPriority::Vertical, x: bx1, y: 0.0 },
+            SnapTarget { priority: SnapPriority::Horizontal, x: 0.0, y: by0 },
+            SnapTarget { priority: SnapPriority::Horizontal, x: 0.0, y: by1 },
+            SnapTarget { priority: SnapPriority::Point, x: bx0, y: bcy },
+            SnapTarget { priority: SnapPriority::Point, x: bx1, y: bcy },
+            SnapTarget { priority: SnapPriority::Point, x: bcx, y: by0 },
+            SnapTarget { priority: SnapPriority::Point, x: bcx, y: by1 },
         ]);
     }
     // genSnapPoints.js:83-96 — page corners.
     if state.page_corners {
         targets.extend([
-            SnapTarget {
-                priority: SnapPriority::Point,
-                x: bx0,
-                y: by0,
-            },
-            SnapTarget {
-                priority: SnapPriority::Point,
-                x: bx1,
-                y: by0,
-            },
-            SnapTarget {
-                priority: SnapPriority::Point,
-                x: bx0,
-                y: by1,
-            },
-            SnapTarget {
-                priority: SnapPriority::Point,
-                x: bx1,
-                y: by1,
-            },
+            SnapTarget { priority: SnapPriority::Point, x: bx0, y: by0 },
+            SnapTarget { priority: SnapPriority::Point, x: bx1, y: by0 },
+            SnapTarget { priority: SnapPriority::Point, x: bx0, y: by1 },
+            SnapTarget { priority: SnapPriority::Point, x: bx1, y: by1 },
         ]);
     }
     // genSnapPoints.js:98-235 — every other painted object, in layer order.
@@ -1532,71 +1488,27 @@ fn snap_targets(state: &PaintSnapState, board: [f64; 4], siblings: &[[f64; 4]]) 
         let scy = (sy0 + sy1) * 0.5;
         if state.object_edges {
             targets.extend([
-                SnapTarget {
-                    priority: SnapPriority::Vertical,
-                    x: sx1,
-                    y: 0.0,
-                },
-                SnapTarget {
-                    priority: SnapPriority::Vertical,
-                    x: sx0,
-                    y: 0.0,
-                },
-                SnapTarget {
-                    priority: SnapPriority::Horizontal,
-                    x: 0.0,
-                    y: sy0,
-                },
-                SnapTarget {
-                    priority: SnapPriority::Horizontal,
-                    x: 0.0,
-                    y: sy1,
-                },
+                SnapTarget { priority: SnapPriority::Vertical, x: sx1, y: 0.0 },
+                SnapTarget { priority: SnapPriority::Vertical, x: sx0, y: 0.0 },
+                SnapTarget { priority: SnapPriority::Horizontal, x: 0.0, y: sy0 },
+                SnapTarget { priority: SnapPriority::Horizontal, x: 0.0, y: sy1 },
             ]);
         }
         if state.object_centers {
-            targets.push(SnapTarget {
-                priority: SnapPriority::Point,
-                x: scx,
-                y: scy,
-            });
+            targets.push(SnapTarget { priority: SnapPriority::Point, x: scx, y: scy });
         }
         if state.object_midlines {
             targets.extend([
-                SnapTarget {
-                    priority: SnapPriority::Vertical,
-                    x: scx,
-                    y: 0.0,
-                },
-                SnapTarget {
-                    priority: SnapPriority::Horizontal,
-                    x: 0.0,
-                    y: scy,
-                },
+                SnapTarget { priority: SnapPriority::Vertical, x: scx, y: 0.0 },
+                SnapTarget { priority: SnapPriority::Horizontal, x: 0.0, y: scy },
             ]);
         }
         if state.object_corners {
             targets.extend([
-                SnapTarget {
-                    priority: SnapPriority::Point,
-                    x: sx0,
-                    y: sy0,
-                },
-                SnapTarget {
-                    priority: SnapPriority::Point,
-                    x: sx1,
-                    y: sy0,
-                },
-                SnapTarget {
-                    priority: SnapPriority::Point,
-                    x: sx0,
-                    y: sy1,
-                },
-                SnapTarget {
-                    priority: SnapPriority::Point,
-                    x: sx1,
-                    y: sy1,
-                },
+                SnapTarget { priority: SnapPriority::Point, x: sx0, y: sy0 },
+                SnapTarget { priority: SnapPriority::Point, x: sx1, y: sy0 },
+                SnapTarget { priority: SnapPriority::Point, x: sx0, y: sy1 },
+                SnapTarget { priority: SnapPriority::Point, x: sx1, y: sy1 },
             ]);
         }
     }
@@ -1838,13 +1750,7 @@ pub fn compute_snap_scale(
             .iter()
             .filter(|&&(_, distance, _)| distance < threshold)
             .copied()
-            .reduce(|a, b| {
-                if b.1 < a.1 || (b.1 == a.1 && b.0 < a.0) {
-                    b
-                } else {
-                    a
-                }
-            })
+            .reduce(|a, b| if b.1 < a.1 || (b.1 == a.1 && b.0 < a.0) { b } else { a })
     };
 
     let mut out = delta;
@@ -1953,10 +1859,14 @@ impl SettingsStore {
         let pivot = if centered {
             center
         } else {
-            let plus =
-                (relative.x == 0.0 && relative.y < 0.0) || (relative.y == 0.0 && relative.x < 0.0);
+            let plus = (relative.x == 0.0 && relative.y < 0.0)
+                || (relative.y == 0.0 && relative.x < 0.0);
             let half = vec2(bounds.width() / 2.0, bounds.height() / 2.0);
-            if plus { center + half } else { center - half }
+            if plus {
+                center + half
+            } else {
+                center - half
+            }
         };
         // `shearMult = this.skewCenter ? 2 : 1` (userscript.js:53).
         let mult = if centered { 2.0 } else { 1.0 };
@@ -2203,10 +2113,7 @@ mod tests {
         let moving = [478.0, 352.0, 482.0, 356.0]; // centre (480, 354), 6 from the y axis
         let (delta, guides) = compute_snap_move(&state, moving, [0.0, 0.0], BOARD, &[], 1.0);
         assert_eq!(delta, [0.0, 6.0]);
-        assert!(matches!(
-            guides.as_slice(),
-            [SnapGuide::Point { x: 480.0, .. }]
-        ));
+        assert!(matches!(guides.as_slice(), [SnapGuide::Point { x: 480.0, .. }]));
     }
 
     /// `checkPointsClose` (`helpers.js:6-13`) uses strict `<` on *both* offsets, and the threshold
@@ -2220,11 +2127,7 @@ mod tests {
         assert_eq!(delta, [2.0, 0.0]);
         assert!(matches!(
             guides.as_slice(),
-            [SnapGuide::Line {
-                x0: 480.0,
-                x1: 480.0,
-                ..
-            }]
+            [SnapGuide::Line { x0: 480.0, x1: 480.0, .. }]
         ));
         // A point target needs *both* offsets under the threshold. Centre (475, 375) is 5 from
         // the page centre horizontally and 15 vertically: 15 ≥ 10 at zoom 1, so no point snap.
@@ -2260,14 +2163,7 @@ mod tests {
         state.page_center = false;
         state.page_axes = false;
         state.page_edges = false;
-        let (delta, guides) = compute_snap_move(
-            &state,
-            [100.0, 100.0, 200.0, 200.0],
-            [0.0, 0.0],
-            BOARD,
-            &[],
-            1.0,
-        );
+        let (delta, guides) = compute_snap_move(&state, [100.0, 100.0, 200.0, 200.0], [0.0, 0.0], BOARD, &[], 1.0);
         assert_eq!(delta, [0.0, 0.0]);
         assert!(guides.is_empty());
     }
@@ -2289,13 +2185,7 @@ mod tests {
         assert_eq!(delta, [3.0, 0.0]);
         assert!(matches!(
             guides.as_slice(),
-            [SnapGuide::Line {
-                x0: 480.0,
-                x1: 480.0,
-                y0: 0.0,
-                y1: 720.0,
-                ..
-            }]
+            [SnapGuide::Line { x0: 480.0, x1: 480.0, y0: 0.0, y1: 720.0, .. }]
         ));
     }
 
@@ -2314,12 +2204,7 @@ mod tests {
         assert_eq!(pivot, egui::pos2(140.0, 120.0));
         // Right handle → center − (w/2, h/2) = (100, 100).
         let (pivot, _) = settings
-            .paint_shear(
-                bounds,
-                egui::pos2(140.0, 110.0),
-                egui::vec2(1.0, 0.0),
-                false,
-            )
+            .paint_shear(bounds, egui::pos2(140.0, 110.0), egui::vec2(1.0, 0.0), false)
             .unwrap();
         assert_eq!(pivot, egui::pos2(100.0, 100.0));
         // Alt uses the centre and doubles the shear (`userscript.js:53`): delta 10 over the 20px
@@ -2352,10 +2237,7 @@ mod tests {
             .set_setting("paint-snap", "guide-color", serde_json::json!("#00ff00"))
             .unwrap();
         let state = paint.sync_snap(&settings);
-        assert!(
-            !state.enabled,
-            "session toggle must survive a guide-colour change"
-        );
+        assert!(!state.enabled, "session toggle must survive a guide-colour change");
         assert_eq!(state.guide_color, Color32::from_rgb(0, 255, 0));
     }
 
@@ -2401,10 +2283,7 @@ mod tests {
         );
         // Erasers reset nothing.
         assert_eq!(tool_color_defaults("ERASER"), ToolColorDefaults::default());
-        assert_eq!(
-            tool_color_defaults("BIT_ERASER"),
-            ToolColorDefaults::default()
-        );
+        assert_eq!(tool_color_defaults("BIT_ERASER"), ToolColorDefaults::default());
         // Raster line/brush have no stroke at all.
         assert!(tool_color_defaults("BIT_LINE").resets_fill);
         assert!(!tool_color_defaults("BIT_LINE").resets_stroke);

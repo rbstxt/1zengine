@@ -33,7 +33,9 @@ impl AudioOutput {
     /// If no output device exists or stream initialization fails (for example on
     /// headless CI runners), logs a warning and falls back to silent headless mode.
     #[cfg(all(not(target_arch = "wasm32"), feature = "hardware-output"))]
-    pub(crate) fn open_default(commands: Arc<CommandQueue>) -> (Self, Arc<Mutex<AudioMixer>>) {
+    pub(crate) fn open_default(
+        commands: Arc<CommandQueue>,
+    ) -> (Self, Arc<Mutex<AudioMixer>>) {
         match try_open_cpal_stream(commands) {
             Ok((stream, sample_rate, mixer, latency)) => (
                 Self {
@@ -56,7 +58,9 @@ impl AudioOutput {
 
     /// Fallback when built for `wasm32` or without `hardware-output`.
     #[cfg(not(all(not(target_arch = "wasm32"), feature = "hardware-output")))]
-    pub(crate) fn open_default(_commands: Arc<CommandQueue>) -> (Self, Arc<Mutex<AudioMixer>>) {
+    pub(crate) fn open_default(
+        _commands: Arc<CommandQueue>,
+    ) -> (Self, Arc<Mutex<AudioMixer>>) {
         let mixer = Arc::new(Mutex::new(AudioMixer::new(DEFAULT_SAMPLE_RATE)));
         (Self::headless(DEFAULT_SAMPLE_RATE), mixer)
     }

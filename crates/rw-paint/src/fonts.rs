@@ -23,8 +23,11 @@ pub(crate) const CHINESE: &str = r#""Microsoft YaHei", "微软雅黑", STXihei, 
 pub(crate) const JAPANESE: &str = r#""ヒラギノ角ゴ Pro W3", "Hiragino Kaku Gothic Pro", Osaka, "メイリオ", Meiryo, "ＭＳ Ｐゴシック", "MS PGothic""#;
 pub(crate) const KOREAN: &str = "Malgun Gothic";
 
-pub(crate) const CJK_FAMILIES: [(&str, &str); 3] =
-    [("中文", CHINESE), ("日本語", JAPANESE), ("한국어", KOREAN)];
+pub(crate) const CJK_FAMILIES: [(&str, &str); 3] = [
+    ("中文", CHINESE),
+    ("日本語", JAPANESE),
+    ("한국어", KOREAN),
+];
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn canvas_family(family: Option<&str>) -> &str {
@@ -221,14 +224,10 @@ fn decode_woff1(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let read_u16 = |off: usize| -> Option<u16> {
-        Some(u16::from_be_bytes(
-            bytes.get(off..off + 2)?.try_into().ok()?,
-        ))
+        Some(u16::from_be_bytes(bytes.get(off..off + 2)?.try_into().ok()?))
     };
     let read_u32 = |off: usize| -> Option<u32> {
-        Some(u32::from_be_bytes(
-            bytes.get(off..off + 4)?.try_into().ok()?,
-        ))
+        Some(u32::from_be_bytes(bytes.get(off..off + 4)?.try_into().ok()?))
     };
     let flavor = read_u32(4)?;
     let num_tables = usize::from(read_u16(12)?);
@@ -264,10 +263,7 @@ fn decode_woff1(bytes: &[u8]) -> Option<Vec<u8>> {
         let data = if comp_len < orig_len as usize {
             let decoder = ZlibDecoder::new(slice);
             let mut out = Vec::with_capacity(orig_len as usize);
-            decoder
-                .take(u64::from(orig_len) + 1)
-                .read_to_end(&mut out)
-                .ok()?;
+            decoder.take(u64::from(orig_len) + 1).read_to_end(&mut out).ok()?;
             if out.len() != orig_len as usize {
                 return None;
             }
@@ -399,19 +395,18 @@ impl ProjectFonts {
                     {
                         data.push((font.name.clone(), id));
                         let primary = primary_family_name(&font.family);
-                        let primary_opt =
-                            if !primary.is_empty() && !primary.eq_ignore_ascii_case(&font.name) {
-                                data.push((primary.to_owned(), id));
-                                Some(primary.to_owned())
-                            } else {
-                                None
-                            };
+                        let primary_opt = if !primary.is_empty()
+                            && !primary.eq_ignore_ascii_case(&font.name)
+                        {
+                            data.push((primary.to_owned(), id));
+                            Some(primary.to_owned())
+                        } else {
+                            None
+                        };
                         // Keep the *decoded* SFNT: `fontdb` only understands TTF/OTF, and the
                         // merged cache re-parses these bytes when the built-in fonts change.
                         #[cfg(target_arch = "wasm32")]
-                        result
-                            .custom_sfnt
-                            .push((font.name.clone(), primary_opt, sfnt));
+                        result.custom_sfnt.push((font.name.clone(), primary_opt, sfnt));
                         #[cfg(not(target_arch = "wasm32"))]
                         let _ = primary_opt;
                     }
@@ -703,10 +698,7 @@ mod tests {
         // Custom font name registers and retrieves cleanly.
         let dummy_custom = b"custom-test-font-bytes".to_vec();
         install_paint_font("TestCustomFont", dummy_custom.clone());
-        assert_eq!(
-            paint_font_bytes("TestCustomFont"),
-            Some(dummy_custom.clone())
-        );
+        assert_eq!(paint_font_bytes("TestCustomFont"), Some(dummy_custom.clone()));
         assert_eq!(paint_font_bytes("testcustomfont"), Some(dummy_custom));
         assert_eq!(paint_font_bytes("DefinitelyMissingFont"), None);
 

@@ -485,26 +485,16 @@ fn unsandboxed(
     let (check, text_x, row_hit) = if rtl {
         let check = Rect::from_min_size(pos2(content.right() - 18.0, y + 3.0), vec2(18.0, 18.0));
         let tx = check.left() - 8.0 - galley.size.x;
-        let hit = Rect::from_min_max(
-            pos2(tx.max(content.left()), y),
-            pos2(check.right(), y + row_h),
-        );
+        let hit = Rect::from_min_max(pos2(tx.max(content.left()), y), pos2(check.right(), y + row_h));
         (check, tx.max(content.left()), hit)
     } else {
         let check = Rect::from_min_size(pos2(content.left(), y + 3.0), vec2(18.0, 18.0));
         let tx = check.right() + 8.0;
-        let hit = Rect::from_min_max(
-            pos2(check.left(), y),
-            pos2((tx + galley.size.x).min(content.right()), y + row_h),
-        );
+        let hit = Rect::from_min_max(pos2(check.left(), y), pos2((tx + galley.size.x).min(content.right()), y + row_h));
         (check, tx, hit)
     };
     let row_resp = ui
-        .interact(
-            row_hit,
-            ui.scope_id().with("ext-unsandboxed-row"),
-            Sense::click(),
-        )
+        .interact(row_hit, ui.scope_id().with("ext-unsandboxed-row"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let chk = frame::checkbox(ui, check, ext.unsandboxed, pal, "ext-unsandboxed");
     if row_resp.clicked() || chk {

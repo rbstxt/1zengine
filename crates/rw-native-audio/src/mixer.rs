@@ -166,15 +166,17 @@ impl AudioMixer {
     #[inline]
     fn target_state_mut(&mut self, target: TargetKey) -> &mut TargetAudioState {
         if target.0 >= self.targets.len() {
-            self.targets
-                .resize(target.0 + 1, TargetAudioState::default());
+            self.targets.resize(target.0 + 1, TargetAudioState::default());
         }
         &mut self.targets[target.0]
     }
 
     #[inline]
     fn target_state(&self, target: TargetKey) -> TargetAudioState {
-        self.targets.get(target.0).copied().unwrap_or_default()
+        self.targets
+            .get(target.0)
+            .copied()
+            .unwrap_or_default()
     }
 
     pub(crate) fn apply_command(&mut self, cmd: MixerCommand) {

@@ -298,12 +298,7 @@ fn paint_waveform_box(
 
     if let Some(error) = state.error.clone() {
         let style = TextStyle::gui(14.0);
-        let msg_layout = text::layout(
-            ui.ctx(),
-            &error,
-            style,
-            Overflow::Wrap(padded.width() - 24.0),
-        );
+        let msg_layout = text::layout(ui.ctx(), &error, style, Overflow::Wrap(padded.width() - 24.0));
         let btn_label = rw_i18n::t("gui.recordingStep.retry", "Try again");
         // scratch-gui components/record-modal/record-modal.css:90-91 (font-weight: 600; font-size: 0.85rem)
         let btn_style = TextStyle::gui(13.6).weight(Weight::SemiBold);
@@ -324,10 +319,7 @@ fn paint_waveform_box(
             y += line.height;
         }
         let btn_rect = Rect::from_center_size(
-            pos2(
-                padded.center().x,
-                top + msg_layout.size.y + 16.0 + btn_h / 2.0,
-            ),
+            pos2(padded.center().x, top + msg_layout.size.y + 16.0 + btn_h / 2.0),
             vec2(btn_w, btn_h),
         );
         let resp = ui
@@ -375,11 +367,7 @@ fn paint_waveform_box(
             "Begin recording by clicking the button below",
         )
     } else {
-        let arrow = if rtl {
-            "↗️ \u{00A0}"
-        } else {
-            "↖️ \u{00A0}"
-        };
+        let arrow = if rtl { "↗️ \u{00A0}" } else { "↖️ \u{00A0}" };
         let template = rw_i18n::t(
             "gui.recordingStep.permission",
             "{arrow}We need your permission to use your microphone",
@@ -391,12 +379,7 @@ fn paint_waveform_box(
         }
     };
     let style = TextStyle::gui(15.2).weight(Weight::Medium);
-    let layout = text::layout(
-        ui.ctx(),
-        &help,
-        style,
-        Overflow::Wrap(padded.width() - 24.0),
-    );
+    let layout = text::layout(ui.ctx(), &help, style, Overflow::Wrap(padded.width() - 24.0));
     let mut y = padded.center().y - layout.size.y / 2.0;
     for line in &layout.lines {
         let x = padded.center().x - line.width / 2.0;
@@ -456,10 +439,8 @@ fn paint_audio_trimmer(
         pos2(x1 + RIGHT_HANDLE_OFFSET_X, bottom_y),
         Vec2::splat(HANDLE_SIZE),
     );
-    let left_line_hit =
-        Rect::from_min_max(pos2(x0 - 4.0, inner.top()), pos2(x0 + 4.0, inner.bottom()));
-    let right_line_hit =
-        Rect::from_min_max(pos2(x1 - 4.0, inner.top()), pos2(x1 + 4.0, inner.bottom()));
+    let left_line_hit = Rect::from_min_max(pos2(x0 - 4.0, inner.top()), pos2(x0 + 4.0, inner.bottom()));
+    let right_line_hit = Rect::from_min_max(pos2(x1 - 4.0, inner.top()), pos2(x1 + 4.0, inner.bottom()));
 
     let hit_side = |pos: Pos2| {
         if left_top_handle.contains(pos)
@@ -535,23 +516,13 @@ fn paint_audio_trimmer(
     paint_striped_mask(
         ui.painter(),
         left_mask,
-        CornerRadius {
-            nw: 4,
-            ne: 0,
-            sw: 4,
-            se: 0,
-        },
+        CornerRadius { nw: 4, ne: 0, sw: 4, se: 0 },
         theme,
     );
     paint_striped_mask(
         ui.painter(),
         right_mask,
-        CornerRadius {
-            nw: 0,
-            ne: 4,
-            sw: 0,
-            se: 4,
-        },
+        CornerRadius { nw: 0, ne: 4, sw: 0, se: 4 },
         theme,
     );
 
@@ -582,10 +553,7 @@ fn paint_audio_trimmer(
         ui,
         "recorder-handle",
         ICON_HANDLE,
-        Rect::from_min_size(
-            pos2(x0 + LEFT_HANDLE_OFFSET_X, top_y),
-            Vec2::splat(HANDLE_SIZE),
-        ),
+        Rect::from_min_size(pos2(x0 + LEFT_HANDLE_OFFSET_X, top_y), Vec2::splat(HANDLE_SIZE)),
         handle_color,
         1.0,
         false,
@@ -595,10 +563,7 @@ fn paint_audio_trimmer(
         ui,
         "recorder-handle",
         ICON_HANDLE,
-        Rect::from_min_size(
-            pos2(x0 + LEFT_HANDLE_OFFSET_X, bottom_y),
-            Vec2::splat(HANDLE_SIZE),
-        ),
+        Rect::from_min_size(pos2(x0 + LEFT_HANDLE_OFFSET_X, bottom_y), Vec2::splat(HANDLE_SIZE)),
         handle_color,
         1.0,
         false,
@@ -608,10 +573,7 @@ fn paint_audio_trimmer(
         ui,
         "recorder-handle",
         ICON_HANDLE,
-        Rect::from_min_size(
-            pos2(x1 + RIGHT_HANDLE_OFFSET_X, top_y),
-            Vec2::splat(HANDLE_SIZE),
-        ),
+        Rect::from_min_size(pos2(x1 + RIGHT_HANDLE_OFFSET_X, top_y), Vec2::splat(HANDLE_SIZE)),
         handle_color,
         1.0,
         true,
@@ -621,10 +583,7 @@ fn paint_audio_trimmer(
         ui,
         "recorder-handle",
         ICON_HANDLE,
-        Rect::from_min_size(
-            pos2(x1 + RIGHT_HANDLE_OFFSET_X, bottom_y),
-            Vec2::splat(HANDLE_SIZE),
-        ),
+        Rect::from_min_size(pos2(x1 + RIGHT_HANDLE_OFFSET_X, bottom_y), Vec2::splat(HANDLE_SIZE)),
         handle_color,
         1.0,
         true,
@@ -695,11 +654,7 @@ fn paint_record_main_button(
     let mut resp = ui.interact(
         hit_rect,
         Id::unique("rw_recorder_main_btn"),
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
+        if enabled { Sense::click() } else { Sense::hover() },
     );
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -737,10 +692,7 @@ fn paint_record_main_button(
     let text_color = theme.red_primary.gamma_multiply(opacity);
     text::paint_aligned(
         &painter,
-        pos2(
-            row.center().x,
-            circle_center.y + MAIN_BTN_SIZE / 2.0 + MAIN_LABEL_GAP,
-        ),
+        pos2(row.center().x, circle_center.y + MAIN_BTN_SIZE / 2.0 + MAIN_LABEL_GAP),
         Align2::CENTER_TOP,
         &label,
         style,
@@ -807,10 +759,7 @@ fn paint_playback_main_button(
     }
     text::paint_aligned(
         ui.painter(),
-        pos2(
-            row.center().x,
-            icon_center.y + MAIN_BTN_SIZE / 2.0 + MAIN_LABEL_GAP,
-        ),
+        pos2(row.center().x, icon_center.y + MAIN_BTN_SIZE / 2.0 + MAIN_LABEL_GAP),
         Align2::CENTER_TOP,
         &label,
         style,
@@ -862,29 +811,19 @@ fn paint_playback_footer(
 
     let (rerecord_rect, save_rect) = if rtl {
         (
-            Rect::from_min_size(
-                pos2(row.right() - rerecord_w, row.top()),
-                vec2(rerecord_w, row.height()),
-            ),
+            Rect::from_min_size(pos2(row.right() - rerecord_w, row.top()), vec2(rerecord_w, row.height())),
             Rect::from_min_size(row.min, vec2(save_w, row.height())),
         )
     } else {
         (
             Rect::from_min_size(row.min, vec2(rerecord_w, row.height())),
-            Rect::from_min_size(
-                pos2(row.right() - save_w, row.top()),
-                vec2(save_w, row.height()),
-            ),
+            Rect::from_min_size(pos2(row.right() - save_w, row.top()), vec2(save_w, row.height())),
         )
     };
 
     // Re-record button
     let rerecord_resp = ui
-        .interact(
-            rerecord_rect,
-            Id::unique("rw_recorder_rerecord"),
-            Sense::click(),
-        )
+        .interact(rerecord_rect, Id::unique("rw_recorder_rerecord"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     let painter = ui.painter().clone();
     painter.rect(
@@ -899,10 +838,7 @@ fn paint_playback_footer(
     let (icon_rect, text_anchor, text_align) = if rtl {
         (
             Rect::from_center_size(
-                pos2(
-                    content_left + content_w - back_icon_w / 2.0,
-                    rerecord_rect.center().y,
-                ),
+                pos2(content_left + content_w - back_icon_w / 2.0, rerecord_rect.center().y),
                 back_icon_size,
             ),
             pos2(content_left + rerecord_text_w, rerecord_rect.center().y),
@@ -914,10 +850,7 @@ fn paint_playback_footer(
                 pos2(content_left + back_icon_w / 2.0, rerecord_rect.center().y),
                 back_icon_size,
             ),
-            pos2(
-                content_left + back_icon_w + back_gap,
-                rerecord_rect.center().y,
-            ),
+            pos2(content_left + back_icon_w + back_gap, rerecord_rect.center().y),
             Align2::LEFT_CENTER,
         )
     };
@@ -958,11 +891,7 @@ fn paint_playback_footer(
     let mut save_resp = ui.interact(
         save_rect,
         Id::unique("rw_recorder_save"),
-        if can_save {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
+        if can_save { Sense::click() } else { Sense::hover() },
     );
     if can_save {
         save_resp = save_resp.on_hover_cursor(CursorIcon::PointingHand);

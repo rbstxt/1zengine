@@ -243,16 +243,12 @@ mod web {
                         if key.is_some() && key.as_deref() != Some(STORAGE_KEY) {
                             return;
                         }
-                        if let Some(storage) = web_sys::window()
-                            .and_then(|w| w.local_storage().ok())
-                            .flatten()
+                        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok()).flatten()
                             && let Ok(raw) = storage.get_item(STORAGE_KEY)
                         {
                             let raw = raw.unwrap_or_default();
                             let store = SettingsStore::from_local_storage(&raw, capabilities);
-                            received
-                                .borrow_mut()
-                                .push(Value::Object(store.channel_snapshot()));
+                            received.borrow_mut().push(Value::Object(store.channel_snapshot()));
                             if let Some(ctx) = context.borrow().as_ref() {
                                 ctx.request_repaint();
                             }

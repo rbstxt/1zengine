@@ -163,54 +163,54 @@ const THREE: BlockPalette = BlockPalette {
         tertiary: hex(0x3AA8A4),   // scratch-gui lib/themes/blocks/three.js:73
         quaternary: hex(0x3AA8A4), // scratch-gui lib/themes/blocks/three.js:74
     },
-    text: hex(0xFFFFFF),             // scratch-gui lib/themes/blocks/three.js:76
-    workspace: hex(0xF9F9F9),        // scratch-gui lib/themes/blocks/three.js:77
-    toolbox_hover: hex(0x4C97FF),    // scratch-gui lib/themes/blocks/three.js:78
-    toolbox_selected: hex(0xE9EEF2), // scratch-gui lib/themes/blocks/three.js:79
-    toolbox_text: hex(0x575E75),     // scratch-gui lib/themes/blocks/three.js:80
-    toolbox: hex(0xFFFFFF),          // scratch-gui lib/themes/blocks/three.js:81
-    black_text: hex(0x575E75),       // scratch-gui lib/themes/blocks/three.js:82
-    flyout: hex(0xF9F9F9),           // scratch-gui lib/themes/blocks/three.js:83
-    scrollbar: hex(0xCECDCE),        // scratch-gui lib/themes/blocks/three.js:84
-    scrollbar_hover: hex(0xCECDCE),  // scratch-gui lib/themes/blocks/three.js:85
-    text_field: hex(0xFFFFFF),       // scratch-gui lib/themes/blocks/three.js:86
-    text_field_text: hex(0x575E75),  // scratch-gui lib/themes/blocks/three.js:87
-    insertion_marker: hex(0x000000), // scratch-gui lib/themes/blocks/three.js:88
-    insertion_marker_opacity: 0.2,   // scratch-gui lib/themes/blocks/three.js:89
-    drag_shadow_opacity: 0.6,        // scratch-gui lib/themes/blocks/three.js:90
-    stack_glow: hex(0xFFF200),       // scratch-gui lib/themes/blocks/three.js:91
-    stack_glow_size: 4.0,            // scratch-gui lib/themes/blocks/three.js:92
-    stack_glow_opacity: 1.0,         // scratch-gui lib/themes/blocks/three.js:93
-    replacement_glow: hex(0xFFFFFF), // scratch-gui lib/themes/blocks/three.js:94
-    replacement_glow_size: 2.0,      // scratch-gui lib/themes/blocks/three.js:95
-    replacement_glow_opacity: 1.0,   // scratch-gui lib/themes/blocks/three.js:96
-    colour_picker_stroke: hex(0xFFFFFF), // scratch-gui lib/themes/blocks/three.js:97
-    field_shadow: hexa(0xFFFFFF4D), // scratch-gui lib/themes/blocks/three.js:99 (rgba(255,255,255,0.3))
-    drop_down_shadow: hexa(0x0000004D), // scratch-gui lib/themes/blocks/three.js:100 (rgba(0,0,0,0.3))
-    num_pad_background: hex(0x547AB2),  // scratch-gui lib/themes/blocks/three.js:101
-    num_pad_border: hex(0x435F91),      // scratch-gui lib/themes/blocks/three.js:102
-    num_pad_active_background: hex(0x435F91), // scratch-gui lib/themes/blocks/three.js:103
-    num_pad_text: Color32::WHITE,       // scratch-gui lib/themes/blocks/three.js:104
-    value_report_background: hex(0xFFFFFF), // scratch-gui lib/themes/blocks/three.js:105
-    value_report_border: hex(0xAAAAAA), // scratch-gui lib/themes/blocks/three.js:106
-    value_report_foreground: hex(0x000000), // scratch-gui lib/themes/blocks/three.js:107
-    menu_hover: hexa(0x00000033), // scratch-gui lib/themes/blocks/three.js:108 (rgba(0,0,0,0.2))
-    context_menu_background: hex(0xFFFFFF), // scratch-gui lib/themes/blocks/three.js:109
-    context_menu_border: hex(0xCCCCCC), // scratch-gui lib/themes/blocks/three.js:110
-    context_menu_foreground: hex(0x000000), // scratch-gui lib/themes/blocks/three.js:111
+    text: hex(0xFFFFFF),                        // scratch-gui lib/themes/blocks/three.js:76
+    workspace: hex(0xF9F9F9),                   // scratch-gui lib/themes/blocks/three.js:77
+    toolbox_hover: hex(0x4C97FF),               // scratch-gui lib/themes/blocks/three.js:78
+    toolbox_selected: hex(0xE9EEF2),            // scratch-gui lib/themes/blocks/three.js:79
+    toolbox_text: hex(0x575E75),                // scratch-gui lib/themes/blocks/three.js:80
+    toolbox: hex(0xFFFFFF),                     // scratch-gui lib/themes/blocks/three.js:81
+    black_text: hex(0x575E75),                  // scratch-gui lib/themes/blocks/three.js:82
+    flyout: hex(0xF9F9F9),                      // scratch-gui lib/themes/blocks/three.js:83
+    scrollbar: hex(0xCECDCE),                   // scratch-gui lib/themes/blocks/three.js:84
+    scrollbar_hover: hex(0xCECDCE),             // scratch-gui lib/themes/blocks/three.js:85
+    text_field: hex(0xFFFFFF),                  // scratch-gui lib/themes/blocks/three.js:86
+    text_field_text: hex(0x575E75),             // scratch-gui lib/themes/blocks/three.js:87
+    insertion_marker: hex(0x000000),            // scratch-gui lib/themes/blocks/three.js:88
+    insertion_marker_opacity: 0.2,              // scratch-gui lib/themes/blocks/three.js:89
+    drag_shadow_opacity: 0.6,                   // scratch-gui lib/themes/blocks/three.js:90
+    stack_glow: hex(0xFFF200),                  // scratch-gui lib/themes/blocks/three.js:91
+    stack_glow_size: 4.0,                       // scratch-gui lib/themes/blocks/three.js:92
+    stack_glow_opacity: 1.0,                    // scratch-gui lib/themes/blocks/three.js:93
+    replacement_glow: hex(0xFFFFFF),            // scratch-gui lib/themes/blocks/three.js:94
+    replacement_glow_size: 2.0,                 // scratch-gui lib/themes/blocks/three.js:95
+    replacement_glow_opacity: 1.0,              // scratch-gui lib/themes/blocks/three.js:96
+    colour_picker_stroke: hex(0xFFFFFF),        // scratch-gui lib/themes/blocks/three.js:97
+    field_shadow: hexa(0xFFFFFF4D),             // scratch-gui lib/themes/blocks/three.js:99 (rgba(255,255,255,0.3))
+    drop_down_shadow: hexa(0x0000004D),         // scratch-gui lib/themes/blocks/three.js:100 (rgba(0,0,0,0.3))
+    num_pad_background: hex(0x547AB2),          // scratch-gui lib/themes/blocks/three.js:101
+    num_pad_border: hex(0x435F91),              // scratch-gui lib/themes/blocks/three.js:102
+    num_pad_active_background: hex(0x435F91),   // scratch-gui lib/themes/blocks/three.js:103
+    num_pad_text: Color32::WHITE,               // scratch-gui lib/themes/blocks/three.js:104
+    value_report_background: hex(0xFFFFFF),     // scratch-gui lib/themes/blocks/three.js:105
+    value_report_border: hex(0xAAAAAA),         // scratch-gui lib/themes/blocks/three.js:106
+    value_report_foreground: hex(0x000000),     // scratch-gui lib/themes/blocks/three.js:107
+    menu_hover: hexa(0x00000033),               // scratch-gui lib/themes/blocks/three.js:108 (rgba(0,0,0,0.2))
+    context_menu_background: hex(0xFFFFFF),     // scratch-gui lib/themes/blocks/three.js:109
+    context_menu_border: hex(0xCCCCCC),         // scratch-gui lib/themes/blocks/three.js:110
+    context_menu_foreground: hex(0x000000),     // scratch-gui lib/themes/blocks/three.js:111
     context_menu_active_background: hex(0xD6E9F8), // scratch-gui lib/themes/blocks/three.js:112
     context_menu_disabled_foreground: hex(0xCCCCCC), // scratch-gui lib/themes/blocks/three.js:113
-    flyout_label_color: hex(0x575E75), // scratch-gui lib/themes/blocks/three.js:114
+    flyout_label_color: hex(0x575E75),          // scratch-gui lib/themes/blocks/three.js:114
     checkbox_inactive_background: hex(0xFFFFFF), // scratch-gui lib/themes/blocks/three.js:115
-    checkbox_inactive_border: hex(0xC8C8C8), // scratch-gui lib/themes/blocks/three.js:116
-    checkbox_active_background: hex(0x4C97FF), // scratch-gui lib/themes/blocks/three.js:117
-    checkbox_active_border: hex(0x3373CC), // scratch-gui lib/themes/blocks/three.js:118
-    checkbox_check: hex(0xFFFFFF), // scratch-gui lib/themes/blocks/three.js:119
-    button_border: hex(0xC6C6C6), // scratch-gui lib/themes/blocks/three.js:120
-    button_active_background: hex(0xFFFFFF), // scratch-gui lib/themes/blocks/three.js:121
-    button_foreground: hex(0x575E75), // scratch-gui lib/themes/blocks/three.js:122
-    zoom_icon_filter: "none",     // scratch-gui lib/themes/blocks/three.js:123
-    grid_color: hex(0xDDDDDD),    // scratch-gui lib/themes/blocks/three.js:124
+    checkbox_inactive_border: hex(0xC8C8C8),    // scratch-gui lib/themes/blocks/three.js:116
+    checkbox_active_background: hex(0x4C97FF),  // scratch-gui lib/themes/blocks/three.js:117
+    checkbox_active_border: hex(0x3373CC),      // scratch-gui lib/themes/blocks/three.js:118
+    checkbox_check: hex(0xFFFFFF),              // scratch-gui lib/themes/blocks/three.js:119
+    button_border: hex(0xC6C6C6),               // scratch-gui lib/themes/blocks/three.js:120
+    button_active_background: hex(0xFFFFFF),    // scratch-gui lib/themes/blocks/three.js:121
+    button_foreground: hex(0x575E75),           // scratch-gui lib/themes/blocks/three.js:122
+    zoom_icon_filter: "none",                   // scratch-gui lib/themes/blocks/three.js:123
+    grid_color: hex(0xDDDDDD),                  // scratch-gui lib/themes/blocks/three.js:124
 };
 
 // scratch-gui lib/themes/blocks/dark.js:3-80
@@ -287,10 +287,10 @@ const DARK: BlockPalette = BlockPalette {
         tertiary: hex(0x34E4D0),   // scratch-gui lib/themes/blocks/dark.js:73
         quaternary: hex(0x34E4D0), // scratch-gui lib/themes/blocks/dark.js:74
     },
-    text: hexa(0xFFFFFFB3), // scratch-gui lib/themes/blocks/dark.js:76 (rgba(255,255,255,.7))
+    text: hexa(0xFFFFFFB3),        // scratch-gui lib/themes/blocks/dark.js:76 (rgba(255,255,255,.7))
     text_field_text: hex(0xE5E5E5), // scratch-gui lib/themes/blocks/dark.js:77
-    text_field: hex(0x4C4C4C), // scratch-gui lib/themes/blocks/dark.js:78
-    menu_hover: hexa(0xFFFFFF4D), // scratch-gui lib/themes/blocks/dark.js:79 (rgba(255,255,255,0.3))
+    text_field: hex(0x4C4C4C),     // scratch-gui lib/themes/blocks/dark.js:78
+    menu_hover: hexa(0xFFFFFF4D),  // scratch-gui lib/themes/blocks/dark.js:79 (rgba(255,255,255,0.3))
     ..THREE
 };
 
@@ -368,44 +368,44 @@ const HIGH_CONTRAST: BlockPalette = BlockPalette {
         tertiary: hex(0x29B2A2),   // scratch-gui lib/themes/blocks/high-contrast.js:81
         quaternary: hex(0x9EE2DB), // scratch-gui lib/themes/blocks/high-contrast.js:82
     },
-    text: hex(0x000000), // scratch-gui lib/themes/blocks/high-contrast.js:84
+    text: hex(0x000000),            // scratch-gui lib/themes/blocks/high-contrast.js:84
     text_field_text: hex(0x000000), // scratch-gui lib/themes/blocks/high-contrast.js:85
-    toolbox_text: hex(0x000000), // scratch-gui lib/themes/blocks/high-contrast.js:86
-    black_text: hex(0x000000), // scratch-gui lib/themes/blocks/high-contrast.js:87
-    toolbox_hover: hex(0x3373CC), // scratch-gui lib/themes/blocks/high-contrast.js:89
+    toolbox_text: hex(0x000000),    // scratch-gui lib/themes/blocks/high-contrast.js:86
+    black_text: hex(0x000000),      // scratch-gui lib/themes/blocks/high-contrast.js:87
+    toolbox_hover: hex(0x3373CC),   // scratch-gui lib/themes/blocks/high-contrast.js:89
     insertion_marker: hex(0x000000), // scratch-gui lib/themes/blocks/high-contrast.js:90
-    insertion_marker_opacity: 0.2, // scratch-gui lib/themes/blocks/high-contrast.js:91
+    insertion_marker_opacity: 0.2,  // scratch-gui lib/themes/blocks/high-contrast.js:91
     field_shadow: hexa(0xFFFFFF4D), // scratch-gui lib/themes/blocks/high-contrast.js:92 (rgba(255,255,255,0.3))
     drag_shadow_opacity: 0.6,       // scratch-gui lib/themes/blocks/high-contrast.js:93
-    menu_hover: hexa(0xFFFFFF4D), // scratch-gui lib/themes/blocks/high-contrast.js:94 (rgba(255,255,255,0.3))
+    menu_hover: hexa(0xFFFFFF4D),   // scratch-gui lib/themes/blocks/high-contrast.js:94 (rgba(255,255,255,0.3))
     ..THREE
 };
 
 // scratch-gui lib/themes/gui/dark.js:49-73
 const GUI_DARK: BlockPalette = BlockPalette {
-    insertion_marker: hex(0xCCCCCC), // scratch-gui lib/themes/gui/dark.js:50
-    workspace: hex(0x1E1E1E),        // scratch-gui lib/themes/gui/dark.js:51
-    toolbox_selected: hex(0x1E1E1E), // scratch-gui lib/themes/gui/dark.js:52
-    toolbox_text: hex(0xCCCCCC),     // scratch-gui lib/themes/gui/dark.js:53
-    toolbox: hex(0x111111),          // scratch-gui lib/themes/gui/dark.js:54
-    flyout: hex(0x111111),           // scratch-gui lib/themes/gui/dark.js:55
-    scrollbar: hex(0x666666),        // scratch-gui lib/themes/gui/dark.js:56
-    value_report_background: hex(0x1E1E1E), // scratch-gui lib/themes/gui/dark.js:57
-    value_report_border: hex(0x333333), // scratch-gui lib/themes/gui/dark.js:58
-    value_report_foreground: hex(0xEEEEEE), // scratch-gui lib/themes/gui/dark.js:59
-    context_menu_background: hex(0x111111), // scratch-gui lib/themes/gui/dark.js:60
-    context_menu_border: hexa(0xFFFFFF26), // scratch-gui lib/themes/gui/dark.js:61
-    context_menu_foreground: hex(0xEEEEEE), // scratch-gui lib/themes/gui/dark.js:62
+    insertion_marker: hex(0xCCCCCC),              // scratch-gui lib/themes/gui/dark.js:50
+    workspace: hex(0x1E1E1E),                     // scratch-gui lib/themes/gui/dark.js:51
+    toolbox_selected: hex(0x1E1E1E),              // scratch-gui lib/themes/gui/dark.js:52
+    toolbox_text: hex(0xCCCCCC),                  // scratch-gui lib/themes/gui/dark.js:53
+    toolbox: hex(0x111111),                       // scratch-gui lib/themes/gui/dark.js:54
+    flyout: hex(0x111111),                        // scratch-gui lib/themes/gui/dark.js:55
+    scrollbar: hex(0x666666),                     // scratch-gui lib/themes/gui/dark.js:56
+    value_report_background: hex(0x1E1E1E),       // scratch-gui lib/themes/gui/dark.js:57
+    value_report_border: hex(0x333333),           // scratch-gui lib/themes/gui/dark.js:58
+    value_report_foreground: hex(0xEEEEEE),       // scratch-gui lib/themes/gui/dark.js:59
+    context_menu_background: hex(0x111111),       // scratch-gui lib/themes/gui/dark.js:60
+    context_menu_border: hexa(0xFFFFFF26),        // scratch-gui lib/themes/gui/dark.js:61
+    context_menu_foreground: hex(0xEEEEEE),       // scratch-gui lib/themes/gui/dark.js:62
     context_menu_active_background: hex(0x2E2E2E), // scratch-gui lib/themes/gui/dark.js:63
     context_menu_disabled_foreground: hex(0x666666), // scratch-gui lib/themes/gui/dark.js:64
-    flyout_label_color: hex(0xCCCCCC), // scratch-gui lib/themes/gui/dark.js:65
-    checkbox_inactive_background: hex(0x222222), // scratch-gui lib/themes/gui/dark.js:66
-    checkbox_inactive_border: hex(0xC8C8C8), // scratch-gui lib/themes/gui/dark.js:67
-    button_border: hex(0xC6C6C6),    // scratch-gui lib/themes/gui/dark.js:68
-    button_active_background: hex(0x222222), // scratch-gui lib/themes/gui/dark.js:69
-    button_foreground: hex(0xCCCCCC), // scratch-gui lib/themes/gui/dark.js:70
-    zoom_icon_filter: "invert(100%)", // scratch-gui lib/themes/gui/dark.js:71
-    grid_color: hex(0x484848),       // scratch-gui lib/themes/gui/dark.js:72
+    flyout_label_color: hex(0xCCCCCC),            // scratch-gui lib/themes/gui/dark.js:65
+    checkbox_inactive_background: hex(0x222222),  // scratch-gui lib/themes/gui/dark.js:66
+    checkbox_inactive_border: hex(0xC8C8C8),      // scratch-gui lib/themes/gui/dark.js:67
+    button_border: hex(0xC6C6C6),                 // scratch-gui lib/themes/gui/dark.js:68
+    button_active_background: hex(0x222222),      // scratch-gui lib/themes/gui/dark.js:69
+    button_foreground: hex(0xCCCCCC),             // scratch-gui lib/themes/gui/dark.js:70
+    zoom_icon_filter: "invert(100%)",             // scratch-gui lib/themes/gui/dark.js:71
+    grid_color: hex(0x484848),                    // scratch-gui lib/themes/gui/dark.js:72
     ..THREE
 };
 
@@ -444,9 +444,9 @@ impl BlockTheme {
             // scratch-gui lib/themes/blocks/dark.js:84-95
             Self::Dark => Some(BlockColors {
                 primary: color(sat, (val - 0.70).max(0.20)), // scratch-gui lib/themes/blocks/dark.js:87
-                secondary: hex(0x4C4C4C), // scratch-gui lib/themes/blocks/dark.js:90
-                tertiary: primary,        // scratch-gui lib/themes/blocks/dark.js:91
-                quaternary: primary,      // scratch-gui lib/themes/blocks/dark.js:92
+                secondary: hex(0x4C4C4C),                    // scratch-gui lib/themes/blocks/dark.js:90
+                tertiary: primary,                           // scratch-gui lib/themes/blocks/dark.js:91
+                quaternary: primary,                         // scratch-gui lib/themes/blocks/dark.js:92
             }),
             // scratch-gui lib/themes/blocks/high-contrast.js:117-143
             Self::HighContrast => Some(BlockColors {
@@ -612,10 +612,7 @@ mod tests {
                     quaternary: Color32::from_rgb(0xFF, 0x66, 0x80),
                 }
             );
-            assert_eq!(
-                dark.text,
-                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xB3)
-            );
+            assert_eq!(dark.text, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xB3));
             assert_eq!(dark.text_field, Color32::from_rgb(0x4C, 0x4C, 0x4C));
             assert_eq!(dark.text_field_text, Color32::from_rgb(0xE5, 0xE5, 0xE5));
         }

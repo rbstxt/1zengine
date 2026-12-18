@@ -13,9 +13,9 @@ pub mod math;
 pub mod platform;
 pub mod renderer;
 pub mod skin;
+pub mod touching;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod svg;
-pub mod touching;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
@@ -74,11 +74,7 @@ mod tests {
             .validate(&module)
             .expect("sprite.wgsl should pass full naga WebGPU validation");
 
-        let entry_names: Vec<&str> = module
-            .entry_points
-            .iter()
-            .map(|e| e.name.as_str())
-            .collect();
+        let entry_names: Vec<&str> = module.entry_points.iter().map(|e| e.name.as_str()).collect();
         for expected in [
             "vs_sprite",
             "fs_sprite",
@@ -173,16 +169,8 @@ mod tests {
         assert!((aabb.top - 5.0).abs() < 1e-4);
 
         let tight = stage.get_tight_bounding_box(d).unwrap();
-        assert!(
-            tight.width() < 6.0,
-            "expected tight width < 6, got {}",
-            tight.width()
-        );
-        assert!(
-            tight.height() < 6.0,
-            "expected tight height < 6, got {}",
-            tight.height()
-        );
+        assert!(tight.width() < 6.0, "expected tight width < 6, got {}", tight.width());
+        assert!(tight.height() < 6.0, "expected tight height < 6, got {}", tight.height());
         assert!(tight.left > aabb.left && tight.right < aabb.right);
         assert!(tight.bottom > aabb.bottom && tight.top < aabb.top);
 
@@ -195,36 +183,19 @@ mod tests {
     #[test]
     fn fencing_matches_scratch_render_exact_formula() {
         let mut stage = StageRenderer::default();
-        let skin =
-            stage.create_bitmap_skin(40, 40, solid_rgba(40, 40, [255, 0, 0, 255]), Some(1), None);
+        let skin = stage.create_bitmap_skin(40, 40, solid_rgba(40, 40, [255, 0, 0, 255]), Some(1), None);
         let d = stage.create_drawable("sprite").unwrap();
         stage.update_drawable_skin_id(d, skin);
 
-        assert_eq!(
-            stage.get_fenced_position_of_drawable(d, [500.0, 0.0]),
-            [245.0, 0.0]
-        );
-        assert_eq!(
-            stage.get_fenced_position_of_drawable(d, [-500.0, 0.0]),
-            [-245.0, 0.0]
-        );
-        assert_eq!(
-            stage.get_fenced_position_of_drawable(d, [0.0, 500.0]),
-            [0.0, 185.0]
-        );
-        assert_eq!(
-            stage.get_fenced_position_of_drawable(d, [0.0, -500.0]),
-            [0.0, -185.0]
-        );
+        assert_eq!(stage.get_fenced_position_of_drawable(d, [500.0, 0.0]), [245.0, 0.0]);
+        assert_eq!(stage.get_fenced_position_of_drawable(d, [-500.0, 0.0]), [-245.0, 0.0]);
+        assert_eq!(stage.get_fenced_position_of_drawable(d, [0.0, 500.0]), [0.0, 185.0]);
+        assert_eq!(stage.get_fenced_position_of_drawable(d, [0.0, -500.0]), [0.0, -185.0]);
 
-        let tiny_skin =
-            stage.create_bitmap_skin(6, 6, solid_rgba(6, 6, [0, 255, 0, 255]), Some(1), None);
+        let tiny_skin = stage.create_bitmap_skin(6, 6, solid_rgba(6, 6, [0, 255, 0, 255]), Some(1), None);
         let d_tiny = stage.create_drawable("sprite").unwrap();
         stage.update_drawable_skin_id(d_tiny, tiny_skin);
-        assert_eq!(
-            stage.get_fenced_position_of_drawable(d_tiny, [999.0, 999.0]),
-            [240.0, 180.0]
-        );
+        assert_eq!(stage.get_fenced_position_of_drawable(d_tiny, [999.0, 999.0]), [240.0, 180.0]);
     }
 
     // -------------------------------------------------------------------------
@@ -330,13 +301,7 @@ mod tests {
     #[test]
     fn bitmap_skin_2x_resolution_and_rotation_center() {
         let mut stage = StageRenderer::default();
-        let skin = stage.create_bitmap_skin(
-            100,
-            60,
-            solid_rgba(100, 60, [10, 20, 30, 255]),
-            Some(2),
-            None,
-        );
+        let skin = stage.create_bitmap_skin(100, 60, solid_rgba(100, 60, [10, 20, 30, 255]), Some(2), None);
         assert_eq!(stage.get_skin_size(skin), Some([50.0, 30.0]));
         assert_eq!(stage.get_skin_rotation_center(skin), Some([25.0, 15.0]));
     }
@@ -377,8 +342,7 @@ mod tests {
         let c_pt = stage.sample_stage_color(50.0, 50.0);
         assert_eq!([c_pt[0], c_pt[1], c_pt[2]], [0, 255, 0]);
 
-        let blue_skin =
-            stage.create_bitmap_skin(10, 10, solid_rgba(10, 10, [0, 0, 255, 255]), Some(1), None);
+        let blue_skin = stage.create_bitmap_skin(10, 10, solid_rgba(10, 10, [0, 0, 255, 255]), Some(1), None);
         let stamper = stage.create_drawable("sprite").unwrap();
         stage.update_drawable_skin_id(stamper, blue_skin);
         stage.update_drawable_position(stamper, [-60.0, 40.0]);
@@ -396,15 +360,12 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn svg_skin_rasterizes_via_resvg_and_supports_mip_scaling() {
-        let svg =
-            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
             <rect x="4" y="4" width="32" height="32" fill="rgb(0, 128, 255)" />
         </svg>"#;
 
         let mut stage = StageRenderer::default();
-        let svg_skin = stage
-            .create_svg_skin(svg, None)
-            .expect("SVG should parse & rasterize");
+        let svg_skin = stage.create_svg_skin(svg, None).expect("SVG should parse & rasterize");
         assert_eq!(stage.get_skin_size(svg_skin), Some([40.0, 40.0]));
 
         let d = stage.create_drawable("sprite").unwrap();
@@ -431,8 +392,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn svg_skin_created_through_the_rasterizer_trait_rasterizes_higher_mips() {
-        let svg =
-            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
             <rect x="4" y="4" width="32" height="32" fill="rgb(0, 128, 255)" />
         </svg>"#;
 
@@ -477,11 +437,7 @@ mod tests {
 
         let mut stage = StageRenderer::default();
         let sid = stage
-            .create_svg_skin_with_rasterizer(
-                b"<svg/>",
-                Some([12.0, 13.0]),
-                &MockBrowserSvgRasterizer,
-            )
+            .create_svg_skin_with_rasterizer(b"<svg/>", Some([12.0, 13.0]), &MockBrowserSvgRasterizer)
             .unwrap();
         assert_eq!(stage.get_skin_size(sid), Some([20.0, 20.0]));
         // Rotation center compensated by viewBox origin [2, 3] -> [10, 10]
@@ -515,8 +471,7 @@ mod tests {
         let mut stage = StageRenderer::default();
         let pen_skin = stage.create_pen_skin();
         let pen_d = stage.create_drawable("pen").unwrap();
-        let red_skin =
-            stage.create_bitmap_skin(10, 10, solid_rgba(10, 10, [255, 0, 0, 255]), Some(1), None);
+        let red_skin = stage.create_bitmap_skin(10, 10, solid_rgba(10, 10, [255, 0, 0, 255]), Some(1), None);
         let s1 = stage.create_drawable("sprite").unwrap();
         let s2 = stage.create_drawable("sprite").unwrap();
 
@@ -602,8 +557,7 @@ mod tests {
     #[test]
     fn is_touching_drawables_respects_alpha_visibility_and_position() {
         let mut stage = StageRenderer::default();
-        let skin =
-            stage.create_bitmap_skin(20, 20, solid_rgba(20, 20, [255, 0, 0, 255]), Some(1), None);
+        let skin = stage.create_bitmap_skin(20, 20, solid_rgba(20, 20, [255, 0, 0, 255]), Some(1), None);
         let a = stage.create_drawable("sprite").unwrap();
         let b = stage.create_drawable("sprite").unwrap();
         stage.update_drawable_skin_id(a, skin);
@@ -677,8 +631,7 @@ mod tests {
     #[test]
     fn drawable_touching_and_pick_respect_z_order_and_ghost() {
         let mut stage = StageRenderer::default();
-        let skin =
-            stage.create_bitmap_skin(40, 40, solid_rgba(40, 40, [255, 0, 0, 255]), Some(1), None);
+        let skin = stage.create_bitmap_skin(40, 40, solid_rgba(40, 40, [255, 0, 0, 255]), Some(1), None);
         let back = stage.create_drawable("sprite").unwrap();
         let front = stage.create_drawable("sprite").unwrap();
         stage.update_drawable_skin_id(back, skin);
@@ -688,10 +641,7 @@ mod tests {
         assert!(stage.drawable_touching(front, 480.0, 360.0, 240.0, 180.0, 1.0, 1.0));
         assert!(!stage.drawable_touching_point(front, 100.0, 100.0));
 
-        assert_eq!(
-            stage.pick(480.0, 360.0, 240.0, 180.0, 1.0, 1.0, None),
-            front
-        );
+        assert_eq!(stage.pick(480.0, 360.0, 240.0, 180.0, 1.0, 1.0, None), front);
 
         stage.update_drawable_effect(front, GraphicEffect::Ghost, 100.0);
         assert_eq!(stage.pick(480.0, 360.0, 240.0, 180.0, 1.0, 1.0, None), back);
@@ -704,10 +654,8 @@ mod tests {
         let mut stage = StageRenderer::default();
         stage.set_background_color(0.0, 0.0, 0.0, 1.0);
 
-        let red_skin =
-            stage.create_bitmap_skin(40, 40, solid_rgba(40, 40, [255, 0, 0, 255]), Some(1), None);
-        let blue_skin =
-            stage.create_bitmap_skin(20, 20, solid_rgba(20, 20, [0, 0, 255, 255]), Some(1), None);
+        let red_skin = stage.create_bitmap_skin(40, 40, solid_rgba(40, 40, [255, 0, 0, 255]), Some(1), None);
+        let blue_skin = stage.create_bitmap_skin(20, 20, solid_rgba(20, 20, [0, 0, 255, 255]), Some(1), None);
 
         let d1 = stage.create_drawable("sprite").unwrap();
         let d2 = stage.create_drawable("sprite").unwrap();

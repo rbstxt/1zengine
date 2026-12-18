@@ -1,6 +1,6 @@
 use kurbo::{
-    Affine, BezPath, Cap, Ellipse, Join, Line, ParamCurve, ParamCurveNearest, PathEl, PathSeg,
-    Point, QuadBez, Rect, Shape, Stroke, StrokeOpts, Vec2,
+    Affine, BezPath, Cap, Ellipse, Join, Line, ParamCurve, ParamCurveNearest, PathEl, PathSeg, Point,
+    QuadBez, Rect, Shape, Stroke, StrokeOpts, Vec2,
 };
 use linesweeper::{FillRule, topology::Topology};
 
@@ -214,7 +214,11 @@ pub(crate) fn contains_with_rule(path: &BezPath, point: Point, even_odd: bool) -
     if open && last != start {
         w += closing_line_winding(last, start, point);
     }
-    if even_odd { w.abs() % 2 == 1 } else { w != 0 }
+    if even_odd {
+        w.abs() % 2 == 1
+    } else {
+        w != 0
+    }
 }
 
 pub(crate) fn split_subpaths(path: &BezPath) -> Vec<BezPath> {
@@ -455,11 +459,7 @@ pub(crate) fn difference(path: &BezPath, eraser: &BezPath, even_odd: bool) -> Be
 
 /// Subtract `eraser` from `path` using exact Bezier topology and separate disconnected outer
 /// contours (each paired with any holes it encloses), matching paper.js `separateCompoundPath`.
-pub(crate) fn difference_contours(
-    path: &BezPath,
-    eraser: &BezPath,
-    even_odd: bool,
-) -> Vec<BezPath> {
+pub(crate) fn difference_contours(path: &BezPath, eraser: &BezPath, even_odd: bool) -> Vec<BezPath> {
     let rule = if even_odd {
         FillRule::EvenOdd
     } else {
@@ -556,12 +556,7 @@ fn subpath_range(elements: &[PathEl], index: usize) -> Option<(usize, usize, boo
     Some((start, last_seg, is_closed))
 }
 
-fn closing_segment_coincides(
-    elements: &[PathEl],
-    start: usize,
-    last_seg: usize,
-    is_closed: bool,
-) -> bool {
+fn closing_segment_coincides(elements: &[PathEl], start: usize, last_seg: usize, is_closed: bool) -> bool {
     if !is_closed || last_seg <= start {
         return false;
     }
@@ -693,8 +688,7 @@ pub(crate) fn control_handles(path: &BezPath, anchor: usize) -> [Option<Control>
     let range = subpath_range(elements, anchor);
     let incoming_index = match range {
         Some((start, last_seg, is_closed))
-            if anchor == start
-                && closing_segment_coincides(elements, start, last_seg, is_closed) =>
+            if anchor == start && closing_segment_coincides(elements, start, last_seg, is_closed) =>
         {
             last_seg
         }
@@ -808,8 +802,7 @@ pub(crate) fn hits_curve(
         }
         let distance = nearest.distance_sq.sqrt();
         let normal = (point - segment.eval(nearest.t)) / distance;
-        let radius =
-            stroke_radius * (a * normal.x + b * normal.y).hypot(c * normal.x + d * normal.y);
+        let radius = stroke_radius * (a * normal.x + b * normal.y).hypot(c * normal.x + d * normal.y);
         distance <= tolerance + radius
     })
 }
@@ -1031,7 +1024,9 @@ pub(crate) fn set_curved(path: &BezPath, index: usize, curved: bool) -> BezPath 
                 _ => None,
             };
             elements[out_idx] = match c2 {
-                Some(b) if b.distance(next_pt) > COINCIDE_EPS => PathEl::CurveTo(point, b, next_pt),
+                Some(b) if b.distance(next_pt) > COINCIDE_EPS => {
+                    PathEl::CurveTo(point, b, next_pt)
+                }
                 _ => PathEl::LineTo(next_pt),
             };
         }
@@ -1180,8 +1175,7 @@ mod tests {
     #[test]
     fn inserting_and_removing_anchor_updates_path() {
         let path = rectangle((0.0, 0.0).into(), (100.0, 100.0).into());
-        let (divided, inserted) =
-            insert_point_on_curve(&path, Affine::IDENTITY, (50.0, 0.0).into(), 4.0).unwrap();
+        let (divided, inserted) = insert_point_on_curve(&path, Affine::IDENTITY, (50.0, 0.0).into(), 4.0).unwrap();
         assert!(divided.elements().len() > path.elements().len());
         let removed = remove_anchor(&divided, inserted).unwrap();
         assert_eq!(removed.elements().len(), path.elements().len());
