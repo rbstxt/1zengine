@@ -2934,6 +2934,58 @@ mod tests {
         assert!(visibility > 0, "zooming invalidates culling");
     }
 
+    #[test]
+    fn focus_block_places_block_after_the_flyout_not_behind_it() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: r#"<xml><block id="hat" type="event_whenflagclicked" x="0" y="0"/></xml>"#.into(),
+        });
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        for _ in 0..2 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| editor.show(ui, &mut state, &mut runtime, &theme),
+            )
+            .drop_without_applying_deltas();
+        }
+
+        assert!(
+            editor.workspace_rect.left() > editor.scroll_view_rect.left() + 200.0,
+            "この配置では flyout 分だけ見える左端がずれている必要がある"
+        );
+        editor.pan = vec2(-400.0, -400.0);
+        assert!(editor.focus_block("hat"));
+        let workspace = editor.workspace_rect;
+        let block = editor.layout.block("hat").expect("hat block layout");
+        let top_left = editor.view(workspace).point(block.at);
+        assert!(
+            (top_left.x - (workspace.left() + 32.0)).abs() < 1.0,
+            "flyout の下ではなく、見える左端から32pxの位置へ寄せる: {top_left:?}, {workspace:?}"
+        );
+        assert!(
+            (top_left.y - (workspace.top() + 32.0)).abs() < 1.0,
+            "上端も見える範囲から32pxの位置へ寄せる: {top_left:?}, {workspace:?}"
+        );
+    }
+
     /// 600個の鎖の真ん中をつかんで60回動かしても、配置を作り直さない。
     #[test]
     fn long_stack_drag_rebuilds_no_layout_per_move() {
