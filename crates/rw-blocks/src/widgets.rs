@@ -6389,12 +6389,14 @@ pub(crate) fn inline_pill_rect(
         0.0
     };
     let base_world = text_world + metrics.editable_field_padding + arrow_world;
-    let width_world = if is_shadow {
-        (base_world + 2.0 * metrics.padding).max(metrics.shadow_width)
+    let (natural_width, width_world) = if is_shadow {
+        let natural = base_world + 2.0 * metrics.padding;
+        (natural, natural.max(metrics.shadow_width))
     } else {
         // 影でない文字欄には箱があり、両側に BOX_FIELD_PADDING が入る
         // (scratch-blocks/core/field_textinput.js:120-139, core/field.js:478-497)。
-        (base_world + 2.0 * metrics.box_field_padding).max(metrics.field_width_min_edit)
+        let natural = base_world + 2.0 * metrics.box_field_padding;
+        (natural, natural.max(metrics.field_width_min_edit))
     };
     let measured_w = width_world * zoom;
 
@@ -6408,14 +6410,23 @@ pub(crate) fn inline_pill_rect(
     };
     let width = desired_w.min(max_w);
 
+    // 最小幅へ広がるときは元の欄の中心から左右へ広げる。文字に合わせて広がるときは、
+    // 本家が下のブロックをその場で組み直すので欄の端に付いたままになる
+    // (scratch-blocks/core/field_textinput.js:515)。
+    let center_expansion = if natural_width < width_world {
+        ((width - base_rect.width()) / 2.0).max(0.0)
+    } else {
+        0.0
+    };
+
     let min_x = if rtl {
-        let mut left = base_rect.right() - width;
+        let mut left = base_rect.right() - width + center_expansion;
         if bounds.is_positive() && left < bounds.left() + 4.0 {
             left = (bounds.left() + 4.0).min(base_rect.left());
         }
         left
     } else {
-        let mut left = base_rect.left();
+        let mut left = base_rect.left() - center_expansion;
         if bounds.is_positive() && left + width > bounds.right() - 4.0 {
             left = (bounds.right() - 4.0 - width).max(bounds.left() + 4.0);
         }
@@ -7604,6 +7615,11 @@ mod tests {
         let standalone_base = Rect::from_min_size(pos2(200.0, 150.0), vec2(24.0, 32.0));
         let standalone = inline_pill_rect(standalone_base, 0.0, 1.0, bounds, false, false, false, rw_addons::theme::ShapeScale::DEFAULT);
         assert_eq!(standalone.width(), geometry::FIELD_WIDTH_MIN_EDIT);
+
+        // 最小幅まで広がる短い欄は、本家の margin-left と同じく元の欄の中心から広がる。
+        let narrow_base = Rect::from_min_size(pos2(200.0, 150.0), vec2(26.4453125, 32.0));
+        let narrow = inline_pill_rect(narrow_base, 4.4453125, 1.0, bounds, false, false, false, rw_addons::theme::ShapeScale::DEFAULT);
+        assert!((narrow.left() - (200.0 - (32.0 - 26.4453125) / 2.0)).abs() < 1e-3);
 
         // field_numberdropdown の矢印は 20wu だが、矢印なしの短い欄は最小幅に張り付くので、
         // 外側の差は 14wu になる。
