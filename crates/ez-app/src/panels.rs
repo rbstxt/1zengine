@@ -283,6 +283,11 @@ fn track_color(theme: &Theme) -> Color32 {
     theme.motion_primary
 }
 
+/// シークの下限。前置きでは0秒が負の拍になり、前置きがない作品では0拍。
+fn min_seek_beat(timeline: &ez_core::Timeline) -> f64 {
+    sound_start_beat(timeline).min(0.0)
+}
+
 /// ドラッグ中に動かしている行の値だけを直す。行の集め直しは離したときに1回だけ。
 fn set_track_range(tracks: &mut [Track], id: TrackId, start: f64, end: f64) {
     for track in tracks.iter_mut() {
@@ -367,9 +372,9 @@ impl Panel for TimelinePanel {
             input.pending = pending;
             input.reveal = ctx.timeline_reveal.take();
 
-            if ctx.waveform.is_some() {
-                input.min_view_beat = (sound_start_beat(&project.timeline) - 1.0).min(-4.0);
-            }
+            let seek_floor = min_seek_beat(&project.timeline);
+            input.min_seek_beat = seek_floor;
+            input.min_view_beat = (seek_floor - 1.0).min(-4.0);
             let mut waveform_channels: Vec<&[(f32, f32)]> = Vec::new();
             if let Some(peaks) = &ctx.waveform {
                 let width = (ui.available_width() - self.state.label_width() - 8.0).max(1.0);
@@ -394,15 +399,14 @@ impl Panel for TimelinePanel {
         };
         *ctx.timeline_scrubbing = self.state.is_seeking();
 
-        let bpm = ctx.document.project().timeline.bpm;
-        let offset = ctx.document.project().timeline.offset;
         // 1フレームに複数の移動が来たら、最後の1つだけを反映する。
         let mut pending_drag: Option<(TrackId, f64, f64)> = None;
         let mut drag_finished = false;
         for event in events {
             match event {
                 TimelineEvent::Seek { beat } => {
-                    ctx.transport.seek(offset + beat * 60.0 / bpm);
+                    let seconds = ctx.document.project().timeline.beat_to_seconds(beat);
+                    ctx.transport.seek(seconds);
                 }
                 TimelineEvent::TrackSelected { id } => {
                     *ctx.selected_time_arg = Some((id.block, id.param));
@@ -585,5 +589,70 @@ mod tests {
         app.frame(&egui_ctx, &theme, vec![Event::PointerMoved(big_move)]);
         app.frame(&egui_ctx, &theme, vec![button(big_move, false)]);
         assert!((easing_length(&app.document) - 3.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn min_seek_beat_is_zero_unless_zero_seconds_is_before_beat_zero() {
+        let mut project = empty_project();
+        for offset in [0.0, -2.0] {
+            project.timeline.offset = offset;
+            assert_eq!(min_seek_beat(&project.timeline), 0.0);
+        }
+
+        project.timeline.bpm = 172.0;
+        project.timeline.offset = 4.0;
+        let min_seek = min_seek_beat(&project.timeline);
+        assert!((min_seek - (-4.0 * 172.0 / 60.0)).abs() < 1e-9);
+        assert!(project.timeline.beat_to_seconds(min_seek).abs() < 1e-9);
+    }
+
+    #[test]
+    fn seek_before_beat_zero_stops_at_zero_seconds() {
+        let mut project = empty_project();
+        project.timeline.bpm = 172.0;
+        project.timeline.offset = 4.0;
+        let min_seek = min_seek_beat(&project.timeline);
+        let mut app = TestApp {
+            panel: TimelinePanel::default(),
+            document: Document::new(project, Assets::default(), None),
+            transport: Transport::default(),
+            selected_block: None,
+            selected_time_arg: None,
+            reveal: None,
+            drops: Vec::new(),
+            sound_drops: Vec::new(),
+            scrubbing: false,
+        };
+        let theme = Theme::default();
+        let egui_ctx = egui::Context::default();
+        theme.install(&egui_ctx);
+        let button = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let view_start = min_seek - 1.0;
+        app.panel.state.set_view(view_start, 48.0);
+        app.frame(&egui_ctx, &theme, vec![]);
+        let x_at = |beat: f64| 128.0 + ((beat - view_start) * 48.0) as f32;
+
+        let before_zero = Pos2::new(x_at(min_seek - 0.5), 12.0);
+        app.frame(&egui_ctx, &theme, vec![button(before_zero, true)]);
+        assert!(app.transport.seconds().abs() < 1e-9);
+        let beat = app.transport.beat(&app.document.project().timeline);
+        assert!((beat - min_seek).abs() < 1e-9);
+        app.frame(&egui_ctx, &theme, vec![button(before_zero, false)]);
+
+        let between = -5.0;
+        app.frame(
+            &egui_ctx,
+            &theme,
+            vec![button(Pos2::new(x_at(between), 12.0), true)],
+        );
+        assert!(app.transport.seconds() > 0.0);
+        assert!(app.transport.seconds() < 4.0);
+        let beat = app.transport.beat(&app.document.project().timeline);
+        assert!((beat - between).abs() < 1e-4);
     }
 }

@@ -91,6 +91,8 @@ pub struct TimelineInput<'a> {
     pub end: f64,
     /// 左へスクロールできる拍。曲の前奏に合わせて0拍より前へ広げられる。
     pub min_view_beat: f64,
+    /// シークできる最も早い拍。0秒が0拍より前にある作品では負になる。
+    pub min_seek_beat: f64,
     pub tracks: &'a [Track],
     pub sections: &'a [Section],
     pub lyrics: &'a [Lyric],
@@ -118,6 +120,7 @@ impl<'a> TimelineInput<'a> {
         Self {
             end,
             min_view_beat: -4.0,
+            min_seek_beat: 0.0,
             tracks,
             sections: &[],
             lyrics: &[],
@@ -438,9 +441,10 @@ impl<'a> Timeline<'a> {
             pos2(time_right, body_rect.bottom()),
         );
 
+        let min_view_beat = input.min_view_beat.min(input.min_seek_beat);
         state.clamp_view(
             input.end,
-            input.min_view_beat,
+            min_view_beat,
             f64::from(time_rect.width()) / state.pixels_per_beat,
         );
         if let Some(id) = input.reveal
@@ -467,7 +471,7 @@ impl<'a> Timeline<'a> {
                 time_rect.width(),
                 ViewBounds {
                     end: input.end,
-                    min_start: input.min_view_beat,
+                    min_start: min_view_beat,
                 },
             );
         }
@@ -517,7 +521,7 @@ impl<'a> Timeline<'a> {
                     state.view_start -= f64::from(horizontal) / state.pixels_per_beat;
                     state.clamp_view(
                         input.end,
-                        input.min_view_beat,
+                        min_view_beat,
                         f64::from(time_right - time_left) / state.pixels_per_beat,
                     );
                 }
@@ -640,7 +644,7 @@ impl<'a> Timeline<'a> {
                 && let Some(pos) = pointer
             {
                 events.push(TimelineEvent::Seek {
-                    beat: transform.x_to_beat(pos.x).max(0.0),
+                    beat: transform.x_to_beat(pos.x).max(input.min_seek_beat),
                 });
             }
             if let Some(drag) = state.scrollbar_drag {
@@ -1148,7 +1152,7 @@ fn paint_body_grid(
     let grid_painter = painter.with_clip_rect(rect);
     for index in first..=last {
         let beat = index as f64 * step;
-        if beat < -step || beat > end + step * 2.0 {
+        if beat > end + step * 2.0 {
             continue;
         }
         let x = transform.beat_to_x(beat);
@@ -1177,7 +1181,7 @@ fn paint_ruler(
     let font = rw_text::TextStyle::gui(10.0);
     for index in first..=last {
         let beat = index as f64 * step;
-        if beat < -step || beat > end + step * 2.0 {
+        if beat > end + step * 2.0 {
             continue;
         }
         let x = transform.beat_to_x(beat);
@@ -1834,6 +1838,7 @@ mod tests {
                     TimelineInput {
                         end: timeline_input.end,
                         min_view_beat: timeline_input.min_view_beat,
+                        min_seek_beat: timeline_input.min_seek_beat,
                         tracks: timeline_input.tracks,
                         sections: timeline_input.sections,
                         lyrics: timeline_input.lyrics,
@@ -1860,6 +1865,18 @@ mod tests {
 
     fn row_pos(x: f32) -> Pos2 {
         pos2(x, RULER_HEIGHT + ROW_HEIGHT / 2.0)
+    }
+
+    fn ruler_pos(x: f32) -> Pos2 {
+        pos2(x, RULER_HEIGHT / 2.0)
+    }
+
+    fn assert_seek(events: &[TimelineEvent], expected: f64) {
+        assert_eq!(events.len(), 1);
+        let TimelineEvent::Seek { beat } = events[0] else {
+            panic!("expected a seek event");
+        };
+        assert!((beat - expected).abs() < 1e-4, "{beat} != {expected}");
     }
 
     #[test]
@@ -2126,5 +2143,68 @@ mod tests {
             }]
         );
         assert!(state.creation_first.is_none());
+    }
+
+    #[test]
+    fn seek_uses_the_beat_at_zero_seconds_as_lower_bound() {
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        theme.install(&ctx);
+        let tracks: [Track; 0] = [];
+        let mut timeline_input = input(&tracks);
+        // bpm 172、offset 4 では、0秒は0拍より約11.47拍前。
+        let min_seek = -4.0 * 172.0 / 60.0;
+        timeline_input.bpm = 172.0;
+        timeline_input.offset = 4.0;
+        timeline_input.min_seek_beat = min_seek;
+        timeline_input.min_view_beat = min_seek - 1.0;
+        let view_start = min_seek - 1.0;
+        let mut state = TimelineState::default();
+        state.set_view(view_start, DEFAULT_PIXELS_PER_BEAT);
+        run_frame(&ctx, &theme, &mut state, &timeline_input, vec![]);
+        assert!((state.view_start() - view_start).abs() < 1e-9);
+
+        let x_at = |beat: f64| {
+            DEFAULT_LABEL_WIDTH + ((beat - view_start) * DEFAULT_PIXELS_PER_BEAT) as f32
+        };
+        let before_zero = ruler_pos(x_at(min_seek - 0.5));
+        let events = run_frame(
+            &ctx,
+            &theme,
+            &mut state,
+            &timeline_input,
+            vec![button(before_zero, true)],
+        );
+        assert_eq!(events, vec![TimelineEvent::Seek { beat: min_seek }]);
+        assert!(
+            run_frame(
+                &ctx,
+                &theme,
+                &mut state,
+                &timeline_input,
+                vec![button(before_zero, false)],
+            )
+            .is_empty()
+        );
+
+        let between = -5.0;
+        let events = run_frame(
+            &ctx,
+            &theme,
+            &mut state,
+            &timeline_input,
+            vec![button(ruler_pos(x_at(between)), true)],
+        );
+        assert_seek(&events, between);
+    }
+
+    #[test]
+    fn clamp_view_accepts_the_scroll_start_before_zero_seconds() {
+        let min_seek = -4.0 * 172.0 / 60.0;
+        let min_view = min_seek - 1.0;
+        let mut state = TimelineState::default();
+        state.set_view(-100.0, DEFAULT_PIXELS_PER_BEAT);
+        state.clamp_view(16.0, min_view, 8.0);
+        assert!((state.view_start() - min_view).abs() < 1e-9);
     }
 }
