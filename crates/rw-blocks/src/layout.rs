@@ -3279,7 +3279,7 @@ mod tests {
         assert_eq!(root.at, Pos2::ZERO);
 
         let first_index = slice.solid.indices[root.index_range.start as usize] as usize;
-        let vertex = slice.solid.vertices[vertex_index].pos;
+        let vertex = slice.solid.vertices[first_index].pos;
         let raw_vertex = pos2(vertex[0], vertex[1]);
         let solid_vertex = raw_vertex + slice.solid_offset;
         let shape_bounds = root.bounds.expand(4.0);

@@ -3641,16 +3641,26 @@ mod tests {
             r.abs_diff(er) <= 1 && g.abs_diff(eg) <= 1 && b.abs_diff(eb) <= 1
         };
         let mut fill_bounds = Rect::NOTHING;
+        let mut fill_clip = None;
         for clipped in &moved.shapes {
             if let egui::Shape::Mesh(mesh) = &clipped.shape {
                 for vertex in &mesh.vertices {
                     if close(vertex.color, primary) {
                         fill_bounds.extend_with(vertex.pos);
+                        fill_clip = Some(clipped.clip_rect);
                     }
                 }
             }
         }
         assert!(fill_bounds.is_positive(), "dragged block fill was not painted");
+        let fill_clip = fill_clip.expect("dragged block fill has a clip rect");
+        assert!(
+            fill_clip.left() >= screen.left() + 1.0
+                && fill_clip.top() >= screen.top() + 1.0
+                && fill_clip.right() <= screen.right() - 1.0
+                && fill_clip.bottom() <= screen.bottom() - 1.0,
+            "drag surface must clip inside the injection border: {fill_clip:?}"
+        );
         let text_center = moved
             .shapes
             .iter()
