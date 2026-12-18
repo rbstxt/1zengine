@@ -692,8 +692,9 @@ impl EditorApp {
             text_color,
         )
         .id(id)
-        .hint_text("Untitled")
-        .hint_color(self.theme.ui_white_dim)
+        .hint_text_styled("Untitled", TextStyle::gui(0.8 * rw_theme::REM).italic())
+        .hint_color(self.theme.menu_bar_foreground)
+        .hint_alpha(0.8)
         .hint_when_focused()
         .char_limit(100);
         let input = if focused {
