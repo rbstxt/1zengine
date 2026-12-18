@@ -62,6 +62,9 @@ jobs:
             name="$(basename "$f" .1z)"
             cargo run -p ez-build --example build -- "$f" "/tmp/ez-sb3/$name.sb3"
           done
+      - name: opcode の増減をまとめる
+        continue-on-error: true
+        run: python3 crates/ez-build/tests/sb3_opcodes.py /tmp/ez-base-sb3 /tmp/ez-sb3 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: 計測の題材の sb3 を残す
         if: always()
         uses: actions/upload-artifact@v4
