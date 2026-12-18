@@ -11,6 +11,8 @@ struct View {
     snap_text: f32,
     grid_workspace: vec4<f32>,
     grid_flyout: vec4<f32>,
+    solid_offset: vec2<f32>,
+    pad: vec2<f32>,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -87,7 +89,7 @@ struct VertexOutput {
             world_pos = position - normal * (max(extrude.y, 0.0) / px_per_wu);
         }
     }
-    let xy = (world_pos * view.zoom + view.pan) / view.size;
+    let xy = ((world_pos + view.solid_offset) * view.zoom + view.pan) / view.size;
     return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), color, aa);
 }
 

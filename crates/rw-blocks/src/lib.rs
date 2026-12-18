@@ -3553,6 +3553,121 @@ mod tests {
         }
     }
 
+    /// ドラッグ中の形と文字は、どのズームでも同じ画面変換で動く。
+    /// CPU描画の頂点は切り出し前の位置に焼かれているため、ここで実際の出力形を確かめる。
+    #[test]
+    fn dragged_block_shape_and_text_stay_together_when_zoomed() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::default();
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut options = editor.render_options().clone();
+        options.show_flyout = false;
+        editor.set_render_options(options);
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: r#"<xml>
+                <block id="if" type="control_if_else" x="240" y="360"/>
+            </xml>"#
+                .into(),
+        });
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut run = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(0.5),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.show(ui, &mut state, runtime, &theme),
+            )
+        };
+        let button = |at, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&mut editor, &mut runtime, vec![]).drop_without_applying_deltas();
+        editor.zoom_to(
+            editor.workspace_rect.center(),
+            editor.workspace_rect,
+            1.4,
+        );
+        editor.center_workspace(editor.workspace_rect);
+        run(&mut editor, &mut runtime, vec![]).drop_without_applying_deltas();
+
+        let block_at = editor.layout.block("if").expect("if block laid out").at;
+        let start = editor
+            .view(editor.workspace_rect)
+            .point(block_at + vec2(24.0, 12.0));
+        assert!(editor.workspace_rect.contains(start));
+        run(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        )
+        .drop_without_applying_deltas();
+        let end = start + vec2(260.0, 180.0);
+        let moved = run(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(end)],
+        );
+        assert!(editor.drag.is_some(), "drag did not start");
+
+        let primary = editor
+            .drag
+            .as_ref()
+            .and_then(|drag| drag.layout.block("if"))
+            .expect("dragged if block")
+            .measure
+            .colors[0];
+        let close = |color: Color32, expected: Color32| {
+            let [r, g, b, _] = color.to_srgba_unmultiplied();
+            let [er, eg, eb, _] = expected.to_srgba_unmultiplied();
+            r.abs_diff(er) <= 1 && g.abs_diff(eg) <= 1 && b.abs_diff(eb) <= 1
+        };
+        let mut fill_bounds = Rect::NOTHING;
+        for clipped in &moved.shapes {
+            if let egui::Shape::Mesh(mesh) = &clipped.shape {
+                for vertex in &mesh.vertices {
+                    if close(vertex.color, primary) {
+                        fill_bounds.extend_with(vertex.pos);
+                    }
+                }
+            }
+        }
+        assert!(fill_bounds.is_positive(), "dragged block fill was not painted");
+        let text_center = moved
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "if" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("dragged if label was not painted");
+        moved.drop_without_applying_deltas();
+        assert!(
+            fill_bounds.expand(4.0).contains(text_center),
+            "shape {fill_bounds:?} and label center {text_center:?} diverged"
+        );
+    }
+
     /// Bug #18: Backspace/Delete must play scratch-blocks' `disposeUiEffect`, so the stack visibly
     /// shrinks and slides down for 150 ms instead of vanishing in one frame.
     ///

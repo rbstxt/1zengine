@@ -351,6 +351,9 @@ pub(crate) struct Layout {
     pub bounds: Option<Rect>,
     pub(crate) block_index: FxHashMap<Id, (usize, usize)>,
     pub(crate) solid: Arc<SolidBatch>,
+    /// 共有した頂点を、文字や判定と同じ根を原点にした座標系へ移す量。
+    /// 切り出した塊では頂点だけが掴む前の位置に焼かれている。通常の配置では 0。
+    pub(crate) solid_offset: Vec2,
     pub(crate) text: Arc<TextScene>,
     pub(crate) fallback_images: Vec<ImageInstance>,
     spatial: SpatialGrid,
@@ -588,6 +591,7 @@ impl Layout {
 
     /// 連続するブロックの並びだけを切り出す。頂点は前回の配置と共有し、文字と画像だけ移す。
     /// 掴んだ塊を平行移動で描くためのもので、頂点の複製も再三角分割もしない。
+    /// 共有した頂点は掴む前の位置に残るので、描画では `solid_offset` を足す。
     pub(crate) fn slice_script(
         &self,
         script_idx: usize,
@@ -673,6 +677,7 @@ impl Layout {
             bounds: Some(bounds),
             block_index,
             solid: Arc::clone(&self.solid),
+            solid_offset: delta,
             text: Arc::new(text_scene),
             fallback_images,
             // ドラッグ中の配置は空間索引では探さないので作らない。
@@ -731,6 +736,7 @@ impl Layout {
             bounds: None,
             block_index: FxHashMap::with_capacity_and_hasher(block_count, Default::default()),
             solid: Arc::new(SolidBatch::default()),
+            solid_offset: Vec2::ZERO,
             text: Arc::new(TextScene::default()),
             fallback_images: Vec::new(),
             spatial: SpatialGrid::default(),
@@ -3251,6 +3257,75 @@ mod tests {
             "operator_round width {} is below MIN_BLOCK_X_OUTPUT",
             size.x
         );
+    }
+
+    #[test]
+    fn sliced_drag_geometry_shares_the_text_coordinate_transform() {
+        let layout = build_layout(
+            r#"<xml>
+                <block id="if" type="control_if_else" x="240" y="360"/>
+            </xml>"#,
+            Mode::Dark,
+            BlockTheme::Dark,
+        );
+        let source = layout.block("if").expect("if block laid out");
+        let origin_at = source.at;
+        assert!(origin_at.x >= 200.0 && origin_at.y >= 300.0);
+        let block_count = layout.scripts[0].blocks.len();
+        let slice = layout
+            .slice_script(0, 0..block_count, -origin_at.to_vec2(), 1.0)
+            .expect("contiguous script slices");
+        let root = slice.block("if").expect("sliced if block");
+        assert_eq!(root.at, Pos2::ZERO);
+
+        let first_index = slice.solid.indices[root.index_range.start as usize] as usize;
+        let vertex = slice.solid.vertices[vertex_index].pos;
+        let raw_vertex = pos2(vertex[0], vertex[1]);
+        let solid_vertex = raw_vertex + slice.solid_offset;
+        let shape_bounds = root.bounds.expand(4.0);
+        assert!(
+            shape_bounds.contains(solid_vertex),
+            "offset vertex {solid_vertex:?} must be inside {shape_bounds:?}"
+        );
+        assert!(
+            !shape_bounds.contains(raw_vertex),
+            "the unoffset source vertex would incorrectly pass: {raw_vertex:?}"
+        );
+        let run = slice.text.runs[root.run_range.clone()]
+            .first()
+            .expect("if label has a text run");
+        assert!(root.ink.expand(4.0).contains(run.world_pos));
+
+        for zoom in [0.675_f32, 1.0, 1.4, 2.0] {
+            let workspace_origin = pos2(200.0, 40.0);
+            let drag_at = pos2(75.0, 120.0);
+            let view = crate::render::View {
+                origin: workspace_origin + drag_at.to_vec2() * zoom,
+                zoom,
+            };
+            let screen_bounds = view.rect(root.bounds).expand((4.0 * zoom).max(2.0));
+            let shape_screen = view.point(solid_vertex);
+            let text_screen = view.point(run.world_pos);
+            assert!(
+                screen_bounds.contains(shape_screen),
+                "zoom {zoom}: shape vertex {shape_screen:?} outside {screen_bounds:?}"
+            );
+            assert!(
+                screen_bounds.contains(text_screen),
+                "zoom {zoom}: text {text_screen:?} outside {screen_bounds:?}"
+            );
+
+            let moved_at = drag_at + vec2(13.0, 17.0);
+            let moved_view = crate::render::View {
+                origin: workspace_origin + moved_at.to_vec2() * zoom,
+                zoom,
+            };
+            let expected = (moved_at - drag_at) * zoom;
+            let shape_delta = moved_view.point(solid_vertex) - shape_screen;
+            let text_delta = moved_view.point(run.world_pos) - text_screen;
+            assert!((shape_delta - expected).length() < 0.001);
+            assert!((text_delta - expected).length() < 0.001);
+        }
     }
 
     #[test]
