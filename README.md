@@ -12,7 +12,7 @@ Web版は <https://engine.1zworks.com> で公開します。
 
 ## できること
 
-- 起動するとSampleの作品が最初から開いています。`File` メニューの `Open sample` からいつでも開き直せます
+- 起動すると基礎のプロジェクト「1z Engine Base」が最初から開いています。`File` メニューの `Open sample` からいつでも開き直せます
 - `File` メニューからの `.1z` プロジェクトの読み込み（`Load from your computer`）と保存（`Save to your computer`）
 - 名前付き変数、関数、標準ブロックによる毎フレームの描画
 - Easingの曲線、タイムラインのキーフレーム、カメラの編集
@@ -72,4 +72,4 @@ cargo build --release -p ez-app --bin 1zengine
 
 ## ライセンス
 
-GPL-3.0-onlyです。[RustWarp](https://github.com/rbstxt/rustwarp) をもとにしていて、TurboWarpの scratch-gui、scratch-blocks、scratch-paint と Scratch Addons に由来するコードと素材を含みます。サンプルの題字は Geist Black（SIL Open Font License 1.1）の輪郭です。書体ファイルは同梱していません。
+GPL-3.0-onlyです。[RustWarp](https://github.com/rbstxt/rustwarp) をもとにしていて、TurboWarpの scratch-gui、scratch-blocks、scratch-paint と Scratch Addons に由来するコードと素材を含みます。

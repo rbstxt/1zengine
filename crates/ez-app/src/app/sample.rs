@@ -1,5 +1,4 @@
-//! メニューから開ける約10秒のサンプル作品。
-//! 中身は `tools/make_sample.py` が書いた `assets/sample.1z`。
+//! メニューから開ける基礎のプロジェクト。
 
 use ez_core::Project;
 
