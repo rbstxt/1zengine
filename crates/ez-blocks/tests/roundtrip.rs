@@ -775,6 +775,47 @@ fn optional_inputs_can_be_omitted_and_made_explicit() {
 }
 
 #[test]
+fn constant_output_indexes_are_shadow_inputs() {
+    let mut project = single_builtin_project(Builtin::Rotate, vec![]);
+    let Stmt::Builtin { outputs, .. } = &mut project.frame[0].stmt else {
+        unreachable!();
+    };
+    *outputs = vec![
+        output_at("table", Assign::Set),
+        Output {
+            to: Place {
+                var: "table".to_owned(),
+                index: Some(Box::new(read("score"))),
+            },
+            how: Assign::Set,
+        },
+    ];
+
+    let (roundtrip, _, workspace) = roundtrip(&project);
+    assert_eq!(roundtrip, project);
+    let block = workspace
+        .blocks
+        .values()
+        .find(|block| block.opcode.starts_with("ez_builtin_rotate_"))
+        .expect("Rotate2D がある");
+    let constant = block.inputs.get("OUTINDEX0").expect("添字の入力がある");
+    assert!(constant.active.is_none());
+    let shadow = constant.shadow.as_ref().expect("定数は入力欄として置く");
+    assert!(workspace.blocks[shadow].shadow);
+    assert_eq!(workspace.blocks[shadow].fields["NUM"].text, "2");
+    let expression = block
+        .inputs
+        .get("OUTINDEX1")
+        .expect("2つ目の添字の入力がある");
+    let fallback = expression
+        .shadow
+        .as_ref()
+        .expect("式を外しても添字 1 に戻る");
+    assert_eq!(workspace.blocks[fallback].fields["NUM"].text, "1");
+    assert!(expression.active.is_some());
+}
+
+#[test]
 fn system_calls_are_hidden_and_preserved() {
     let project = sample_project();
     let document = document_for_project(&project, &BTreeMap::new());

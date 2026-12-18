@@ -3794,7 +3794,7 @@ impl Editor {
         let active_zoom = active_view.zoom;
         let is_shadow = block.shadow;
         let inline_is_round = placed.map_or(is_shadow, |p| {
-            is_shadow && p.measure.outline.shape == definitions::Shape::Round
+            p.measure.outline.shape == definitions::Shape::Round
         });
         let inline_border_color = if block.shadow {
             parent_placed
@@ -6367,7 +6367,8 @@ fn fill_polygon(painter: &Painter, polygon: &[Pos2], color: Color32) {
 /// Compute the screen-space rect for an inline text/number field editor matching
 /// `scratch-blocks`'s `FieldTextInput.resizeEditor_` (`field_textinput.js:495-530`)
 /// and RustWarp's `layout.rs` pill metrics.
-fn inline_pill_rect(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inline_pill_rect(
     base_rect: Rect,
     text_width: f32,
     zoom: f32,
@@ -6375,36 +6376,27 @@ fn inline_pill_rect(
     rtl: bool,
     is_shadow: bool,
     has_arrow: bool,
+    shape_scale: rw_addons::theme::ShapeScale,
 ) -> Rect {
     let zoom = zoom.max(0.05);
-    // Match `layout.rs` field sizing (`scratch-blocks/core/block_render_svg_vertical.js:45,69,336,342,360`):
-    //   base = text_width + EDITABLE_FIELD_PADDING (6wu);
-    //   field_width = base.max(FIELD_WIDTH (24wu));
-    //   pill_w = (field_width + arrow + 2 * PADDING (16wu)).max(min_edit_w)
-    // Add small caret breathing room (GRID_UNIT = 4wu) so the cursor never clips or scrolls early.
-    let editable_pad = geometry::EDITABLE_FIELD_PADDING * zoom;
-    let caret_room = geometry::GRID_UNIT * zoom;
-    let min_field_w = geometry::FIELD_WIDTH * zoom;
-    let arrow_w = if has_arrow {
-        (geometry::DROPDOWN_ARROW_PADDING + geometry::FIELD_DROPDOWN_ARROW_SIZE) * zoom
+    let metrics = geometry::BlockMetrics::from(shape_scale);
+    // 本家は入力するたびにブロックを再配置し、編集欄をそのブロック幅に合わせる
+    // (scratch-blocks/core/field.js:664-689, core/field_textinput.js:475-508)。
+    let text_world = text_width / zoom;
+    let arrow_world = if has_arrow {
+        metrics.dropdown_arrow_padding + geometry::FIELD_DROPDOWN_ARROW_SIZE
     } else {
         0.0
     };
-    let outer_pad = if is_shadow {
-        2.0 * geometry::PADDING * zoom
+    let base_world = text_world + metrics.editable_field_padding + arrow_world;
+    let width_world = if is_shadow {
+        (base_world + 2.0 * metrics.padding).max(metrics.shadow_width)
     } else {
-        0.0
+        // 影でない文字欄には箱があり、両側に BOX_FIELD_PADDING が入る
+        // (scratch-blocks/core/field_textinput.js:120-139, core/field.js:478-497)。
+        (base_world + 2.0 * metrics.box_field_padding).max(metrics.field_width_min_edit)
     };
-    // Shadow outputs use MIN_BLOCK_X_SHADOW_OUTPUT (40wu); standalone text fields use FIELD_WIDTH_MIN_EDIT (32wu)
-    // (scratch-blocks/core/block_render_svg_vertical.js:69,360; field_textinput.js:504).
-    let min_pill_w = if is_shadow {
-        geometry::SHADOW_WIDTH * zoom
-    } else {
-        geometry::FIELD_WIDTH_MIN_EDIT * zoom
-    };
-    let measured_w =
-        ((text_width + editable_pad + caret_room).max(min_field_w) + arrow_w + outer_pad)
-            .max(min_pill_w);
+    let measured_w = width_world * zoom;
 
     // Never shrink narrower than `base_rect` so the opaque pill always completely covers the
     // underlying static block text (zero double-drawn ghost text underneath while backspacing).
@@ -6489,10 +6481,17 @@ fn show_inline_field_editor(
         size: (world_text_style.size * zoom).max(1.0),
         ..world_text_style
     };
-    let text_w = rw_theme::text::measure_width(ui.ctx(), value, screen_text_style);
+    let display_value = layout::block_field_display_text(value);
+    let text_w = rw_theme::text::measure_width(ui.ctx(), &display_value, screen_text_style);
     let rtl = rw_i18n::is_rtl();
     let has_arrow = arg.kind == "field_numberdropdown";
-    let pill_rect = inline_pill_rect(base_rect, text_w, zoom, bounds, rtl, is_shadow, has_arrow);
+    let shape_scale = settings.map_or(
+        rw_addons::theme::ShapeScale::DEFAULT,
+        rw_addons::SettingsStore::shape_scale,
+    );
+    let pill_rect = inline_pill_rect(
+        base_rect, text_w, zoom, bounds, rtl, is_shadow, has_arrow, shape_scale,
+    );
     let corner_radius = inline_corner_radius(pill_rect.height(), zoom, is_round);
     // scratch-blocks/core/css.js:750 (`box-shadow: 0px 0px 0px 4px $colour_fieldShadow`)
     let glow_spread = geometry::GRID_UNIT * zoom;
@@ -7597,41 +7596,55 @@ mod tests {
         let base = Rect::from_min_size(pos2(200.0, 150.0), vec2(40.0, 32.0));
 
         // Short / empty text never shrinks below base_rect (covers static field text cleanly).
-        let empty_rect = inline_pill_rect(base, 0.0, 1.0, bounds, false, true, false);
+        let empty_rect = inline_pill_rect(base, 0.0, 1.0, bounds, false, true, false, rw_addons::theme::ShapeScale::DEFAULT);
         assert_eq!(empty_rect.width(), geometry::SHADOW_WIDTH);
         assert_eq!(empty_rect.height(), geometry::SHADOW_HEIGHT);
 
         // Standalone non-shadow field uses FIELD_WIDTH_MIN_EDIT (32wu) minimum width.
         let standalone_base = Rect::from_min_size(pos2(200.0, 150.0), vec2(24.0, 32.0));
-        let standalone = inline_pill_rect(standalone_base, 0.0, 1.0, bounds, false, false, false);
+        let standalone = inline_pill_rect(standalone_base, 0.0, 1.0, bounds, false, false, false, rw_addons::theme::ShapeScale::DEFAULT);
         assert_eq!(standalone.width(), geometry::FIELD_WIDTH_MIN_EDIT);
 
-        // field_numberdropdown adds DROPDOWN_ARROW_PADDING + FIELD_DROPDOWN_ARROW_SIZE (20wu).
-        let with_arrow = inline_pill_rect(base, 12.0, 1.0, bounds, false, true, true);
-        let without_arrow = inline_pill_rect(base, 12.0, 1.0, bounds, false, true, false);
+        // field_numberdropdown の矢印は 20wu だが、矢印なしの短い欄は最小幅に張り付くので、
+        // 外側の差は 14wu になる。
+        let with_arrow = inline_pill_rect(base, 12.0, 1.0, bounds, false, true, true, rw_addons::theme::ShapeScale::DEFAULT);
+        let without_arrow = inline_pill_rect(base, 12.0, 1.0, bounds, false, true, false, rw_addons::theme::ShapeScale::DEFAULT);
         assert!(
-            (with_arrow.width() - without_arrow.width() - 20.0).abs() < 1e-3,
+            (with_arrow.width() - without_arrow.width() - 14.0).abs() < 1e-3,
             "with_arrow={} without_arrow={}",
             with_arrow.width(),
             without_arrow.width()
         );
 
+        // 影でない文字欄は文字幅 + 6wu + 両側の箱 padding 16wu。
+        let standalone_long = inline_pill_rect(
+            standalone_base,
+            12.0,
+            1.0,
+            bounds,
+            false,
+            false,
+            false,
+            rw_addons::theme::ShapeScale::DEFAULT,
+        );
+        assert!((standalone_long.width() - 34.0).abs() < 1e-3);
+
         // Longer typed text expands rightward in LTR while keeping exact top/bottom & left.
-        let long_rect = inline_pill_rect(base, 120.0, 1.0, bounds, false, true, false);
+        let long_rect = inline_pill_rect(base, 120.0, 1.0, bounds, false, true, false, rw_addons::theme::ShapeScale::DEFAULT);
         assert_eq!(long_rect.left(), base.left());
         assert_eq!(long_rect.top(), base.top());
         assert_eq!(long_rect.height(), base.height());
         assert!(long_rect.width() > base.width());
 
         // In RTL mode, expanding keeps the right edge anchored.
-        let rtl_rect = inline_pill_rect(base, 120.0, 1.0, bounds, true, true, false);
+        let rtl_rect = inline_pill_rect(base, 120.0, 1.0, bounds, true, true, false, rw_addons::theme::ShapeScale::DEFAULT);
         assert_eq!(rtl_rect.right(), base.right());
         assert!(rtl_rect.width() > base.width());
 
         // Scales proportionally across the full scratch-blocks zoom range (0.3 ..= 3.0).
         for zoom in [0.3_f32, 0.675, 1.0, 2.0, 3.0] {
             let base_z = Rect::from_min_size(pos2(200.0, 150.0), vec2(40.0 * zoom, 32.0 * zoom));
-            let long_z = inline_pill_rect(base_z, 120.0 * zoom, zoom, bounds, false, true, false);
+            let long_z = inline_pill_rect(base_z, 120.0 * zoom, zoom, bounds, false, true, false, rw_addons::theme::ShapeScale::DEFAULT);
             assert!(
                 (long_z.width() - long_rect.width() * zoom).abs() < 1e-2,
                 "zoom={zoom}: got {}, expected {}",
@@ -7759,7 +7772,7 @@ mod tests {
                 let style = TextStyle::gui(geometry::FIELD_TEXT_FONT_SIZE * zoom);
                 for value in ["4", "0", "-", "."] {
                     let text_w = rw_theme::text::measure_width(ui.ctx(), value, style);
-                    let pill = inline_pill_rect(base, text_w, zoom, bounds, false, true, false);
+                    let pill = inline_pill_rect(base, text_w, zoom, bounds, false, true, false, rw_addons::theme::ShapeScale::DEFAULT);
                     // A one-digit value never shrinks below the shadow minimum, and the pill still
                     // covers the static field text underneath.
                     assert!(pill.width() >= base.width() - 1e-3, "zoom {zoom} {value}");

@@ -2505,18 +2505,12 @@ impl Measure {
                         // (scratch-blocks/core/block_render_svg_vertical.js:1014-1027)。
                         let field_width = if color {
                             m.shadow_width.max(m.field_width)
-                        } else if menu && input_text {
-                            // field_numberdropdown / field_textdropdown: text pill + dropdown arrow
-                            // (scratch-blocks/core/field_textdropdown.js:76)
-                            (base + arrow).max(m.field_width)
-                        } else if input_text && !boxed {
-                            base.max(m.field_width)
                         } else {
+                            // 本家の FIELD_WIDTH は欄そのものの最小幅ではなく、影の中で短い文字を
+                            // 中央へ寄せる境界。幅は文字と矢印と箱の padding だけで決まる
+                            // (scratch-blocks/core/field.js:447-497)。
                             base + arrow + box_padding
                         };
-                        if input_text && !menu && shadow_field && row.inline.len() == 1 {
-                            x = x.max((SHADOW_WIDTH - field_width) / 2.0);
-                        }
                         let field_left = x;
                         if text_box {
                             decorations.push(Visual::Separator {
@@ -2551,7 +2545,14 @@ impl Measure {
                             text: display.into_owned(),
                             // scratch-blocks/core/field.js:251, block_render_svg_vertical.js:378
                             at: pos2(
-                                field_left + (field_width - text_width - arrow) / 2.0,
+                                field_left
+                                    + (if input_text && !menu && shadow_field {
+                                        field_width.max(m.field_width)
+                                    } else {
+                                        field_width
+                                    } - text_width
+                                        - arrow)
+                                        / 2.0,
                                 cy + FIELD_TOP_PADDING,
                             ),
                             size: text_style.size,
@@ -2819,7 +2820,7 @@ pub(crate) fn block_field_direction(opcode: &str, rtl: bool) -> TextDirection {
     }
 }
 
-fn block_field_display_text(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn block_field_display_text(text: &str) -> std::borrow::Cow<'_, str> {
     // scratch-blocks/core/field.js:715-730 measures and renders the text after replacing
     // ECMAScript whitespace with NBSP, including the placeholder for an empty field.
     const NBSP: char = '\u{00A0}';

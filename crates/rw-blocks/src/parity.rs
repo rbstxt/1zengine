@@ -3,17 +3,18 @@
 //! `tools/block-parity` がこの JSON から同じブロックを Scratch Blocks に組ませ、外形、欄、
 //! 文字、色を比べる。寸法はワークスペース単位で、拡大率を掛ける前の値。
 
-use egui::{Color32, Context, Pos2, Rect};
+use egui::{Color32, Context, Pos2, Rect, vec2};
 use rw_theme::Theme;
 use serde_json::{Value, json};
 
 use crate::{
     definitions::{Definitions, Palette, Shape, definition, load_extensions},
     layout::{
-        Layout, Token, Visual, block_text_style, ez_checkbox_input, is_menu, permits_boolean_only,
-        resolve_menu_label, rows, text_width,
+        Layout, Token, Visual, block_field_display_text, block_text_style, ez_checkbox_input,
+        is_menu, permits_boolean_only, resolve_menu_label, rows, text_width,
     },
     model::Workspace,
+    widgets::inline_pill_rect,
 };
 
 fn hex(color: Color32) -> String {
@@ -135,6 +136,45 @@ pub fn layout_report(
                 Visual::Matrix { .. } => {}
             }
         }
+        let editors = measure
+            .fields
+            .iter()
+            .filter(|hit| {
+                matches!(
+                    hit.arg.kind.as_str(),
+                    "field_input" | "field_number" | "field_numberdropdown"
+                )
+            })
+            .map(|hit| {
+                let value = block
+                    .fields
+                    .get(&hit.arg.name)
+                    .map(|field| field.text.clone())
+                    .unwrap_or_else(|| hit.arg.default_value());
+                let display = block_field_display_text(&value);
+                let width = text_width(
+                    ctx,
+                    &display,
+                    crate::geometry::FIELD_TEXT_FONT_SIZE,
+                );
+                let base = if block.shadow {
+                    measure.outline.bounds()
+                } else {
+                    hit.rect
+                };
+                let rect = inline_pill_rect(
+                    base,
+                    width,
+                    1.0,
+                    Rect::from_min_size(Pos2::ZERO, vec2(10_000.0, 10_000.0)),
+                    false,
+                    block.shadow,
+                    hit.arg.kind == "field_numberdropdown",
+                    rw_addons::theme::ShapeScale::DEFAULT,
+                );
+                json!({"name": hit.arg.name, "rect": rect_json(rect)})
+            })
+            .collect::<Vec<_>>();
         let next = block
             .next
             .as_ref()
@@ -178,6 +218,7 @@ pub fn layout_report(
             "swatches": swatches,
             "checkboxes": checkboxes,
             "images": images,
+            "editors": editors,
             "empty": measure.empty.iter().map(|(outline, at)| json!({
                 "rect": rect_json(Rect::from_min_size(Pos2::ZERO + *at, outline.size)),
                 "fill": hex(measure.empty_color),

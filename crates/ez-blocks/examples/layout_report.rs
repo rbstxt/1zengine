@@ -286,6 +286,25 @@ fn every_block(base: &Project) -> Project {
     project
 }
 
+/// 値の入力欄だけを確かめるワークスペース。プロジェクト上は空の数値を表せないので、
+/// 編集で空にした状態と同じ XML を直接用意する。
+const FIELD_CASES_XML: &str = r#"<xml>
+<block type="ez_binary_add" id="fields-empty" x="40" y="40">
+<value name="A"><shadow type="math_number" id="fields-empty-num"><field name="NUM"></field></shadow></value>
+<value name="B"><shadow type="text" id="fields-empty-text"><field name="TEXT"></field></shadow></value>
+</block>
+<block type="ez_binary_add" id="fields-nested" x="240" y="40">
+<value name="A"><shadow type="math_number" id="fields-nested-a"><field name="NUM">-200</field></shadow></value>
+<value name="B">
+<shadow type="math_number" id="fields-nested-bs"><field name="NUM">1</field></shadow>
+<block type="ez_binary_mul" id="fields-nested-op">
+<value name="A"><shadow type="math_number" id="fields-nested-ba"><field name="NUM">4</field></shadow></value>
+<value name="B"><shadow type="math_number" id="fields-nested-bb"><field name="NUM">300</field></shadow></value>
+</block>
+</value>
+</block>
+</xml>"#;
+
 /// パレットのブロックだけを縦に並べたワークスペースにする。
 fn palette_xml(document: &WorkspaceDocument) -> String {
     let mut xml = String::from("<xml>");
@@ -345,6 +364,13 @@ fn main() {
                 &palette_xml(&document),
                 &document.definitions_json,
             );
+            if label == "every" {
+                add(
+                    format!("{label} fields"),
+                    FIELD_CASES_XML,
+                    &document.definitions_json,
+                );
+            }
         }
     });
     full.textures_delta.clear();
