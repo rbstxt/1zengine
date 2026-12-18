@@ -155,9 +155,11 @@ fn paint_accent(ui: &Ui, rect: Rect, accent: Accent, tint: Option<Color32>) {
         // The derived SVG includes the border and clips the stripes to its inner edge.
         let (key, svg) = icon_svg!("components/menu-bar/tw-accent-rainbow-swatch.svg");
         if !super::browser_icon::paint(ui, key, svg, outer, tint) {
-            egui::Image::new(rw_theme::gui_asset!("components/menu-bar/tw-accent-rainbow-swatch.svg"))
-                .tint(tint.unwrap_or(Color32::WHITE))
-                .paint_at(ui, outer);
+            egui::Image::new(rw_theme::gui_asset!(
+                "components/menu-bar/tw-accent-rainbow-swatch.svg"
+            ))
+            .tint(tint.unwrap_or(Color32::WHITE))
+            .paint_at(ui, outer);
         }
         return;
     }
@@ -189,12 +191,7 @@ pub(crate) fn accent_color(accent: Accent) -> Color32 {
 /// components/menu-bar/settings-menu.css:42-48 の `.expand-caret`）を回転させた `<img>`
 /// なので、同じ SVG を同じ角度でブラウザにラスタライズさせる。ブラウザ経路が使えない
 /// ときだけ、同じ外形（幅 5・高さ 8・中心 `center`）の三角形で代替する。
-pub(crate) fn paint_submenu_caret(
-    ui: &egui::Ui,
-    center: egui::Pos2,
-    color: Color32,
-    rtl: bool,
-) {
+pub(crate) fn paint_submenu_caret(ui: &egui::Ui, center: egui::Pos2, color: Color32, rtl: bool) {
     // `.expand-caret` の `<img>` は 8×5 のレイアウトボックスを持ち、回転しても
     // transform-origin は中心（既定値 `50% 50%`）なので視覚的な中心は変わらない。
     let rect = Rect::from_center_size(center, egui::vec2(8.0, 5.0));
@@ -218,9 +215,6 @@ pub(crate) fn paint_submenu_caret(
             egui::pos2(center.x + half_w, center.y),
         ]
     };
-    ui.painter().add(egui::Shape::convex_polygon(
-        pts,
-        color,
-        egui::Stroke::NONE,
-    ));
+    ui.painter()
+        .add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
 }

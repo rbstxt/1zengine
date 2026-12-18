@@ -311,7 +311,11 @@ impl Outline {
                 -DEFINE_HAT_CORNER_RADIUS
             }
         } else if self.shape == Shape::Hat {
-            if self.cat_ears.is_some() { CAT_HAT_TOP } else { -HAT_PEAK }
+            if self.cat_ears.is_some() {
+                CAT_HAT_TOP
+            } else {
+                -HAT_PEAK
+            }
         } else {
             0.0
         };
@@ -359,9 +363,7 @@ impl Outline {
                 let inset = (point.y - r).abs();
                 point.x >= inset && point.x <= w - inset
             }
-            Shape::Square => {
-                point.x >= 0.0 && point.x <= w && point.y >= 0.0 && point.y <= h
-            }
+            Shape::Square => point.x >= 0.0 && point.x <= w && point.y >= 0.0 && point.y <= h,
             _ => {
                 if point.x < 0.0 || point.x > w {
                     return false;
@@ -545,14 +547,7 @@ impl Outline {
             let edge = mouth.edge;
             let mc = corner.min(mouth.height * 0.5);
             if mc > 0.01 {
-                arc(
-                    path,
-                    pos2(w - mc, y - mc),
-                    mc,
-                    0.0,
-                    FRAC_PI_2,
-                    self.flatten,
-                );
+                arc(path, pos2(w - mc, y - mc), mc, 0.0, FRAC_PI_2, self.flatten);
             } else {
                 path.push(pos2(w, y));
             }
@@ -944,7 +939,10 @@ pub(crate) fn push_rounded_rect(
     if !rect.is_positive() {
         return;
     }
-    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
+    let r = radius
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5)
+        .max(0.0);
     scratch.path.clear();
     if r <= 0.01 {
         scratch.path.extend_from_slice(&[
@@ -1020,7 +1018,8 @@ pub(crate) fn push_dropdown_arrow(
     // contain inside the field's 12x12 arrow box (scratch-blocks core/field_dropdown.js:125-134).
     // Outer shadow: `<g opacity="0.1" fill="#231f20">`; inner path tinted to match block text
     // color (white by default, #000 under High Contrast, #575E75 on light textField).
-    let shadow_col = Color32::from_rgba_unmultiplied(0x23, 0x1f, 0x20, (25.5 * opacity).round() as u8);
+    let shadow_col =
+        Color32::from_rgba_unmultiplied(0x23, 0x1f, 0x20, (25.5 * opacity).round() as u8);
     triangulate_chevron(
         &dropdown_arrow_path(rect, true, flatten),
         shadow_col,
@@ -1116,8 +1115,20 @@ fn dropdown_arrow_outline(path: &mut Vec<Pos2>, steps: usize, shadow: bool) {
         svg_arc(path, 2.42, 2.42, false, true, pos2(0.0, 2.44), steps);
         svg_arc(path, 2.48, 2.48, false, true, pos2(0.71, 0.71), steps);
         // The `C…S…` pair is the glyph's shallow top curve; sample it at the arcs' chord count.
-        cubic_steps(path, pos2(1.0, 0.47), pos2(1.43, 0.0), pos2(6.36, 0.0), steps);
-        cubic_steps(path, pos2(11.29, 0.0), pos2(11.75, 0.46), pos2(12.0, 0.71), steps);
+        cubic_steps(
+            path,
+            pos2(1.0, 0.47),
+            pos2(1.43, 0.0),
+            pos2(6.36, 0.0),
+            steps,
+        );
+        cubic_steps(
+            path,
+            pos2(11.29, 0.0),
+            pos2(11.75, 0.46),
+            pos2(12.0, 0.71),
+            steps,
+        );
         svg_arc(path, 2.44, 2.44, false, true, pos2(12.71, 2.44), steps);
     } else {
         // M6.36,7.79 a1.43,1.43 0 0 1 -1,-0.42 L1.42,3.45 a1.44,1.44 0 0 1 0,-2
@@ -1127,7 +1138,13 @@ fn dropdown_arrow_outline(path: &mut Vec<Pos2>, steps: usize, shadow: bool) {
         svg_arc(path, 1.43, 1.43, false, true, pos2(5.36, 7.37), steps);
         path.push(pos2(1.42, 3.45));
         svg_arc(path, 1.44, 1.44, false, true, pos2(1.42, 1.45), steps);
-        cubic_steps(path, pos2(1.98, 0.89), pos2(10.73, 0.89), pos2(11.29, 1.45), steps);
+        cubic_steps(
+            path,
+            pos2(1.98, 0.89),
+            pos2(10.73, 0.89),
+            pos2(11.29, 1.45),
+            steps,
+        );
         svg_arc(path, 1.44, 1.44, false, true, pos2(11.29, 3.45), steps);
         path.push(pos2(7.37, 7.37));
         svg_arc(path, 1.43, 1.43, false, true, pos2(6.36, 7.79), steps);
@@ -1163,18 +1180,21 @@ fn svg_arc(
     } else {
         (rx, ry)
     };
-    let numerator = (rx * rx * ry * ry - rx * rx * half.y * half.y - ry * ry * half.x * half.x)
-        .max(0.0);
+    let numerator =
+        (rx * rx * ry * ry - rx * rx * half.y * half.y - ry * ry * half.x * half.x).max(0.0);
     let denominator = rx * rx * half.y * half.y + ry * ry * half.x * half.x;
     let sign = if large_arc == sweep { -1.0 } else { 1.0 };
     let factor = sign * (numerator / denominator).sqrt();
-    let center_offset = vec2(
-        factor * rx * half.y / ry,
-        -factor * ry * half.x / rx,
-    );
+    let center_offset = vec2(factor * rx * half.y / ry, -factor * ry * half.x / rx);
     let center = (from.to_vec2() + to.to_vec2()) * 0.5 + center_offset;
-    let u = vec2((half.x - center_offset.x) / rx, (half.y - center_offset.y) / ry);
-    let v = vec2((-half.x - center_offset.x) / rx, (-half.y - center_offset.y) / ry);
+    let u = vec2(
+        (half.x - center_offset.x) / rx,
+        (half.y - center_offset.y) / ry,
+    );
+    let v = vec2(
+        (-half.x - center_offset.x) / rx,
+        (-half.y - center_offset.y) / ry,
+    );
     let start = u.y.atan2(u.x);
     let mut sweep_angle = (u.x * v.y - u.y * v.x).atan2(u.x * v.x + u.y * v.y);
     if !sweep && sweep_angle > 0.0 {
@@ -1238,11 +1258,13 @@ fn triangulate_convex_fan(
         count += 1;
     }
     if count >= 3
-        && (pos2(vertices[base as usize].pos[0], vertices[base as usize].pos[1])
-            - pos2(
-                vertices[(base + count - 1) as usize].pos[0],
-                vertices[(base + count - 1) as usize].pos[1],
-            ))
+        && (pos2(
+            vertices[base as usize].pos[0],
+            vertices[base as usize].pos[1],
+        ) - pos2(
+            vertices[(base + count - 1) as usize].pos[0],
+            vertices[(base + count - 1) as usize].pos[1],
+        ))
         .length_sq()
             < 1e-6
     {
@@ -1476,7 +1498,12 @@ fn triangulate_block_fill(
             );
         }
         if outline.shape.previous() {
-            notch(&mut scratch.top, pos2(NOTCH_START_PADDING, 0.0), 1.0, flatten);
+            notch(
+                &mut scratch.top,
+                pos2(NOTCH_START_PADDING, 0.0),
+                1.0,
+                flatten,
+            );
         }
         arc(
             &mut scratch.top,
@@ -1742,8 +1769,16 @@ fn emit_monotone_band(
     let mut prev_bot = base + 1;
 
     while x < x_max - 1e-5 {
-        let next_t = if ti + 1 < top.len() { top[ti + 1].x } else { x_max };
-        let next_b = if bi + 1 < bot.len() { bot[bi + 1].x } else { x_max };
+        let next_t = if ti + 1 < top.len() {
+            top[ti + 1].x
+        } else {
+            x_max
+        };
+        let next_b = if bi + 1 < bot.len() {
+            bot[bi + 1].x
+        } else {
+            x_max
+        };
         let next_x = next_t.min(next_b).min(x_max);
 
         // Advance indices whose x <= next_x
@@ -1781,10 +1816,7 @@ fn emit_monotone_band(
                 color,
             });
             let cur_bot = cur_top + 1;
-            indices.extend_from_slice(&[
-                prev_top, cur_top, cur_bot,
-                prev_top, cur_bot, prev_bot,
-            ]);
+            indices.extend_from_slice(&[prev_top, cur_top, cur_bot, prev_top, cur_bot, prev_bot]);
             prev_top = cur_top;
             prev_bot = cur_bot;
             x = next_x;
@@ -1962,14 +1994,7 @@ fn triangulate_earclip(
     }
 }
 
-fn arc(
-    path: &mut Vec<Pos2>,
-    center: Pos2,
-    radius: f32,
-    start: f32,
-    end: f32,
-    flatten: Flatten,
-) {
+fn arc(path: &mut Vec<Pos2>, center: Pos2, radius: f32, start: f32, end: f32, flatten: Flatten) {
     let segments = flatten.arc_segments(radius, end - start);
     for segment in 0..=segments {
         let angle = start + (end - start) * segment as f32 / segments as f32;
@@ -2125,14 +2150,7 @@ fn notch(path: &mut Vec<Pos2>, at: Pos2, direction: f32, flatten: Flatten) {
     notch_scaled(path, at, direction, 1.0, 1.0, flatten);
 }
 
-fn notch_scaled(
-    path: &mut Vec<Pos2>,
-    at: Pos2,
-    direction: f32,
-    p: f32,
-    n: f32,
-    flatten: Flatten,
-) {
+fn notch_scaled(path: &mut Vec<Pos2>, at: Pos2, direction: f32, p: f32, n: f32, flatten: Flatten) {
     path.push(at);
     if n.abs() < 1e-4 {
         path.push(at + vec2(NOTCH_PATH_SPAN * p * direction, 0.0));
@@ -2140,9 +2158,21 @@ fn notch_scaled(
     }
     let point = |x: f32, y: f32| at + vec2(x * p * direction, y * n);
     // NOTCH_PATH_LEFT (scratch-blocks/core/block_render_svg_vertical.js:161-169)
-    cubic(path, point(2.0, 0.0), point(3.0, 1.0), point(4.0, 2.0), flatten);
+    cubic(
+        path,
+        point(2.0, 0.0),
+        point(3.0, 1.0),
+        point(4.0, 2.0),
+        flatten,
+    );
     path.push(point(8.0, 6.0));
-    cubic(path, point(9.0, 7.0), point(10.0, 8.0), point(12.0, 8.0), flatten);
+    cubic(
+        path,
+        point(9.0, 7.0),
+        point(10.0, 8.0),
+        point(12.0, 8.0),
+        flatten,
+    );
     path.push(point(24.0, 8.0));
     cubic(
         path,
@@ -2308,8 +2338,14 @@ mod tests {
             &mut scratch,
         );
         assert_eq!(idxs.len() % 3, 0);
-        let inset = verts.iter().filter(|v| v.extrude[0] == AA_FILL_INSET).count();
-        let fringe = verts.iter().filter(|v| v.extrude[0] == AA_FILL_FRINGE).count();
+        let inset = verts
+            .iter()
+            .filter(|v| v.extrude[0] == AA_FILL_INSET)
+            .count();
+        let fringe = verts
+            .iter()
+            .filter(|v| v.extrude[0] == AA_FILL_FRINGE)
+            .count();
         let stroke = verts
             .iter()
             .filter(|v| v.extrude[0].abs() < 50.0 && v.extrude[0] != 0.0)
@@ -2356,7 +2392,11 @@ mod tests {
         assert_eq!(fill_inset_px(48.0, Flatten::CANONICAL), 1.0);
         // The stroke ring must stay in the stroke role on both sides (`extrude.x` is +-width), so
         // the fill sentinels must stay clear of any stroke width the shader could see.
-        assert!(verts.iter().any(|v| v.extrude[0] < -0.5 && v.extrude[0] > -50.0));
+        assert!(
+            verts
+                .iter()
+                .any(|v| v.extrude[0] < -0.5 && v.extrude[0] > -50.0)
+        );
         assert!(AA_FILL_INSET < -50.0 && AA_FILL_FRINGE < -150.0);
     }
 
@@ -2391,7 +2431,11 @@ mod tests {
             .iter()
             .filter(|v| v.extrude[0] != 0.0 && v.extrude[0].abs() < 50.0)
             .collect();
-        assert!(!ring.is_empty() && ring.len() % 4 == 0, "ring verts {}", ring.len());
+        assert!(
+            !ring.is_empty() && ring.len() % 4 == 0,
+            "ring verts {}",
+            ring.len()
+        );
         let stroke_rgba = stroke.to_array();
         for quad in ring.chunks(4) {
             assert_eq!(quad[0].extrude, [1.0, 1.0]);
@@ -2433,9 +2477,9 @@ mod tests {
         );
         // The statement spine carries the block's left outline edge and the mouth's inner wall.
         assert!(
-            verts
-                .iter()
-                .any(|v| v.extrude[0] == AA_FILL_INSET && v.normal == [-1.0, 0.0] && v.pos[0].abs() < 1e-3),
+            verts.iter().any(|v| v.extrude[0] == AA_FILL_INSET
+                && v.normal == [-1.0, 0.0]
+                && v.pos[0].abs() < 1e-3),
             "spine left edge must inset inwards"
         );
         assert!(
@@ -2493,7 +2537,8 @@ mod tests {
                 worst = worst.max(sagitta);
             }
             assert!(
-                worst <= FLATTEN_TOLERANCE_PX * Flatten::BUCKET_RATIO * Flatten::BUCKET_RATIO + 1e-3,
+                worst
+                    <= FLATTEN_TOLERANCE_PX * Flatten::BUCKET_RATIO * Flatten::BUCKET_RATIO + 1e-3,
                 "zoom {zoom} ppp {ppp}: chord error {worst:.3} device px exceeds the tolerance"
             );
             // More zoom must never coarsen the arc: the chord count is monotonic in px_per_wu.
@@ -2554,21 +2599,112 @@ mod tests {
     #[test]
     fn analytic_triangulation_covers_all_block_shapes_with_valid_triangles() {
         let shapes = [
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Stack, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: Some(CatEars::Up), flatten: Flatten::CANONICAL },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Cap, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
-            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
-            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: Some(CatEars::Up), flatten: Flatten::CANONICAL },
-            Outline { size: vec2(80.0, 40.0), shape: Shape::Round, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
-            Outline { size: vec2(80.0, 40.0), shape: Shape::Boolean, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
-            Outline { size: vec2(80.0, 32.0), shape: Shape::Square, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
+            Outline {
+                size: vec2(120.0, 48.0),
+                shape: Shape::Stack,
+                mouths: vec![],
+                define_hat: false,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: None,
+                flatten: Flatten::CANONICAL,
+            },
+            Outline {
+                size: vec2(120.0, 48.0),
+                shape: Shape::Hat,
+                mouths: vec![],
+                define_hat: false,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: None,
+                flatten: Flatten::CANONICAL,
+            },
+            Outline {
+                size: vec2(120.0, 48.0),
+                shape: Shape::Hat,
+                mouths: vec![],
+                define_hat: false,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: Some(CatEars::Up),
+                flatten: Flatten::CANONICAL,
+            },
+            Outline {
+                size: vec2(120.0, 48.0),
+                shape: Shape::Cap,
+                mouths: vec![],
+                define_hat: false,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: None,
+                flatten: Flatten::CANONICAL,
+            },
+            Outline {
+                size: vec2(140.0, 56.0),
+                shape: Shape::Hat,
+                mouths: vec![],
+                define_hat: true,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: None,
+                flatten: Flatten::CANONICAL,
+            },
+            Outline {
+                size: vec2(140.0, 56.0),
+                shape: Shape::Hat,
+                mouths: vec![],
+                define_hat: true,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: Some(CatEars::Up),
+                flatten: Flatten::CANONICAL,
+            },
+            Outline {
+                size: vec2(80.0, 40.0),
+                shape: Shape::Round,
+                mouths: vec![],
+                define_hat: false,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: None,
+                flatten: Flatten::CANONICAL,
+            },
+            Outline {
+                size: vec2(80.0, 40.0),
+                shape: Shape::Boolean,
+                mouths: vec![],
+                define_hat: false,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: None,
+                flatten: Flatten::CANONICAL,
+            },
+            Outline {
+                size: vec2(80.0, 32.0),
+                shape: Shape::Square,
+                mouths: vec![],
+                define_hat: false,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: None,
+                flatten: Flatten::CANONICAL,
+            },
             Outline {
                 size: vec2(160.0, 160.0),
                 shape: Shape::Stack,
                 mouths: vec![
-                    Mouth { top: 48.0, height: 24.0, edge: 16.0, bottom_notch: true },
-                    Mouth { top: 104.0, height: 24.0, edge: 16.0, bottom_notch: true },
+                    Mouth {
+                        top: 48.0,
+                        height: 24.0,
+                        edge: 16.0,
+                        bottom_notch: true,
+                    },
+                    Mouth {
+                        top: 104.0,
+                        height: 24.0,
+                        edge: 16.0,
+                        bottom_notch: true,
+                    },
                 ],
                 define_hat: false,
                 rtl: false,

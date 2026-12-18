@@ -429,16 +429,28 @@ impl Workspace {
         // 1. Drop edges that point at blocks the payload does not contain.
         let present: BTreeSet<Id> = self.blocks.keys().cloned().collect();
         for block in self.blocks.values_mut() {
-            if block.next.as_ref().is_some_and(|next| !present.contains(next)) {
+            if block
+                .next
+                .as_ref()
+                .is_some_and(|next| !present.contains(next))
+            {
                 block.next = None;
                 report.dangling += 1;
             }
             for input in block.inputs.values_mut() {
-                if input.active.as_ref().is_some_and(|id| !present.contains(id)) {
+                if input
+                    .active
+                    .as_ref()
+                    .is_some_and(|id| !present.contains(id))
+                {
                     input.active = None;
                     report.dangling += 1;
                 }
-                if input.shadow.as_ref().is_some_and(|id| !present.contains(id)) {
+                if input
+                    .shadow
+                    .as_ref()
+                    .is_some_and(|id| !present.contains(id))
+                {
                     input.shadow = None;
                     report.dangling += 1;
                 }
@@ -583,7 +595,10 @@ impl Workspace {
                 // A declared root that names no block cannot seed a stack: keeping it would put an
                 // id that is not in `blocks` into `roots` (and into `reachable`), so `roots` would
                 // stop being exactly the parentless blocks and `dropped_roots` would not count it.
-                if owner.contains_key(&root) || rejected.contains(&root) || !self.blocks.contains_key(&root) {
+                if owner.contains_key(&root)
+                    || rejected.contains(&root)
+                    || !self.blocks.contains_key(&root)
+                {
                     continue;
                 }
                 next_seed = Some(root);
@@ -778,10 +793,12 @@ impl Workspace {
             let Some(code) = mutation.attr("proccode") else {
                 continue;
             };
-            let kinds = parse_proccode(code).into_iter().filter_map(|part| match part {
-                ProcPart::Arg(kind) => Some(kind),
-                ProcPart::Label(_) => None,
-            });
+            let kinds = parse_proccode(code)
+                .into_iter()
+                .filter_map(|part| match part {
+                    ProcPart::Arg(kind) => Some(kind),
+                    ProcPart::Label(_) => None,
+                });
             let ids = mutation.argument_list("argumentids");
             let names = mutation.argument_list("argumentnames");
             let mut seen_slots = BTreeSet::new();
@@ -863,7 +880,10 @@ impl Workspace {
                 .collect();
             self.blocks.retain(|id, _| reachable.contains(id));
             self.comments.retain(|_, comment| {
-                comment.block.as_ref().is_none_or(|id| reachable.contains(id))
+                comment
+                    .block
+                    .as_ref()
+                    .is_none_or(|id| reachable.contains(id))
             });
         }
     }
@@ -955,7 +975,9 @@ impl Workspace {
                     tag,
                     attrs,
                     children: Vec::with_capacity(
-                        (child_count as usize).min(r.remaining() / 8).min(MAX_PREALLOC),
+                        (child_count as usize)
+                            .min(r.remaining() / 8)
+                            .min(MAX_PREALLOC),
                     ),
                     text,
                 };
@@ -1056,7 +1078,11 @@ impl Workspace {
             let shadow = (flags & 1) != 0;
             let has_next = (flags & 2) != 0;
             let has_mutation = (flags & 4) != 0;
-            let next = if has_next { Some(get_str(r.u32()?)?) } else { None };
+            let next = if has_next {
+                Some(get_str(r.u32()?)?)
+            } else {
+                None
+            };
 
             let field_count = r.u16()? as usize;
             let mut fields = BTreeMap::new();
@@ -1834,7 +1860,10 @@ mod tests {
         );
         assert_eq!(destination.comments["note-copy"].text, "Walk");
         let mut expected = original.comments;
-        expected.insert("note-copy".into(), destination.comments["note-copy"].clone());
+        expected.insert(
+            "note-copy".into(),
+            destination.comments["note-copy"].clone(),
+        );
         assert_eq!(destination.comments, expected);
     }
 
@@ -1890,10 +1919,11 @@ mod tests {
     /// (it recurses on element depth); the graph-repair behaviour under test does not depend on
     /// the chain being thousands long.
     fn chain(blocks: usize) -> String {
-        let mut xml =
-            String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\"><next>");
+        let mut xml = String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\"><next>");
         for index in 1..blocks {
-            xml.push_str(&format!("<block id=\"b{index}\" type=\"motion_movesteps\"><next>"));
+            xml.push_str(&format!(
+                "<block id=\"b{index}\" type=\"motion_movesteps\"><next>"
+            ));
         }
         for _ in 1..=blocks {
             xml.push_str("</next></block>");
@@ -1933,7 +1963,10 @@ mod tests {
         let mut next = workspace.roots.first().cloned();
         while let Some(id) = next {
             assert!(seen.insert(id.clone()), "walk revisited {id}");
-            next = workspace.blocks.get(&id).and_then(|block| block.next.clone());
+            next = workspace
+                .blocks
+                .get(&id)
+                .and_then(|block| block.next.clone());
         }
         assert_eq!(seen.len(), 3);
     }
@@ -1959,7 +1992,10 @@ mod tests {
         let mut report = IngestReport::default();
         workspace.finish_ingest(&mut report);
         assert_eq!(workspace.blocks.len(), 3);
-        assert!(report.shared >= 1, "shared child must be reported: {report:?}");
+        assert!(
+            report.shared >= 1,
+            "shared child must be reported: {report:?}"
+        );
         // Exactly one parent may own `b`, so every later traversal is a forest walk.
         let owners = workspace
             .blocks
@@ -2102,7 +2138,10 @@ mod tests {
         while let Some(id) = next {
             assert!(visited.insert(id.clone()), "cycle survived");
             walked += 1;
-            next = workspace.blocks.get(&id).and_then(|block| block.next.clone());
+            next = workspace
+                .blocks
+                .get(&id)
+                .and_then(|block| block.next.clone());
         }
         assert_eq!(walked, 2);
     }
@@ -2133,7 +2172,10 @@ mod tests {
 
         // Ingestion does not rewrite mutation trees, so the guarantee under test is that parsing
         // and re-serializing one never recurses: `Xml::parse` and `Xml::write` both iterate.
-        let mutation = workspace.blocks["m"].mutation.as_ref().expect("mutation kept");
+        let mutation = workspace.blocks["m"]
+            .mutation
+            .as_ref()
+            .expect("mutation kept");
         let xml = mutation.to_xml();
         assert!(xml.starts_with("<a>"));
         assert!(xml.ends_with("</a>"));
@@ -2190,12 +2232,18 @@ mod tests {
             Workspace::from_binary_reported(&payload).expect("cycle payload decodes");
         assert_eq!(workspace.blocks.len(), 2);
         assert_eq!(report.cycles, 1, "the repair must survive on the report");
-        assert!(report.notice().is_some(), "a repaired binary load must notify");
+        assert!(
+            report.notice().is_some(),
+            "a repaired binary load must notify"
+        );
         let mut seen = BTreeSet::new();
         let mut next = workspace.roots.first().cloned();
         while let Some(id) = next {
             assert!(seen.insert(id.clone()), "binary cycle survived");
-            next = workspace.blocks.get(&id).and_then(|block| block.next.clone());
+            next = workspace
+                .blocks
+                .get(&id)
+                .and_then(|block| block.next.clone());
         }
     }
 
@@ -2248,7 +2296,9 @@ mod tests {
         assert!(!workspace.blocks.contains_key("n501"));
         assert_eq!(workspace.blocks.len(), MAX_INPUT_DEPTH + 1);
         assert_eq!(workspace.roots, vec!["n0".to_string()]);
-        let notice = report.notice().expect("nesting past the cap must be announced");
+        let notice = report
+            .notice()
+            .expect("nesting past the cap must be announced");
         assert!(notice.contains("depth 500"), "{notice}");
     }
 
@@ -2261,14 +2311,19 @@ mod tests {
         let mut workspace =
             nested_input_chain("control_forever", "SUBSTACK", true, MAX_INPUT_DEPTH);
         let leaf = format!("n{MAX_INPUT_DEPTH}");
-        workspace.blocks.get_mut(&leaf).expect("leaf").inputs.insert(
-            "SUBSTACK".into(),
-            Input {
-                statement: true,
-                active: Some("extra".into()),
-                shadow: None,
-            },
-        );
+        workspace
+            .blocks
+            .get_mut(&leaf)
+            .expect("leaf")
+            .inputs
+            .insert(
+                "SUBSTACK".into(),
+                Input {
+                    statement: true,
+                    active: Some("extra".into()),
+                    shadow: None,
+                },
+            );
         workspace.blocks.get_mut(&leaf).expect("leaf").next = Some("extra".into());
         workspace.blocks.insert(
             "extra".into(),
@@ -2288,7 +2343,10 @@ mod tests {
 
         let mut report = IngestReport::default();
         workspace.finish_ingest(&mut report);
-        assert!(report.deep_inputs >= 2, "child and its tail are dropped: {report:?}");
+        assert!(
+            report.deep_inputs >= 2,
+            "child and its tail are dropped: {report:?}"
+        );
         assert!(!workspace.blocks.contains_key("extra"));
         assert!(!workspace.blocks.contains_key("tail"));
         assert_eq!(workspace.blocks[&leaf].next, None);
@@ -2325,14 +2383,19 @@ mod tests {
             },
         );
         let leaf = format!("n{MAX_INPUT_DEPTH}");
-        workspace.blocks.get_mut(&leaf).expect("leaf").inputs.insert(
-            "NUM2".into(),
-            Input {
-                statement: false,
-                active: Some("over".into()),
-                shadow: None,
-            },
-        );
+        workspace
+            .blocks
+            .get_mut(&leaf)
+            .expect("leaf")
+            .inputs
+            .insert(
+                "NUM2".into(),
+                Input {
+                    statement: false,
+                    active: Some("over".into()),
+                    shadow: None,
+                },
+            );
         let mut over_inputs = BTreeMap::new();
         over_inputs.insert(
             "BACK".into(),
@@ -2541,7 +2604,10 @@ mod tests {
         assert_eq!(workspace.blocks["b0"].fields["LABEL"].text, "kept");
         assert!(!workspace.blocks.contains_key("b2"));
         assert!(!workspace.blocks.contains_key("b3"));
-        assert_eq!(workspace.blocks["b1"].next, None, "the edge into a skipped block is cut");
+        assert_eq!(
+            workspace.blocks["b1"].next, None,
+            "the edge into a skipped block is cut"
+        );
         assert_eq!(report.dropped_blocks, 2, "{report:?}");
         let notice = report.notice().expect("truncation must be announced");
         assert!(notice.contains("skipped"), "{notice}");
@@ -2602,14 +2668,20 @@ mod tests {
             assert!(input.active.is_none());
         }
         assert_eq!(
-            workspace.blocks[&workspace.blocks["timer"].inputs["arg0"].shadow.clone().unwrap()]
+            workspace.blocks[&workspace.blocks["timer"].inputs["arg0"]
+                .shadow
+                .clone()
+                .unwrap()]
                 .fields["TEXT"]
                 .text,
             "timer1",
             "argumentdefaults fill the shadow value"
         );
         assert_eq!(
-            workspace.blocks[&workspace.blocks["addon"].inputs["arg0"].shadow.clone().unwrap()]
+            workspace.blocks[&workspace.blocks["addon"].inputs["arg0"]
+                .shadow
+                .clone()
+                .unwrap()]
                 .fields["TEXT"]
                 .text,
             "",

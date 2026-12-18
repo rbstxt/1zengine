@@ -245,8 +245,12 @@ impl Layout {
         let delete_width = tool_sizes[3].0;
         // 4 * 16px (button-group margin + 2x input-group padding/margin) + 2px (two 1px dashed borders)
         // scratch-gui components/sound-editor/sound-editor.css:30-45,209-215
-        let reserved =
-            name_offset + undo_width + BUTTON_GROUP_MARGIN * 4.0 + 2.0 + tool_group_width + delete_width;
+        let reserved = name_offset
+            + undo_width
+            + BUTTON_GROUP_MARGIN * 4.0
+            + 2.0
+            + tool_group_width
+            + delete_width;
         let input_width = name_input_width.min((content.width() - reserved).max(26.0));
         let input_top = row1.top() + ((row1_height - INPUT_HEIGHT) / 2.0).round();
         let name_input = Rect::from_min_size(
@@ -318,32 +322,31 @@ impl Layout {
         let mut row_items: Vec<(usize, f32, f32)> = Vec::new();
         let mut row_w = 0.0f32;
         let mut cursor_y = 0.0f32;
-        let flush_row = |items: &mut Vec<(usize, f32, f32)>,
-                         y: &mut f32,
-                         rects: &mut [Rect; 10]| {
-            if items.is_empty() {
-                return;
-            }
-            let row_h = items
-                .iter()
-                .map(|&(_, _, h)| h)
-                .fold(EFFECT_HEIGHT_MIN, f32::max);
-            let mut x = 0.0f32;
-            for &(idx, w, _) in items.iter() {
-                let left = if rtl {
-                    effects_origin.x + effects_width - x - w
-                } else {
-                    effects_origin.x + x
-                };
-                rects[idx] = Rect::from_min_size(
-                    Pos2::new(left, effects_origin.y + *y),
-                    Vec2::new(w, row_h),
-                );
-                x += w;
-            }
-            *y += row_h;
-            items.clear();
-        };
+        let flush_row =
+            |items: &mut Vec<(usize, f32, f32)>, y: &mut f32, rects: &mut [Rect; 10]| {
+                if items.is_empty() {
+                    return;
+                }
+                let row_h = items
+                    .iter()
+                    .map(|&(_, _, h)| h)
+                    .fold(EFFECT_HEIGHT_MIN, f32::max);
+                let mut x = 0.0f32;
+                for &(idx, w, _) in items.iter() {
+                    let left = if rtl {
+                        effects_origin.x + effects_width - x - w
+                    } else {
+                        effects_origin.x + x
+                    };
+                    rects[idx] = Rect::from_min_size(
+                        Pos2::new(left, effects_origin.y + *y),
+                        Vec2::new(w, row_h),
+                    );
+                    x += w;
+                }
+                *y += row_h;
+                items.clear();
+            };
         for (idx, &(w, h)) in effect_sizes.iter().enumerate() {
             if !row_items.is_empty() && row_w + w > effects_width + 0.01 {
                 flush_row(&mut row_items, &mut cursor_y, &mut effect_rects);
@@ -357,7 +360,10 @@ impl Layout {
         let effects_height = cursor_y.max(EFFECT_HEIGHT_MIN);
         let row3_height = effects_height.max(PLAY_BUTTON_SIZE);
         let row3 = Rect::from_min_size(
-            Pos2::new(content.left(), wave_outer.bottom() + WAVEFORM_MARGIN_Y + ROW_GAP),
+            Pos2::new(
+                content.left(),
+                wave_outer.bottom() + WAVEFORM_MARGIN_Y + ROW_GAP,
+            ),
             Vec2::new(content.width(), row3_height),
         );
         let play_top = (row3.center().y - PLAY_BUTTON_SIZE / 2.0).round();
@@ -434,9 +440,8 @@ fn measure_icon_button(
     let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::Wrap(min_width));
     // Flex items keep the fractional line box in their intrinsic height
     // (scratch-gui components/sound-editor/sound-editor.css:163-203).
-    let cell_h = min_height.max(
-        2.0 * ICON_BUTTON_PAD_Y + icon_size + ICON_BUTTON_LABEL_GAP + label_layout.size.y,
-    );
+    let cell_h = min_height
+        .max(2.0 * ICON_BUTTON_PAD_Y + icon_size + ICON_BUTTON_LABEL_GAP + label_layout.size.y);
     (min_width, cell_h, label_layout)
 }
 
@@ -678,7 +683,11 @@ impl Editor {
     pub fn set_trim(&mut self, start: f64, end: f64) {
         let start = start.clamp(0.0, 1.0);
         let end = end.clamp(0.0, 1.0);
-        let (start, end) = if end < start { (end, start) } else { (start, end) };
+        let (start, end) = if end < start {
+            (end, start)
+        } else {
+            (start, end)
+        };
         self.trim_start = Some(start);
         self.trim_end = Some(end);
         self.stop();
@@ -830,7 +839,12 @@ impl Editor {
                     "Sound editor is not supported in this browser.",
                 );
                 let style = FONT_NOT_SUPPORTED;
-                let layout = text::layout(ui.ctx(), &message, style, text::Overflow::Wrap(inner.width()));
+                let layout = text::layout(
+                    ui.ctx(),
+                    &message,
+                    style,
+                    text::Overflow::Wrap(inner.width()),
+                );
                 let top = inner.center().y - layout.size.y / 2.0;
                 let mut y = top;
                 for line in &layout.lines {
@@ -856,8 +870,8 @@ impl Editor {
         } else {
             sound.name.as_str()
         };
-        let id_changed = !sound.sound_id.is_empty()
-            && self.sound_id.as_deref() != Some(sound.sound_id.as_str());
+        let id_changed =
+            !sound.sound_id.is_empty() && self.sound_id.as_deref() != Some(sound.sound_id.as_str());
         if self.last_key.as_ref() != Some(&key) || id_changed {
             let keep_loaded = !id_changed
                 && self
@@ -1010,10 +1024,14 @@ impl Editor {
         if let Some(action) = self.draw_undo_group(ui, &layout, theme) {
             actions.push(action);
         }
-        if let Some(action) = self.draw_tool_group(ui, &layout, theme, &tool_layouts[..3], &tool_labels[..3]) {
+        if let Some(action) =
+            self.draw_tool_group(ui, &layout, theme, &tool_layouts[..3], &tool_labels[..3])
+        {
             actions.push(action);
         }
-        if let Some(action) = self.draw_delete_button(ui, &layout, theme, &tool_layouts[3], &tool_labels[3]) {
+        if let Some(action) =
+            self.draw_delete_button(ui, &layout, theme, &tool_layouts[3], &tool_labels[3])
+        {
             actions.push(action);
         }
         paint_divider(&painter, layout.divider_1_x, layout.undo_group, theme);
@@ -1030,19 +1048,16 @@ impl Editor {
         if self.draw_play_button(ui, &layout, theme, playing) {
             actions.push(if playing { Action::Stop } else { Action::Play });
         }
-        if let Some(effect) = self.draw_effects(ui, &layout, theme, &effect_layouts, &effect_titles) {
+        if let Some(effect) = self.draw_effects(ui, &layout, theme, &effect_layouts, &effect_titles)
+        {
             actions.push(Action::ApplyEffect(effect));
         }
 
         // 情報行 + 警告
         if let Some(loaded) = self.loaded.as_ref() {
             let duration = loaded.buffer.duration();
-            let duration_text = format_duration(
-                self.playhead,
-                self.trim_start,
-                self.trim_end,
-                duration,
-            );
+            let duration_text =
+                format_duration(self.playhead, self.trim_start, self.trim_end, duration);
             let (anchor, align) = layout.text_anchor(layout.info, true);
             paint_aligned_opaque(
                 &painter,
@@ -1442,9 +1457,7 @@ impl Editor {
         let start = (self.trim_start.unwrap_or(0.0) * len as f64)
             .floor()
             .max(0.0) as usize;
-        let end = (self.trim_end.unwrap_or(0.0) * len as f64)
-            .floor()
-            .max(0.0) as usize;
+        let end = (self.trim_end.unwrap_or(0.0) * len as f64).floor().max(0.0) as usize;
         let start = start.min(len);
         let end = end.clamp(start, len);
 
@@ -1643,8 +1656,8 @@ impl Editor {
         if released {
             if let Drag::NewSelection { press_ms, .. } = self.drag {
                 let too_fast = (now_ms() - press_ms) < MIN_SELECTION_DURATION_MS;
-                let too_short =
-                    (self.trim_end.unwrap_or(0.0) - self.trim_start.unwrap_or(0.0)) < MIN_SELECTION_LENGTH;
+                let too_short = (self.trim_end.unwrap_or(0.0) - self.trim_start.unwrap_or(0.0))
+                    < MIN_SELECTION_LENGTH;
                 if too_fast && too_short {
                     self.trim_start = None;
                     self.trim_end = None;
@@ -2031,7 +2044,11 @@ impl Editor {
         let painter = ui.painter().clone();
         // CSS paints the waveform background under its translucent border.
         // scratch-gui components/sound-editor/sound-editor.css:67-69
-        let wave_bg = blend_over(theme.assets_background, WAVEFORM_BG_TINT, WAVEFORM_BG_OPACITY);
+        let wave_bg = blend_over(
+            theme.assets_background,
+            WAVEFORM_BG_TINT,
+            WAVEFORM_BG_OPACITY,
+        );
         let [r, g, b, a] = theme.ui_black_transparent.to_srgba_unmultiplied();
         let wave_border = blend_over_floor(
             wave_bg,
@@ -2384,11 +2401,18 @@ fn draw_icon_button(
     if pressed {
         painter.rect_filled(rect, ICON_BUTTON_RADIUS, theme.looks_light_transparent);
     }
-    let opacity = if enabled { 1.0 } else { ICON_BUTTON_DISABLED_OPACITY };
+    let opacity = if enabled {
+        1.0
+    } else {
+        ICON_BUTTON_DISABLED_OPACITY
+    };
     let center = if compact_tooltip.is_some() {
         rect.center()
     } else {
-        Pos2::new(rect.center().x, rect.top() + ICON_BUTTON_PAD_Y + icon_size / 2.0)
+        Pos2::new(
+            rect.center().x,
+            rect.top() + ICON_BUTTON_PAD_Y + icon_size / 2.0,
+        )
     };
     icons.paint(
         ui,
@@ -2462,8 +2486,14 @@ fn is_container_click(layout: &Layout, alerts: &[Rect], pos: Pos2) -> bool {
         return false;
     }
     let wave_row = Rect::from_min_max(
-        Pos2::new(layout.content.left(), layout.wave_outer.top() - WAVEFORM_MARGIN_Y),
-        Pos2::new(layout.content.right(), layout.wave_outer.bottom() + WAVEFORM_MARGIN_Y),
+        Pos2::new(
+            layout.content.left(),
+            layout.wave_outer.top() - WAVEFORM_MARGIN_Y,
+        ),
+        Pos2::new(
+            layout.content.right(),
+            layout.wave_outer.bottom() + WAVEFORM_MARGIN_Y,
+        ),
     );
     let mut children = vec![layout.row1, wave_row, layout.row3, layout.info];
     children.extend_from_slice(alerts);
@@ -2472,17 +2502,29 @@ fn is_container_click(layout: &Layout, alerts: &[Rect], pos: Pos2) -> bool {
 
 fn drag_new_selection(initial: f64, delta: f64) -> (f64, f64) {
     let new_trim = (initial + delta).clamp(0.0, 1.0);
-    if new_trim < initial { (new_trim, initial) } else { (initial, new_trim) }
+    if new_trim < initial {
+        (new_trim, initial)
+    } else {
+        (initial, new_trim)
+    }
 }
 
 fn drag_start_handle(initial_start: f64, initial_end: f64, delta: f64) -> (f64, f64) {
     let new_trim = (initial_start + delta).clamp(0.0, 1.0);
-    if new_trim > initial_end { (initial_end, new_trim) } else { (new_trim, initial_end) }
+    if new_trim > initial_end {
+        (initial_end, new_trim)
+    } else {
+        (new_trim, initial_end)
+    }
 }
 
 fn drag_end_handle(initial_start: f64, initial_end: f64, delta: f64) -> (f64, f64) {
     let new_trim = (initial_end + delta).clamp(0.0, 1.0);
-    if new_trim < initial_start { (new_trim, initial_start) } else { (initial_start, new_trim) }
+    if new_trim < initial_start {
+        (new_trim, initial_start)
+    } else {
+        (initial_start, new_trim)
+    }
 }
 
 /// `formatTime`。
@@ -2986,8 +3028,16 @@ mod tests {
         Theme::default().install(&ctx);
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(629.0, 592.0));
         let de_effects = [
-            "Schneller", "Langsamer", "Lauter", "Leiser", "Stummschalten",
-            "Einblenden", "Ausblenden", "Umkehren", "Roboter", "Echo",
+            "Schneller",
+            "Langsamer",
+            "Lauter",
+            "Leiser",
+            "Stummschalten",
+            "Einblenden",
+            "Ausblenden",
+            "Umkehren",
+            "Roboter",
+            "Echo",
         ];
         let mut sizes = [(EFFECT_WIDTH, EFFECT_HEIGHT_MIN); 10];
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -2999,7 +3049,10 @@ mod tests {
         });
         output.textures_delta.clear();
         for (size, label) in sizes.iter().zip(de_effects) {
-            assert_eq!(size.0, EFFECT_WIDTH, "{label} must keep its 60px flex-basis");
+            assert_eq!(
+                size.0, EFFECT_WIDTH,
+                "{label} must keep its 60px flex-basis"
+            );
         }
         assert!(
             sizes[4].1 > EFFECT_HEIGHT_MIN + 11.0,
@@ -3168,7 +3221,8 @@ mod tests {
         // 23800 = 40 * 595 samples @ 22050 Hz; dragging integer pixels 149..446 on 595px width
         // hits sample 17840 exactly in f64 (whereas f32 drifts past 17840 and zeros it out).
         let buf = AudioBuffer::new(vec![0.5; 23_800], 22_050);
-        let processed = effects::apply(Effect::FadeOut, &buf, 149.0 / 595.0, 446.0 / 595.0).unwrap();
+        let processed =
+            effects::apply(Effect::FadeOut, &buf, 149.0 / 595.0, 446.0 / 595.0).unwrap();
         assert!(processed.buffer.samples[17_839] < 0.001);
         assert!((processed.buffer.samples[17_840] - 0.5).abs() < 1e-6);
     }
@@ -3193,10 +3247,22 @@ mod tests {
         let x0 = inner.left() + 0.25 * inner.width(); // 200.0
         let x1 = inner.left() + 0.75 * inner.width(); // 400.0
         let top = inner.top() + TOP_HANDLE_OFFSET_Y;
-        assert_eq!(editor.handle_hit(inner, Pos2::new(x0 + 3.0, top + 10.0)), Some(Side::Start));
-        assert_eq!(editor.handle_hit(inner, Pos2::new(x0 - 28.0, top + 10.0)), None);
-        assert_eq!(editor.handle_hit(inner, Pos2::new(x1 - 3.0, top + 10.0)), Some(Side::End));
-        assert_eq!(editor.handle_hit(inner, Pos2::new(x1 + 28.0, top + 10.0)), None);
+        assert_eq!(
+            editor.handle_hit(inner, Pos2::new(x0 + 3.0, top + 10.0)),
+            Some(Side::Start)
+        );
+        assert_eq!(
+            editor.handle_hit(inner, Pos2::new(x0 - 28.0, top + 10.0)),
+            None
+        );
+        assert_eq!(
+            editor.handle_hit(inner, Pos2::new(x1 - 3.0, top + 10.0)),
+            Some(Side::End)
+        );
+        assert_eq!(
+            editor.handle_hit(inner, Pos2::new(x1 + 28.0, top + 10.0)),
+            None
+        );
     }
 
     #[test]
@@ -3225,10 +3291,16 @@ mod tests {
         };
 
         run_key(&mut editor, &mut rt, egui::Key::Space);
-        assert!(editor.player.is_playing(), "Space should start preview playback");
+        assert!(
+            editor.player.is_playing(),
+            "Space should start preview playback"
+        );
         assert!(editor.playhead.is_some());
         run_key(&mut editor, &mut rt, egui::Key::Space);
-        assert!(!editor.player.is_playing(), "Space should stop preview playback");
+        assert!(
+            !editor.player.is_playing(),
+            "Space should stop preview playback"
+        );
         assert!(editor.playhead.is_none());
 
         editor.set_trim(0.2, 0.5);
@@ -3263,7 +3335,10 @@ mod tests {
         let before = editor.loaded.as_ref().unwrap().waveform.points.clone();
         editor.apply_effect(Effect::Mute, &mut rt);
         let after = editor.loaded.as_ref().unwrap().waveform.points.clone();
-        assert_ne!(before, after, "Mute must rebuild the waveform from the new chunk RMS");
+        assert_ne!(
+            before, after,
+            "Mute must rebuild the waveform from the new chunk RMS"
+        );
     }
 
     #[test]
@@ -3454,19 +3529,17 @@ mod tests {
         let ctx = egui::Context::default();
         theme.install(&ctx);
 
-        let run_event = |editor: &mut Editor,
-                         state: &AppState,
-                         rt: &mut Recorder,
-                         events: Vec<egui::Event>| {
-            let mut raw = egui::RawInput::default();
-            raw.events = events;
-            let mut output = ctx.run_ui(raw, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    editor.show(ui, state, rt, &theme);
+        let run_event =
+            |editor: &mut Editor, state: &AppState, rt: &mut Recorder, events: Vec<egui::Event>| {
+                let mut raw = egui::RawInput::default();
+                raw.events = events;
+                let mut output = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        editor.show(ui, state, rt, &theme);
+                    });
                 });
-            });
-            output.textures_delta.clear();
-        };
+                output.textures_delta.clear();
+            };
 
         // Web Event::Copy copies the active selection.
         editor.set_trim(0.5, 1.0);

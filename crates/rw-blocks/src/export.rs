@@ -24,7 +24,12 @@ pub(crate) fn workspace_svg(layout: &Layout, bold: bool, shadow: bool) -> String
     blocks_svg(&blocks, bounds, bold, shadow)
 }
 
-pub(crate) fn blocks_svg(blocks: &[&PlacedBlock], bounds: Rect, bold: bool, shadow: bool) -> String {
+pub(crate) fn blocks_svg(
+    blocks: &[&PlacedBlock],
+    bounds: Rect,
+    bold: bool,
+    shadow: bool,
+) -> String {
     let bounds = bounds.expand(4.0);
     let mut svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}">"#,
@@ -39,11 +44,21 @@ pub(crate) fn blocks_svg(blocks: &[&PlacedBlock], bounds: Rect, bold: bool, shad
         );
     }
     let font_weight = if bold { "700" } else { "500" };
-    let text_filter = if shadow { r#" filter="url(#rw-text-shadow)""# } else { "" };
+    let text_filter = if shadow {
+        r#" filter="url(#rw-text-shadow)""#
+    } else {
+        ""
+    };
 
     for block in blocks {
         let [fill, _, stroke] = block.measure.colors;
-        write_polygon(&mut svg, &block.measure.outline.points(), block.at, fill, Some(stroke));
+        write_polygon(
+            &mut svg,
+            &block.measure.outline.points(),
+            block.at,
+            fill,
+            Some(stroke),
+        );
 
         for (empty_outline, offset) in &block.measure.empty {
             write_polygon(
@@ -82,7 +97,11 @@ pub(crate) fn blocks_svg(blocks: &[&PlacedBlock], bounds: Rect, bold: bool, shad
                         color(*border),
                     );
                 }
-                Visual::ColorSwatch { rect, color: fill, border }
+                Visual::ColorSwatch {
+                    rect,
+                    color: fill,
+                    border,
+                }
                 | Visual::Checkbox { rect, fill, border } => {
                     let radius = if matches!(decoration, Visual::ColorSwatch { .. }) {
                         rect.height() * 0.5
@@ -111,11 +130,19 @@ pub(crate) fn blocks_svg(blocks: &[&PlacedBlock], bounds: Rect, bold: bool, shad
                         let _ = write!(
                             svg,
                             r#"<rect x="{cx}" y="{cy}" width="4" height="4" rx="1" fill="{}"/>"#,
-                            if lit { "#ffffff".to_owned() } else { color(*off) },
+                            if lit {
+                                "#ffffff".to_owned()
+                            } else {
+                                color(*off)
+                            },
                         );
                     }
                 }
-                Visual::Image { source, rect, flip_x } => {
+                Visual::Image {
+                    source,
+                    rect,
+                    flip_x,
+                } => {
                     let r = rect.translate(block.at.to_vec2());
                     if source == "dropdown-arrow.svg" {
                         let arrow_fill = color(block.measure.arrow_color);
@@ -206,7 +233,9 @@ fn write_polygon(
 
 fn embedded_media_uri(source: &str) -> Option<&'static str> {
     if source.ends_with("green-flag.svg") {
-        Some("data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016.63%2017.5%22%3E%3Cpath%20d%3D%22M.75%202a6.44%206.44%200%20017.69%200h0a6.44%206.44%200%20007.69%200v10.4a6.44%206.44%200%2001-7.69%200h0a6.44%206.44%200%2000-7.69%200%22%20fill%3D%22%234cbf56%22%20stroke%3D%22%2345993d%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3Cpath%20stroke-width%3D%221.5%22%20fill%3D%22%234cbf56%22%20stroke%3D%22%2345993d%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M.75%2016.75v-16%22%2F%3E%3C%2Fsvg%3E")
+        Some(
+            "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016.63%2017.5%22%3E%3Cpath%20d%3D%22M.75%202a6.44%206.44%200%20017.69%200h0a6.44%206.44%200%20007.69%200v10.4a6.44%206.44%200%2001-7.69%200h0a6.44%206.44%200%2000-7.69%200%22%20fill%3D%22%234cbf56%22%20stroke%3D%22%2345993d%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3Cpath%20stroke-width%3D%221.5%22%20fill%3D%22%234cbf56%22%20stroke%3D%22%2345993d%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M.75%2016.75v-16%22%2F%3E%3C%2Fsvg%3E",
+        )
     } else {
         None
     }

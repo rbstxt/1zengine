@@ -49,7 +49,6 @@ pub enum FileDrop {
 
 pub(crate) use crate::debugger::{DebuggerTab, TimingSort, TimingState};
 
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpritePropertiesConfig {
     pub enabled: bool,
@@ -507,7 +506,10 @@ impl Addons {
             };
             icon.paint_at(
                 ui,
-                Rect::from_min_size(pos2(icon_left, rect.center().y - ICON * 0.5), vec2(ICON, ICON)),
+                Rect::from_min_size(
+                    pos2(icon_left, rect.center().y - ICON * 0.5),
+                    vec2(ICON, ICON),
+                ),
             );
             text::paint_aligned(
                 ui.painter(),
@@ -806,11 +808,8 @@ impl Addons {
             .map(|timer| timer.total_time)
             .collect();
         let total: f64 = block_times.iter().sum();
-        self.stage.timing.heatmap_range = Some(self.heatmap_scale(
-            &block_times,
-            total,
-            self.stage.timing.is_profiling,
-        ));
+        self.stage.timing.heatmap_range =
+            Some(self.heatmap_scale(&block_times, total, self.stage.timing.is_profiling));
         if state.fullscreen || state.player_only {
             self.stage.debugger = false;
         }
@@ -1173,7 +1172,8 @@ impl Addons {
             keep_open = false;
         }
         if close {
-            keep_open = false;        }
+            keep_open = false;
+        }
         self.stage.controller = controller;
         if reset {
             self.invoke("resetGamepad", &json!({ "id": self.stage.controller }));
@@ -1191,9 +1191,12 @@ impl Addons {
         } else if let Some((id, enabled)) = store_toggle {
             self.invoke("storeGamepad", &json!({ "id": id, "enabled": enabled }));
         } else if let Some((id, axis, index, mapping)) = mapping_changed {
-            self.invoke("setGamepadMapping", &json!({
-                "id": id, "axis": axis, "index": index, "mapping": mapping,
-            }));
+            self.invoke(
+                "setGamepadMapping",
+                &json!({
+                    "id": id, "axis": axis, "index": index, "mapping": mapping,
+                }),
+            );
         }
         self.stage.capturing_gamepad_key = capturing;
         let _ = open;
@@ -1401,22 +1404,24 @@ impl Addons {
                 format!("{:.2}", row.percent)
             };
             csv.push('\n');
-            csv.push_str(&[
-                label,
-                format!("{:.1}", row.total_time),
-                if row.call_count == 0 {
-                    String::new()
-                } else {
-                    format!("{:.2}", row.avg_time)
-                },
-                percent,
-                if row.call_count == 0 {
-                    String::new()
-                } else {
-                    row.call_count.to_string()
-                },
-            ]
-            .join(","));
+            csv.push_str(
+                &[
+                    label,
+                    format!("{:.1}", row.total_time),
+                    if row.call_count == 0 {
+                        String::new()
+                    } else {
+                        format!("{:.2}", row.avg_time)
+                    },
+                    percent,
+                    if row.call_count == 0 {
+                        String::new()
+                    } else {
+                        row.call_count.to_string()
+                    },
+                ]
+                .join(","),
+            );
         }
         self.platform.export_file(&csv);
     }
@@ -1775,16 +1780,28 @@ mod tests {
             },
         ];
         // Default: insertion order (idx) and descending.
-        let order: Vec<_> = addons.timing_rows(false).into_iter().map(|r| r.label).collect();
+        let order: Vec<_> = addons
+            .timing_rows(false)
+            .into_iter()
+            .map(|r| r.label)
+            .collect();
         assert_eq!(order, ["alpha", "beta", "gamma"]);
 
         // Total time descending, then ascending on a second click (tableHeader.js:31-39).
         addons.stage.timing.sort = TimingSort::TotalTime;
         addons.stage.timing.descending = true;
-        let order: Vec<_> = addons.timing_rows(false).into_iter().map(|r| r.label).collect();
+        let order: Vec<_> = addons
+            .timing_rows(false)
+            .into_iter()
+            .map(|r| r.label)
+            .collect();
         assert_eq!(order, ["gamma", "alpha", "beta"]);
         addons.stage.timing.descending = false;
-        let order: Vec<_> = addons.timing_rows(false).into_iter().map(|r| r.label).collect();
+        let order: Vec<_> = addons
+            .timing_rows(false)
+            .into_iter()
+            .map(|r| r.label)
+            .collect();
         assert_eq!(order, ["beta", "alpha", "gamma"]);
 
         // Averages follow total / call count (getRowNumbers, TableRows.js:62-66).
@@ -1818,13 +1835,28 @@ mod tests {
     fn heatmap_color_and_scale_match_the_reference() {
         let mut addons = Addons::default();
         // Cold = blue, hot = red, midpoint = purple.
-        assert_eq!(addons.heatmap_color(0.0, 0.0, 1.0), Color32::from_rgb(0, 0, 255));
-        assert_eq!(addons.heatmap_color(1.0, 0.0, 1.0), Color32::from_rgb(255, 0, 0));
-        assert_eq!(addons.heatmap_color(0.5, 0.0, 1.0), Color32::from_rgb(128, 0, 128));
+        assert_eq!(
+            addons.heatmap_color(0.0, 0.0, 1.0),
+            Color32::from_rgb(0, 0, 255)
+        );
+        assert_eq!(
+            addons.heatmap_color(1.0, 0.0, 1.0),
+            Color32::from_rgb(255, 0, 0)
+        );
+        assert_eq!(
+            addons.heatmap_color(0.5, 0.0, 1.0),
+            Color32::from_rgb(128, 0, 128)
+        );
         // Outside the range clamps.
-        assert_eq!(addons.heatmap_color(-5.0, 0.0, 1.0), Color32::from_rgb(0, 0, 255));
+        assert_eq!(
+            addons.heatmap_color(-5.0, 0.0, 1.0),
+            Color32::from_rgb(0, 0, 255)
+        );
         // max <= min normalizes to 1 (red).
-        assert_eq!(addons.heatmap_color(0.0, 1.0, 1.0), Color32::from_rgb(255, 0, 0));
+        assert_eq!(
+            addons.heatmap_color(0.0, 1.0, 1.0),
+            Color32::from_rgb(255, 0, 0)
+        );
 
         // Percent scale: min over rows unless profiling (then 0), max × heatmapMax.
         let (min, max) = addons.heatmap_scale(&[10.0, 30.0, 60.0], 100.0, false);
@@ -1863,7 +1895,11 @@ mod tests {
     fn heatmap_colour_requires_the_addon_and_toggle() {
         let mut addons = Addons::default();
         assert!(addons.debugger_heatmap_block_color(0.5).is_none());
-        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();        addons.active = Arc::new(addons.desired.active_copy());
+        addons
+            .settings_mut()
+            .set_enabled("debugger", Some(true))
+            .unwrap();
+        addons.active = Arc::new(addons.desired.active_copy());
         assert!(addons.debugger_heatmap_block_color(0.5).is_none());
         addons.stage.timing.show_heatmap = true;
         addons.stage.timing.heatmap_range = Some((0.0, 1.0));
@@ -1874,7 +1910,8 @@ mod tests {
     }
 
     #[test]
-    fn timing_profiling_is_unavailable_while_single_stepping_an_interpreted_thread() {        // createTimingTab.js:305-339 (`updateTimingAvailability`).
+    fn timing_profiling_is_unavailable_while_single_stepping_an_interpreted_thread() {
+        // createTimingTab.js:305-339 (`updateTimingAvailability`).
         let mut addons = Addons::default();
         assert!(addons.timing_profiling_available());
         addons.runtime.paused = true;
@@ -1902,11 +1939,15 @@ mod tests {
             .unwrap();
         addons.active = Arc::new(addons.desired.active_copy());
         addons.stage.gamepad = true;
-        addons.runtime.gamepad.controllers.push(crate::runtime::Controller {
-            id: "pad".into(),
-            buttons: vec![crate::runtime::Mapping::default(); 4],
-            axes: vec![crate::runtime::Mapping::default(); 2],
-        });
+        addons
+            .runtime
+            .gamepad
+            .controllers
+            .push(crate::runtime::Controller {
+                id: "pad".into(),
+                buttons: vec![crate::runtime::Mapping::default(); 4],
+                axes: vec![crate::runtime::Mapping::default(); 2],
+            });
 
         let ctx = egui::Context::default();
         let theme = Theme::default();
@@ -1929,20 +1970,39 @@ mod tests {
             );
             out.textures_delta.clear();
         }
-        assert_eq!(popups.len(), 1, "expected one Gamepad modal, got {popups:?}");
+        assert_eq!(
+            popups.len(),
+            1,
+            "expected one Gamepad modal, got {popups:?}"
+        );
         let gp = popups[0];
         // `700px` capped by `85%` of 1280 = 1088 → 700.
-        assert!((gp.width() - 700.0).abs() <= 1.0, "width {} != 700", gp.width());
+        assert!(
+            (gp.width() - 700.0).abs() <= 1.0,
+            "width {} != 700",
+            gp.width()
+        );
         // `min(800px, 85vh)` = min(800, 612) = 612.
-        assert!(gp.height() <= 720.0, "modal taller than the viewport: {gp:?}");
+        assert!(
+            gp.height() <= 720.0,
+            "modal taller than the viewport: {gp:?}"
+        );
         // Centered: the modal's centre is the viewport centre.
         let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
-        assert!((gp.center().x - viewport.center().x).abs() <= 2.0, "not centred: {gp:?}");    }
+        assert!(
+            (gp.center().x - viewport.center().x).abs() <= 2.0,
+            "not centred: {gp:?}"
+        );
+    }
 
     #[test]
     fn debugger_keeps_css_height_with_compiler_banner_and_many_logs() {
         let mut addons = Addons::default();
-        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();        addons.active = Arc::new(addons.desired.active_copy());
+        addons
+            .settings_mut()
+            .set_enabled("debugger", Some(true))
+            .unwrap();
+        addons.active = Arc::new(addons.desired.active_copy());
         addons.stage.debugger = true;
         // Reproduce the browser state: compiler warning banner + a full log list (the content that
         // used to grow the window from 400px to ~512px).
@@ -1980,7 +2040,11 @@ mod tests {
             );
             out.textures_delta.clear();
         }
-        assert_eq!(popups.len(), 1, "expected the Debugger window, got {popups:?}");
+        assert_eq!(
+            popups.len(),
+            1,
+            "expected the Debugger window, got {popups:?}"
+        );
         let dbg_rect = popups[0];
         // `style.css:37-41`: the CSS box is 540x400 with 300x200 minimums.
         assert!(

@@ -45,7 +45,9 @@ impl Runtime for NullRuntime {
         match cmd {
             Command::GreenFlag => self.queue.push(Event::RunningChanged { running: true }),
             Command::StopAll => self.queue.push(Event::RunningChanged { running: false }),
-            Command::SetTurboMode { enabled } => self.queue.push(Event::TurboModeChanged { enabled }),
+            Command::SetTurboMode { enabled } => {
+                self.queue.push(Event::TurboModeChanged { enabled })
+            }
             _ => {}
         }
     }

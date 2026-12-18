@@ -638,8 +638,20 @@ mod tests {
         // `field_colour.js:138-149` the collapsed `#rgb` form); `u8::from_str_radix` used to let
         // `#+1+2+3`, `#+12` and `#1234567890` through as colours.
         for not_a_colour in [
-            "#+1+2+3", "#+12", "#1234567890", "#12345", "#1234567", "# 12345", "#-1-2-3", "#",
-            "#gghhiijj", "red", "white ", "rgba(1,2,3)", "rgba(1,2,3,4,5)", "-12 34 56",
+            "#+1+2+3",
+            "#+12",
+            "#1234567890",
+            "#12345",
+            "#1234567",
+            "# 12345",
+            "#-1-2-3",
+            "#",
+            "#gghhiijj",
+            "red",
+            "white ",
+            "rgba(1,2,3)",
+            "rgba(1,2,3,4,5)",
+            "-12 34 56",
         ] {
             assert!(
                 parse_color(not_a_colour).is_none(),

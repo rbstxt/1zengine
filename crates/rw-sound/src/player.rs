@@ -107,7 +107,11 @@ impl Player {
     /// 再生を止める。`AudioBufferPlayer.stop()` は onended を呼ばない。
     pub fn stop(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(stop) = self.playback.take().and_then(|playback| playback.stop_native) {
+        if let Some(stop) = self
+            .playback
+            .take()
+            .and_then(|playback| playback.stop_native)
+        {
             stop();
         }
         #[cfg(target_arch = "wasm32")]
@@ -225,10 +229,7 @@ fn start_webaudio(
     let onended = Closure::wrap(Box::new(move |_event: web_sys::Event| {
         ended_flag.set(true);
     }) as Box<dyn FnMut(web_sys::Event)>);
-    web_sys::AudioScheduledSourceNode::set_onended(
-        &source,
-        Some(onended.as_ref().unchecked_ref()),
-    );
+    web_sys::AudioScheduledSourceNode::set_onended(&source, Some(onended.as_ref().unchecked_ref()));
     let duration = buffer.duration();
     let offset = duration * trim_start;
     let play_duration = duration * (trim_end - trim_start);

@@ -273,7 +273,11 @@ pub(crate) fn draw_with_thumbnail_limit(
     // or the height available to the thumbnail (sprite-selector-item.css:40-55,64-88).
     let pad = 4.0; // sprite-selector-item.css:65 `padding: 0.25rem`
     // `white-space: nowrap` (css:82) collapses a name made of spaces, leaving no line box.
-    let name_line_h = if options.name.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
+    let name_line_h = if options
+        .name
+        .chars()
+        .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+    {
         0.0
     } else {
         text::cached_gui_layout(

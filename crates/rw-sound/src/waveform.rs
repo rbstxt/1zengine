@@ -232,11 +232,19 @@ fn outline_points(filtered: &[f32], width: f32, height: f32) -> Vec<Pos2> {
     let max_index = filtered.len() - 1;
     let mut points = Vec::with_capacity(filtered.len() * 2);
     for (i, &v) in filtered.iter().enumerate() {
-        let x = if max_index == 0 { 0.0 } else { width * (i as f32 / max_index as f32) };
+        let x = if max_index == 0 {
+            0.0
+        } else {
+            width * (i as f32 / max_index as f32)
+        };
         points.push(Pos2::new(x, height * v / 2.0));
     }
     for (i, &v) in filtered.iter().rev().enumerate() {
-        let x = if max_index == 0 { width } else { width * (1.0 - (i as f32 / max_index as f32)) };
+        let x = if max_index == 0 {
+            width
+        } else {
+            width * (1.0 - (i as f32 / max_index as f32))
+        };
         let y = -height * v / 2.0;
         points.push(Pos2::new(x, if y == 0.0 { 0.0 } else { y }));
     }
@@ -339,12 +347,25 @@ mod tests {
     #[test]
     fn waveform_is_vertically_centered_and_flipped() {
         let waveform = Waveform::from_levels(&[1.0, 1.0], 600.0, 160.0);
-        let min_y = waveform.points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-        let max_y = waveform.points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = waveform
+            .points
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = waveform
+            .points
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::NEG_INFINITY, f32::max);
         // 振幅 1.0 -> 高さ 160 の全体。中心は 80。
         assert!((min_y - 0.0).abs() < 0.01, "min {min_y}");
         assert!((max_y - 160.0).abs() < 0.01, "max {max_y}");
-        assert!(waveform.points.iter().all(|p| p.x >= -0.01 && p.x <= 600.01));
+        assert!(
+            waveform
+                .points
+                .iter()
+                .all(|p| p.x >= -0.01 && p.x <= 600.01)
+        );
     }
 
     #[test]
@@ -362,7 +383,9 @@ mod tests {
         let svg = build_svg(&waveform.path_d, 600, 160, 1.0, 1.0, waveform.viewbox_h);
         assert!(svg.contains(r#"viewBox="0 0 600 160""#));
         assert!(svg.contains(r#"transform="scale(1, -1) translate(0, -80)""#));
-        assert!(svg.contains(r##"fill="#de91de" stroke="#bd42bd" stroke-width="1" stroke-linejoin="round""##));
+        assert!(svg.contains(
+            r##"fill="#de91de" stroke="#bd42bd" stroke-width="1" stroke-linejoin="round""##
+        ));
     }
 
     #[test]

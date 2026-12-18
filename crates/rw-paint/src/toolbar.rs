@@ -82,9 +82,31 @@ fn show_tool_labels() -> bool {
     // scratch-paint lib/hide-label.js:1-30
     !matches!(
         rw_i18n::locale_code(),
-        "ab" | "ca" | "cy" | "de" | "et" | "el" | "ga" | "gd" | "gl" | "mi" | "nl"
-            | "ja" | "ja-Hira" | "nb" | "nn" | "rap" | "th" | "sr" | "sk" | "sl" | "fi"
-            | "sv" | "sw" | "vi" | "tr" | "uk"
+        "ab" | "ca"
+            | "cy"
+            | "de"
+            | "et"
+            | "el"
+            | "ga"
+            | "gd"
+            | "gl"
+            | "mi"
+            | "nl"
+            | "ja"
+            | "ja-Hira"
+            | "nb"
+            | "nn"
+            | "rap"
+            | "th"
+            | "sr"
+            | "sk"
+            | "sl"
+            | "fi"
+            | "sv"
+            | "sw"
+            | "vi"
+            | "tr"
+            | "uk"
     )
 }
 
@@ -208,9 +230,7 @@ fn cached_icon_source(
                     .replace("#575E75", "#FFFFFF")
                     .replace("#575e75", "#FFFFFF")
             } else {
-                icon.svg
-                    .replace("#855CD6", &hex)
-                    .replace("#855cd6", &hex)
+                icon.svg.replace("#855CD6", &hex).replace("#855cd6", &hex)
             };
             (
                 // URI に `#` を入れると以降がフラグメント扱いになり、拡張子で SVG と判定されなくなる。
@@ -290,7 +310,10 @@ pub(crate) fn show(
     editor: &mut Editor,
     ui: &mut Ui,
     theme: &Theme,
-    addons: Option<(&rw_addons::SettingsStore, &mut rw_addons::paint::PaintAddons)>,
+    addons: Option<(
+        &rw_addons::SettingsStore,
+        &mut rw_addons::paint::PaintAddons,
+    )>,
 ) {
     let area = ui.available_rect_before_wrap();
     if area.width() <= 1.0 || area.height() <= 0.0 {
@@ -341,11 +364,17 @@ pub(crate) fn show(
             .stick_to_right(rtl)
             .auto_shrink([false, false])
             .show(&mut outer, |ui| {
-                let (rect, _) = ui.allocate_exact_size(
-                    vec2(min_editor_width, content.height()),
-                    Sense::hover(),
+                let (rect, _) = ui
+                    .allocate_exact_size(vec2(min_editor_width, content.height()), Sense::hover());
+                show_inner(
+                    editor,
+                    ui,
+                    rect,
+                    rect.intersect(ui.clip_rect()),
+                    theme,
+                    addons,
+                    rtl,
                 );
-                show_inner(editor, ui, rect, rect.intersect(ui.clip_rect()), theme, addons, rtl);
             });
     } else {
         show_inner(editor, ui, content, content, theme, addons, rtl);
@@ -358,7 +387,10 @@ fn show_inner(
     content: Rect,
     clip: Rect,
     theme: &Theme,
-    mut addons: Option<(&rw_addons::SettingsStore, &mut rw_addons::paint::PaintAddons)>,
+    mut addons: Option<(
+        &rw_addons::SettingsStore,
+        &mut rw_addons::paint::PaintAddons,
+    )>,
     rtl: bool,
 ) {
     let wide_modes = content.width() > metrics::PAINT_EDITOR_LAYOUT_BREAKPOINT;
@@ -399,9 +431,23 @@ fn show_inner(
         LABELED_RULE_OFFSET
     };
     let rule_y = second.bottom() + 2.0 * GRID_UNIT + rule_offset;
-    fixed(editor, &mut body, first, theme, wide_fixed, rtl, show_labels);
+    fixed(
+        editor,
+        &mut body,
+        first,
+        theme,
+        wide_fixed,
+        rtl,
+        show_labels,
+    );
     options(
-        editor, &mut body, second, theme, wide_modes, rtl, show_labels,
+        editor,
+        &mut body,
+        second,
+        theme,
+        wide_modes,
+        rtl,
+        show_labels,
     );
     dashed(
         body.painter(),
@@ -417,7 +463,11 @@ fn show_inner(
         MODE_SELECTOR_COMPACT
     };
     // scratch-paint components/paint-editor/paint-editor.css:128-129,204-205 (wide 2*$grid-unit = 8px, narrow $grid-unit = 4px)
-    let gap = if wide_modes { 2.0 * GRID_UNIT } else { GRID_UNIT };
+    let gap = if wide_modes {
+        2.0 * GRID_UNIT
+    } else {
+        GRID_UNIT
+    };
     let modes_x = if rtl {
         editor_rect.right() - tools
     } else {
@@ -644,11 +694,18 @@ fn group(
                     pos2(rect.left(), rect.top()),
                     pos2(rect.right() - 1.0, rect.bottom()),
                 );
-                ui.painter()
-                    .with_clip_rect(left_clip)
-                    .rect_stroke(rect, corner, border, StrokeKind::Inside);
+                ui.painter().with_clip_rect(left_clip).rect_stroke(
+                    rect,
+                    corner,
+                    border,
+                    StrokeKind::Inside,
+                );
                 let next_enabled = buttons.get(index + 1).is_some_and(|next| next.enabled);
-                let div_alpha = if spec.enabled || next_enabled { 1.0 } else { 0.5 };
+                let div_alpha = if spec.enabled || next_enabled {
+                    1.0
+                } else {
+                    0.5
+                };
                 ui.painter().line_segment(
                     [pos2(x1, rect.top()), pos2(x1, rect.bottom())],
                     Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(div_alpha)),
@@ -658,9 +715,12 @@ fn group(
                     pos2(rect.left() + 1.0, rect.top()),
                     pos2(rect.right(), rect.bottom()),
                 );
-                ui.painter()
-                    .with_clip_rect(right_clip)
-                    .rect_stroke(rect, corner, border, StrokeKind::Inside);
+                ui.painter().with_clip_rect(right_clip).rect_stroke(
+                    rect,
+                    corner,
+                    border,
+                    StrokeKind::Inside,
+                );
                 ui.painter()
                     .line_segment([pos2(rect.left(), y0), pos2(rect.left() + 1.0, y0)], border);
                 ui.painter()
@@ -671,7 +731,11 @@ fn group(
                 ui.painter()
                     .line_segment([pos2(rect.left(), y1), pos2(rect.right(), y1)], border);
                 let next_enabled = buttons.get(index + 1).is_some_and(|next| next.enabled);
-                let div_alpha = if spec.enabled || next_enabled { 1.0 } else { 0.5 };
+                let div_alpha = if spec.enabled || next_enabled {
+                    1.0
+                } else {
+                    0.5
+                };
                 ui.painter().line_segment(
                     [pos2(x1, rect.top()), pos2(x1, rect.bottom())],
                     Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(div_alpha)),
@@ -687,7 +751,11 @@ fn group(
                 Vec2::splat(SMALL_BUTTON_ICON),
             ),
             recolor.then_some(theme.looks_secondary),
-            if spec.enabled { 255 } else { DISABLED_BUTTON_ALPHA },
+            if spec.enabled {
+                255
+            } else {
+                DISABLED_BUTTON_ALPHA
+            },
             spec.flip_x,
             theme,
         );
@@ -722,16 +790,18 @@ fn labeled_fitted(
     let natural = labeled_width(ui, &spec.label, show_label);
     let width = max_width.map_or(natural, |limit| natural.min(limit.max(36.0)));
     // scratch-paint components/labeled-icon-button/labeled-icon-button.jsx:29-36
-    let height = if show_label { LABELED_HEIGHT } else { ICON_ONLY_HEIGHT };
+    let height = if show_label {
+        LABELED_HEIGHT
+    } else {
+        ICON_ONLY_HEIGHT
+    };
     let rect = Rect::from_min_size(
         start + vec2(0.0, (LABELED_HEIGHT - height) / 2.0),
         vec2(width, height),
     );
     let response = button(ui, rect, spec, theme);
-    let mut icon_rect = Rect::from_center_size(
-        pos2(rect.center().x, rect.top() + 16.0),
-        Vec2::splat(24.0),
-    );
+    let mut icon_rect =
+        Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0));
     let alpha = if spec.enabled { 255 } else { 128 };
     let text_color = chrome_label_color(theme).gamma_multiply(f32::from(alpha) / 255.0);
     let caption_bg = caption_background(theme, highlighted(spec, &response));
@@ -739,7 +809,12 @@ fn labeled_fitted(
         // Fit multi-word non-English labels onto up to 2 compact centered lines without clipping.
         let inner_w = (width - 4.0).max(20.0);
         let compact_style = TextStyle::gui(9.5).line_height(10.5);
-        let mut layout = text::layout(ui.ctx(), &spec.label, compact_style, Overflow::Wrap(inner_w));
+        let mut layout = text::layout(
+            ui.ctx(),
+            &spec.label,
+            compact_style,
+            Overflow::Wrap(inner_w),
+        );
         if layout.lines.len() > 2 {
             // Fall back to 2nd line ellipsized so it stays cleanly inside the 46px button height.
             let joined = layout.lines[1..]
@@ -747,14 +822,22 @@ fn labeled_fitted(
                 .map(|l| l.text.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let second = text::layout(ui.ctx(), &joined, compact_style, Overflow::Ellipsis(inner_w));
+            let second = text::layout(
+                ui.ctx(),
+                &joined,
+                compact_style,
+                Overflow::Ellipsis(inner_w),
+            );
             layout.lines.truncate(1);
             if let Some(line) = second.lines.into_iter().next() {
                 layout.lines.push(line);
             }
         }
         let icon_y = if layout.lines.len() > 1 { 13.0 } else { 16.0 };
-        icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + icon_y), Vec2::splat(22.0));
+        icon_rect = Rect::from_center_size(
+            pos2(rect.center().x, rect.top() + icon_y),
+            Vec2::splat(22.0),
+        );
         spec.icon.paint_ex_themed(
             ui,
             icon_rect,
@@ -883,16 +966,17 @@ fn fixed_prefix_width(ctx: &egui::Context) -> f32 {
 
 fn fixed_tool_widths(ctx: &egui::Context, labels: &[&str; 6], row_width: f32) -> [f32; 6] {
     let style = TextStyle::gui(FONT_SIZE_LABEL);
-    let preferred = labels.map(|label| {
-        text::measure_width(ctx, label, style) + 2.0 * FIXED_TOOL_PADDING_X
-    });
+    let preferred =
+        labels.map(|label| text::measure_width(ctx, label, style) + 2.0 * FIXED_TOOL_PADDING_X);
     let available = row_width - fixed_prefix_width(ctx) - 2.0 * FIXED_GROUP_GAP;
     // A flex row shrinks each item in proportion to its base size, then freezes
     // items at min-width and redistributes the remaining deficit.
     let mut widths = preferred.map(|width| width.max(FIXED_TOOL_MIN_WIDTH));
     loop {
         let deficit = widths.iter().sum::<f32>() - available;
-        let shrinkable = widths.iter().zip(preferred)
+        let shrinkable = widths
+            .iter()
+            .zip(preferred)
             .filter(|(width, _)| **width > FIXED_TOOL_MIN_WIDTH)
             .map(|(_, base)| base)
             .sum::<f32>();
@@ -924,11 +1008,16 @@ pub fn rtl_vector_editor_preferred_width(ctx: &egui::Context) -> Option<f32> {
         .iter()
         .map(|(_, _, title, _)| {
             (text::measure_width(ctx, title, TextStyle::gui(FONT_SIZE_LABEL))
-                + 2.0 * FIXED_TOOL_PADDING_X).max(FIXED_TOOL_MIN_WIDTH)
+                + 2.0 * FIXED_TOOL_PADDING_X)
+                .max(FIXED_TOOL_MIN_WIDTH)
         })
         .sum::<f32>();
-    Some(fixed_prefix_width(ctx) + preferred + 2.0 * FIXED_GROUP_GAP
-        + 2.0 * metrics::paint_editor_horizontal_padding(viewport))
+    Some(
+        fixed_prefix_width(ctx)
+            + preferred
+            + 2.0 * FIXED_GROUP_GAP
+            + 2.0 * metrics::paint_editor_horizontal_padding(viewport),
+    )
 }
 
 fn fixed_tool_label(ctx: &egui::Context, title: &str, width: f32) -> text::TextLayout {
@@ -944,7 +1033,9 @@ fn rtl_fixed_tool_height(ctx: &egui::Context, row_width: f32) -> f32 {
     let items = fixed_vector_tools();
     let labels = items.each_ref().map(|(_, _, title, _)| title.as_str());
     let widths = fixed_tool_widths(ctx, &labels, row_width);
-    labels.iter().zip(widths)
+    labels
+        .iter()
+        .zip(widths)
         .map(|(label, width)| FIXED_TOOL_CHROME_HEIGHT + fixed_tool_label(ctx, label, width).size.y)
         .fold(LABELED_HEIGHT, f32::max)
 }
@@ -1023,10 +1114,8 @@ fn fixed(
             let label = fixed_tool_label(ui.ctx(), &title, width);
             let height = FIXED_TOOL_CHROME_HEIGHT + label.size.y;
             let x = cur.take(width);
-            let rect = Rect::from_min_size(
-                pos2(x, row.center().y - height / 2.0),
-                vec2(width, height),
-            );
+            let rect =
+                Rect::from_min_size(pos2(x, row.center().y - height / 2.0), vec2(width, height));
             let enabled = editor.can(action);
             let spec = ButtonSpec::new(icon, title).enabled(enabled);
             let response = button(ui, rect, &spec, theme);
@@ -1079,7 +1168,15 @@ fn fixed(
             }
             let spec = ButtonSpec::new(*icon, title.clone()).enabled(editor.can(*action));
             let x = cur.take(w);
-            if labeled_fitted(ui, pos2(x, label_top), &spec, theme, true, show_labels, None) {
+            if labeled_fitted(
+                ui,
+                pos2(x, label_top),
+                &spec,
+                theme,
+                true,
+                show_labels,
+                None,
+            ) {
                 editor.action(*action);
             }
             prev_grp = Some(*grp);
@@ -1108,7 +1205,15 @@ fn fixed(
             }
             let spec = ButtonSpec::new(*icon, title.clone()).enabled(editor.can(*action));
             let x = cur.take(w);
-            if labeled_fitted(ui, pos2(x, label_top), &spec, theme, true, show_labels, None) {
+            if labeled_fitted(
+                ui,
+                pos2(x, label_top),
+                &spec,
+                theme,
+                true,
+                show_labels,
+                None,
+            ) {
                 editor.action(*action);
             }
             prev_grp = Some(*grp);
@@ -1226,7 +1331,8 @@ fn options(
     } else {
         fill_w + 8.0 + 48.0 + 16.0 + stroke_w + 8.0 + 48.0 + 8.0 + 64.0 + 17.0
     };
-    let wide_colors = wide && (natural_mode_w == 0.0 || wide_colors_w + natural_mode_w <= row.width());
+    let wide_colors =
+        wide && (natural_mode_w == 0.0 || wide_colors_w + natural_mode_w <= row.width());
 
     let mut cur = RowCursor::new(row, rtl);
     color_indicator(
@@ -1326,7 +1432,9 @@ fn options(
             } else {
                 1.0
             };
-            for (index, ((icon, label, action), &nat_w)) in specs.into_iter().zip(&natural_widths).enumerate() {
+            for (index, ((icon, label, action), &nat_w)) in
+                specs.into_iter().zip(&natural_widths).enumerate()
+            {
                 if index == 2 || index == 3 {
                     if compact {
                         compact_divider_cur(ui, row, &mut cur, theme);
@@ -1413,7 +1521,15 @@ fn options(
                 };
                 let w = limit.map_or(nat_w, |l| nat_w.min(l.max(36.0)));
                 let x = cur.take(w);
-                if labeled_fitted(ui, pos2(x, labeled_top), &spec, theme, true, show_labels, limit) {
+                if labeled_fitted(
+                    ui,
+                    pos2(x, labeled_top),
+                    &spec,
+                    theme,
+                    true,
+                    show_labels,
+                    limit,
+                ) {
                     editor.action(action);
                 }
             }
@@ -1440,7 +1556,10 @@ fn options(
             };
             if let Some(next) = number(
                 ui,
-                Rect::from_min_size(pos2(num_x, center), vec2(INPUT_SMALL_RANGE_WIDTH, INPUT_HEIGHT)),
+                Rect::from_min_size(
+                    pos2(num_x, center),
+                    vec2(INPUT_SMALL_RANGE_WIDTH, INPUT_HEIGHT),
+                ),
                 NumberField::Brush,
                 *value,
                 true,
@@ -1466,7 +1585,8 @@ fn options(
                 let spec = ButtonSpec::new(icon, text).selected(filled == editor.filled);
                 let w = labeled_width(ui, &spec.label, true);
                 let x = cur.take(w);
-                let chosen = labeled_fitted(ui, pos2(x, labeled_top), &spec, theme, false, true, None);
+                let chosen =
+                    labeled_fitted(ui, pos2(x, labeled_top), &spec, theme, false, true, None);
                 cur.skip(8.0);
                 if chosen {
                     editor.set_bitmap_filled(filled);
@@ -1495,10 +1615,8 @@ fn options(
             let title = crate::fonts::display_name(&editor.font, &editor.project_fonts).to_owned();
             let button_style = costume_font_style(&editor.font, FONT_SIZE_DROPDOWN);
             let dd_x = cur.take(FONT_DROPDOWN_WIDTH);
-            let dd_rect = Rect::from_min_size(
-                pos2(dd_x, center),
-                vec2(FONT_DROPDOWN_WIDTH, INPUT_HEIGHT),
-            );
+            let dd_rect =
+                Rect::from_min_size(pos2(dd_x, center), vec2(FONT_DROPDOWN_WIDTH, INPUT_HEIGHT));
             let response = dropdown_styled(
                 ui,
                 dd_rect,
@@ -1526,8 +1644,7 @@ fn options(
                                 rw_theme::text::Font::Costume(font),
                                 FONT_SIZE_MENU_ITEM,
                             );
-                            let (clicked, hovered) =
-                                font_menu_row(ui, label, theme, style, rtl);
+                            let (clicked, hovered) = font_menu_row(ui, label, theme, style, rtl);
                             if hovered {
                                 hovered_font = Some(font.name().to_owned());
                             }
@@ -1537,8 +1654,7 @@ fn options(
                         }
                         for (label, family) in crate::fonts::CJK_FAMILIES {
                             let style = TextStyle::custom_family(family, FONT_SIZE_MENU_ITEM);
-                            let (clicked, hovered) =
-                                font_menu_row(ui, label, theme, style, rtl);
+                            let (clicked, hovered) = font_menu_row(ui, label, theme, style, rtl);
                             if hovered {
                                 hovered_font = Some(family.to_owned());
                             }
@@ -1548,8 +1664,7 @@ fn options(
                         }
                         for (name, family) in &editor.project_fonts.options {
                             let style = TextStyle::custom_family(family, FONT_SIZE_MENU_ITEM);
-                            let (clicked, hovered) =
-                                font_menu_row(ui, name, theme, style, rtl);
+                            let (clicked, hovered) = font_menu_row(ui, name, theme, style, rtl);
                             if hovered {
                                 hovered_font = Some(family.clone());
                             }
@@ -1798,8 +1913,7 @@ fn canvas_controls(
     // margins, 146.75px) and any enabled bottom-row addon group so Convert never overlaps them
     // (scratch-paint components/paint-editor/paint-editor.css:51-86,
     // components/button-group/button-group.css:5-6).
-    let right_reserved =
-        (4.0 * SMALL_BUTTON + 1.0 + 2.0 * 2.0 * GRID_UNIT) + 8.0 + addon_reserve_w;
+    let right_reserved = (4.0 * SMALL_BUTTON + 1.0 + 2.0 * 2.0 * GRID_UNIT) + 8.0 + addon_reserve_w;
     let max_convert_w = (rect.width() - right_reserved).max(CANVAS_CONTROLS_HEIGHT);
     let chrome_width = label_inset + padding;
     let natural_convert_w = text::measure(ui.ctx(), &text, style).x + chrome_width;
@@ -1846,7 +1960,8 @@ fn canvas_controls(
         // The flex item's line box starts after the top padding even though the 24px
         // line height is taller than the button's 20px content box.
         paint_layout_on_background(
-            &ui.painter().with_clip_rect(convert.shrink2(vec2(padding, 0.0))),
+            &ui.painter()
+                .with_clip_rect(convert.shrink2(vec2(padding, 0.0))),
             pos2(x, convert.top() + padding),
             &layout,
             Color32::WHITE,
@@ -2022,10 +2137,7 @@ fn color_indicator(
             Rect::from_center_size(swatch.center(), Vec2::splat(14.0)),
             0.0,
             Color32::WHITE.gamma_multiply(opacity),
-            Stroke::new(
-                1.0,
-                Color32::from_black_alpha((64.0 * opacity) as u8),
-            ),
+            Stroke::new(1.0, Color32::from_black_alpha((64.0 * opacity) as u8)),
             StrokeKind::Inside,
         );
     }
@@ -2105,9 +2217,9 @@ fn color_indicator(
             // Immediately dismiss on outside pointerdown (e.g. starting a canvas drag or Undo click).
             let pressed_outside = ui.input(|i| {
                 i.pointer.any_pressed()
-                    && i.pointer.interact_pos().is_some_and(|p| {
-                        !inner.response.rect.contains(p) && !rect.contains(p)
-                    })
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !inner.response.rect.contains(p) && !rect.contains(p))
             });
             if pressed_outside && !nested_open && editor.capture_picker != Some(field) {
                 egui::Popup::close_id(ui.ctx(), popup_id);
@@ -2356,7 +2468,8 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             swap.paint(ui, rect, Some(theme.looks_secondary), 255);
             // scratch-paint components/color-picker/color-picker.jsx:177-183: the swap control is a
             // `LabeledIconButton` whose `title` sits on the `<img>`, so the tooltip is icon-only.
-            let swap_clicked = button(ui, rect, &ButtonSpec::new(swap, &swap_label), theme).clicked();
+            let swap_clicked =
+                button(ui, rect, &ButtonSpec::new(swap, &swap_label), theme).clicked();
             icon_tooltip(ui, rect, swap.name, &swap_label);
             if swap_clicked {
                 paint.colors.swap(0, 1);
@@ -2378,9 +2491,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         .unwrap_or_else(|| initial_picker_hsv(paint.colors[stop]));
     // scratch-paint components/color-picker/color-picker.css:41-49 and
     // components/tw-color-readout/tw-color-readout.css:6-7 (inherit the header font).
-    let header_style =
-        TextStyle::custom_family("\"Helvetica Neue\", Helvetica, sans-serif", FONT_SIZE_PICKER_HEADER)
-            .bold();
+    let header_style = TextStyle::custom_family(
+        "\"Helvetica Neue\", Helvetica, sans-serif",
+        FONT_SIZE_PICKER_HEADER,
+    )
+    .bold();
     for (i, title) in [
         t("paint.paintEditor.hue", "Color"),
         t("paint.paintEditor.saturation", "Saturation"),
@@ -2422,7 +2537,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 let (label_s, label_v) = live_sv.unwrap_or((hsv.s, hsv.v));
                 // In RTL the addon's physical margin-left is on the trailing side
                 // of the value, so it adds no gap between the label and value.
-                let value_offset = if rtl { -label_size.x } else { label_size.x + 10.0 };
+                let value_offset = if rtl {
+                    -label_size.x
+                } else {
+                    label_size.x + 10.0
+                };
                 text::paint_aligned(
                     ui.painter(),
                     center + vec2(value_offset, 0.0),
@@ -2576,7 +2695,10 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         // color-picker.css:35-38 lays out the two footer swatches in a flex row.
         let column = if rtl { 1 - i } else { i };
         let rect = Rect::from_min_size(
-            pos2(left + column as f32 * (SLIDER_WIDTH - SWATCH_OUTER_SIZE), hex_y + 48.0),
+            pos2(
+                left + column as f32 * (SLIDER_WIDTH - SWATCH_OUTER_SIZE),
+                hex_y + 48.0,
+            ),
             Vec2::splat(SWATCH_OUTER_SIZE),
         );
         if active_swatch {
@@ -2680,23 +2802,26 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         &mut hex,
         theme,
         None,
-        TextStyle::gui(FONT_SIZE_INPUT).bold().direction(text::TextDirection::Ltr),
+        TextStyle::gui(FONT_SIZE_INPUT)
+            .bold()
+            .direction(text::TextDirection::Ltr),
         rtl,
     );
     // scratch-paint forms/buffered-input-hoc.jsx:27-50 flushes the draft on
     // Enter or blur. The color-picker addon's paint-editor.js:102-106 uses change.
     let clicked_away = ui.input(|input| {
         input.pointer.any_pressed()
-            && input.pointer.interact_pos().is_some_and(|pos| !rect.contains(pos))
+            && input
+                .pointer
+                .interact_pos()
+                .is_some_and(|pos| !rect.contains(pos))
     });
     if response.lost_focus() || (response.has_focus() && clicked_away) || draft_stop != stop {
-        if (was_edited || response.changed()) && let Ok(color) = hex.parse::<svgtypes::Color>() {
-            let parsed = Color32::from_rgba_unmultiplied(
-                color.red,
-                color.green,
-                color.blue,
-                color.alpha,
-            );
+        if (was_edited || response.changed())
+            && let Ok(color) = hex.parse::<svgtypes::Color>()
+        {
+            let parsed =
+                Color32::from_rgba_unmultiplied(color.red, color.green, color.blue, color.alpha);
             paint.colors[draft_stop] = (parsed.a() > 0).then_some(parsed);
             if draft_stop == stop {
                 hsv = initial_picker_hsv(paint.colors[stop]);
@@ -2758,8 +2883,13 @@ fn shade_picker(
     // Shift then locks the axis that moved further from that handle position.
     let origin_id = id.with("shade-origin");
     let pressed = response.is_pointer_button_down_on() && !response.drag_stopped();
-    if pressed && !ui.ctx().data(|d| d.get_temp::<(f32, f32)>(origin_id).is_some()) {
-        ui.ctx().data_mut(|d| d.insert_temp(origin_id, (hsv.s, hsv.v)));
+    if pressed
+        && !ui
+            .ctx()
+            .data(|d| d.get_temp::<(f32, f32)>(origin_id).is_some())
+    {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(origin_id, (hsv.s, hsv.v)));
     }
     if !pressed && response.drag_stopped() {
         ui.ctx().data_mut(|d| d.remove::<(f32, f32)>(origin_id));
@@ -2814,7 +2944,8 @@ fn shade_picker(
     );
     ui.painter()
         .circle_filled(handle, SLIDER_HANDLE_RADIUS, Color32::WHITE);
-    let dragging = response.dragged() || (response.is_pointer_button_down_on() && !response.clicked());
+    let dragging =
+        response.dragged() || (response.is_pointer_button_down_on() && !response.clicked());
     let stopped = response.drag_stopped() || response.clicked();
     (changed, dragging, stopped, live_sv)
 }
@@ -2830,7 +2961,8 @@ fn composite_over(foreground: Color32, background: Color32) -> Color32 {
 
 fn desaturate(color: Color32) -> Color32 {
     let [r, g, b, _] = color.to_srgba_unmultiplied();
-    let luma = (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)).round() as u8;
+    let luma =
+        (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)).round() as u8;
     Color32::from_gray(luma)
 }
 
@@ -2887,9 +3019,8 @@ fn paint_slider_track(ui: &Ui, rect: Rect, hsv: Hsva, channel: usize) {
         let frac = scaled - index as f32;
         let a = stops[index];
         let b = stops[index + 1];
-        let lerp = |c0: u8, c1: u8| {
-            (f32::from(c0) + (f32::from(c1) - f32::from(c0)) * frac).round() as u8
-        };
+        let lerp =
+            |c0: u8, c1: u8| (f32::from(c0) + (f32::from(c1) - f32::from(c0)) * frac).round() as u8;
         Color32::from_rgba_unmultiplied(
             lerp(a[0], b[0]),
             lerp(a[1], b[1]),
@@ -2950,7 +3081,8 @@ fn paint_slider_track(ui: &Ui, rect: Rect, hsv: Hsva, channel: usize) {
 
 fn alpha_checker(ui: &Ui, rect: Rect) {
     // scratch-paint components/forms/slider.css:7 (border-radius: 11px), components/color-picker/alpha.png (22x22 tile -> 11px cells)
-    ui.painter().rect_filled(rect, SLIDER_RADIUS, Color32::WHITE);
+    ui.painter()
+        .rect_filled(rect, SLIDER_RADIUS, Color32::WHITE);
     let painter = ui.painter();
     let shade = Color32::from_gray(160);
     for column in 0..14 {
@@ -2968,7 +3100,10 @@ fn alpha_checker(ui: &Ui, rect: Rect) {
             );
             let y_dir = if column % 2 == 0 { 1.0 } else { -1.0 };
             let clip = Rect::from_min_max(
-                pos2(x, rect.top() + if y_dir > 0.0 { SLIDER_RADIUS } else { 0.0 }),
+                pos2(
+                    x,
+                    rect.top() + if y_dir > 0.0 { SLIDER_RADIUS } else { 0.0 },
+                ),
                 pos2(
                     rect.left() + end,
                     rect.bottom() - if y_dir < 0.0 { SLIDER_RADIUS } else { 0.0 },
@@ -3246,9 +3381,9 @@ fn place_number_cursor(ui: &Ui, id: Id, text: &str) {
     if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
         state
             .cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
-                text.chars().count(),
-            ))));
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(text.chars().count()),
+            )));
         egui::TextEdit::store_state(ui.ctx(), id, state);
     }
     ui.ctx().request_repaint();
@@ -3275,7 +3410,11 @@ fn number_spinner(ui: &Ui, rect: Rect, left: f32, id: Id, theme: &Theme) -> Opti
             let tip = half.center() + vec2(0.0, if up { -1.0 } else { 1.0 });
             let base = vec2(0.0, if up { 1.0 } else { -1.0 });
             ui.painter().add(egui::Shape::convex_polygon(
-                vec![tip, tip + base + vec2(2.0, 0.0), tip + base - vec2(2.0, 0.0)],
+                vec![
+                    tip,
+                    tip + base + vec2(2.0, 0.0),
+                    tip + base - vec2(2.0, 0.0),
+                ],
                 color,
                 Stroke::NONE,
             ));
@@ -3406,7 +3545,11 @@ fn divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
     // the Group/Ungroup line on x=538 and the Copy/Paste and Delete lines on x=367 and
     // x=436 (`tools/pixeldiff/reference/costumes-{vector,bitmap}/reference.png`); both land
     // on that rule, while the fractional CSS edge can be a whole pixel past it.
-    let line_x = if cur.rtl { x + 8.5 } else { (x + 8.0).round() + 0.5 };
+    let line_x = if cur.rtl {
+        x + 8.5
+    } else {
+        (x + 8.0).round() + 0.5
+    };
     dashed(
         ui.painter(),
         pos2(line_x, row.top()),
@@ -3555,7 +3698,11 @@ fn dashed_line(painter: &egui::Painter, from: Pos2, to: Pos2, thickness: f32, co
 /// more so that the side both starts and ends with a dash.
 fn dashed_intervals(thickness: f32, length: f32) -> Option<(usize, f32, f32)> {
     // styled_stroke_data.cc:64-74
-    let (dash_ratio, gap_ratio) = if thickness >= 3.0 { (2.0, 1.0) } else { (3.0, 2.0) };
+    let (dash_ratio, gap_ratio) = if thickness >= 3.0 {
+        (2.0, 1.0)
+    } else {
+        (3.0, 2.0)
+    };
     let dash = thickness * dash_ratio;
     let gap = thickness * gap_ratio;
     if length <= dash * 2.0 {
@@ -3674,8 +3821,7 @@ fn font_menu_row(
     rtl: bool,
 ) -> (bool, bool) {
     // scratch-paint components/font-dropdown/font-dropdown.css:8-11 (width: 8.5rem = 136px, padding: 8px 12px)
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(FONT_DROPDOWN_WIDTH, 36.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(FONT_DROPDOWN_WIDTH, 36.0), Sense::click());
     let hovered = response.hovered();
     // scratch-paint components/font-dropdown/font-dropdown.css:13-20.
     let hover = ui.ctx().animate_bool_with_time_and_easing(

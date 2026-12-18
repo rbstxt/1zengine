@@ -7,7 +7,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use egui::{Color32, Ui};
 use image::RgbaImage;
 use kurbo::{Affine, Point, Rect, Shape, Vec2};
-use rw_addons::paint::{PaintSnapState, SnapGuide, StageColorPatch, compute_snap_move, compute_snap_scale};
+use rw_addons::paint::{
+    PaintSnapState, SnapGuide, StageColorPatch, compute_snap_move, compute_snap_scale,
+};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, Costume, Event};
 use rw_theme::Theme;
@@ -164,7 +166,8 @@ impl FloatingBitmap {
         board: Rect,
         project_fonts: &fonts::ProjectFonts,
     ) -> Option<Self> {
-        let (pixels, rect) = render_bitmap_text_image(anchor, &text, &font, size, paint, board, project_fonts)?;
+        let (pixels, rect) =
+            render_bitmap_text_image(anchor, &text, &font, size, paint, board, project_fonts)?;
         Some(Self {
             base,
             kind: FloatingKind::Text {
@@ -205,9 +208,15 @@ impl FloatingBitmap {
                 paint,
                 anchor,
             } => {
-                if let Some((img, _)) =
-                    render_bitmap_text_image(*anchor, text, font, *size, *paint, board, project_fonts)
-                {
+                if let Some((img, _)) = render_bitmap_text_image(
+                    *anchor,
+                    text,
+                    font,
+                    *size,
+                    *paint,
+                    board,
+                    project_fonts,
+                ) {
                     self.pixels = Arc::new(img);
                     true
                 } else {
@@ -263,7 +272,10 @@ fn render_bitmap_text_image(
     let h = (bounds.y1.ceil() - y0).max(1.0) as u32;
     let pixmap = vector::render(&tree, w, h, 1.0, -x0 as f32, -y0 as f32)?;
     let img = Bitmap::from_pixmap(pixmap).pixels().clone();
-    Some((img, Rect::from_origin_size(Point::new(x0, y0), (f64::from(w), f64::from(h)))))
+    Some((
+        img,
+        Rect::from_origin_size(Point::new(x0, y0), (f64::from(w), f64::from(h))),
+    ))
 }
 
 #[derive(Clone)]
@@ -336,10 +348,7 @@ pub(crate) enum GestureKind {
 
 pub(crate) enum DragLayer {
     Static(Scene),
-    Active {
-        tree: Scene,
-        delta: Vec2,
-    },
+    Active { tree: Scene, delta: Vec2 },
 }
 
 pub(crate) struct DragScene {
@@ -774,16 +783,15 @@ impl Editor {
             // later changes come from the user's own colour picks (`commit_style`), and with it off
             // only a costume switch re-applies the configured defaults. A settings edit also
             // replaces the stored defaults.
-            let settings_changed = self
-                .addon_defaults
-                .is_some_and(|current| {
-                    current.fill != defaults.fill
-                        || current.stroke != defaults.stroke
-                        || current.stroke_width != defaults.stroke_width
-                        || current.persist_last_colors != defaults.persist_last_colors
-                });
+            let settings_changed = self.addon_defaults.is_some_and(|current| {
+                current.fill != defaults.fill
+                    || current.stroke != defaults.stroke
+                    || current.stroke_width != defaults.stroke_width
+                    || current.persist_last_colors != defaults.persist_last_colors
+            });
             let first_load = self.addon_defaults.is_none();
-            if first_load || settings_changed || (!defaults.persist_last_colors && costume_changed) {
+            if first_load || settings_changed || (!defaults.persist_last_colors && costume_changed)
+            {
                 self.fill = Paint::solid((defaults.fill.a() > 0).then_some(defaults.fill));
                 self.stroke = Paint::solid((defaults.stroke.a() > 0).then_some(defaults.stroke));
                 self.stroke_width = f64::from(defaults.stroke_width).clamp(0.0, 100.0);
@@ -1349,11 +1357,17 @@ impl Editor {
     }
 
     fn set_shape_preview(&mut self, preview: Option<Vector>) {
-        let before = self.shape_preview.as_deref().and_then(vector::artwork_bounds);
+        let before = self
+            .shape_preview
+            .as_deref()
+            .and_then(vector::artwork_bounds);
         self.shape_preview = preview
             .and_then(|layer| layer.tree_with_fonts(&self.project_fonts).ok())
             .map(Arc::new);
-        let after = self.shape_preview.as_deref().and_then(vector::artwork_bounds);
+        let after = self
+            .shape_preview
+            .as_deref()
+            .and_then(vector::artwork_bounds);
         self.add_vector_damage(before, after);
     }
 
@@ -1433,9 +1447,7 @@ impl Editor {
                 }
                 run_is_active = is_active;
             }
-            if !is_active
-                && let Some(rect) = self.scene_bounds.visual.get(i).copied().flatten()
-            {
+            if !is_active && let Some(rect) = self.scene_bounds.visual.get(i).copied().flatten() {
                 static_bounds.push(rect);
             }
             run_indices.push(i);
@@ -1857,7 +1869,11 @@ impl Editor {
     /// Port of `userscript.js:236-285` (`CHANGE_MODE` handler, which runs in a microtask after
     /// scratch-paint's own `validateColorState`). `previous` is the colour state before the mode
     /// change, i.e. redux `detail.prev` in the reference.
-    fn apply_tool_defaults(&mut self, previous: (Option<Color32>, bool), previous_stroke: (Option<Color32>, bool)) {
+    fn apply_tool_defaults(
+        &mut self,
+        previous: (Option<Color32>, bool),
+        previous_stroke: (Option<Color32>, bool),
+    ) {
         let Some(defaults) = self.addon_defaults else {
             return;
         };
@@ -1875,7 +1891,11 @@ impl Editor {
                     defaults.stroke_width,
                     tool.requires_non_zero_stroke_width,
                 ));
-                set_primary(&mut self.stroke, Some(defaults.stroke), tool.supports_gradient);
+                set_primary(
+                    &mut self.stroke,
+                    Some(defaults.stroke),
+                    tool.supports_gradient,
+                );
                 self.stroke_mixed = false;
             }
             return;
@@ -1895,8 +1915,15 @@ impl Editor {
             && self.stroke.gradient == Gradient::Solid
             && self.stroke.colors[0] == Some(Color32::BLACK)
         {
-            self.stroke_width = f64::from(rw_addons::paint::stroke_width_for(defaults.stroke_width, true));
-            set_primary(&mut self.stroke, Some(defaults.stroke), tool.supports_gradient);
+            self.stroke_width = f64::from(rw_addons::paint::stroke_width_for(
+                defaults.stroke_width,
+                true,
+            ));
+            set_primary(
+                &mut self.stroke,
+                Some(defaults.stroke),
+                tool.supports_gradient,
+            );
             self.stroke_mixed = false;
         }
     }
@@ -2243,7 +2270,9 @@ impl Editor {
                     false
                 }
             }
-            Action::Copy => self.ready() && (!self.selection.is_empty() || !self.is_empty_artwork()),
+            Action::Copy => {
+                self.ready() && (!self.selection.is_empty() || !self.is_empty_artwork())
+            }
             Action::Paste => self.ready() && self.clipboard.is_some(),
             Action::Delete => {
                 self.ready()
@@ -2320,7 +2349,9 @@ impl Editor {
                                 .as_deref()
                                 .and_then(|tree| {
                                     vector::union_bounds(
-                                        indices.iter().filter_map(|&i| vector::visual_bounds(tree, i)),
+                                        indices
+                                            .iter()
+                                            .filter_map(|&i| vector::visual_bounds(tree, i)),
                                     )
                                 })
                                 .unwrap_or(self.board);
@@ -2692,7 +2723,9 @@ impl Editor {
         };
         vector::union_bounds(
             base.into_iter().chain(
-                self.shape_preview.as_deref().and_then(vector::artwork_bounds),
+                self.shape_preview
+                    .as_deref()
+                    .and_then(vector::artwork_bounds),
             ),
         )
     }
@@ -2750,7 +2783,8 @@ impl Editor {
             // 縮小が要る大きい絵は余白込みの従来どおりにし、小さい絵は見えている範囲を広げる。
             bounds = bitmap.bounds();
         }
-        if let Some(bounds) = bounds.filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0) {
+        if let Some(bounds) = bounds.filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0)
+        {
             // scratch-paint helper/view.js:196-209
             let ratio = fit_ratio(bounds).max(1.0 / MAX_FIT_MAGNIFICATION);
             self.view.zoom = DEFAULT_ZOOM / ratio;
@@ -3013,7 +3047,8 @@ impl Editor {
                             if self.document.is_bitmap() {
                                 movement = Vec2::new(movement.x.round(), movement.y.round());
                             }
-                            if gesture.clone_selection && gesture.bitmap_transform_origin.is_none() {
+                            if gesture.clone_selection && gesture.bitmap_transform_origin.is_none()
+                            {
                                 match (&mut self.document, &self.selection) {
                                     (Document::Vector(vector), Selection::Vector(items)) => {
                                         let copied = vector.copy(items);
@@ -3039,8 +3074,9 @@ impl Editor {
                             }
                             Affine::translate(movement)
                         }
-                        Handle::Scale { x, y } => {
-                            self.skew(*bounds, x, y, delta, modifiers).unwrap_or_else(|| {
+                        Handle::Scale { x, y } => self
+                            .skew(*bounds, x, y, delta, modifiers)
+                            .unwrap_or_else(|| {
                                 let effective_delta = if !modifiers.shift
                                     && let Some(snap) = &self.snap_state
                                 {
@@ -3075,8 +3111,7 @@ impl Editor {
                                     x != 0 && y != 0 && !modifiers.shift,
                                     modifiers.alt,
                                 )
-                            })
-                        }
+                            }),
                         Handle::Rotate => {
                             let center = bounds.center();
                             let start = gesture.start - center;
@@ -3100,7 +3135,9 @@ impl Editor {
                             base.clear(*rect);
                             FloatingBitmap::new(base, pixels, rect.origin())
                         });
-                        let origin = *gesture.bitmap_transform_origin.get_or_insert(selection.transform);
+                        let origin = *gesture
+                            .bitmap_transform_origin
+                            .get_or_insert(selection.transform);
                         let previous = gesture.bitmap_preview_bounds.unwrap_or(*rect);
                         bitmap.restore_rect(&selection.base, previous);
                         selection.transform = transform * origin;
@@ -3155,8 +3192,7 @@ impl Editor {
                         if let Some((path, transform)) = orig_vector.anchors_at(&primary.path)
                             && transform.determinant().abs() > 1e-9
                         {
-                            let target_pt =
-                                transform.inverse() * (transform * ctrl.point + delta);
+                            let target_pt = transform.inverse() * (transform * ctrl.point + delta);
                             let moved = geometry::move_control(
                                 &path,
                                 primary.index,
@@ -3199,8 +3235,8 @@ impl Editor {
                                     && transform.determinant().abs() > 1e-9
                                 {
                                     let inv = transform.inverse();
-                                    let local_delta = inv * (Point::ORIGIN + movement)
-                                        - inv * Point::ORIGIN;
+                                    let local_delta =
+                                        inv * (Point::ORIGIN + movement) - inv * Point::ORIGIN;
                                     let moved = geometry::move_points(&bez, &indices, local_delta);
                                     vector.replace_path_at(&node_path, &moved);
                                 }
@@ -3266,7 +3302,10 @@ impl Editor {
                 // deferring full SVG path construction & resvg rebuild to pointerup (`end_gesture`).
                 if !self.document.is_bitmap() && matches!(self.mode, Mode::Brush | Mode::Eraser) {
                     let min_step = (1.5 / self.view.zoom).clamp(0.5, 3.0);
-                    if points.last().is_none_or(|last| last.distance(point) > min_step) {
+                    if points
+                        .last()
+                        .is_none_or(|last| last.distance(point) > min_step)
+                    {
                         points.push(point);
                     }
                     self.gesture = Some(gesture);
@@ -3280,17 +3319,33 @@ impl Editor {
                     if let Some(rect) = previous {
                         bitmap.restore_rect(original, rect);
                     }
-                    let end = if *constrain { constrained(self.mode, gesture.start, point) } else { point };
+                    let end = if *constrain {
+                        constrained(self.mode, gesture.start, point)
+                    } else {
+                        point
+                    };
                     let next = match self.mode {
                         Mode::Line => {
                             stroke_mask.fill(0);
                             bitmap.brush_segment(
-                                original, stroke_mask, gesture.start, end, self.bitmap_brush, self.fill.colors[0], false,
+                                original,
+                                stroke_mask,
+                                gesture.start,
+                                end,
+                                self.bitmap_brush,
+                                self.fill.colors[0],
+                                false,
                             )
                         }
                         Mode::Rectangle | Mode::Oval => {
                             let rect = draw_rect(gesture.start, end, *centered);
-                            bitmap.shape(rect, self.mode == Mode::Oval, self.filled, self.bitmap_brush, self.fill)
+                            bitmap.shape(
+                                rect,
+                                self.mode == Mode::Oval,
+                                self.filled,
+                                self.bitmap_brush,
+                                self.fill,
+                            )
                         }
                         _ => None,
                     };
@@ -3308,7 +3363,11 @@ impl Editor {
                     let preview = (path.bounding_box().area() >= 0.01).then(|| {
                         let mut preview = Vector::new(self.board);
                         let item = painted_path(
-                            &mut preview, &path, self.fill, self.stroke, self.stroke_width,
+                            &mut preview,
+                            &path,
+                            self.fill,
+                            self.stroke,
+                            self.stroke_width,
                         );
                         preview.items.push(item);
                         preview
@@ -3570,7 +3629,10 @@ impl Editor {
                 && let Some((_, _, first_pt, last_pt, elem_count)) = vector.open_path_info(hit.item)
             {
                 let close_target = if hit.is_first { last_pt } else { first_pt };
-                if elem_count >= 3 && close_target.distance(end) < threshold && allow_snap(close_target) {
+                if elem_count >= 3
+                    && close_target.distance(end) < threshold
+                    && allow_snap(close_target)
+                {
                     end_pt = close_target;
                     self_close = true;
                 }
@@ -3600,7 +3662,13 @@ impl Editor {
             if !finished && active_item.is_none() && self.can_patch_vector {
                 let mut preview = Vector::new(self.board);
                 let (stroke, opacity) = preview.paint_parts(self.stroke);
-                let item = line_item(start_pt, end_pt, &stroke, opacity.as_deref(), self.stroke_width);
+                let item = line_item(
+                    start_pt,
+                    end_pt,
+                    &stroke,
+                    opacity.as_deref(),
+                    self.stroke_width,
+                );
                 preview.items.push(item);
                 self.set_shape_preview(Some(preview));
                 self.line_preview_endpoints = Some([start_pt, end_pt]);
@@ -3637,9 +3705,11 @@ impl Editor {
                     vector.replace_path(start_hit.item, &path);
                     let target_idx = start_hit.item;
                     if let Some(item) = vector.items.get_mut(target_idx) {
-                        item.node.set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
+                        item.node
+                            .set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
                         let scale = transform.determinant().abs().sqrt().max(1e-6);
-                        item.node.set("stroke-width", vector::format_num(sw / scale));
+                        item.node
+                            .set("stroke-width", vector::format_num(sw / scale));
                     }
                     vector.items.remove(other.item);
                     self.invalidate();
@@ -3649,9 +3719,11 @@ impl Editor {
                 }
                 vector.replace_path(start_hit.item, &path);
                 if let Some(item) = vector.items.get_mut(start_hit.item) {
-                    item.node.set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
+                    item.node
+                        .set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
                     let scale = transform.determinant().abs().sqrt().max(1e-6);
-                    item.node.set("stroke-width", vector::format_num(sw / scale));
+                    item.node
+                        .set("stroke-width", vector::format_num(sw / scale));
                 }
                 if finished {
                     self.invalidate();
@@ -3672,14 +3744,17 @@ impl Editor {
                 } else {
                     geometry::reverse_path(&other_path)
                 };
-                let mut prefix = geometry::line(other_tr.inverse() * start_pt, other_tr.inverse() * end_pt);
+                let mut prefix =
+                    geometry::line(other_tr.inverse() * start_pt, other_tr.inverse() * end_pt);
                 prefix = geometry::join_open_paths(&prefix, &existing);
                 existing = prefix;
                 vector.replace_path(other.item, &existing);
                 if let Some(item) = vector.items.get_mut(other.item) {
-                    item.node.set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
+                    item.node
+                        .set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
                     let scale = other_tr.determinant().abs().sqrt().max(1e-6);
-                    item.node.set("stroke-width", vector::format_num(sw / scale));
+                    item.node
+                        .set("stroke-width", vector::format_num(sw / scale));
                 }
                 self.invalidate();
                 return;
@@ -3696,7 +3771,11 @@ impl Editor {
             return;
         }
 
-        let rect = draw_rect(start, end, centered && matches!(self.mode, Mode::Oval | Mode::Rectangle));
+        let rect = draw_rect(
+            start,
+            end,
+            centered && matches!(self.mode, Mode::Oval | Mode::Rectangle),
+        );
         let item = match &mut self.document {
             Document::Vector(vector) => {
                 let path = match self.mode {
@@ -3734,7 +3813,11 @@ impl Editor {
                     return;
                 }
                 let index = vector.items.len();
-                let width = if self.mode == Mode::Brush { 0.0 } else { self.stroke_width };
+                let width = if self.mode == Mode::Brush {
+                    0.0
+                } else {
+                    self.stroke_width
+                };
                 let item = painted_path(vector, &path, self.fill, self.stroke, width);
                 vector.items.push(item);
                 if finished && self.mode == Mode::Brush {
@@ -3990,7 +4073,8 @@ impl Editor {
         // scratch-paint helper/tools/text-tool.js:38-40 (TYPING_TIMEOUT_MILLIS)
         const TYPING_TIMEOUT_SECONDS: f64 = 1.0;
         let previous = self.text.as_ref().and_then(|entry| entry.last_typed_at);
-        let should_record = previous.is_none_or(|previous| time - previous > TYPING_TIMEOUT_SECONDS);
+        let should_record =
+            previous.is_none_or(|previous| time - previous > TYPING_TIMEOUT_SECONDS);
         let before = should_record.then(|| self.document.clone());
         if !self.preview_text() {
             return;
@@ -4025,7 +4109,10 @@ impl Editor {
                     if text == entry.text && font == self.font {
                         return false;
                     }
-                    item.replace_text(&entry.text, (font != self.font).then_some(self.font.as_str()));
+                    item.replace_text(
+                        &entry.text,
+                        (font != self.font).then_some(self.font.as_str()),
+                    );
                     TextInvalidation::VectorItem(index)
                 } else if !entry.text.trim().is_empty() {
                     let mut node = Element::text(entry.point, &entry.text, &self.font);
@@ -4045,7 +4132,10 @@ impl Editor {
                     return false;
                 };
                 if let Some(FloatingBitmap {
-                    kind: FloatingKind::Text { text, font, paint, .. },
+                    kind:
+                        FloatingKind::Text {
+                            text, font, paint, ..
+                        },
                     ..
                 }) = &self.floating
                     && text == &entry.text
@@ -4435,7 +4525,8 @@ fn set_primary(paint: &mut Paint, primary: Option<Color32>, supports_gradient: b
         paint.gradient = Gradient::Solid;
     }
 }
-fn scale(bounds: Rect, x: i8, y: i8, delta: Vec2, constrain: bool, centered: bool) -> Affine {    let anchor = if centered {
+fn scale(bounds: Rect, x: i8, y: i8, delta: Vec2, constrain: bool, centered: bool) -> Affine {
+    let anchor = if centered {
         bounds.center()
     } else {
         Point::new(
@@ -4485,8 +4576,18 @@ fn constrained(mode: Mode, start: Point, end: Point) -> Point {
     }
 }
 
-fn shape_path(mode: Mode, start: Point, end: Point, constrain: bool, centered: bool) -> kurbo::BezPath {
-    let end = if constrain { constrained(mode, start, end) } else { end };
+fn shape_path(
+    mode: Mode,
+    start: Point,
+    end: Point,
+    constrain: bool,
+    centered: bool,
+) -> kurbo::BezPath {
+    let end = if constrain {
+        constrained(mode, start, end)
+    } else {
+        end
+    };
     let rect = draw_rect(start, end, centered);
     let (start, end) = (rect.origin(), Point::new(rect.x1, rect.y1));
     match mode {
@@ -4516,7 +4617,13 @@ fn line_item(start: Point, end: Point, stroke: &str, opacity: Option<&str>, widt
     Item::new(node)
 }
 
-fn painted_path(vector: &mut Vector, path: &kurbo::BezPath, fill: Paint, stroke: Paint, width: f64) -> Item {
+fn painted_path(
+    vector: &mut Vector,
+    path: &kurbo::BezPath,
+    fill: Paint,
+    stroke: Paint,
+    width: f64,
+) -> Item {
     let mut node = Element::path(path);
     let (fill_val, fill_op) = vector.paint_parts(fill);
     node.set_paint_attr("fill", &fill_val, fill_op.as_deref());
@@ -4623,7 +4730,10 @@ mod tests {
         let generation = editor.generation;
         editor.update_gesture(end, screen, egui::Modifiers::NONE);
         assert_eq!(editor.generation, generation);
-        assert!(Arc::ptr_eq(editor.shape_preview.as_ref().unwrap(), &preview));
+        assert!(Arc::ptr_eq(
+            editor.shape_preview.as_ref().unwrap(),
+            &preview
+        ));
         editor.update_gesture(end, screen, egui::Modifiers::SHIFT);
         assert_ne!(editor.generation, generation);
     }
@@ -4829,7 +4939,11 @@ mod tests {
         // preview clears mixed, so re-set it before committing to model the mixed state.
         editor.fill_mixed = true;
         editor.commit_style();
-        assert_eq!(editor.addon_defaults.unwrap().fill, Color32::RED, "mixed must not persist");
+        assert_eq!(
+            editor.addon_defaults.unwrap().fill,
+            Color32::RED,
+            "mixed must not persist"
+        );
 
         editor.stroke_width = 12.0;
         editor.preview_style(ColorField::Stroke, Paint::solid(Some(Color32::GREEN)));
@@ -5338,7 +5452,10 @@ mod tests {
         };
         assert_eq!(v.items.len(), 1);
         let (svg_before, _) = v.export(editor.scene.as_deref());
-        assert!(svg_before.contains(" Z\""), "expected closed path: {svg_before}");
+        assert!(
+            svg_before.contains(" Z\""),
+            "expected closed path: {svg_before}"
+        );
 
         // Switch to Fill mode and verify Ctrl+A while color popover is open does NOT switch to Select.
         editor.set_mode(Mode::Fill);
@@ -5357,7 +5474,8 @@ mod tests {
         });
         let mut runtime = TestRuntime::default();
         let theme = Theme::default();
-        let detail_rect = egui::Rect::from_min_max(egui::pos2(153.0, 95.0), egui::pos2(779.0, 719.0));
+        let detail_rect =
+            egui::Rect::from_min_max(egui::pos2(153.0, 95.0), egui::pos2(779.0, 719.0));
         let run_frame = |editor: &mut Editor,
                          state: &mut AppState,
                          runtime: &mut TestRuntime,
@@ -5442,7 +5560,10 @@ mod tests {
             panic!("vector");
         };
         let (svg_after, _) = v.export(editor.scene.as_deref());
-        assert!(svg_after.contains(r##"fill="#ff0000""##), "after={svg_after}");
+        assert!(
+            svg_after.contains(r##"fill="#ff0000""##),
+            "after={svg_after}"
+        );
     }
 
     /// `Cmd/Ctrl+V` must switch to a selection tool even when the clipboard is empty:
@@ -5472,7 +5593,10 @@ mod tests {
             };
             assert!(editor.clipboard.is_none(), "start from an empty clipboard");
             editor.paste_mode();
-            assert_eq!(editor.mode, expected, "{mode:?} must reach {expected:?} for Cmd+V");
+            assert_eq!(
+                editor.mode, expected,
+                "{mode:?} must reach {expected:?} for Cmd+V"
+            );
         }
 
         // Bitmap artwork always switches to the bitmap select tool.
@@ -5483,7 +5607,11 @@ mod tests {
                 ..Default::default()
             };
             editor.paste_mode();
-            assert_eq!(editor.mode, Mode::Select, "{mode:?} must switch to Select for a bitmap");
+            assert_eq!(
+                editor.mode,
+                Mode::Select,
+                "{mode:?} must switch to Select for a bitmap"
+            );
         }
 
         // With artwork on the clipboard the paste still inserts it in Select.
@@ -5544,7 +5672,11 @@ mod tests {
             editor.keys(ui, ARTBOARD);
         });
         out.textures_delta.clear();
-        assert_eq!(editor.mode, Mode::Text, "Cmd/Ctrl+A must preserve Mode::Text");
+        assert_eq!(
+            editor.mode,
+            Mode::Text,
+            "Cmd/Ctrl+A must preserve Mode::Text"
+        );
         assert_eq!(editor.selection.items(), &[0]);
         assert!(!editor.has_text_selection());
 
@@ -5637,7 +5769,10 @@ mod tests {
         let mut text_click = make_editor();
         text_click.set_mode(Mode::Text);
         text_click.begin_text(Point::new(100.0, 100.0));
-        assert_eq!(text_click.text.as_ref().and_then(|entry| entry.item), Some(0));
+        assert_eq!(
+            text_click.text.as_ref().and_then(|entry| entry.item),
+            Some(0)
+        );
     }
 
     #[test]

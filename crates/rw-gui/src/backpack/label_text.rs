@@ -13,9 +13,9 @@
 //! (scratch-blocks/core/css.js:859-865,1330-1342).
 
 #[cfg(target_arch = "wasm32")]
-use egui::{Color32, Painter, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
-#[cfg(target_arch = "wasm32")]
 use egui::cache::FramePublisher;
+#[cfg(target_arch = "wasm32")]
+use egui::{Color32, Painter, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
 #[cfg(target_arch = "wasm32")]
 use js_sys::{
     Array, Function, Reflect, Uint8ClampedArray,
@@ -78,7 +78,8 @@ pub(super) fn paint_opaque_at(
         usize::try_from(tile.width() as i64).ok()?,
         usize::try_from(tile.height() as i64).ok()?,
     ];
-    if size.contains(&0) || size.iter().max().copied()? > painter.ctx().input(|i| i.max_texture_side)
+    if size.contains(&0)
+        || size.iter().max().copied()? > painter.ctx().input(|i| i.max_texture_side)
     {
         return None;
     }
@@ -113,7 +114,11 @@ pub(super) fn paint_opaque_at(
             };
             // The header fill is the opaque backdrop the reference label sits on.
             set(&context, "fillStyle", css_color(background))?;
-            call(&context, "fillRect", [0.into(), 0.into(), w.into(), h.into()])?;
+            call(
+                &context,
+                "fillRect",
+                [0.into(), 0.into(), w.into(), h.into()],
+            )?;
             call(
                 &context,
                 "setTransform",
@@ -142,7 +147,9 @@ pub(super) fn paint_opaque_at(
                 "getImageData",
                 [0.into(), 0.into(), w.into(), h.into()],
             )?;
-            let pixels = property(&data, "data")?.dyn_into::<Uint8ClampedArray>().ok()?;
+            let pixels = property(&data, "data")?
+                .dyn_into::<Uint8ClampedArray>()
+                .ok()?;
             let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels.to_vec());
             ctx.load_texture("backpack header label", image, TextureOptions::NEAREST)
         }
@@ -165,16 +172,14 @@ fn property(target: &JsValue, name: &str) -> Option<JsValue> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn call(
-    target: &JsValue,
-    name: &str,
-    args: impl IntoIterator<Item = JsValue>,
-) -> Option<JsValue> {
+fn call(target: &JsValue, name: &str, args: impl IntoIterator<Item = JsValue>) -> Option<JsValue> {
     let method: Function = property(target, name)?.dyn_into().ok()?;
     method.apply(target, &Array::from_iter(args)).ok()
 }
 
 #[cfg(target_arch = "wasm32")]
 fn set(target: &JsValue, name: &str, value: impl Into<JsValue>) -> Option<()> {
-    Reflect::set(target, &name.into(), &value.into()).ok()?.then_some(())
+    Reflect::set(target, &name.into(), &value.into())
+        .ok()?
+        .then_some(())
 }

@@ -103,11 +103,7 @@ pub(crate) fn edit_matrix(
         .collect();
 }
 
-pub(crate) fn edit_angle(
-    ui: &mut egui::Ui,
-    value: &mut String,
-    colors: [Color32; 3],
-) -> bool {
+pub(crate) fn edit_angle(ui: &mut egui::Ui, value: &mut String, colors: [Color32; 3]) -> bool {
     let mut changed = false;
     let angle_deg = value.trim().parse::<f32>().unwrap_or(90.0);
     let (rect, dial) = ui.allocate_exact_size(
@@ -129,7 +125,11 @@ pub(crate) fn edit_angle(
     // Swept wedge gauge from 0 deg (12 o'clock, clockwise positive) to current angle.
     // .blocklyAngleGauge { fill: #fff; fill-opacity: 0.20; } (scratch-blocks/core/css.js:827-830)
     let norm = ((angle_deg + 180.0).rem_euclid(360.0)) - 180.0;
-    let sweep_deg = if (norm + 180.0).abs() < 1e-4 { 180.0 } else { norm };
+    let sweep_deg = if (norm + 180.0).abs() < 1e-4 {
+        180.0
+    } else {
+        norm
+    };
     if sweep_deg.abs() > 0.5 {
         let steps = ((sweep_deg.abs() / 6.0).ceil() as usize).max(4);
         let mut wedge = Vec::with_capacity(steps + 2);
@@ -152,7 +152,10 @@ pub(crate) fn edit_angle(
         let rad = deg.to_radians();
         let dir = vec2(rad.sin(), -rad.cos());
         painter.line_segment(
-            [center + dir * (radius - 13.0), center + dir * (radius - 7.0)],
+            [
+                center + dir * (radius - 13.0),
+                center + dir * (radius - 7.0),
+            ],
             Stroke::new(1.0, Color32::from_white_alpha(128)),
         );
     }
@@ -308,13 +311,12 @@ pub(crate) fn edit_note(
     if !down {
         *last_glissando = None;
     }
-    if let Some(pointer) = response
-        .interact_pointer_pos()
-        .filter(|_| response.clicked() || response.dragged() || response.is_pointer_button_down_on())
-        && let Some((_, pitch)) = black_keys
-            .iter()
-            .chain(&white_keys)
-            .find(|(key, pitch)| *pitch <= MAX_I && key.contains(pointer))
+    if let Some(pointer) = response.interact_pointer_pos().filter(|_| {
+        response.clicked() || response.dragged() || response.is_pointer_button_down_on()
+    }) && let Some((_, pitch)) = black_keys
+        .iter()
+        .chain(&white_keys)
+        .find(|(key, pitch)| *pitch <= MAX_I && key.contains(pointer))
         && *last_glissando != Some(*pitch)
     {
         *last_glissando = Some(*pitch);
@@ -435,7 +437,10 @@ pub(crate) fn edit_keypad(
             let icon_size = (NUMPAD_BUTTON_SIZE - 2.0) * 0.8;
             egui::Image::new(egui::include_image!("../assets/numpad-delete.svg"))
                 .tint(text_color)
-                .paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(icon_size)));
+                .paint_at(
+                    ui,
+                    Rect::from_center_size(rect.center(), Vec2::splat(icon_size)),
+                );
         } else {
             crate::render::paint_text(
                 ui.painter(),

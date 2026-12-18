@@ -72,13 +72,16 @@ impl eframe::App for Preview {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(self.theme.ui_white))
             .show(ui, |ui| {
-                self.editor.show(ui, &self.state, &mut self.runtime, &self.theme);
+                self.editor
+                    .show(ui, &self.state, &mut self.runtime, &self.theme);
             });
 
         if self.initialized && !self.trim_set {
             self.trim_set = true;
             if let Ok(value) = std::env::var("RW_SOUND_TRIM") {
-                let mut parts = value.split(',').filter_map(|p| p.trim().parse::<f64>().ok());
+                let mut parts = value
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<f64>().ok());
                 if let (Some(start), Some(end)) = (parts.next(), parts.next()) {
                     self.editor.set_trim(start, end);
                     ui.ctx().request_repaint();

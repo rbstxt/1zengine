@@ -591,9 +591,11 @@ mod tests {
         });
         with_locale("de", || {
             assert_eq!(
-                t_args("gui.crashMessage.errorNumber", "Your error was logged with id {errorId}", &[
-                    ("errorId", "abc")
-                ]),
+                t_args(
+                    "gui.crashMessage.errorNumber",
+                    "Your error was logged with id {errorId}",
+                    &[("errorId", "abc")]
+                ),
                 "Der Fehler wurde unter der ID abc gespeichert."
             );
         });
@@ -604,7 +606,11 @@ mod tests {
         with_locale("ja", || {
             assert_eq!(t("gui.this.id.does.not.exist", "Fallback"), "Fallback");
             assert_eq!(
-                t_args("gui.this.id.does.not.exist", "Hello {name}", &[("name", "World")]),
+                t_args(
+                    "gui.this.id.does.not.exist",
+                    "Hello {name}",
+                    &[("name", "World")]
+                ),
                 "Hello World"
             );
         });
@@ -635,7 +641,10 @@ mod tests {
             assert_eq!(block_msg("EVENT_WHENKEYPRESSED_SPACE"), "スペース");
             assert_eq!(block_msg("EVENT_WHENKEYPRESSED_UP"), "上向き矢印");
             assert_eq!(block_msg("LOOKS_EFFECT_COLOR"), "色");
-            assert_eq!(block_msg("MOTION_STAGE_SELECTED"), "ステージに動きブロックはありません");
+            assert_eq!(
+                block_msg("MOTION_STAGE_SELECTED"),
+                "ステージに動きブロックはありません"
+            );
             assert_eq!(block_msg("LOOKS_HELLO"), "こんにちは!");
             assert_eq!(block_msg("NOT_A_REAL_BLOCK"), "");
             assert_eq!(block_msg_or("NOT_A_REAL_BLOCK", "fallback"), "fallback");
@@ -706,7 +715,10 @@ mod tests {
     #[test]
     fn locale_metadata() {
         assert_eq!(available_locales().len(), 80);
-        assert_eq!(Locale::from_code("ja").map(Locale::native_name), Some("日本語"));
+        assert_eq!(
+            Locale::from_code("ja").map(Locale::native_name),
+            Some("日本語")
+        );
         assert_eq!(Locale::from_code("pt-BR").map(Locale::code), Some("pt-br"));
         assert_eq!(Locale::from_code("zh_cn").map(Locale::code), Some("zh-cn"));
         assert_eq!(Locale::from_code("en-US"), None);
@@ -727,13 +739,33 @@ mod tests {
     #[test]
     fn every_embedded_table_parses() {
         for (index, locale) in available_locales().iter().enumerate() {
-            assert!(GUI.parsed_entries(index).is_some(), "gui table for {}", locale.code());
-            assert!(BLOCKS.parsed_entries(index).is_some(), "blocks table for {}", locale.code());
-            assert!(ADDONS.parsed_entries(index).is_some(), "addons table for {}", locale.code());
+            assert!(
+                GUI.parsed_entries(index).is_some(),
+                "gui table for {}",
+                locale.code()
+            );
+            assert!(
+                BLOCKS.parsed_entries(index).is_some(),
+                "blocks table for {}",
+                locale.code()
+            );
+            assert!(
+                ADDONS.parsed_entries(index).is_some(),
+                "addons table for {}",
+                locale.code()
+            );
         }
         // A few sanity checks on the English tables (block/addon lookups use them as fallback).
-        assert!(BLOCKS.parsed_entries(Locale::ENGLISH.0 as usize).is_some_and(|n| n > 200));
-        assert!(ADDONS.parsed_entries(Locale::ENGLISH.0 as usize).is_some_and(|n| n > 500));
+        assert!(
+            BLOCKS
+                .parsed_entries(Locale::ENGLISH.0 as usize)
+                .is_some_and(|n| n > 200)
+        );
+        assert!(
+            ADDONS
+                .parsed_entries(Locale::ENGLISH.0 as usize)
+                .is_some_and(|n| n > 500)
+        );
     }
 
     #[test]

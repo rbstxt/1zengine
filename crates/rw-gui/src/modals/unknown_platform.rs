@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{
+    Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, pos2, vec2,
+};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command};
 use rw_theme::{
@@ -23,7 +25,10 @@ const BUTTON_DISABLED_OPACITY: f32 = 0.8; // scratch-gui components/tw-unknown-p
 const BUTTON_DELAY_SECS: f64 = 1.0; // scratch-gui containers/tw-unknown-platform-modal.jsx:25 (1000ms)
 
 fn platform_to_string(name: Option<&str>, url: Option<&str>) -> String {
-    match (name.filter(|s| !s.is_empty()), url.filter(|s| !s.is_empty())) {
+    match (
+        name.filter(|s| !s.is_empty()),
+        url.filter(|s| !s.is_empty()),
+    ) {
         (Some(n), Some(u)) => format!("\"{n} ({u})\""),
         (Some(n), None) => format!("\"{n}\""),
         (None, Some(u)) => format!("\"{u}\""),
@@ -39,16 +44,25 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
 
     let now = ctx.input(|i| i.time);
     let (can_close, details) = {
-        let up = state.modals.unknown_platform.as_mut().expect("unknown_platform");
+        let up = state
+            .modals
+            .unknown_platform
+            .as_mut()
+            .expect("unknown_platform");
         let opened_at = *up.opened_at.get_or_insert(now);
         let elapsed = (now - opened_at).max(0.0);
         let ready = if elapsed < BUTTON_DELAY_SECS {
-            ctx.request_repaint_after(Duration::from_secs_f64((BUTTON_DELAY_SECS - elapsed).max(0.02)));
+            ctx.request_repaint_after(Duration::from_secs_f64(
+                (BUTTON_DELAY_SECS - elapsed).max(0.02),
+            ));
             false
         } else {
             true
         };
-        (ready, platform_to_string(up.name.as_deref(), up.url.as_deref()))
+        (
+            ready,
+            platform_to_string(up.name.as_deref(), up.url.as_deref()),
+        )
     };
 
     let pal = frame::palette(theme);
@@ -61,7 +75,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     let frame_res = frame::modal(ctx, theme, "unknown-platform-modal", &spec, |ui, body| {
         let content = Rect::from_min_size(
             pos2(body.left() + BODY_PAD_X, body.top() + BODY_PAD_Y),
-            vec2((body.width() - BODY_PAD_X * 2.0).max(120.0), body.height() - BODY_PAD_Y),
+            vec2(
+                (body.width() - BODY_PAD_X * 2.0).max(120.0),
+                body.height() - BODY_PAD_Y,
+            ),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
             ui.set_width(content.width());

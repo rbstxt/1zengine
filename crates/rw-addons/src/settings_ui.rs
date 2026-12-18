@@ -281,7 +281,9 @@ impl SettingsPage {
         body.set_clip_rect(clip);
         let scrolling = ui.input(|input| input.smooth_scroll_delta().y != 0.0)
             && ui.rect_contains_pointer(list);
-        let scroll_opacity = ui.ctx().animate_bool(body.id().with("scrolling"), scrolling);
+        let scroll_opacity = ui
+            .ctx()
+            .animate_bool(body.id().with("scrolling"), scrolling);
         let scroll = &mut body.spacing_mut().scroll;
         *scroll = egui::style::ScrollStyle::floating();
         // .addons uses the platform scrollbar (settings.css:155-160). Keep the
@@ -297,8 +299,7 @@ impl SettingsPage {
             .auto_shrink([false; 2])
             .show(&mut body, |ui| {
                 ui.add_space(ADDONS_PADDING);
-                let section =
-                    Rect::from_min_size(pos2(left, ui.cursor().top()), vec2(width, 0.0));
+                let section = Rect::from_min_size(pos2(left, ui.cursor().top()), vec2(width, 0.0));
                 ui.scope_builder(UiBuilder::new().max_rect(section), |ui| {
                     ui.set_min_width(width);
                     self.list(ui, state.store, state.dirty, state.platform, &colors);
@@ -778,8 +779,7 @@ impl SettingsPage {
             paint_icon(ui, glyph, glyph_rect);
 
             let title_left = glyph_rect.right() + 8.0;
-            let title_right =
-                self.paint_card_title(ui, addon, title_left, cy, colors.text, fill);
+            let title_right = self.paint_card_title(ui, addon, title_left, cy, colors.text, fill);
 
             // settings.css:252-278 (`.addon-operations` right-aligned; reset icon 16x18, radius 4)
             let ops_left = if enabled && !addon.settings.is_empty() {
@@ -926,7 +926,12 @@ impl SettingsPage {
         if self.debug {
             // settings.css:240-242 (`.addon-id { margin-left: 10px; }`)
             let id = entry.debug_id.get_or_insert_with(|| {
-                text::layout(ui.ctx(), &format!("({})", addon.id), style, Overflow::Visible)
+                text::layout(
+                    ui.ctx(),
+                    &format!("({})", addon.id),
+                    style,
+                    Overflow::Visible,
+                )
             });
             paint(id, title_right + 10.0)
         } else {
@@ -957,7 +962,11 @@ impl SettingsPage {
             );
             entry.description = Some((width, layout));
         }
-        &entry.description.as_ref().expect("assigned description layout").1
+        &entry
+            .description
+            .as_ref()
+            .expect("assigned description layout")
+            .1
     }
 
     fn tags(&self, ui: &Ui, addon: &Manifest, mut x: f32, cy: f32, right: f32) -> f32 {
@@ -987,8 +996,7 @@ impl SettingsPage {
             let label = text::layout(ui.ctx(), message, style, Overflow::Visible);
             let width = label.size.x + 10.0;
             let height = label.size.y + 6.0;
-            let rect =
-                Rect::from_min_size(pos2(x + 10.0, cy - height * 0.5), vec2(width, height));
+            let rect = Rect::from_min_size(pos2(x + 10.0, cy - height * 0.5), vec2(width, height));
             if rect.right() > right {
                 break;
             }
@@ -1738,8 +1746,8 @@ impl SettingsPage {
                     }
                     if response.lost_focus() && !escape_pressed && step.is_none() {
                         let candidate = draft.trim();
-                        if let Ok(number) = (if candidate.is_empty() { "0" } else { candidate })
-                            .parse::<f64>()
+                        if let Ok(number) =
+                            (if candidate.is_empty() { "0" } else { candidate }).parse::<f64>()
                             && number.is_finite()
                         {
                             update = Some(json!((clamp(number) + 0.5).floor() as i64));
@@ -2313,7 +2321,11 @@ fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) 
     } else {
         icon
     };
-    paint_icon(ui, icon, Rect::from_center_size(rect.center(), vec2(size, size)));
+    paint_icon(
+        ui,
+        icon,
+        Rect::from_center_size(rect.center(), vec2(size, size)),
+    );
 }
 
 /// Chromium's colour chooser (`ui/views/color_chooser/color_chooser_view.cc`), which is what
@@ -2829,8 +2841,8 @@ fn erf(x: f32) -> f32 {
         0.000_043_063_8, // a6
     ];
     let ax = x.abs();
-    let poly = 1.0
-        + ax * (A[0] + ax * (A[1] + ax * (A[2] + ax * (A[3] + ax * (A[4] + ax * A[5])))));
+    let poly =
+        1.0 + ax * (A[0] + ax * (A[1] + ax * (A[2] + ax * (A[3] + ax * (A[4] + ax * A[5])))));
     let value = 1.0 - 1.0 / poly.powi(16);
     if x < 0.0 { -value } else { value }
 }
@@ -3058,16 +3070,24 @@ impl SearchCache {
                 return Arc::clone(&self.results);
             }
             if self.fields.is_empty() {
-                self.fields = CATALOG.addons.iter()
+                self.fields = CATALOG
+                    .addons
+                    .iter()
                     .map(|addon| (addon, search_fields(addon, locale)))
                     .collect();
             }
-            let mut matches: Vec<_> = self.fields.iter()
+            let mut matches: Vec<_> = self
+                .fields
+                .iter()
                 .filter(|(addon, _)| store.supported(addon))
                 .filter_map(|(addon, fields)| rank(fields, &terms).map(|score| (*addon, score)))
                 .collect();
             matches.sort_by(|a, b| b.1.total_cmp(&a.1));
-            self.results = matches.into_iter().take(20).map(|(addon, _)| addon).collect();
+            self.results = matches
+                .into_iter()
+                .take(20)
+                .map(|(addon, _)| addon)
+                .collect();
         }
         Arc::clone(&self.results)
     }

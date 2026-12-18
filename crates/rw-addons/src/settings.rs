@@ -636,7 +636,10 @@ mod tests {
                 .any(|change| change.reload_required),
             "a dynamicDisable addon disables live"
         );
-        let setting = manifest("hide-flyout").unwrap().setting("lockLoad").unwrap();
+        let setting = manifest("hide-flyout")
+            .unwrap()
+            .setting("lockLoad")
+            .unwrap();
         assert!(!setting.dynamic, "lockLoad is a reload setting");
         store
             .set_setting("hide-flyout", "lockLoad", json!(true))

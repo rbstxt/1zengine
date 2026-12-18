@@ -148,7 +148,11 @@ impl Entry {
             Self::Block(_, _) => "block",
             Self::Label(text, _) => {
                 // Distinguish the scope headers from ordinary labels.
-                if text.ends_with(':') { "header" } else { "label" }
+                if text.ends_with(':') {
+                    "header"
+                } else {
+                    "label"
+                }
             }
             Self::Button(_, _, _) => "button",
         }
@@ -368,21 +372,49 @@ impl Flyout {
                 .iter()
                 .find(|n| n.attribute("id") == Some(extension_id))
             {
-                result.add_category(*ext, palette, project, true, defaults.procedure_returns, data_tweaks);
+                result.add_category(
+                    *ext,
+                    palette,
+                    project,
+                    true,
+                    defaults.procedure_returns,
+                    data_tweaks,
+                );
                 used.push(extension_id);
             } else {
-                result.add_category(node, palette, project, false, defaults.procedure_returns, data_tweaks);
+                result.add_category(
+                    node,
+                    palette,
+                    project,
+                    false,
+                    defaults.procedure_returns,
+                    data_tweaks,
+                );
             }
         }
         if let Some(turbo) = extended.iter().find(|n| n.attribute("id") == Some("tw")) {
-            result.add_category(*turbo, palette, project, true, defaults.procedure_returns, data_tweaks);
+            result.add_category(
+                *turbo,
+                palette,
+                project,
+                true,
+                defaults.procedure_returns,
+                data_tweaks,
+            );
             used.push("tw");
         }
         for ext in extended
             .iter()
             .filter(|node| !used.contains(&node.attribute("id").unwrap_or_default()))
         {
-            result.add_category(*ext, palette, project, true, defaults.procedure_returns, data_tweaks);
+            result.add_category(
+                *ext,
+                palette,
+                project,
+                true,
+                defaults.procedure_returns,
+                data_tweaks,
+            );
         }
         // data-category-tweaks-v2/userscript.js:154-172 replaces the data
         // category with Variables then Lists when `separateListCategory` is on.
@@ -438,7 +470,13 @@ impl Flyout {
                 cat.test_order = cat
                     .entries
                     .iter()
-                    .map(|entry| (entry.test_kind(), entry.test_label().map(str::to_owned), entry.test_gap()))
+                    .map(|entry| {
+                        (
+                            entry.test_kind(),
+                            entry.test_label().map(str::to_owned),
+                            entry.test_gap(),
+                        )
+                    })
                     .collect();
             }
             for entry in std::mem::take(&mut cat.entries) {
@@ -504,7 +542,9 @@ impl Flyout {
                         }
                         let delta = at - layout.scripts[script_idx].blocks[0].at;
                         layout.translate_script(script_idx, delta);
-                        y = y_pos + first_height(&layout.scripts[script_idx]) + gap.unwrap_or(MARGIN);
+                        y = y_pos
+                            + first_height(&layout.scripts[script_idx])
+                            + gap.unwrap_or(MARGIN);
                     }
                     Entry::Label(text, gap) => {
                         let lx = if rtl { flyout_world_w - MARGIN } else { MARGIN };
@@ -606,7 +646,10 @@ impl Flyout {
         let id = node.attribute("id").unwrap_or_default().to_owned();
         let name = addon_category_name(
             &id,
-            branded_category_name(&id, message(node.attribute("name").unwrap_or(&id)).into_owned()),
+            branded_category_name(
+                &id,
+                message(node.attribute("name").unwrap_or(&id)).into_owned(),
+            ),
         );
         let icon_uri = node
             .attribute("iconURI")
@@ -636,7 +679,9 @@ impl Flyout {
         let mut pending_tw_extras = id == "tw" && !tw_extras_present(node);
         let mut heading_gap = MARGIN;
         match node.attribute("custom") {
-            Some("VARIABLE") => add_variables(&mut self.workspace, &mut entries, project, data_tweaks),
+            Some("VARIABLE") => {
+                add_variables(&mut self.workspace, &mut entries, project, data_tweaks)
+            }
             Some("PROCEDURE") => {
                 let returns_active = procedure_returns
                     || project.blocks.values().any(|block| {
@@ -703,9 +748,9 @@ impl Flyout {
                                 "MAKE_A_LIST" => FlyoutAction::Variable("list".into()),
                                 "MAKE_A_PROCEDURE" => FlyoutAction::Procedure,
                                 "OPEN_EXTENSION_DOCS" => FlyoutAction::OpenUrl(data),
-                                "OPEN_RETURN_DOCS" => {
-                                    FlyoutAction::OpenUrl("https://docs.turbowarp.org/return".into())
-                                }
+                                "OPEN_RETURN_DOCS" => FlyoutAction::OpenUrl(
+                                    "https://docs.turbowarp.org/return".into(),
+                                ),
                                 _ => FlyoutAction::Extension { key, data },
                             };
                             entries.push(Entry::Button(
@@ -744,8 +789,9 @@ impl Flyout {
             .or_else(|| node.attribute("showstatusbutton"))
             .is_some_and(|v| v.eq_ignore_ascii_case("true"));
         // A trailing category separator already provides room for this category's next heading.
-        let color = if extension && let Some(colors) =
-            palette.extension_category(node.attribute("colour").and_then(parse_color))
+        let color = if extension
+            && let Some(colors) =
+                palette.extension_category(node.attribute("colour").and_then(parse_color))
         {
             colors
         } else if extension {
@@ -1091,8 +1137,10 @@ fn add_variables(
         let mut commands: Vec<Entry> = Vec::new();
         // Reporter entries are keyed by their generator id; the scope split needs the variable's
         // `isLocal` (`data_category.js:100-107`, `addDataVariable` sets the XML `id`).
-        let scopes: BTreeMap<Id, bool> =
-            vars.iter().map(|(id, var)| ((*id).clone(), var.local)).collect();
+        let scopes: BTreeMap<Id, bool> = vars
+            .iter()
+            .map(|(id, var)| ((*id).clone(), var.local))
+            .collect();
         if let Some((id, first)) = vars.first() {
             let mut add = |opcode, inputs: &[(&str, &str, &str)], gap: f32| {
                 add_block_with_gap(
@@ -1194,9 +1242,11 @@ fn split_by_scope(
     field_name: &str,
     scopes: &BTreeMap<Id, bool>,
 ) -> Vec<Entry> {
-    let global_label =
-        rw_i18n::addon_msg_or("data-category-tweaks-v2/for-all-sprites", "For all sprites:")
-            .to_owned();
+    let global_label = rw_i18n::addon_msg_or(
+        "data-category-tweaks-v2/for-all-sprites",
+        "For all sprites:",
+    )
+    .to_owned();
     let local_label = rw_i18n::addon_msg_or(
         "data-category-tweaks-v2/for-this-sprite-only",
         "For this sprite only:",
@@ -1279,9 +1329,9 @@ pub(crate) struct DataTweaks {
 
 fn set_entry_gap(entry: &mut Entry, gap: f32) {
     match entry {
-        Entry::Block(_, entry_gap) | Entry::Label(_, entry_gap) | Entry::Button(_, _, entry_gap) => {
-            *entry_gap = Some(gap)
-        }
+        Entry::Block(_, entry_gap)
+        | Entry::Label(_, entry_gap)
+        | Entry::Button(_, _, entry_gap) => *entry_gap = Some(gap),
     }
 }
 
@@ -1346,7 +1396,9 @@ fn add_procedures(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: 
             .unwrap_or_default();
         #[cfg(target_arch = "wasm32")]
         {
-            js_sys::JsString::from(a).locale_compare(b, &locales, &options).cmp(&0)
+            js_sys::JsString::from(a)
+                .locale_compare(b, &locales, &options)
+                .cmp(&0)
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1557,7 +1609,10 @@ pub(crate) fn menu_options_with_runtime(
         options.sort_by(|(ca, na, ia), (cb, nb, ib)| {
             compare_var_names(*ca, na, *cb, nb).then_with(|| ia.cmp(ib))
         });
-        return options.into_iter().map(|(_, name, id)| (name, id)).collect();
+        return options
+            .into_iter()
+            .map(|(_, name, id)| (name, id))
+            .collect();
     }
     if arg.dynamic_menu.contains('\0')
         && let Some(rt) = rt
@@ -1669,11 +1724,8 @@ pub(crate) fn menu_options_with_runtime(
                 .collect();
             if let Some(t) = target {
                 if !t.variables.is_empty() {
-                    let mut target_vars: Vec<_> = t
-                        .variables
-                        .iter()
-                        .filter(|v| v.kind.is_empty())
-                        .collect();
+                    let mut target_vars: Vec<_> =
+                        t.variables.iter().filter(|v| v.kind.is_empty()).collect();
                     target_vars.sort_by(|a, b| {
                         compare_var_names(a.is_cloud, &a.name, b.is_cloud, &b.name)
                     });
@@ -1809,10 +1861,12 @@ pub(crate) fn sanitize_xml_ampersands(xml: &str) -> String {
                     || entity
                         .strip_prefix("#x")
                         .or_else(|| entity.strip_prefix("#X"))
-                        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-                    || entity
-                        .strip_prefix('#')
-                        .is_some_and(|dec| !dec.is_empty() && dec.bytes().all(|b| b.is_ascii_digit()));
+                        .is_some_and(|hex| {
+                            !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                    || entity.strip_prefix('#').is_some_and(|dec| {
+                        !dec.is_empty() && dec.bytes().all(|b| b.is_ascii_digit())
+                    });
                 if valid {
                     out.push('&');
                     i += 1;
@@ -2287,9 +2341,15 @@ mod tests {
             );
             let ids: Vec<&str> = flyout.categories.iter().map(|c| c.id.as_str()).collect();
             assert!(ids.contains(&"pen"), "valid pen category lost: {ids:?}");
-            assert!(ids.contains(&"badamp"), "sanitized & category lost: {ids:?}");
+            assert!(
+                ids.contains(&"badamp"),
+                "sanitized & category lost: {ids:?}"
+            );
             assert!(ids.contains(&"music"), "valid music category lost: {ids:?}");
-            assert!(!ids.contains(&"broken"), "broken XML should be skipped cleanly");
+            assert!(
+                !ids.contains(&"broken"),
+                "broken XML should be skipped cleanly"
+            );
             assert!(
                 flyout.labels.iter().any(|l| l.text == "A & B unescaped"),
                 "unsanitized & label should survive sanitization"
@@ -2330,8 +2390,16 @@ mod tests {
 
         let sprite_state = AppState {
             targets: vec![
-                Target { id: "stage-id".into(), is_stage: true, ..Target::default() },
-                Target { id: "sprite1-id".into(), is_stage: false, ..Target::default() },
+                Target {
+                    id: "stage-id".into(),
+                    is_stage: true,
+                    ..Target::default()
+                },
+                Target {
+                    id: "sprite1-id".into(),
+                    is_stage: false,
+                    ..Target::default()
+                },
             ],
             editing_target: Some("sprite1-id".into()),
             ..AppState::default()
@@ -2366,10 +2434,18 @@ mod tests {
 
             for flyout in [&sprite_flyout, &stage_flyout] {
                 let ids: Vec<&str> = flyout.checkboxes.iter().map(|c| c.id.as_str()).collect();
-                assert!(ids.contains(&"music_getTempo"), "missing canonical music_getTempo: {ids:?}");
-                assert!(ids.contains(&"ext_repCounter"), "missing canonical ext_repCounter: {ids:?}");
                 assert!(
-                    !ids.iter().any(|id| id.ends_with("_music_getTempo") || id.ends_with("_ext_repCounter")),
+                    ids.contains(&"music_getTempo"),
+                    "missing canonical music_getTempo: {ids:?}"
+                );
+                assert!(
+                    ids.contains(&"ext_repCounter"),
+                    "missing canonical ext_repCounter: {ids:?}"
+                );
+                assert!(
+                    !ids.iter().any(
+                        |id| id.ends_with("_music_getTempo") || id.ends_with("_ext_repCounter")
+                    ),
                     "extension monitor must not be target-prefixed: {ids:?}"
                 );
             }
@@ -2572,7 +2648,10 @@ mod tests {
     #[test]
     fn tw_category_renders_as_rustwarp_without_changing_its_id() {
         // scratch-vm/src/extensions/tw/index.js reports `name: 'TurboWarp'`.
-        assert_eq!(branded_category_name("tw", "TurboWarp".to_owned()), "RustWarp");
+        assert_eq!(
+            branded_category_name("tw", "TurboWarp".to_owned()),
+            "RustWarp"
+        );
         // The id stays `tw` and every other category keeps its upstream name.
         assert_eq!(branded_category_name("pen", "Pen".to_owned()), "Pen");
         assert_eq!(
@@ -2590,7 +2669,10 @@ mod tests {
         assert_eq!(addon_category_name("addons", "Addons".to_owned()), "Addons");
         // Every other category keeps the name from its own extension metadata.
         assert_eq!(addon_category_name("pen", "Pen".to_owned()), "Pen");
-        assert_eq!(addon_category_name("tw", "TurboWarp".to_owned()), "TurboWarp");
+        assert_eq!(
+            addon_category_name("tw", "TurboWarp".to_owned()),
+            "TurboWarp"
+        );
 
         assert!(rw_i18n::set_locale_code("ja"));
         // `scratch-gui/src/lib/tw-translations/generated-translations.json` ja: アドオン.
@@ -2684,10 +2766,8 @@ mod tests {
     }
 
     fn install_addons(ctx: &Context, json: &str) {
-        let store = rw_addons::SettingsStore::from_local_storage(
-            json,
-            rw_addons::Capabilities::default(),
-        );
+        let store =
+            rw_addons::SettingsStore::from_local_storage(json, rw_addons::Capabilities::default());
         ctx.data_mut(|data| {
             data.insert_temp(
                 egui::Id::unique("rw-active-addons"),
@@ -2767,7 +2847,12 @@ mod tests {
                 &state,
                 &fields,
             );
-            assert!(disabled.categories.iter().all(|category| category.id != "lists"));
+            assert!(
+                disabled
+                    .categories
+                    .iter()
+                    .all(|category| category.id != "lists")
+            );
 
             install_addons(ui.ctx(), r#"{"data-category-tweaks-v2":{"enabled":true}}"#);
             let flyout = Flyout::build(
@@ -2881,9 +2966,8 @@ mod tests {
 
         // moveReportersDown: commands first, BIG_GAP (24) after the last command, then the
         // reporters and the create button.
-        let flyout = build(
-            r#"{"data-category-tweaks-v2":{"enabled":true,"moveReportersDown":true}}"#,
-        );
+        let flyout =
+            build(r#"{"data-category-tweaks-v2":{"enabled":true,"moveReportersDown":true}}"#);
         let order = flyout
             .categories
             .iter()
@@ -2902,9 +2986,8 @@ mod tests {
         );
 
         // separateLocalVariables: headers for each non-empty scope.
-        let flyout = build(
-            r#"{"data-category-tweaks-v2":{"enabled":true,"separateLocalVariables":true}}"#,
-        );
+        let flyout =
+            build(r#"{"data-category-tweaks-v2":{"enabled":true,"separateLocalVariables":true}}"#);
         let order = flyout
             .categories
             .iter()

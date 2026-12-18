@@ -65,7 +65,9 @@ pub(crate) fn detect() -> Option<Locale> {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn store(locale: &str) {
-    let Some(window) = web_sys::window() else { return };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
     if let Ok(Some(storage)) = window.local_storage() {
         let _ = storage.set_item(LANGUAGE_KEY, locale);
     }
@@ -143,15 +145,24 @@ mod tests {
     #[test]
     fn reads_query_parameters() {
         assert_eq!(query_param("?locale=ja", "locale").as_deref(), Some("ja"));
-        assert_eq!(query_param("lang=zh-cn&locale=de", "lang").as_deref(), Some("zh-cn"));
+        assert_eq!(
+            query_param("lang=zh-cn&locale=de", "lang").as_deref(),
+            Some("zh-cn")
+        );
         assert_eq!(query_param("?locale=", "locale"), None);
         assert_eq!(query_param("?other=1", "locale"), None);
-        assert_eq!(query_param("?locale=pt%2Dbr", "locale").as_deref(), Some("pt-br"));
+        assert_eq!(
+            query_param("?locale=pt%2Dbr", "locale").as_deref(),
+            Some("pt-br")
+        );
     }
 
     #[test]
     fn browser_locale_uses_exact_then_base() {
-        assert_eq!(match_browser_locale("pt-BR").map(Locale::code), Some("pt-br"));
+        assert_eq!(
+            match_browser_locale("pt-BR").map(Locale::code),
+            Some("pt-br")
+        );
         assert_eq!(match_browser_locale("ja-JP").map(Locale::code), Some("ja"));
         assert_eq!(match_browser_locale("de_AT").map(Locale::code), Some("de"));
         assert_eq!(match_browser_locale("xx-YY"), None);

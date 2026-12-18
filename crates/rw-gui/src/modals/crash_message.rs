@@ -28,9 +28,7 @@
 
 use std::cell::RefCell;
 
-use egui::{
-    Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::Command;
 use rw_theme::{
@@ -203,7 +201,11 @@ pub fn show(
     // against a full-height root, so the wrapper is the viewport and `align-items: center` centres
     // the body. In an embed the parent height is auto, so the wrapper shrinks to the content and the
     // body starts at the top (measured `0,0 1280x321` with the body at y=0).
-    let surface_h = if fill_height { rect.height() } else { content_h };
+    let surface_h = if fill_height {
+        rect.height()
+    } else {
+        content_h
+    };
     let surface = Rect::from_min_size(rect.min, vec2(rect.width(), surface_h));
     ui.painter()
         .rect_filled(surface, 0.0, theme.menu_bar_background);
@@ -254,7 +256,13 @@ pub fn show(
         Stroke::new(BUTTON_BORDER, theme.motion_primary),
         StrokeKind::Inside,
     );
-    paint_button_label(&painter, btn_rect, &reload_label, btn_style, theme.motion_primary);
+    paint_button_label(
+        &painter,
+        btn_rect,
+        &reload_label,
+        btn_style,
+        theme.motion_primary,
+    );
     if resp.clicked() {
         // `containers/error-boundary.jsx:44-46` reloads `origin + pathname`; `tw.reload` reloads the
         // document, which is the same page for every route RustWarp serves.
@@ -295,7 +303,15 @@ fn paint_centered(
     let mut line_top = top;
     for line in &layout.lines {
         let x = center_x - line.width * 0.5;
-        if paint_line_opaque(painter, layout, line, x, line_top, Color32::WHITE, background) {
+        if paint_line_opaque(
+            painter,
+            layout,
+            line,
+            x,
+            line_top,
+            Color32::WHITE,
+            background,
+        ) {
             line_top += line.height;
             continue;
         }

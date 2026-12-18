@@ -198,15 +198,20 @@ pub fn show(
     let surface_h = if fill_height { rect.height() } else { body_h };
     let surface = Rect::from_min_size(rect.min, vec2(rect.width(), surface_h));
 
-    ui.interact(surface, ui.scope_id().with("tw_project_load_error_bg"), Sense::click());
+    ui.interact(
+        surface,
+        ui.scope_id().with("tw_project_load_error_bg"),
+        Sense::click(),
+    );
     ui.painter().rect_filled(surface, 0.0, bg);
 
     // `.body { margin: auto; width: 100%; max-width: 36rem }` を wrapper 内で中央寄せ。
-    let body_top = surface.top() + if fill_height {
-        (surface_h - body_h) * 0.5
-    } else {
-        0.0
-    };
+    let body_top = surface.top()
+        + if fill_height {
+            (surface_h - body_h) * 0.5
+        } else {
+            0.0
+        };
     let body = Rect::from_min_size(
         pos2(
             rect.center().x - body_w.clamp(0.0, rect.width()) * 0.5,
@@ -358,7 +363,11 @@ pub fn show_crash(
         + btn_size.y;
     let surface_h = content_h;
     let surface = Rect::from_min_size(rect.min, vec2(rect.width(), surface_h));
-    ui.interact(surface, ui.scope_id().with("tw_crash_message_bg"), Sense::click());
+    ui.interact(
+        surface,
+        ui.scope_id().with("tw_crash_message_bg"),
+        Sense::click(),
+    );
     ui.painter()
         .rect_filled(surface, 0.0, theme.menu_bar_background);
 

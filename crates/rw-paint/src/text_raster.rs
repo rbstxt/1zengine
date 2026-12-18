@@ -291,7 +291,11 @@ pub(crate) fn measured_width(elem: &Element) -> Option<f64> {
         });
     }
     let state = font_state();
-    let key = (canvas_font(elem), elem.text_size().to_bits(), elem.text_content_pub());
+    let key = (
+        canvas_font(elem),
+        elem.text_size().to_bits(),
+        elem.text_content_pub(),
+    );
 
     if let Some(width) = WIDTHS.with_borrow(|cache| {
         if cache.matches(state) {
@@ -455,13 +459,7 @@ impl BitmapTextCache {
             .map(|(_, image, rect)| (image.clone(), *rect))
     }
 
-    fn insert(
-        &mut self,
-        state: (usize, usize),
-        key: BitmapTextKey,
-        image: RgbaImage,
-        rect: Rect,
-    ) {
+    fn insert(&mut self, state: (usize, usize), key: BitmapTextKey, image: RgbaImage, rect: Rect) {
         if u64::from(image.width()) * u64::from(image.height()) > Self::MAX_PIXELS {
             return;
         }

@@ -5,8 +5,8 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::time::Duration;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::target_pane::thumbnails;
 
@@ -161,10 +161,7 @@ pub fn show(
     {
         state.modals.library.favorites = stored.clone();
         state.modals.library.initial_favorites = stored.clone();
-        state
-            .modals
-            .library_favorites_by_kind
-            .insert(kind, stored);
+        state.modals.library_favorites_by_kind.insert(kind, stored);
     }
 
     // 拡張機能ライブラリはギャラリーメタデータをフェッチしつつ組み立てる。
@@ -251,10 +248,8 @@ pub fn show(
                     &mut action,
                 );
             } else {
-                let grid_rect = Rect::from_min_max(
-                    pos2(body.left(), body.top() + bar_height),
-                    body.max,
-                );
+                let grid_rect =
+                    Rect::from_min_max(pos2(body.left(), body.top() + bar_height), body.max);
                 super::paint_spinner(
                     ui.painter(),
                     grid_rect.center(),
@@ -353,7 +348,8 @@ fn extension_cards(ctx: &egui::Context, status: Option<GalleryStatus>, version: 
     let id = egui::Id::new("library-extension-cards");
     let locale_revision = rw_i18n::revision();
     if let Some(cached) = ctx.data(|data| data.get_temp::<Arc<ExtensionCards>>(id))
-        && cached.locale_revision == locale_revision && cached.version == version
+        && cached.locale_revision == locale_revision
+        && cached.version == version
     {
         return cached.items.clone();
     }
@@ -377,9 +373,16 @@ fn extension_cards(ctx: &egui::Context, status: Option<GalleryStatus>, version: 
         }
     };
     let items: Arc<[Item]> = items.into();
-    ctx.data_mut(|data| data.insert_temp(id, Arc::new(ExtensionCards {
-        locale_revision, version, items: items.clone(),
-    })));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            id,
+            Arc::new(ExtensionCards {
+                locale_revision,
+                version,
+                items: items.clone(),
+            }),
+        )
+    });
     items
 }
 
@@ -617,7 +620,10 @@ fn filter_bar(
 
     let y = bar.center().y - FILTER_HEIGHT / 2.0;
     let filter_rect = if rtl {
-        Rect::from_min_size(pos2(bar.right() - 16.0 - width, y), vec2(width, FILTER_HEIGHT))
+        Rect::from_min_size(
+            pos2(bar.right() - 16.0 - width, y),
+            vec2(width, FILTER_HEIGHT),
+        )
     } else {
         Rect::from_min_size(pos2(bar.left() + 16.0, y), vec2(width, FILTER_HEIGHT))
     };
@@ -748,7 +754,10 @@ fn filter_bar(
     for index in 0..count {
         let y = divider_top + index as f32 * (DASH_LENGTH + gap) * DIVIDER_SCALE;
         dashes.add_colored_rect(
-            Rect::from_min_size(pos2(divider_x, y), vec2(DIVIDER_WIDTH, DASH_LENGTH * DIVIDER_SCALE)),
+            Rect::from_min_size(
+                pos2(divider_x, y),
+                vec2(DIVIDER_WIDTH, DASH_LENGTH * DIVIDER_SCALE),
+            ),
             pal.ui_black_transparent,
         );
     }
@@ -766,7 +775,10 @@ fn filter_bar(
                 vec2(btn_w, TAG_HEIGHT),
             )
         } else {
-            Rect::from_min_size(pos2(tag_start_x + offset_x, tags_top), vec2(btn_w, TAG_HEIGHT))
+            Rect::from_min_size(
+                pos2(tag_start_x + offset_x, tags_top),
+                vec2(btn_w, TAG_HEIGHT),
+            )
         };
         let active = lib.selected_tag.eq_ignore_ascii_case(tag.tag);
         let resp = ui
@@ -838,8 +850,7 @@ fn grid(
     filter_changed: bool,
     action: &mut Option<Action>,
 ) {
-    let grid_rect =
-        Rect::from_min_max(pos2(body.left(), body.top() + filter_bar_height), body.max);
+    let grid_rect = Rect::from_min_max(pos2(body.left(), body.top() + filter_bar_height), body.max);
     let width = grid_rect.width();
 
     let layout_perf = crate::scroll_span("library-grid-layout");
@@ -876,8 +887,16 @@ fn grid(
             ui.set_min_width(width);
             let rtl = rw_i18n::is_rtl();
             let has_note = matches!(kind, LibraryKind::Sprite | LibraryKind::Costume);
-            let note_sep_height = if has_note && !placed.cells.is_empty() { 20.0 } else { 0.0 };
-            let note_height = if has_note { note_sep_height + 44.0 } else { 0.0 };
+            let note_sep_height = if has_note && !placed.cells.is_empty() {
+                20.0
+            } else {
+                0.0
+            };
+            let note_height = if has_note {
+                note_sep_height + 44.0
+            } else {
+                0.0
+            };
             let (_, _) =
                 ui.allocate_exact_size(vec2(width, placed.height + note_height), Sense::hover());
             // library.css:14 puts grid padding inside the scroller. Add it to the
@@ -909,11 +928,8 @@ fn grid(
                         // occupies 8px top margin + the 2px border + 8px bottom margin (18px), and
                         // the border spans the grid's content width (padding 8px each side). Fill
                         // the 2px band so the gap above and below matches the reference.
-                        ui.painter().rect_filled(
-                            rect,
-                            0.0,
-                            pal.ui_black_transparent,
-                        );
+                        ui.painter()
+                            .rect_filled(rect, 0.0, pal.ui_black_transparent);
                     }
                     CellKind::Item {
                         data_index,
@@ -961,7 +977,15 @@ fn grid(
             // stale-texture fallback in `thumbnails::load` covers the row that scrolls in before
             // its decode lands.
             // It runs after the visible cards, so their decodes are queued first.
-            prefetch_cells(ui, &placed, items, kind, clip, origin, prefetch_margin(clip));
+            prefetch_cells(
+                ui,
+                &placed,
+                items,
+                kind,
+                clip,
+                origin,
+                prefetch_margin(clip),
+            );
 
             if !any_hovered {
                 lib.hovered = None;
@@ -986,7 +1010,10 @@ fn grid(
                 if !placed.cells.is_empty() {
                     let sep_y = note_top + 10.0;
                     ui.painter().line_segment(
-                        [pos2(origin.x + 8.0, sep_y), pos2(origin.x + width - 24.0, sep_y)],
+                        [
+                            pos2(origin.x + 8.0, sep_y),
+                            pos2(origin.x + width - 24.0, sep_y),
+                        ],
                         Stroke::new(2.0, pal.ui_black_transparent),
                     );
                     note_top += note_sep_height;
@@ -1059,7 +1086,13 @@ fn paint_layout_aligned(
     let mut y = bounds.top();
     for line in &layout.lines {
         let x = bounds.right() - line.width;
-        text::paint_baseline(painter, pos2(x, y + line.baseline), &line.text, style, color);
+        text::paint_baseline(
+            painter,
+            pos2(x, y + line.baseline),
+            &line.text,
+            style,
+            color,
+        );
         y += line.height;
     }
 }
@@ -1120,9 +1153,15 @@ fn cached_grid(
 ) -> Arc<Placed> {
     let id = egui::Id::new("library-grid-cache");
     let layout_key = egui::Id::new((
-        kind, version, rw_i18n::revision(), rw_i18n::is_rtl(),
-        ui.pixels_per_point().to_bits(), width.to_bits(),
-        &lib.selected_tag, &lib.filter_query, &lib.initial_favorites,
+        kind,
+        version,
+        rw_i18n::revision(),
+        rw_i18n::is_rtl(),
+        ui.pixels_per_point().to_bits(),
+        width.to_bits(),
+        &lib.selected_tag,
+        &lib.filter_query,
+        &lib.initial_favorites,
     ));
     if let Some(cached) = ui.data(|data| data.get_temp::<Arc<CachedGrid>>(id))
         && cached.layout_key == layout_key
@@ -1131,9 +1170,15 @@ fn cached_grid(
     }
     let cells = cells(items, lib);
     let placed = Arc::new(place_cells(ui, &cells, items, width));
-    ui.data_mut(|data| data.insert_temp(id, Arc::new(CachedGrid {
-        layout_key, placed: placed.clone(),
-    })));
+    ui.data_mut(|data| {
+        data.insert_temp(
+            id,
+            Arc::new(CachedGrid {
+                layout_key,
+                placed: placed.clone(),
+            }),
+        )
+    });
     placed
 }
 
@@ -1432,7 +1477,8 @@ fn ordinary_item(
         let image_resp = ui
             .interact(
                 image_container,
-                ui.scope_id().with(("sound-hover", favorite_copy, data_index)),
+                ui.scope_id()
+                    .with(("sound-hover", favorite_copy, data_index)),
                 Sense::hover(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -1441,7 +1487,8 @@ fn ordinary_item(
         let play_resp = ui
             .interact(
                 button,
-                ui.scope_id().with(("sound-play", favorite_copy, data_index)),
+                ui.scope_id()
+                    .with(("sound-play", favorite_copy, data_index)),
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -1711,8 +1758,12 @@ fn paint_library_thumbnail(
         return true;
     }
     if let Some(fallback) = fallback_url
-        && let Ok(egui::load::TexturePoll::Ready { texture }) =
-            thumbnails::load_boxed(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect, baseline)
+        && let Ok(egui::load::TexturePoll::Ready { texture }) = thumbnails::load_boxed(
+            ui.ctx(),
+            egui::ImageSource::Uri(fallback.into()),
+            rect,
+            baseline,
+        )
     {
         paint_sized_texture(ui, rect, texture, baseline);
     }
@@ -1777,7 +1828,11 @@ fn prefetch_cells(
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(scratch_cdn_url);
-        let md5_url = item.icon_url.is_none().then(|| item.thumbnail_url()).flatten();
+        let md5_url = item
+            .icon_url
+            .is_none()
+            .then(|| item.thumbnail_url())
+            .flatten();
         let uri = item
             .icon_url
             .as_deref()
@@ -1947,7 +2002,8 @@ fn layout_credits(ctx: &egui::Context, credits: &[Credit], max_width: f32) -> Cr
 
 fn featured_height(ui: &Ui, item: &Item) -> f32 {
     let inline = featured_inline_metrics(ui);
-    let name = text::cached_gui_layout(ui.ctx(), &item.name, FEATURED_NAME_STYLE, Overflow::Visible);
+    let name =
+        text::cached_gui_layout(ui.ctx(), &item.name, FEATURED_NAME_STYLE, Overflow::Visible);
     let description = text::cached_gui_layout(
         ui.ctx(),
         &item.description,
@@ -1959,8 +2015,11 @@ fn featured_height(ui: &Ui, item: &Item) -> f32 {
     if item.inset_icon.is_some() {
         height += INSET_SIZE - INSET_RISE;
     }
-    height += 2.0 * FEATURED_TEXT_PADDING_Y + name.size.y + description.size.y
-        + DESCRIPTION_PADDING_TOP + DESCRIPTION_PADDING_BOTTOM;
+    height += 2.0 * FEATURED_TEXT_PADDING_Y
+        + name.size.y
+        + description.size.y
+        + DESCRIPTION_PADDING_TOP
+        + DESCRIPTION_PADDING_BOTTOM;
     if item.docs_uri.is_some() || !item.samples.is_empty() {
         height += inline.size.y + FEATURED_LINK_PADDING;
     }
@@ -2012,7 +2071,8 @@ fn featured_item(
         ui.painter().rect_filled(inner, SPACE, pal.ui_white);
         ui.painter().rect_filled(inner, SPACE, border);
     }
-    ui.painter().rect_filled(content, padding_radius, pal.ui_white);
+    ui.painter()
+        .rect_filled(content, padding_radius, pal.ui_white);
 
     let image_rect = Rect::from_min_size(content.min, vec2(content.width(), FEATURED_IMAGE_HEIGHT));
     let image_radius = CornerRadius {
@@ -2021,10 +2081,17 @@ fn featured_item(
         sw: 0,
         se: 0,
     };
-    let md5_url = item.icon_url.is_none().then(|| item.thumbnail_url()).flatten();
-    let source = item.raw_icon.map(|icon| icon.source())
-        .or_else(|| item.icon_url.as_deref().or(md5_url.as_deref())
-            .map(|uri| egui::ImageSource::Uri(uri.into())));
+    let md5_url = item
+        .icon_url
+        .is_none()
+        .then(|| item.thumbnail_url())
+        .flatten();
+    let source = item.raw_icon.map(|icon| icon.source()).or_else(|| {
+        item.icon_url
+            .as_deref()
+            .or(md5_url.as_deref())
+            .map(|uri| egui::ImageSource::Uri(uri.into()))
+    });
     let mut painted_image = false;
     if let Some(source) = source {
         if let Some(uri) = source.uri() {
@@ -2034,7 +2101,10 @@ fn featured_item(
             Ok(egui::load::TexturePoll::Ready { texture }) => {
                 ui.painter().add(
                     egui::epaint::RectShape::filled(image_rect, image_radius, Color32::WHITE)
-                        .with_texture(texture.id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
+                        .with_texture(
+                            texture.id,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        ),
                 );
                 painted_image = true;
             }
@@ -2047,7 +2117,8 @@ fn featured_item(
         }
     }
     if !painted_image {
-        ui.painter().rect_filled(image_rect, image_radius, pal.ui_tertiary);
+        ui.painter()
+            .rect_filled(image_rect, image_radius, pal.ui_tertiary);
     }
 
     let rtl = rw_i18n::is_rtl();
@@ -2063,7 +2134,10 @@ fn featured_item(
                 vec2(INSET_SIZE, INSET_SIZE),
             )
         } else {
-            Rect::from_min_size(pos2(content.left() + 16.0, inset_top), vec2(INSET_SIZE, INSET_SIZE))
+            Rect::from_min_size(
+                pos2(content.left() + 16.0, inset_top),
+                vec2(INSET_SIZE, INSET_SIZE),
+            )
         };
         ui.painter()
             .rect_filled(inset_outer, CornerRadius::same(8), pal.ui_white);
@@ -2081,12 +2155,8 @@ fn featured_item(
     } else {
         inner.left() + 20.0
     };
-    let name_layout = text::cached_gui_layout(
-        ui.ctx(),
-        &item.name,
-        FEATURED_NAME_STYLE,
-        Overflow::Visible,
-    );
+    let name_layout =
+        text::cached_gui_layout(ui.ctx(), &item.name, FEATURED_NAME_STYLE, Overflow::Visible);
     let name_rect = Rect::from_min_size(
         pos2(text_x, y + FEATURED_TEXT_PADDING_Y),
         vec2(FEATURED_TEXT_WIDTH, name_layout.size.y),
@@ -2250,7 +2320,11 @@ fn featured_item(
         let column_width = rect.width() / 2.0;
         let mut y = rect.top();
         let req_x = if rtl { rect.right() } else { rect.left() };
-        let req_align = if rtl { Align2::RIGHT_TOP } else { Align2::LEFT_TOP };
+        let req_align = if rtl {
+            Align2::RIGHT_TOP
+        } else {
+            Align2::LEFT_TOP
+        };
         if item.bluetooth_required || item.internet_required {
             text::paint_aligned(
                 ui.painter(),
@@ -2261,14 +2335,22 @@ fn featured_item(
                 muted,
             );
             y += 14.0 + 6.4;
-            let mut x = if rtl { rect.right() - 20.0 } else { rect.left() };
+            let mut x = if rtl {
+                rect.right() - 20.0
+            } else {
+                rect.left()
+            };
             if item.bluetooth_required {
                 frame::image_fit(
                     ui,
                     Rect::from_min_size(pos2(x, y), vec2(20.0, 20.0)),
                     rw_theme::gui_asset!("components/library-item/bluetooth.svg"),
                 );
-                if rtl { x -= 24.0; } else { x += 24.0; }
+                if rtl {
+                    x -= 24.0;
+                } else {
+                    x += 24.0;
+                }
             }
             if item.internet_required {
                 frame::image_fit(
@@ -2357,7 +2439,13 @@ fn paint_featured_link(
     underline: bool,
 ) {
     let baseline = rect.top() + baseline_offset;
-    text::paint_baseline(ui.painter(), pos2(rect.left(), baseline), label, FEATURED_LINK_STYLE, color);
+    text::paint_baseline(
+        ui.painter(),
+        pos2(rect.left(), baseline),
+        label,
+        FEATURED_LINK_STYLE,
+        color,
+    );
     if underline {
         // library-item.css:201-204 uses the font underline. At 16px the GUI
         // font places it 2px below the baseline (see project_load_error.rs).

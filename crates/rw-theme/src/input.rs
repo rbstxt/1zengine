@@ -424,9 +424,8 @@ impl Widget for TextInput<'_> {
             let multiline = self.multiline;
 
             let events = ui.ctx().input_mut(|i| std::mem::take(&mut i.events));
-            let has_ime_event = owns_ime
-                && is_mutable
-                && events.iter().any(|e| matches!(e, Event::Ime(_)));
+            let has_ime_event =
+                owns_ime && is_mutable && events.iter().any(|e| matches!(e, Event::Ime(_)));
             let mut remaining = Vec::with_capacity(events.len());
             let mut copy_override: Option<String> = None;
 
@@ -466,9 +465,8 @@ impl Widget for TextInput<'_> {
                                     CCursor::new(ime_state.preedit_start),
                                 )));
                                 ime_state.clear();
-                                remaining.retain(|e| {
-                                    !matches!(e, Event::Ime(ImeEvent::Preedit { .. }))
-                                });
+                                remaining
+                                    .retain(|e| !matches!(e, Event::Ime(ImeEvent::Preedit { .. })));
                                 remaining.push(Event::Ime(ImeEvent::Commit(String::new())));
                                 pre_mutated_text = true;
                                 pre_mutated_state = true;
@@ -536,9 +534,11 @@ impl Widget for TextInput<'_> {
                         ..
                     } if ime_state.active && is_mutable => {
                         self.value.replace_with(&ime_state.base_text);
-                        edit_state.cursor.set_char_range(Some(CCursorRange::one(
-                            CCursor::new(ime_state.preedit_start),
-                        )));
+                        edit_state
+                            .cursor
+                            .set_char_range(Some(CCursorRange::one(CCursor::new(
+                                ime_state.preedit_start,
+                            ))));
                         ime_state.clear();
                         remaining.retain(|e| !matches!(e, Event::Ime(ImeEvent::Preedit { .. })));
                         remaining.push(Event::Ime(ImeEvent::Commit(String::new())));
@@ -770,7 +770,9 @@ impl Widget for TextInput<'_> {
         ui.visuals_mut().selection.stroke = Stroke::new(1.0, self.color);
         // `<input>` `background-color` (scratch-gui components/forms/input.css:12) or the fill the
         // caller painted under an unframed field.
-        let fill = self.background.or_else(|| theme.map(|theme| theme.input_background));
+        let fill = self
+            .background
+            .or_else(|| theme.map(|theme| theme.input_background));
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (fill, focused_tile);
         let mut edit = if self.multiline {
@@ -951,7 +953,8 @@ impl Widget for TextInput<'_> {
         } else {
             // An explicitly positioned input supplies its own CSS content box.
             // egui's text atom may be narrower (for example in a centered readout).
-            self.rect.map_or(output.text_clip_rect, |rect| rect - self.margin)
+            self.rect
+                .map_or(output.text_clip_rect, |rect| rect - self.margin)
         };
         let ink = ui.painter_at(clip_rect);
         if output.galley.text().is_empty()
@@ -1090,12 +1093,8 @@ impl Widget for TextInput<'_> {
                 {
                     // The row may already be visually reordered by the font shaper.
                     // Canvas2D must receive the original logical input and apply bidi once.
-                    let layout = text::layout(
-                        ui.ctx(),
-                        output.galley.text(),
-                        style,
-                        Overflow::Visible,
-                    );
+                    let layout =
+                        text::layout(ui.ctx(), output.galley.text(), style, Overflow::Visible);
                     if let Some(line) = layout.lines.first() {
                         let baseline = origin + row.pos.to_vec2() + vec2(0.0, glyph.pos.y);
                         let rect = Rect::from_min_size(
@@ -1369,14 +1368,26 @@ mod tests {
             // Left half of emoji hits start boundary (1); right half snaps cleanly to end boundary (8).
             let left_hit = row.char_at(12.0).0;
             let right_hit = row.char_at(18.0).0;
-            assert_eq!(snap_to_grapheme_boundary(text, left_hit, SnapBias::Right), 1);
-            assert_eq!(snap_to_grapheme_boundary(text, right_hit, SnapBias::Right), 8);
+            assert_eq!(
+                snap_to_grapheme_boundary(text, left_hit, SnapBias::Right),
+                1
+            );
+            assert_eq!(
+                snap_to_grapheme_boundary(text, right_hit, SnapBias::Right),
+                8
+            );
 
             // Left half of `e\u{301}` hits 8; right half snaps to 10.
             let acc_left = row.char_at(22.0).0;
             let acc_right = row.char_at(28.0).0;
-            assert_eq!(snap_to_grapheme_boundary(text, acc_left, SnapBias::Right), 8);
-            assert_eq!(snap_to_grapheme_boundary(text, acc_right, SnapBias::Right), 10);
+            assert_eq!(
+                snap_to_grapheme_boundary(text, acc_left, SnapBias::Right),
+                8
+            );
+            assert_eq!(
+                snap_to_grapheme_boundary(text, acc_right, SnapBias::Right),
+                10
+            );
         })
         .drop_without_applying_deltas();
     }
@@ -1435,10 +1446,22 @@ mod tests {
         assert_eq!(bidi_text, "hi مَرْحَ");
         // ArrowLeft steps over `حَ` (2 scalars) and then `رْ` (2 scalars) in one press each.
         let end_idx = cursor_index(&ctx, id3);
-        run_frame(&ctx, id3, &mut bidi_text, vec![key_press(Key::ArrowLeft)], false);
+        run_frame(
+            &ctx,
+            id3,
+            &mut bidi_text,
+            vec![key_press(Key::ArrowLeft)],
+            false,
+        );
         let after_ha = cursor_index(&ctx, id3);
         assert_eq!(end_idx - after_ha, 2);
-        run_frame(&ctx, id3, &mut bidi_text, vec![key_press(Key::ArrowLeft)], false);
+        run_frame(
+            &ctx,
+            id3,
+            &mut bidi_text,
+            vec![key_press(Key::ArrowLeft)],
+            false,
+        );
         let after_ra = cursor_index(&ctx, id3);
         assert_eq!(after_ha - after_ra, 2);
     }
@@ -1517,7 +1540,13 @@ mod tests {
             false,
         );
         #[expect(deprecated)]
-        run_frame(&ctx, id3, &mut text3, vec![Event::Ime(ImeEvent::Disabled)], false);
+        run_frame(
+            &ctx,
+            id3,
+            &mut text3,
+            vec![Event::Ime(ImeEvent::Disabled)],
+            false,
+        );
         assert_eq!(text3, "base");
         assert_eq!(cursor_index(&ctx, id3), 4);
 

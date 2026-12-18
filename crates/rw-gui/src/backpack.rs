@@ -565,10 +565,7 @@ impl Backpack {
                     ui.with_layout(row_layout, |ui| {
                         ui.set_min_width(rect.width());
                         for item in row {
-                            let (cell, _) = ui.allocate_exact_size(
-                                cell_size,
-                                Sense::hover(),
-                            );
+                            let (cell, _) = ui.allocate_exact_size(cell_size, Sense::hover());
                             // The base item (`margin: 0 0.25rem`) is centred in the 88px row; with
                             // the addon the 0.25rem margin is square and the item sits at the
                             // row's top-left (`align-items: flex-start`).

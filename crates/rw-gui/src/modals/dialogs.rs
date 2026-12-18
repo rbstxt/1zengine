@@ -1,6 +1,8 @@
 //! 確認ダイアログ、Invalid project、Restore Points、About。
 
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{
+    Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+};
 use rw_bridge::Runtime;
 use rw_core::{
     AppState, Command, ConfirmRequest, ModalKind, RestorePointPendingAction, RestorePointThumbnail,
@@ -67,18 +69,19 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                 let y = content.top() + height + 24.0;
 
                 let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
-                let ok_width = (text::measure(ui.ctx(), &request.confirm_label, TextStyle::gui(13.6)).x + 32.0)
-                    .max(80.0)
-                    .min(content.width() * 0.5 - 4.0);
-                let cancel_width = (text::measure(ui.ctx(), &cancel_label, TextStyle::gui(13.6)).x + 32.0)
+                let ok_width =
+                    (text::measure(ui.ctx(), &request.confirm_label, TextStyle::gui(13.6)).x
+                        + 32.0)
+                        .max(80.0)
+                        .min(content.width() * 0.5 - 4.0);
+                let cancel_width = (text::measure(ui.ctx(), &cancel_label, TextStyle::gui(13.6)).x
+                    + 32.0)
                     .max(80.0)
                     .min(content.width() * 0.5 - 4.0);
                 let (ok, cancel) = if rtl {
                     let ok = Rect::from_min_size(pos2(content.left(), y), vec2(ok_width, 44.0));
-                    let cancel = Rect::from_min_size(
-                        pos2(ok.right() + 8.0, y),
-                        vec2(cancel_width, 44.0),
-                    );
+                    let cancel =
+                        Rect::from_min_size(pos2(ok.right() + 8.0, y), vec2(cancel_width, 44.0));
                     (ok, cancel)
                 } else {
                     let ok = Rect::from_min_size(
@@ -1061,7 +1064,11 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
 
     if new_interval != state.modals.restore_points.interval_minutes {
         state.modals.restore_points.interval_minutes = new_interval;
-        send(rt, "restorePoints.setInterval", serde_json::json!([new_interval]));
+        send(
+            rt,
+            "restorePoints.setInterval",
+            serde_json::json!([new_interval]),
+        );
     }
     if let Some(id) = export_id
         && !state.modals.restore_points.exporting.contains(&id)
@@ -1152,7 +1159,15 @@ fn restore_icon_button(
     pal: &Palette,
 ) -> egui::Response {
     let resp = ui
-        .interact(rect, id, if disabled { Sense::hover() } else { Sense::click() })
+        .interact(
+            rect,
+            id,
+            if disabled {
+                Sense::hover()
+            } else {
+                Sense::click()
+            },
+        )
         .on_hover_cursor(if disabled {
             CursorIcon::Default
         } else {
@@ -1180,7 +1195,11 @@ fn paint_text_line(ui: &Ui, rect: Rect, value: &str, style: TextStyle, color: Co
     } else {
         rect.left()
     };
-    layout.paint(ui.painter(), pos2(x, rect.center().y - layout.size.y / 2.0), color);
+    layout.paint(
+        ui.painter(),
+        pos2(x, rect.center().y - layout.size.y / 2.0),
+        color,
+    );
 }
 
 fn paragraph_aligned(ui: &Ui, content: Rect, y: f32, value: &str, pal: &Palette, rtl: bool) -> f32 {
@@ -1251,7 +1270,11 @@ fn intl_relative_time(value: f64, unit: &str) -> Option<String> {
         .dyn_into::<js_sys::Function>()
         .ok()?;
     let opts = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("numeric"), &JsValue::from_str("auto"));
+    let _ = js_sys::Reflect::set(
+        &opts,
+        &JsValue::from_str("numeric"),
+        &JsValue::from_str("auto"),
+    );
     let args = js_sys::Array::of2(&JsValue::from_str(rw_i18n::locale_code()), &opts);
     let formatter = js_sys::Reflect::construct(&ctor, &args).ok()?;
     let format_fn = js_sys::Reflect::get(&formatter, &JsValue::from_str("format"))
@@ -1259,7 +1282,11 @@ fn intl_relative_time(value: f64, unit: &str) -> Option<String> {
         .dyn_into::<js_sys::Function>()
         .ok()?;
     format_fn
-        .call2(&formatter, &JsValue::from_f64(value), &JsValue::from_str(unit))
+        .call2(
+            &formatter,
+            &JsValue::from_f64(value),
+            &JsValue::from_str(unit),
+        )
         .ok()
         .and_then(|v| v.as_string())
 }
@@ -1421,8 +1448,14 @@ const ABOUT_CREDITS: [&str; 3] = [
 ];
 
 const ABOUT_LINKS: [(&str, &str); 4] = [
-    ("github.com/rbstxt/rustwarp", "https://github.com/rbstxt/rustwarp"),
-    ("github.com/rbstxt/rustwarp/issues", "https://github.com/rbstxt/rustwarp/issues"),
+    (
+        "github.com/rbstxt/rustwarp",
+        "https://github.com/rbstxt/rustwarp",
+    ),
+    (
+        "github.com/rbstxt/rustwarp/issues",
+        "https://github.com/rbstxt/rustwarp/issues",
+    ),
     ("turbowarp.org", "https://turbowarp.org/"),
     ("scratch.mit.edu", "https://scratch.mit.edu/"),
 ];
@@ -1454,7 +1487,8 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
     {
         let (desc_default, scratch_default, license_default) = about_copy(rw_i18n::locale_code());
         let frame = frame::modal(ctx, theme, "about-modal", &spec, |ui, body| {
-            let max_body_h = (ctx.content_rect().height() - ABOUT_VIEWPORT_CHROME_RESERVE).max(160.0);
+            let max_body_h =
+                (ctx.content_rect().height() - ABOUT_VIEWPORT_CHROME_RESERVE).max(160.0);
             let max_scroll_h = (max_body_h - ABOUT_PAD_Y * 2.0).max(100.0);
             let content_w = (body.width() - ABOUT_PAD_X * 2.0).max(120.0);
             let height_id = egui::Id::unique("about-modal-content-h");
@@ -1531,9 +1565,10 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
                             }
                             y += ABOUT_SECTION_GAP;
                             for (label, url) in ABOUT_LINKS {
-                                let link_w = text::measure(ui.ctx(), label, TextStyle::gui(ABOUT_FONT_SIZE))
-                                    .x
-                                    .min(credit_w);
+                                let link_w =
+                                    text::measure(ui.ctx(), label, TextStyle::gui(ABOUT_FONT_SIZE))
+                                        .x
+                                        .min(credit_w);
                                 let link_x = if rtl {
                                     content.right() - ABOUT_INDENT - link_w
                                 } else {
@@ -1544,7 +1579,11 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
                                     vec2(link_w, ABOUT_LINK_LINE_HEIGHT),
                                 );
                                 let resp = ui
-                                    .interact(rect, ui.scope_id().with(("about-link", url)), Sense::click())
+                                    .interact(
+                                        rect,
+                                        ui.scope_id().with(("about-link", url)),
+                                        Sense::click(),
+                                    )
                                     .on_hover_cursor(CursorIcon::PointingHand);
                                 paint_text_line(
                                     ui,
@@ -1604,8 +1643,8 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
     let pal = frame::palette(theme);
     let rtl = rw_i18n::is_rtl();
     // scratch-gui components/tw-username-modal/username-modal.css:4 (.modal-content width: 400px)
-    let spec = frame::ModalSpec::new(rw_i18n::t("tw.usernameModal.title", "Change Username"))
-        .width(400.0);
+    let spec =
+        frame::ModalSpec::new(rw_i18n::t("tw.usernameModal.title", "Change Username")).width(400.0);
 
     let mut submit = false;
     let mut reset = false;
@@ -1803,7 +1842,10 @@ mod tests {
     fn about_modal_links_and_disclaimer_rules() {
         assert_eq!(
             ABOUT_LINKS[0],
-            ("github.com/rbstxt/rustwarp", "https://github.com/rbstxt/rustwarp")
+            (
+                "github.com/rbstxt/rustwarp",
+                "https://github.com/rbstxt/rustwarp"
+            )
         );
         assert_eq!(
             ABOUT_LINKS[1],
@@ -1834,7 +1876,10 @@ mod tests {
             assert!(license.contains("GNU") && license.contains("v3.0"));
         }
         let (en_desc, _, _) = about_copy("en");
-        assert!(en_desc.contains("not affiliated with, endorsed by, or sponsored by TurboWarp or Scratch"));
+        assert!(
+            en_desc
+                .contains("not affiliated with, endorsed by, or sponsored by TurboWarp or Scratch")
+        );
         let (ja_desc, _, _) = about_copy("ja");
         assert!(ja_desc.contains("提携・推奨・後援関係にはありません"));
     }

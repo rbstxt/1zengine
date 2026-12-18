@@ -21,7 +21,9 @@ pub(crate) fn format(message: &str, args: &[(&str, &str)], locale: &str) -> Stri
 fn consume_quoted(rest: &str, mut out: Option<&mut String>) -> usize {
     let mut pos = 0;
     while pos < rest.len() {
-        let Some(c) = rest[pos..].chars().next() else { break };
+        let Some(c) = rest[pos..].chars().next() else {
+            break;
+        };
         if c == '\'' {
             if rest[pos + 1..].starts_with('\'') {
                 if let Some(buf) = out.as_deref_mut() {
@@ -55,7 +57,9 @@ fn format_into(
     let in_plural = plural.is_some();
     let mut i = 0;
     while i < message.len() {
-        let Some(c) = message[i..].chars().next() else { break };
+        let Some(c) = message[i..].chars().next() else {
+            break;
+        };
         match c {
             '\'' => {
                 let rest = &message[i + 1..];
@@ -165,7 +169,9 @@ fn find_top_level(part: &str, needle: char, in_plural: bool) -> Option<usize> {
 }
 
 fn lookup<'a>(args: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
-    args.iter().find(|(key, _)| *key == name).map(|(_, value)| *value)
+    args.iter()
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| *value)
 }
 
 fn expand_argument(
@@ -201,7 +207,15 @@ fn expand_argument(
             None => push_placeholder(out, inner),
         },
         "plural" | "selectordinal" => {
-            expand_plural(name, value, style, args, locale, kind == "selectordinal", out);
+            expand_plural(
+                name,
+                value,
+                style,
+                args,
+                locale,
+                kind == "selectordinal",
+                out,
+            );
         }
         "select" => expand_select(value, style, args, locale, plural, out),
         _ => match value {
@@ -228,7 +242,9 @@ fn expand_plural(
     ordinal: bool,
     out: &mut String,
 ) {
-    let original: f64 = value.and_then(|value| value.trim().parse().ok()).unwrap_or(0.0);
+    let original: f64 = value
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(0.0);
     let (offset, style) = parse_offset(style);
     let number = original - offset;
     let category = if ordinal {
@@ -241,7 +257,9 @@ fn expand_plural(
     let mut chosen = None;
     if original.fract() == 0.0 {
         for (selector, message) in &cases {
-            if selector.strip_prefix('=').and_then(|exact| exact.trim().parse::<f64>().ok())
+            if selector
+                .strip_prefix('=')
+                .and_then(|exact| exact.trim().parse::<f64>().ok())
                 == Some(original)
             {
                 chosen = Some(*message);
@@ -250,8 +268,18 @@ fn expand_plural(
         }
     }
     let chosen = chosen
-        .or_else(|| cases.iter().find(|(selector, _)| *selector == category).map(|(_, m)| *m))
-        .or_else(|| cases.iter().find(|(selector, _)| *selector == "other").map(|(_, m)| *m))
+        .or_else(|| {
+            cases
+                .iter()
+                .find(|(selector, _)| *selector == category)
+                .map(|(_, m)| *m)
+        })
+        .or_else(|| {
+            cases
+                .iter()
+                .find(|(selector, _)| *selector == "other")
+                .map(|(_, m)| *m)
+        })
         .or_else(|| cases.first().map(|(_, m)| *m));
 
     if let Some(message) = chosen {
@@ -303,9 +331,13 @@ fn parse_cases(style: &str, in_plural: bool) -> Vec<(&str, &str)> {
         if rest_trimmed.is_empty() {
             break;
         }
-        let Some(open) = rest_trimmed.find('{') else { break };
+        let Some(open) = rest_trimmed.find('{') else {
+            break;
+        };
         let selector = rest_trimmed[..open].trim();
-        let Some(close) = find_matching_brace(rest_trimmed, open + 1, in_plural) else { break };
+        let Some(close) = find_matching_brace(rest_trimmed, open + 1, in_plural) else {
+            break;
+        };
         cases.push((selector, &rest_trimmed[open + 1..close]));
         rest = &rest_trimmed[close + 1..];
     }
@@ -354,7 +386,10 @@ fn grouping(locale: &str) -> Grouping {
         | "th" | "tn" | "zh-cn" | "zh-tw" | "zu" => latin(',', 1),
 
         // `#,##,##0`: the Indian 3-2-2 grouping.
-        "hi" | "or" => Grouping { indian: true, ..latin(',', 1) },
+        "hi" | "or" => Grouping {
+            indian: true,
+            ..latin(',', 1)
+        },
         "bn" => Grouping {
             digits: &BENGALI_DIGITS,
             indian: true,
@@ -688,7 +723,10 @@ mod tests {
 
     #[test]
     fn substitutes_arguments() {
-        assert_eq!(format("Hello {name}!", &[("name", "World")], "en"), "Hello World!");
+        assert_eq!(
+            format("Hello {name}!", &[("name", "World")], "en"),
+            "Hello World!"
+        );
         assert_eq!(format("no args", &[], "en"), "no args");
     }
 
@@ -746,11 +784,19 @@ mod tests {
         }
         // The Romance `many` at every million, and where 0 lands.
         for locale in ["fr", "pt", "pt-br"] {
-            assert_eq!(plural_category(locale, 1_000_000.0), "many", "{locale} 1000000");
+            assert_eq!(
+                plural_category(locale, 1_000_000.0),
+                "many",
+                "{locale} 1000000"
+            );
             assert_eq!(plural_category(locale, 0.0), "one", "{locale} 0");
         }
         for locale in ["ca", "es", "es-419", "gl", "it"] {
-            assert_eq!(plural_category(locale, 1_000_000.0), "many", "{locale} 1000000");
+            assert_eq!(
+                plural_category(locale, 1_000_000.0),
+                "many",
+                "{locale} 1000000"
+            );
             assert_eq!(plural_category(locale, 0.0), "other", "{locale} 0");
         }
     }

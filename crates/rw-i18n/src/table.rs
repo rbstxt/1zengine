@@ -88,14 +88,18 @@ impl Table {
 
 fn parse_keys(blob: &'static [u8]) -> Vec<&'static str> {
     let mut cursor = Cursor::new(blob);
-    let Some(count) = cursor.u32() else { return Vec::new() };
+    let Some(count) = cursor.u32() else {
+        return Vec::new();
+    };
     let count = count as usize;
     if count > blob.len() / 3 {
         return Vec::new();
     }
     let mut keys = Vec::with_capacity(count);
     for _ in 0..count {
-        let Some(key) = cursor.str() else { return Vec::new() };
+        let Some(key) = cursor.str() else {
+            return Vec::new();
+        };
         keys.push(key);
     }
     keys
@@ -184,10 +188,13 @@ impl Namespace {
     }
 
     fn table(&self, locale_index: usize) -> Option<&Table> {
-        let tables = self.tables.get_or_init(|| {
-            (0..self.blobs.len()).map(|_| OnceLock::new()).collect()
-        });
-        tables.get(locale_index)?.get_or_init(|| Table::parse(self.blobs[locale_index])).as_ref()
+        let tables = self
+            .tables
+            .get_or_init(|| (0..self.blobs.len()).map(|_| OnceLock::new()).collect());
+        tables
+            .get(locale_index)?
+            .get_or_init(|| Table::parse(self.blobs[locale_index]))
+            .as_ref()
     }
 
     #[cfg(test)]
@@ -245,9 +252,7 @@ impl Namespace {
             if let Some(table) = map.get(&locale_index) {
                 let mut out = Vec::with_capacity(keys.len());
                 for (i, &key) in keys.iter().enumerate() {
-                    if let Some(val) = table
-                        .get(i)
-                        .or_else(|| english.and_then(|e| e.get(i)))
+                    if let Some(val) = table.get(i).or_else(|| english.and_then(|e| e.get(i)))
                         && !val.is_empty()
                     {
                         out.push((key, val));
@@ -355,6 +360,9 @@ mod tests {
         assert_eq!(ns.message(5, "a.b"), Some("アルファ"));
         // Missing key in dynamic table still falls back to English.
         assert_eq!(ns.message(5, "c.d"), Some("Beta"));
-        assert_eq!(ns.all_messages(5), vec![("a.b", "アルファ"), ("c.d", "Beta")]);
+        assert_eq!(
+            ns.all_messages(5),
+            vec![("a.b", "アルファ"), ("c.d", "Beta")]
+        );
     }
 }

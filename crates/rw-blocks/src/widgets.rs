@@ -376,25 +376,37 @@ fn corner_mask_mesh(
     let entries = [
         (
             corners.nw,
-            pos2(rect.left() + f32::from(corners.nw), rect.top() + f32::from(corners.nw)),
+            pos2(
+                rect.left() + f32::from(corners.nw),
+                rect.top() + f32::from(corners.nw),
+            ),
             rect.left_top(),
             vec2(-1.0, -1.0),
         ),
         (
             corners.ne,
-            pos2(rect.right() - f32::from(corners.ne), rect.top() + f32::from(corners.ne)),
+            pos2(
+                rect.right() - f32::from(corners.ne),
+                rect.top() + f32::from(corners.ne),
+            ),
             rect.right_top(),
             vec2(1.0, -1.0),
         ),
         (
             corners.sw,
-            pos2(rect.left() + f32::from(corners.sw), rect.bottom() - f32::from(corners.sw)),
+            pos2(
+                rect.left() + f32::from(corners.sw),
+                rect.bottom() - f32::from(corners.sw),
+            ),
             rect.left_bottom(),
             vec2(-1.0, 1.0),
         ),
         (
             corners.se,
-            pos2(rect.right() - f32::from(corners.se), rect.bottom() - f32::from(corners.se)),
+            pos2(
+                rect.right() - f32::from(corners.se),
+                rect.bottom() - f32::from(corners.se),
+            ),
             rect.right_bottom(),
             vec2(1.0, 1.0),
         ),
@@ -485,14 +497,13 @@ impl Editor {
             .as_deref()
             .and_then(rw_addons::SettingsStore::script_grid)
             .unwrap_or(render::GRID_SPACING);
-        let workspace_grid = (self.options.show_grid && workspace.is_positive()).then_some(
-            render::GridSpec {
+        let workspace_grid =
+            (self.options.show_grid && workspace.is_positive()).then_some(render::GridSpec {
                 color: palette.get("gridColor"),
                 size: grid_size,
                 view,
                 cover: None,
-            },
-        );
+            });
         // reference/scratch-blocks/core/css.js:214–223 allows overflow, and
         // reference/scratch-gui/src/components/blocks/blocks.css:78–85 puts it on the GUI drag layer.
         let drag_layer = egui::LayerId::new(
@@ -629,22 +640,37 @@ impl Editor {
         );
         if let Some((id, name, value)) = &self.field_preview
             && let Some(block) = self.layout.block(id)
-            && let Some(field) = block.measure.fields.iter().find(|field| field.arg.name == *name)
+            && let Some(field) = block
+                .measure
+                .fields
+                .iter()
+                .find(|field| field.arg.name == *name)
         {
             let rect = view.rect(field.rect.translate(block.at.to_vec2()));
             if wp.clip_rect().intersects(rect) {
-                let mut style = layout::block_text_style(self.addon_settings.as_deref(), geometry::FIELD_TEXT_FONT_SIZE);
+                let mut style = layout::block_text_style(
+                    self.addon_settings.as_deref(),
+                    geometry::FIELD_TEXT_FONT_SIZE,
+                );
                 style.size *= view.zoom;
                 let width = rw_theme::text::measure_width(wp.ctx(), value, style);
                 let available = (rect.width() - 4.0 * view.zoom).max(1.0);
                 if width > available {
                     style.size *= available / width;
                 }
-                let color = self.layout.text.runs[block.run_range.clone()].iter()
+                let color = self.layout.text.runs[block.run_range.clone()]
+                    .iter()
                     .find(|run| rect.contains(view.point(run.world_pos)))
                     .map_or(Color32::WHITE, |run| run.color);
                 wp.rect_filled(rect, 0.0, block.measure.colors[0]);
-                render::paint_text(&wp, rect.center(), Align2::CENTER_CENTER, value, style, color);
+                render::paint_text(
+                    &wp,
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    value,
+                    style,
+                    color,
+                );
             }
         }
         // editor-stepping/highlighter.js:56–94,116–120 filters each active block's SVG
@@ -781,10 +807,20 @@ impl Editor {
                         fview,
                         color,
                         |glow| {
-                            let blocks = self.flyout.workspace.descendants(root).into_iter()
+                            let blocks = self
+                                .flyout
+                                .workspace
+                                .descendants(root)
+                                .into_iter()
                                 .filter_map(|desc_id| self.flyout.layout.block(desc_id));
                             stack_glow::StackGlow::shape(
-                                glow, &fp, fview, color, stack_glow::StackFilter::Glow, blocks, &[],
+                                glow,
+                                &fp,
+                                fview,
+                                color,
+                                stack_glow::StackFilter::Glow,
+                                blocks,
+                                &[],
                             )
                         },
                     )?;
@@ -1045,7 +1081,8 @@ impl Editor {
         painter.rect_stroke(outer, corners, border, StrokeKind::Inside);
         let bars = self.scrollbars(workspace, flyout);
         let hovered_bar = ui.ctx().pointer_hover_pos().and_then(|pointer| {
-            bars.iter().rposition(|bar| self.scrollbar_track(bar).contains(pointer))
+            bars.iter()
+                .rposition(|bar| self.scrollbar_track(bar).contains(pointer))
         });
         for (index, bar) in bars.into_iter().enumerate() {
             let hover = hovered_bar == Some(index);
@@ -1174,15 +1211,13 @@ impl Editor {
                     ui.ctx(),
                     &text,
                     text_style,
-                    rw_theme::text::Overflow::Wrap(
-                        (VALUE_REPORT_MAX_W - copy_extra).max(40.0),
-                    ),
+                    rw_theme::text::Overflow::Wrap((VALUE_REPORT_MAX_W - copy_extra).max(40.0)),
                 );
                 // Shrink-to-fit width bounded by `.valueReportBox` `min-width: 50px` /
                 // `max-width: 300px`, plus the drop-down's `padding: 4px` and `border: 1px` on each
                 // side (scratch-blocks core/css.js:239-252,346-362).
-                let inner_w = (measured.size.x + copy_extra)
-                    .clamp(VALUE_REPORT_MIN_W, VALUE_REPORT_MAX_W);
+                let inner_w =
+                    (measured.size.x + copy_extra).clamp(VALUE_REPORT_MIN_W, VALUE_REPORT_MAX_W);
                 let inner_h = measured.size.y.min(VALUE_REPORT_MAX_H);
                 // The DropDownDiv has a 15px minimum content height (core/css.js:239–251).
                 let size = vec2(inner_w, inner_h.max(15.0)) + Vec2::splat(VALUE_REPORT_INSETS);
@@ -1200,8 +1235,7 @@ impl Editor {
                 if elapsed < VALUE_REPORT_ANIMATION {
                     ui.ctx().request_repaint();
                 }
-                let progress =
-                    css_ease((elapsed / VALUE_REPORT_ANIMATION).clamp(0.0, 1.0) as f32);
+                let progress = css_ease((elapsed / VALUE_REPORT_ANIMATION).clamp(0.0, 1.0) as f32);
                 // Primary below the block, secondary above it, clamped into the blocks area
                 // (scratch-blocks core/dropdowndiv.js:186-205,269-347).
                 let (origin, above) = dropdown_ui::position(anchor_rect, size, outer, progress);
@@ -1226,43 +1260,47 @@ impl Editor {
                 let content_rect = if copy_enabled {
                     Rect::from_min_max(
                         rect.min + Vec2::splat(VALUE_REPORT_INSETS * 0.5),
-                        pos2(rect.right() - 22.0, rect.bottom() - VALUE_REPORT_INSETS * 0.5),
+                        pos2(
+                            rect.right() - 22.0,
+                            rect.bottom() - VALUE_REPORT_INSETS * 0.5,
+                        ),
                     )
                 } else {
                     rect.shrink(VALUE_REPORT_INSETS * 0.5)
                 };
                 if measured.size.y > VALUE_REPORT_MAX_H {
                     let text_clone = text.clone();
-                    egui::Area::new(WidgetId::unique((&self.instance_key, "visual_report_scroll")))
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(content_rect.min)
-                        .show(ui.ctx(), |ui| {
-                            ui.set_max_size(content_rect.size());
-                            egui::ScrollArea::vertical()
-                                .max_height(content_rect.height())
-                                .show(ui, |ui| {
-                                    let lay = rw_theme::text::layout(
-                                        ui.ctx(),
-                                        &text_clone,
-                                        text_style,
-                                        rw_theme::text::Overflow::Wrap(
-                                            content_rect.width().max(1.0),
-                                        ),
-                                    );
-                                    let (alloc, _) = ui.allocate_exact_size(
-                                        vec2(content_rect.width(), lay.size.y.max(1.0)),
-                                        Sense::hover(),
-                                    );
-                                    paint_centered_lines(
-                                        ui.painter(),
-                                        &lay,
-                                        alloc.min.x,
-                                        alloc.min.y,
-                                        content_rect.width(),
-                                        fg,
-                                    );
-                                });
-                        });
+                    egui::Area::new(WidgetId::unique((
+                        &self.instance_key,
+                        "visual_report_scroll",
+                    )))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(content_rect.min)
+                    .show(ui.ctx(), |ui| {
+                        ui.set_max_size(content_rect.size());
+                        egui::ScrollArea::vertical()
+                            .max_height(content_rect.height())
+                            .show(ui, |ui| {
+                                let lay = rw_theme::text::layout(
+                                    ui.ctx(),
+                                    &text_clone,
+                                    text_style,
+                                    rw_theme::text::Overflow::Wrap(content_rect.width().max(1.0)),
+                                );
+                                let (alloc, _) = ui.allocate_exact_size(
+                                    vec2(content_rect.width(), lay.size.y.max(1.0)),
+                                    Sense::hover(),
+                                );
+                                paint_centered_lines(
+                                    ui.painter(),
+                                    &lay,
+                                    alloc.min.x,
+                                    alloc.min.y,
+                                    content_rect.width(),
+                                    fg,
+                                );
+                            });
+                    });
                 } else {
                     let clipped = rp.with_clip_rect(content_rect);
                     paint_centered_lines(
@@ -1287,14 +1325,20 @@ impl Editor {
                             Sense::click(),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(rw_i18n::addon_msg_or("copy-reporter/copy-value", "Copy value"));
+                        .on_hover_text(rw_i18n::addon_msg_or(
+                            "copy-reporter/copy-value",
+                            "Copy value",
+                        ));
                     if copy_resp.hovered() {
                         rp.rect_filled(btn_rect, 3.0, Color32::from_black_alpha(20));
                     }
                     rw_addons::blocks::copy_icon()
                         .tint(fg)
                         // copy-reporter/style.css:7-8 (`.sa-copy-reporter-icon` 14×14)
-                        .paint_at(ui, Rect::from_center_size(btn_rect.center(), vec2(14.0, 14.0)));
+                        .paint_at(
+                            ui,
+                            Rect::from_center_size(btn_rect.center(), vec2(14.0, 14.0)),
+                        );
                     if copy_resp.clicked() {
                         rw_addons::blocks::copy_text_to_clipboard(ui.ctx(), &text);
                     }
@@ -1493,7 +1537,10 @@ impl Editor {
         if self.drag.is_some() {
             let editor_rect = ui.ctx().content_rect();
             if editor_rect.is_positive() {
-                let dp = ui.ctx().layer_painter(drag_layer).with_clip_rect(editor_rect);
+                let dp = ui
+                    .ctx()
+                    .layer_painter(drag_layer)
+                    .with_clip_rect(editor_rect);
                 self.draw_drag_comments(ui, &dp, view, rt);
             }
         }
@@ -1623,7 +1670,12 @@ fn paint_category_bubble(
         let x0 = left + f32::from(pixel.dx) * step;
         let y0 = top + f32::from(pixel.dy) * step;
         let base = mesh.vertices.len() as u32;
-        for (x, y) in [(x0, y0), (x0 + step, y0), (x0 + step, y0 + step), (x0, y0 + step)] {
+        for (x, y) in [
+            (x0, y0),
+            (x0 + step, y0),
+            (x0 + step, y0 + step),
+            (x0, y0 + step),
+        ] {
             mesh.vertices.push(egui::epaint::Vertex {
                 pos: pos2(x, y),
                 uv: egui::epaint::WHITE_UV,
@@ -1683,13 +1735,7 @@ impl Editor {
         } else {
             toolbox::CATEGORY_BUBBLE_SIZE
         };
-        for (i, (category, row)) in self
-            .flyout
-            .categories
-            .iter()
-            .zip(cat_rects)
-            .enumerate()
-        {
+        for (i, (category, row)) in self.flyout.categories.iter().zip(cat_rects).enumerate() {
             if !row.intersects(inner.clip_rect()) {
                 continue;
             }
@@ -1701,7 +1747,11 @@ impl Editor {
             if i == selected && show_selected {
                 inner.rect_filled(
                     row,
-                    if columns { input::COLUMNS_ITEM_RADIUS } else { 0.0 },
+                    if columns {
+                        input::COLUMNS_ITEM_RADIUS
+                    } else {
+                        0.0
+                    },
                     palette.get("toolboxSelected"),
                 );
             }
@@ -1739,11 +1789,15 @@ impl Editor {
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
                         // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
-                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)), false);
+                        image(
+                            &inner,
+                            icon,
+                            Rect::from_center_size(center, Vec2::splat(bubble - 2.0)),
+                            false,
+                        );
                     }
                 }
-                let label_offset =
-                    input::COLUMNS_ITEM_PADDING + bubble + input::COLUMNS_BUBBLE_GAP;
+                let label_offset = input::COLUMNS_ITEM_PADDING + bubble + input::COLUMNS_BUBBLE_GAP;
                 let max_w = (row.width() - label_offset - input::COLUMNS_ITEM_PADDING).max(8.0);
                 // blocks/blocks.css:93 sets the label font size in both category layouts.
                 let label_layout = rw_theme::text::layout(
@@ -1795,7 +1849,12 @@ impl Editor {
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
                         // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
-                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)), false);
+                        image(
+                            &inner,
+                            icon,
+                            Rect::from_center_size(center, Vec2::splat(bubble - 2.0)),
+                            false,
+                        );
                     }
                 }
                 let label_style = if compact.active {
@@ -1887,19 +1946,28 @@ impl Editor {
                 StrokeKind::Inside,
             );
             // The button keeps the built-in borderless button's 2px block padding.
-            let icon_center = if rtl { button.right() - 15.0 } else { button.left() + 15.0 };
-            let icon_rect = Rect::from_center_size(pos2(icon_center, button.center().y), Vec2::splat(28.0));
+            let icon_center = if rtl {
+                button.right() - 15.0
+            } else {
+                button.left() + 15.0
+            };
+            let icon_rect =
+                Rect::from_center_size(pos2(icon_center, button.center().y), Vec2::splat(28.0));
             let icon_painter = cp.with_clip_rect(button.intersect(cp.clip_rect()));
             // columns/style.css uses brightness(0.4) on the white extension icon.
             let icon_tint = Color32::from_gray(102);
-            let icon = egui::Image::new(rw_theme::gui_asset!("components/gui/icon--extensions.svg"));
+            let icon =
+                egui::Image::new(rw_theme::gui_asset!("components/gui/icon--extensions.svg"));
             if let Ok(egui::load::TexturePoll::Ready { texture }) =
                 icon.load_for_size(ui.ctx(), icon_rect.size())
             {
                 icon_painter.image(
                     texture.id,
                     icon_rect,
-                    Rect::from_min_max(pos2(if rtl { 1.0 } else { 0.0 }, 0.0), pos2(if rtl { 0.0 } else { 1.0 }, 1.0)),
+                    Rect::from_min_max(
+                        pos2(if rtl { 1.0 } else { 0.0 }, 0.0),
+                        pos2(if rtl { 0.0 } else { 1.0 }, 1.0),
+                    ),
                     icon_tint,
                 );
             }
@@ -1991,7 +2059,13 @@ impl Editor {
         }
     }
 
-    fn draw_comments(&mut self, ui: &mut egui::Ui, painter: &Painter, view: View, rt: &mut dyn Runtime) {
+    fn draw_comments(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &Painter,
+        view: View,
+        rt: &mut dyn Runtime,
+    ) {
         let jobs: Vec<(Id, Comment, View, Option<(Rect, Color32)>, bool)> = self
             .workspace
             .comments
@@ -2010,7 +2084,13 @@ impl Editor {
     /// live in `drag.workspace` and only `drag.layout` is painted, so they are drawn separately —
     /// after the dragged stack, the way `.blocklyBubbleCanvas` sits above `.blocklyBlockCanvas`
     /// (core/workspace_svg.js:430-462).
-    fn draw_drag_comments(&mut self, ui: &mut egui::Ui, painter: &Painter, view: View, rt: &mut dyn Runtime) {
+    fn draw_drag_comments(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &Painter,
+        view: View,
+        rt: &mut dyn Runtime,
+    ) {
         let Some(drag) = self.drag.as_ref() else {
             return;
         };
@@ -2060,7 +2140,9 @@ impl Editor {
             let pointer = painter.ctx().pointer_interact_pos();
             if !riding {
                 match (&self.press, pointer) {
-                    (Some(Press::Comment { id: moving, at, .. }), Some(pointer)) if moving == &id => {
+                    (Some(Press::Comment { id: moving, at, .. }), Some(pointer))
+                        if moving == &id =>
+                    {
                         comment.at += view.world(pointer) - *at;
                     }
                     (
@@ -2155,14 +2237,12 @@ impl Editor {
             if !comment.minimized {
                 let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max)
                     .shrink(12.0 * view.zoom);
-                let is_editing =
-                    !riding && self.editing_comment.as_deref() == Some(id.as_str());
+                let is_editing = !riding && self.editing_comment.as_deref() == Some(id.as_str());
                 if is_editing
                     && body.is_positive()
                     && let Some(comment_mut) = self.workspace.comments.get_mut(&id)
                 {
-                    let input_id =
-                        WidgetId::unique((&self.instance_key, "comment_inline", &id));
+                    let input_id = WidgetId::unique((&self.instance_key, "comment_inline", &id));
                     let rows = ((body.height() / (font_px * 1.25)).floor() as usize).max(1);
                     let hint = definitions::block_msg_or("COMMENT_TEXT", "Type comment here...")
                         .into_owned();
@@ -2368,13 +2448,15 @@ impl Editor {
                 Menu::Workspace {
                     has_clipboard: self.clipboard.is_some(),
                 },
-                |block| Menu::Block {
-                    is_shadow: block.shadow,
-                    at_root: self
-                        .context_block
-                        .as_ref()
-                        .is_some_and(|id| self.workspace.roots.contains(id)),
-                    is_reporter: block.shape(&self.definitions).reporter(),
+                |block| {
+                    Menu::Block {
+                        is_shadow: block.shadow,
+                        at_root: self
+                            .context_block
+                            .as_ref()
+                            .is_some_and(|id| self.workspace.roots.contains(id)),
+                        is_reporter: block.shape(&self.definitions).reporter(),
+                    }
                 },
             ))
         };
@@ -2385,7 +2467,10 @@ impl Editor {
                     .as_deref()
                     .filter(|settings| settings.enabled("editor-colored-context-menus"))
                     .and_then(|s| {
-                        let block = self.context_block.as_deref().and_then(|id| self.layout.block(id))?;
+                        let block = self
+                            .context_block
+                            .as_deref()
+                            .and_then(|id| self.layout.block(id))?;
                         let text = s
                             .editor_theme3_uncolored_text()
                             .unwrap_or_else(|| palette.get("text"));
@@ -2394,7 +2479,12 @@ impl Editor {
                         } else {
                             palette.get("contextMenuActiveBackground")
                         };
-                        Some((block.measure.colors[0], block.measure.colors[2], text, hover))
+                        Some((
+                            block.measure.colors[0],
+                            block.measure.colors[2],
+                            text,
+                            hover,
+                        ))
                     })
             })
             .flatten();
@@ -2469,8 +2559,7 @@ impl Editor {
                         .replace("%1", &del_count.to_string())
                 };
                 // Keep Delete enabled on `procedures_definition` so clicking shows the PROCEDURE_USED alert.
-                let can_delete =
-                    is_proc_def || self.can_delete_stack(&self.workspace, id, heal);
+                let can_delete = is_proc_def || self.can_delete_stack(&self.workspace, id, heal);
                 push_entry(
                     can_delete,
                     delete_label,
@@ -2718,8 +2807,8 @@ impl Editor {
                         .map(|f| f.text.as_str())
                         .unwrap_or_default();
                     let want_bool = block.opcode == "argument_reporter_boolean";
-                    let def_only = settings.string_setting("block-switching", "customargsmode")
-                        != "all";
+                    let def_only =
+                        settings.string_setting("block-switching", "customargsmode") != "all";
                     let enclosing_def = if def_only {
                         self.context_block.as_deref().and_then(|start| {
                             let parents = self.workspace.parents();
@@ -2860,16 +2949,8 @@ impl Editor {
         // The English row is exactly 23px (8px padding + Helvetica's 15px line box at 13px), the
         // pitch the canonical capture shows; keep that as a floor so measurement noise cannot move
         // it, while a taller CJK fallback line box grows the row the way the reference does.
-        let row_heights: Vec<f32> = layouts
-            .iter()
-            .map(|l| (8.0 + l.size.y).max(23.0))
-            .collect();
-        let width = layouts
-            .iter()
-            .map(|l| l.size.x)
-            .fold(0.0_f32, f32::max)
-            + 28.0
-            + 91.0;
+        let row_heights: Vec<f32> = layouts.iter().map(|l| (8.0 + l.size.y).max(23.0)).collect();
+        let width = layouts.iter().map(|l| l.size.x).fold(0.0_f32, f32::max) + 28.0 + 91.0;
         // scratch-blocks flips a menu that would leave the viewport to `anchor.top -
         // widgetSize.height` (scratch-blocks/core/widgetdiv.js:332-344), where Closure's
         // `getSize` measures the content box and therefore excludes the 1px border: the flipped
@@ -2881,10 +2962,7 @@ impl Editor {
                 .zip(&entries)
                 .map(|(height, e)| height + if e.separator_before { 9.0 } else { 0.0 })
                 .sum::<f32>();
-        if !self.context_from_flyout
-            && self.capture_context.is_none()
-            && !entries.is_empty()
-        {
+        if !self.context_from_flyout && self.capture_context.is_none() && !entries.is_empty() {
             let anchor = self.view(workspace).point(self.context_at);
             let screen = ui.ctx().content_rect();
             if anchor.y + (menu_height - 2.0) >= screen.bottom() {
@@ -2932,8 +3010,9 @@ impl Editor {
         let lcd_text = self.context_block.is_none();
         popup.frame(frame).width(width).show(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (row_height, (item, text_layout)) in
-                row_heights.into_iter().zip(entries.into_iter().zip(layouts))
+            for (row_height, (item, text_layout)) in row_heights
+                .into_iter()
+                .zip(entries.into_iter().zip(layouts))
             {
                 if item.separator_before {
                     let (sep_rect, _) = ui.allocate_exact_size(vec2(width, 9.0), Sense::hover());
@@ -3006,7 +3085,11 @@ impl Editor {
                             } else {
                                 menu_fill
                             },
-                            if rtl { egui::Align::Max } else { egui::Align::Min },
+                            if rtl {
+                                egui::Align::Max
+                            } else {
+                                egui::Align::Min
+                            },
                         )
                         .is_some()
                     }
@@ -3157,7 +3240,11 @@ impl Editor {
                         .map(str::to_owned)
                         .collect();
                     for comment in self.workspace.comments.values_mut() {
-                        if comment.block.as_deref().is_some_and(|bid| desc.contains(bid)) {
+                        if comment
+                            .block
+                            .as_deref()
+                            .is_some_and(|bid| desc.contains(bid))
+                        {
                             comment.at += delta;
                         }
                     }
@@ -3260,17 +3347,13 @@ impl Editor {
                             .find(|m| m.attr("proccode") == code)
                     };
                     if let Some(mutation) = mutation {
-                        self.dialog =
-                            Some(Dialog::Procedure(Procedure::from_mutation(mutation)));
+                        self.dialog = Some(Dialog::Procedure(Procedure::from_mutation(mutation)));
                     }
                 }
             }
             Some(MenuAction::ToggleProcedureReturn(id)) => {
                 let before = self.workspace.clone();
-                let at = self
-                    .layout
-                    .block(&id)
-                    .map_or(self.context_at, |b| b.at);
+                let at = self.layout.block(&id).map_or(self.context_at, |b| b.at);
                 let becoming_reporter = self
                     .workspace
                     .blocks
@@ -3279,11 +3362,7 @@ impl Editor {
                     .and_then(|m| m.attr("return"))
                     .is_none();
                 if becoming_reporter {
-                    if let Some(next) = self
-                        .workspace
-                        .blocks
-                        .get(&id)
-                        .and_then(|b| b.next.clone())
+                    if let Some(next) = self.workspace.blocks.get(&id).and_then(|b| b.next.clone())
                     {
                         let next_at = self
                             .layout
@@ -3298,9 +3377,7 @@ impl Editor {
                     self.workspace.detach(&id, at);
                 }
                 if let Some(block) = self.workspace.blocks.get_mut(&id) {
-                    let mutation = block
-                        .mutation
-                        .get_or_insert_with(|| Xml::new("mutation"));
+                    let mutation = block.mutation.get_or_insert_with(|| Xml::new("mutation"));
                     if becoming_reporter {
                         mutation.attrs.insert("return".into(), "1".into());
                     } else {
@@ -3312,82 +3389,70 @@ impl Editor {
             Some(MenuAction::JumpToDefinition(id)) => {
                 self.jump_to_definition_of(&id);
             }
-            Some(MenuAction::BlockAddon(action)) => {
-                match action {
-                    BlockAction::Paste => {
-                        if let Some((source, cid, orig, include_next)) = self.clipboard.take() {
-                            let is_stage = state.editing().is_some_and(|t| t.is_stage);
-                            let paste_at = self
-                                .addon_settings
-                                .as_deref()
-                                .map_or(self.context_at, |s| s.snap_script(self.context_at));
-                            self.paste_blocks(
-                                &source,
-                                &cid,
-                                paste_at,
-                                include_next,
-                                is_stage,
-                                rt,
-                            );
-                            self.clipboard = Some((source, cid, orig, include_next));
+            Some(MenuAction::BlockAddon(action)) => match action {
+                BlockAction::Paste => {
+                    if let Some((source, cid, orig, include_next)) = self.clipboard.take() {
+                        let is_stage = state.editing().is_some_and(|t| t.is_stage);
+                        let paste_at = self
+                            .addon_settings
+                            .as_deref()
+                            .map_or(self.context_at, |s| s.snap_script(self.context_at));
+                        self.paste_blocks(&source, &cid, paste_at, include_next, is_stage, rt);
+                        self.clipboard = Some((source, cid, orig, include_next));
+                    }
+                }
+                BlockAction::CleanUpPlus => self.cleanup_plus(None, rt),
+                BlockAction::MakeSpace => {
+                    self.cleanup_plus(self.context_block.clone().as_deref(), rt)
+                }
+                BlockAction::CopyAll | BlockAction::CopyBlock | BlockAction::CutBlock => {
+                    if let Some(id) = self.context_block.clone() {
+                        let at = self
+                            .layout
+                            .block(&id)
+                            .map_or(self.context_at, |block| block.at);
+                        self.clipboard = Some((
+                            self.workspace.clone(),
+                            id.clone(),
+                            at,
+                            action == BlockAction::CopyAll,
+                        ));
+                        if action == BlockAction::CutBlock {
+                            self.remove_block(&id, true, rt);
                         }
                     }
-                    BlockAction::CleanUpPlus => self.cleanup_plus(None, rt),
-                    BlockAction::MakeSpace => {
-                        self.cleanup_plus(self.context_block.clone().as_deref(), rt)
+                }
+                BlockAction::CopyReporter => {
+                    if let Some(id) = self.context_block.clone() {
+                        self.pending_copy_report = Some(id.clone());
+                        send(rt, json!({"type":"ui","element":"stackclick","blockId":id}));
                     }
-                    BlockAction::CopyAll | BlockAction::CopyBlock | BlockAction::CutBlock => {
-                        if let Some(id) = self.context_block.clone() {
-                            let at = self
-                                .layout
-                                .block(&id)
-                                .map_or(self.context_at, |block| block.at);
-                            self.clipboard = Some((
-                                self.workspace.clone(),
-                                id.clone(),
-                                at,
-                                action == BlockAction::CopyAll,
-                            ));
-                            if action == BlockAction::CutBlock {
-                                self.remove_block(&id, true, rt);
-                            }
-                        }
-                    }
-                    BlockAction::CopyReporter => {
-                        if let Some(id) = self.context_block.clone() {
-                            self.pending_copy_report = Some(id.clone());
-                            send(
-                                rt,
-                                json!({"type":"ui","element":"stackclick","blockId":id}),
-                            );
-                        }
-                    }
-                    BlockAction::ExportAllSvg | BlockAction::ExportAllPng => {
+                }
+                BlockAction::ExportAllSvg | BlockAction::ExportAllPng => {
+                    let bold = self.layout.text.weight == Weight::Bold;
+                    let shadow = self.layout.text.shadow;
+                    let svg = export::workspace_svg(&self.layout, bold, shadow);
+                    rw_addons::blocks::download_blocks_image(
+                        &svg,
+                        action == BlockAction::ExportAllPng,
+                    );
+                }
+                BlockAction::ExportSelectedSvg | BlockAction::ExportSelectedPng => {
+                    if let Some(id) = self.context_block.as_deref()
+                        && let Some(idx) = self.layout.script_index_of(id)
+                        && let Some(script) = self.layout.scripts.get(idx)
+                    {
                         let bold = self.layout.text.weight == Weight::Bold;
                         let shadow = self.layout.text.shadow;
-                        let svg = export::workspace_svg(&self.layout, bold, shadow);
+                        let svg = export::script_svg(script, bold, shadow);
                         rw_addons::blocks::download_blocks_image(
                             &svg,
-                            action == BlockAction::ExportAllPng,
+                            action == BlockAction::ExportSelectedPng,
                         );
                     }
-                    BlockAction::ExportSelectedSvg | BlockAction::ExportSelectedPng => {
-                        if let Some(id) = self.context_block.as_deref()
-                            && let Some(idx) = self.layout.script_index_of(id)
-                            && let Some(script) = self.layout.scripts.get(idx)
-                        {
-                            let bold = self.layout.text.weight == Weight::Bold;
-                            let shadow = self.layout.text.shadow;
-                            let svg = export::script_svg(script, bold, shadow);
-                            rw_addons::blocks::download_blocks_image(
-                                &svg,
-                                action == BlockAction::ExportSelectedPng,
-                            );
-                        }
-                    }
-                    BlockAction::RenameMessage => {}
                 }
-            }
+                BlockAction::RenameMessage => {}
+            },
             Some(MenuAction::Switch(rule)) => {
                 if let Some(id) = self.context_block.clone() {
                     self.switch_block(&id, &rule, rt);
@@ -3471,10 +3536,7 @@ impl Editor {
         let bytes = raw.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
-            if bytes[i] == b'%'
-                && i + 1 < bytes.len()
-                && bytes[i + 1].is_ascii_digit()
-            {
+            if bytes[i] == b'%' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
                 i += 2;
                 while i < bytes.len() && bytes[i].is_ascii_digit() {
                     i += 1;
@@ -3495,12 +3557,7 @@ impl Editor {
         self.workspace
             .blocks
             .values()
-            .filter(|b| {
-                !b.shadow
-                    && b.fields
-                        .values()
-                        .any(|f| f.id.as_deref() == Some(var_id))
-            })
+            .filter(|b| !b.shadow && b.fields.values().any(|f| f.id.as_deref() == Some(var_id)))
             .count()
     }
 
@@ -3613,8 +3670,8 @@ impl Editor {
         const CREATE_VARIABLE: &str = "EZ_CREATE_VARIABLE_ID";
         let mut pending_delete: Option<Id> = None;
         let menu = layout::is_menu(arg);
-        let broadcast_menu = arg.kind == "field_variable"
-            && toolbox::variable_kind(arg) == "broadcast_msg";
+        let broadcast_menu =
+            arg.kind == "field_variable" && toolbox::variable_kind(arg) == "broadcast_msg";
         let can_search_broadcast = matches!(
             block.opcode.as_str(),
             "event_broadcast_menu" | "event_whenbroadcastreceived"
@@ -3706,22 +3763,26 @@ impl Editor {
             size.x = COLOUR_PICKER_WIDTH + dropdown_ui::FRAME_INSETS;
         }
         let padding_y = dropdown_ui::PADDING_Y;
-        let sound_content_width = edit
-            .cached_options
-            .as_deref()
-            .filter(|_| sound_menu)
-            .map(|options| {
-                if let Some(size) = edit.popup_size {
-                    return size.x - dropdown_ui::FRAME_INSETS;
-                }
-                let widest = options
-                    .iter()
-                    .map(|(label, _)| {
-                        rw_theme::text::measure_width(ui.ctx(), label, dropdown_ui::item_style())
-                    })
-                    .fold(0.0_f32, f32::max);
-                dropdown_ui::sound_content_width(widest)
-            });
+        let sound_content_width =
+            edit.cached_options
+                .as_deref()
+                .filter(|_| sound_menu)
+                .map(|options| {
+                    if let Some(size) = edit.popup_size {
+                        return size.x - dropdown_ui::FRAME_INSETS;
+                    }
+                    let widest = options
+                        .iter()
+                        .map(|(label, _)| {
+                            rw_theme::text::measure_width(
+                                ui.ctx(),
+                                label,
+                                dropdown_ui::item_style(),
+                            )
+                        })
+                        .fold(0.0_f32, f32::max);
+                    dropdown_ui::sound_content_width(widest)
+                });
         let (anchor, above, arrow_target_x) = if let Some(content_width) = sound_content_width {
             let field = placed
                 .and_then(|block| {
@@ -3761,9 +3822,10 @@ impl Editor {
         } else {
             (edit.anchor.left_top(), false, edit.anchor.center().x)
         };
-        let [primary, secondary, tertiary] = definitions::definition(&self.definitions, &block.opcode)
-            .map(|definition| palette.block(definition))
-            .unwrap_or_else(|| palette.category("more"));
+        let [primary, secondary, tertiary] =
+            definitions::definition(&self.definitions, &block.opcode)
+                .map(|definition| palette.block(definition))
+                .unwrap_or_else(|| palette.category("more"));
         // Only shadow blocks (e.g. sound_sounds_menu, math_number) inherit their parent input
         // block's color. Non-shadow blocks (e.g. event_whenkeypressed, or a block stacked under
         // an Events hat via `next`) must always use their own block color!
@@ -3832,11 +3894,12 @@ impl Editor {
             } else {
                 active_view.rect(edit.field.rect.translate(placed.at.to_vec2()))
             };
-            let radius = if block.shadow && placed.measure.outline.shape == definitions::Shape::Round {
-                trigger_rect.height() * 0.5
-            } else {
-                geometry::CORNER * active_zoom
-            };
+            let radius =
+                if block.shadow && placed.measure.outline.shape == definitions::Shape::Round {
+                    trigger_rect.height() * 0.5
+                } else {
+                    geometry::CORNER * active_zoom
+                };
             pill_painter.rect(
                 trigger_rect,
                 radius,
@@ -3978,7 +4041,8 @@ impl Editor {
                     input.key_pressed(Key::Escape) && !ime_active,
                     input.key_pressed(Key::Enter) && !ime_active,
                     input.pointer.button_pressed(PointerButton::Primary)
-                        && pos.is_some_and(|p| !inline_rect.contains(p) && !edit.anchor.contains(p)),
+                        && pos
+                            .is_some_and(|p| !inline_rect.contains(p) && !edit.anchor.contains(p)),
                     wheel_event && outside_popup,
                 )
             });
@@ -4106,14 +4170,14 @@ impl Editor {
                                 ));
                             }
                         }
-                        let new_message = definitions::block_msg_or(
-                            "NEW_BROADCAST_MESSAGE",
-                            "New message",
-                        );
+                        let new_message =
+                            definitions::block_msg_or("NEW_BROADCAST_MESSAGE", "New message");
                         // rename-broadcasts/userscript.js:10–21 appends Rename after messages.
                         let rename_message = (broadcast_menu
                             && self.workspace.variables.contains_key(&edit.value)
-                            && settings.as_deref().is_some_and(|s| s.enabled("rename-broadcasts")))
+                            && settings
+                                .as_deref()
+                                .is_some_and(|s| s.enabled("rename-broadcasts")))
                         .then(|| {
                             rw_i18n::addon_msg_or(
                                 "rename-broadcasts/RENAME_BROADCAST",
@@ -4133,7 +4197,9 @@ impl Editor {
                                 .chain(rename_message)
                                 .chain(var_actions.iter().map(|(label, _)| label.as_str()))
                                 .map(|label| {
-                                    rw_theme::text::measure(ui.ctx(), label, item_style).x.ceil()
+                                    rw_theme::text::measure(ui.ctx(), label, item_style)
+                                        .x
+                                        .ceil()
                                 })
                                 .fold(0.0_f32, f32::max);
                             let max_allowed_w = (bounds.width() - 16.0).clamp(150.0, 360.0);
@@ -4350,11 +4416,13 @@ impl Editor {
                                     new_message.into_owned(),
                                     NEW_BROADCAST.to_owned(),
                                 ))
-                                    .chain(all_options.iter().cloned())
-                                    .chain(rename_message.map(|label| {
+                                .chain(all_options.iter().cloned())
+                                .chain(
+                                    rename_message.map(|label| {
                                         (label.to_owned(), RENAME_BROADCAST.to_owned())
-                                    }))
-                                    .collect()
+                                    }),
+                                )
+                                .collect()
                             })
                         });
 
@@ -4402,8 +4470,8 @@ impl Editor {
                                 if let Some((label, value)) =
                                     pick_idx.and_then(|i| visible_options.get(i))
                                 {
-                                    let record = sound_menu
-                                        && value == definitions::CALLBACK_OPTION_VALUE;
+                                    let record =
+                                        sound_menu && value == definitions::CALLBACK_OPTION_VALUE;
                                     if record {
                                         raw(rt, "recordSound", json!([]));
                                         close = true;
@@ -4436,8 +4504,8 @@ impl Editor {
                              label: &str,
                              value: &str,
                              close: &mut bool| {
-                                let record = sound_menu
-                                    && value == definitions::CALLBACK_OPTION_VALUE;
+                                let record =
+                                    sound_menu && value == definitions::CALLBACK_OPTION_VALUE;
                                 let is_active = !record && edit.value == value;
                                 let is_highlighted = edit.highlighted == Some(idx);
                                 let (rect, resp) = ui.allocate_exact_size(
@@ -4462,12 +4530,7 @@ impl Editor {
                                     );
                                 }
                                 dropdown_ui::paint_item_label(
-                                    ui,
-                                    rect,
-                                    label,
-                                    item_style,
-                                    rtl,
-                                    dd_text,
+                                    ui, rect, label, item_style, rtl, dd_text,
                                 );
                                 if resp.clicked() {
                                     if record {
@@ -4489,12 +4552,7 @@ impl Editor {
                                     ui.painter().rect_filled(rect, 0.0, hover_bg);
                                 }
                                 dropdown_ui::paint_item_label(
-                                    ui,
-                                    rect,
-                                    label,
-                                    item_style,
-                                    rtl,
-                                    dd_text,
+                                    ui, rect, label, item_style, rtl, dd_text,
                                 );
                                 if resp.clicked() {
                                     pending_var_action = Some(match kind_action {
@@ -4541,11 +4599,7 @@ impl Editor {
                                                         visible_options.get(row_idx)
                                                     {
                                                         render_option(
-                                                            ui,
-                                                            row_idx,
-                                                            label,
-                                                            value,
-                                                            &mut close,
+                                                            ui, row_idx, label, value, &mut close,
                                                         );
                                                     } else if let Some((label, var_act)) =
                                                         var_actions
@@ -4639,7 +4693,11 @@ impl Editor {
                         }
                         if let Some(color) = settings.as_deref().and_then(|settings| {
                             rw_addons::blocks::hex_color_input(
-                                ui, settings, edit_id.with("hex-color"), rgb, theme,
+                                ui,
+                                settings,
+                                edit_id.with("hex-color"),
+                                rgb,
+                                theme,
                             )
                         }) && color != rgb
                         {
@@ -4712,11 +4770,7 @@ impl Editor {
                     if let Some(slot) = shadow_slot {
                         ui.painter().set(
                             slot,
-                            dropdown_ui::shadow_shape(
-                                box_rect,
-                                palette.get("dropDownShadow"),
-                                1.0,
-                            ),
+                            dropdown_ui::shadow_shape(box_rect, palette.get("dropDownShadow"), 1.0),
                         );
                     }
                     dropdown_ui::paint_arrow(
@@ -4788,10 +4842,19 @@ impl Editor {
         let commit_now = enter || clicked_out || wheel_out || tab_dir.is_some();
         if hex_commit && !commit_now {
             let value = edit.value.clone();
-            self.commit_field(ui.ctx(), state, palette, edit.clone(), value.clone(), value, rt);
+            self.commit_field(
+                ui.ctx(),
+                state,
+                palette,
+                edit.clone(),
+                value.clone(),
+                value,
+                rt,
+            );
         }
         if color && commit_now {
-            ui.ctx().data_mut(|data| data.remove::<String>(edit_id.with("hex-color")));
+            ui.ctx()
+                .data_mut(|data| data.remove::<String>(edit_id.with("hex-color")));
         }
         if selected.is_none() && commit_now && (!menu || numeric) {
             let valid = if numeric {
@@ -4843,9 +4906,11 @@ impl Editor {
                     self.dialog = Some(dialog);
                 } else if self.submit_dialog(&dialog, state, rt)
                     && from_flyout
-                    && let Some((id, var)) = self.workspace.variables.iter().find(|(_, var)| {
-                        var.name == name && var.kind != "broadcast_msg"
-                    })
+                    && let Some((id, var)) = self
+                        .workspace
+                        .variables
+                        .iter()
+                        .find(|(_, var)| var.name == name && var.kind != "broadcast_msg")
                 {
                     let (label, value) = (var.name.clone(), id.clone());
                     self.commit_field(ui.ctx(), state, palette, edit, label, value, rt);
@@ -4995,7 +5060,11 @@ impl Editor {
     ) {
         let name = edit.field.arg.name;
         let variable = edit.field.arg.kind == "field_variable";
-        let committed_text = if variable { label.clone() } else { value.clone() };
+        let committed_text = if variable {
+            label.clone()
+        } else {
+            value.clone()
+        };
         let field = Field {
             text: if variable { label } else { value.clone() },
             id: variable.then(|| value.clone()),
@@ -5012,8 +5081,13 @@ impl Editor {
             self.flyout_dirty = true;
             return;
         }
-        let local = self.local_edit.is_some() && !variable
-            && self.workspace.blocks.get(&edit.block).is_some_and(|b| b.opcode != "control_stop");
+        let local = self.local_edit.is_some()
+            && !variable
+            && self
+                .workspace
+                .blocks
+                .get(&edit.block)
+                .is_some_and(|b| b.opcode != "control_stop");
         if local && self.workspace.blocks[&edit.block].fields.get(&name) == Some(&field) {
             return;
         }
@@ -5070,11 +5144,17 @@ impl Editor {
             block.attrs.remove("ez_default");
         }
         let mut layout = self.layout_after_edit(ctx, state, palette, [Some(&edit.block), None]);
-        if !self.addon_settings.as_deref().is_some_and(|s| s.enabled("no-script-bumping"))
+        if !self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("no-script-bumping"))
             && let Some(index) = layout.script_index_of(&edit.block)
         {
             let bumps = connect::bump_neighbours(
-                &mut self.workspace, &layout, &self.definitions, &layout.scripts[index].root,
+                &mut self.workspace,
+                &layout,
+                &self.definitions,
+                &layout.scripts[index].root,
             );
             if !bumps.is_empty() {
                 for (index, delta) in bumps {
@@ -5546,11 +5626,7 @@ impl Editor {
                     return false;
                 }
                 let var_id = if let Some(id) = id {
-                    let prev_scope = self
-                        .workspace
-                        .variables
-                        .get(id)
-                        .map(|v| (v.local, v.cloud));
+                    let prev_scope = self.workspace.variables.get(id).map(|v| (v.local, v.cloud));
                     if let Some(var) = self.workspace.variables.get_mut(id) {
                         var.name.clone_from(&name);
                         var.local = is_local;
@@ -5933,7 +6009,8 @@ impl Editor {
                         "argument_reporter_string_number" | "argument_reporter_boolean"
                     )
                     && let Some(cur) = block.fields.get("VALUE").map(|f| f.text.as_str())
-                    && let Some((_, new_name)) = renames.iter().find(|(old_name, _)| old_name == cur)
+                    && let Some((_, new_name)) =
+                        renames.iter().find(|(old_name, _)| old_name == cur)
                 {
                     updates.push((bid, new_name.clone()));
                 }
@@ -6348,10 +6425,7 @@ fn fill_polygon(painter: &Painter, polygon: &[Pos2], color: Color32) {
     if polygon.len() < 3 {
         return;
     }
-    let center = polygon
-        .iter()
-        .fold(Vec2::ZERO, |sum, p| sum + p.to_vec2())
-        / polygon.len() as f32;
+    let center = polygon.iter().fold(Vec2::ZERO, |sum, p| sum + p.to_vec2()) / polygon.len() as f32;
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(center.to_pos2(), color);
     for point in polygon {
@@ -6431,7 +6505,9 @@ fn inline_pill_rect(
     };
 
     // scratch-blocks/core/field_textinput.js:505 (FIELD_HEIGHT_MAX_EDIT = 32wu)
-    let height = base_rect.height().min(geometry::FIELD_HEIGHT_MAX_EDIT * zoom);
+    let height = base_rect
+        .height()
+        .min(geometry::FIELD_HEIGHT_MAX_EDIT * zoom);
     Rect::from_min_size(pos2(min_x, base_rect.top()), vec2(width, height))
 }
 
@@ -6514,7 +6590,8 @@ fn show_inline_field_editor(
     }
 
     let max_pad = ((pill_rect.width() * 0.25).floor() as i32).clamp(1, 64);
-    let side_pad = ((geometry::EDITABLE_FIELD_PADDING * zoom).round() as i32).clamp(2, max_pad) as i8;
+    let side_pad =
+        ((geometry::EDITABLE_FIELD_PADDING * zoom).round() as i32).clamp(2, max_pad) as i8;
     let arrow_pad = if has_arrow {
         (((geometry::DROPDOWN_ARROW_PADDING + geometry::FIELD_DROPDOWN_ARROW_SIZE) * zoom).round()
             as i32)
@@ -6778,7 +6855,11 @@ fn blend_srgb(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
             .round()
             .clamp(0.0, 255.0) as u8
     };
-    Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
+    Color32::from_rgb(
+        mix(fg.r(), bg.r()),
+        mix(fg.g(), bg.g()),
+        mix(fg.b(), bg.b()),
+    )
 }
 
 /// Scratch-blocks `.blocklyDropDownDiv`, `.blocklyDropDownArrow`, `.goog-menuitem`, and
@@ -6882,16 +6963,24 @@ mod dropdown_ui {
     ) -> Option<Rect> {
         // Shadow dropdowns have no field box. Use the text and arrow bounds of the field group,
         // then extend from its top left by the full field size (core/field_dropdown.js:139–154,232–241).
-        let (anchor, label) = block.measure.decorations.iter().find_map(|visual| match visual {
-            layout::Visual::Text { at, text, .. } => Some((*at, text.as_str())),
-            _ => None,
-        })?;
-        let arrow = block.measure.decorations.iter().find_map(|visual| match visual {
-            layout::Visual::Image { source, rect, .. } if source == "dropdown-arrow.svg" => {
-                Some(*rect)
-            }
-            _ => None,
-        })?;
+        let (anchor, label) = block
+            .measure
+            .decorations
+            .iter()
+            .find_map(|visual| match visual {
+                layout::Visual::Text { at, text, .. } => Some((*at, text.as_str())),
+                _ => None,
+            })?;
+        let arrow = block
+            .measure
+            .decorations
+            .iter()
+            .find_map(|visual| match visual {
+                layout::Visual::Image { source, rect, .. } if source == "dropdown-arrow.svg" => {
+                    Some(*rect)
+                }
+                _ => None,
+            })?;
         // The SVG text uses a middle baseline and substitutes NBSP for empty text
         // (scratch-blocks core/field.js:247–255,629–644).
         let label = if label.is_empty() { "\u{00a0}" } else { label };
@@ -6899,7 +6988,8 @@ mod dropdown_ui {
         let size = rw_theme::text::measure(ctx, label, style);
         let label_rect = Rect::from_min_size(anchor - vec2(0.0, size.y / 2.0), size);
         let field_size = vec2(
-            size.x + geometry::EDITABLE_FIELD_PADDING
+            size.x
+                + geometry::EDITABLE_FIELD_PADDING
                 + geometry::DROPDOWN_ARROW_PADDING
                 + geometry::FIELD_DROPDOWN_ARROW_SIZE,
             geometry::FIELD_HEIGHT,
@@ -6912,8 +7002,8 @@ mod dropdown_ui {
 
     pub(super) fn position(field: Rect, size: Vec2, bounds: Rect, progress: f32) -> (Pos2, bool) {
         // scratch-blocks core/dropdowndiv.js:280–314,329–335
-        let above = field.bottom() + size.y > bounds.bottom()
-            && field.top() - size.y >= bounds.top();
+        let above =
+            field.bottom() + size.y > bounds.bottom() && field.top() - size.y >= bounds.top();
         let x = (field.center().x - size.x / 2.0)
             .min(bounds.right() - size.x)
             .max(bounds.left());
@@ -7075,8 +7165,8 @@ mod dropdown_ui {
         let arc_center = -stroke_half + stroke_tip_radius;
         const SEGMENTS: usize = 6;
         for step in 0..=SEGMENTS {
-            let angle =
-                std::f32::consts::PI + (std::f32::consts::FRAC_PI_2 * step as f32 / SEGMENTS as f32);
+            let angle = std::f32::consts::PI
+                + (std::f32::consts::FRAC_PI_2 * step as f32 / SEGMENTS as f32);
             let lx = arc_center + stroke_tip_radius * angle.cos();
             let ly = arc_center + stroke_tip_radius * angle.sin();
             border_pts.push(rotate(lx, ly));
@@ -7160,12 +7250,21 @@ mod dropdown_ui {
 
             let field = Rect::from_min_max(pos2(466.5, 278.0), pos2(498.5, 300.0));
             let bounds = Rect::from_min_max(pos2(0.0, 92.0), pos2(781.0, 685.0));
-            assert_eq!(position(field, size, bounds, 1.0), (pos2(392.0, 320.0), false));
+            assert_eq!(
+                position(field, size, bounds, 1.0),
+                (pos2(392.0, 320.0), false)
+            );
 
             let field = field.translate(vec2(290.0, 277.0));
-            assert_eq!(position(field, size, bounds, 1.0), (pos2(600.0, 597.0), false));
+            assert_eq!(
+                position(field, size, bounds, 1.0),
+                (pos2(600.0, 597.0), false)
+            );
             let field = field.translate(vec2(0.0, 8.0));
-            assert_eq!(position(field, size, bounds, 1.0), (pos2(600.0, 435.0), true));
+            assert_eq!(
+                position(field, size, bounds, 1.0),
+                (pos2(600.0, 435.0), true)
+            );
         }
 
         #[test]
@@ -7231,10 +7330,7 @@ mod dropdown_ui {
             let box_rect = Rect::from_min_size(pos2(100.0, 200.0), egui::vec2(180.0, 140.0));
             // Arrow at top (below block)
             let (fill_top, border_top) = arrow_geometry(box_rect, 190.0, false);
-            let min_y = border_top
-                .iter()
-                .map(|p| p.y)
-                .fold(f32::INFINITY, f32::min);
+            let min_y = border_top.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
             // Rounded 4px tip protrudes ~9.66px above top border
             assert!(min_y < box_rect.top() - 8.5 && min_y > box_rect.top() - 11.5);
             // Fill overlaps inside box to erase horizontal border seam
@@ -7287,7 +7383,10 @@ mod dropdown_ui {
                 );
                 // The reference field is 20 glyph columns plus 18px of chrome; a 20-column run of a
                 // ~7px font is > 130px, so the field cannot be the old guessed width.
-                assert!(field > 150.0 && field < 200.0, "implausible field width {field}");
+                assert!(
+                    field > 150.0 && field < 200.0,
+                    "implausible field width {field}"
+                );
 
                 // The reference drop-down body is the field plus the drop-down's own
                 // `padding: 4px` + `border: 1px` per side (scratch-blocks core/css.js:245-248).
@@ -7328,7 +7427,12 @@ mod tests {
         // the inner arc, so every vertex stays inside the corner boxes, at or outside the arc, and
         // a square corner produces no mask at all.
         let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 80.0));
-        let corners = egui::CornerRadius { nw: 0, ne: 7, sw: 0, se: 7 };
+        let corners = egui::CornerRadius {
+            nw: 0,
+            ne: 7,
+            sw: 0,
+            se: 7,
+        };
         let mesh = corner_mask_mesh(rect, corners, 0.0, Color32::RED);
         assert!(!mesh.is_empty(), "rounded corners need a mask");
         for vertex in &mesh.vertices {
@@ -7514,7 +7618,10 @@ mod tests {
         // scratch-gui/src/components/gui/gui.css:236-259.
         let extension = Rect::from_min_size(pos2(1.0, 15.0), vec2(60.0, 54.0));
         let (button, fade) = extension_button_rects(extension);
-        assert_eq!(button, Rect::from_min_size(pos2(0.0, 15.0), vec2(62.0, 54.0)));
+        assert_eq!(
+            button,
+            Rect::from_min_size(pos2(0.0, 15.0), vec2(62.0, 54.0))
+        );
         assert_eq!(fade, Rect::from_min_size(Pos2::ZERO, vec2(60.5, 15.0)));
     }
     #[test]
@@ -8042,7 +8149,10 @@ mod tests {
             }],
         );
         assert!(editor.field.is_none());
-        assert_eq!(editor.workspace.blocks["sm"].fields["TEXT"].text, "こんにちは");
+        assert_eq!(
+            editor.workspace.blocks["sm"].fields["TEXT"].text,
+            "こんにちは"
+        );
     }
 
     /// A "Switch to if / else" entry is labelled from scratch-gui's addon l10n
@@ -8214,14 +8324,12 @@ mod tests {
         let output = variable_field_edit("b", "OUT0", "");
         assert_eq!(editor.variable_creation_kind(&output), "array:3");
 
-        editor.workspace = Workspace::parse(
-            r#"<xml><block type="data_setvariableto" id="b"></block></xml>"#,
-        )
-        .expect("workspace xml");
+        editor.workspace =
+            Workspace::parse(r#"<xml><block type="data_setvariableto" id="b"></block></xml>"#)
+                .expect("workspace xml");
         let scalar = variable_field_edit("b", "VAR", "");
         assert_eq!(editor.variable_creation_kind(&scalar), "");
         let list = variable_field_edit("b", "LIST", "list");
         assert_eq!(editor.variable_creation_kind(&list), "list");
     }
-
 }

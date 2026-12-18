@@ -52,10 +52,7 @@ impl WasmStageRenderer {
     }
 
     pub fn set_layer_group_ordering(&mut self, groups: js_sys::Array) {
-        let owned: Vec<String> = groups
-            .iter()
-            .filter_map(|v| v.as_string())
-            .collect();
+        let owned: Vec<String> = groups.iter().filter_map(|v| v.as_string()).collect();
         if !owned.is_empty() {
             let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
             self.inner.set_layer_group_ordering(&refs);
@@ -90,7 +87,13 @@ impl WasmStageRenderer {
             None
         };
         self.inner
-            .set_drawable_order(drawable_id, order_float_to_i64(order), group, is_relative, min)
+            .set_drawable_order(
+                drawable_id,
+                order_float_to_i64(order),
+                group,
+                is_relative,
+                min,
+            )
             .map_or(ID_NONE, |idx| idx as i32)
     }
 
@@ -320,13 +323,7 @@ impl WasmStageRenderer {
     ) -> i32 {
         let opt = use_candidates.then_some(candidates);
         self.inner.pick(
-            client_w,
-            client_h,
-            center_x,
-            center_y,
-            touch_w,
-            touch_h,
-            opt,
+            client_w, client_h, center_x, center_y, touch_w, touch_h, opt,
         )
     }
 

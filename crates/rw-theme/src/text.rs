@@ -494,11 +494,7 @@ pub struct AtlasDraw<'a> {
 /// premultiplied RGBA8 pixels for universal `wgpu::Queue::write_texture` upload
 /// (works on both WebGPU and WebGL2 without downlevel external-copy flags).
 #[cfg(target_arch = "wasm32")]
-pub fn rasterize_atlas_batch(
-    width: u32,
-    height: u32,
-    draws: &[AtlasDraw<'_>],
-) -> Option<Vec<u8>> {
+pub fn rasterize_atlas_batch(width: u32, height: u32, draws: &[AtlasDraw<'_>]) -> Option<Vec<u8>> {
     web::rasterize_atlas_batch(width, height, draws)
 }
 
@@ -532,12 +528,18 @@ pub fn cached_gui_layout(
             Overflow::EllipsisKeepingSpace(px) => (3, px.to_bits()),
         };
         let id = egui::Id::unique((
-            value, style.font, style.weight, style.size.to_bits(),
-            style.line_height.map(f32::to_bits), width,
+            value,
+            style.font,
+            style.weight,
+            style.size.to_bits(),
+            style.line_height.map(f32::to_bits),
+            width,
             style.letter_spacing.to_bits(),
-            style.resolved_direction(), ctx.pixels_per_point().to_bits(),
+            style.resolved_direction(),
+            ctx.pixels_per_point().to_bits(),
         ));
-        if let Some(layout) = ctx.memory_mut(|mem| mem.caches.cache::<Layouts>().get(&id).cloned()) {
+        if let Some(layout) = ctx.memory_mut(|mem| mem.caches.cache::<Layouts>().get(&id).cloned())
+        {
             return layout;
         }
         let layout = std::sync::Arc::new(layout(ctx, value, style, overflow));
@@ -943,8 +945,7 @@ mod tests {
             Align2::LEFT_CENTER,
             vec2(40.0, MENU_LABEL_LINE_HEIGHT),
         )
-        .y
-            + hidpi_centered_offset(pixels_per_point)
+        .y + hidpi_centered_offset(pixels_per_point)
     }
 
     #[test]
@@ -985,7 +986,11 @@ mod tests {
             assert_eq!(hidpi_centered_offset(ppp), 0.0, "ppp={ppp} must stay 1x");
         }
         for ppp in [1.5_f32, 2.0, 3.0] {
-            assert_eq!(hidpi_centered_offset(ppp), 1.0, "ppp={ppp} must get the HiDPI row");
+            assert_eq!(
+                hidpi_centered_offset(ppp),
+                1.0,
+                "ppp={ppp} must get the HiDPI row"
+            );
         }
     }
 

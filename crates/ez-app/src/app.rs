@@ -1221,6 +1221,34 @@ impl EditorApp {
             self.sound_drops.clear();
             self.left_tab = chosen;
         }
+
+        // find-bar/userstyle.css:15-22。タブ一覧の 1em 右に、幅は最大 16em。
+        if self.left_tab == LeftTab::Code {
+            self.blocks_panel.publish_find_settings(ui.ctx());
+            let tabs_end = x + overlap;
+            let find_x = tabs_end + rw_theme::REM;
+            let find_width = (strip.right() - find_x - 8.0).min(16.0 * rw_theme::REM);
+            if find_width >= 96.0 {
+                let height = 32.0_f32.min(strip.height() - 4.0);
+                let find_rect = Rect::from_min_size(
+                    pos2(find_x, strip.center().y - height * 0.5),
+                    vec2(find_width, height),
+                );
+                let allow_shortcuts = ui.is_enabled();
+                let generation = self.document_generation;
+                let document = &self.document;
+                let theme = &self.theme;
+                let blocks_panel = &mut self.blocks_panel;
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .id_salt("code-find-bar")
+                        .max_rect(find_rect),
+                    |ui| {
+                        blocks_panel.find_bar_ui(ui, document, generation, theme, allow_shortcuts);
+                    },
+                );
+            }
+        }
         Rect::from_min_max(pos2(rect.left(), strip.bottom()), rect.max)
     }
 
@@ -1506,7 +1534,10 @@ impl eframe::App for EditorApp {
         self.open_confirm_ui(ui.ctx());
         self.export_notice_ui(ui.ctx());
         #[cfg(target_arch = "wasm32")]
-        crate::web_runner::set_unsaved_changes(self.document.is_dirty());
+        {
+            crate::web_runner::set_unsaved_changes(self.document.is_dirty());
+            crate::web_runner::set_code_find_active(self.left_tab == LeftTab::Code && !modal_open);
+        }
 
         if self.transport.is_playing() || self.exporter.is_busy() {
             ctx.request_repaint();

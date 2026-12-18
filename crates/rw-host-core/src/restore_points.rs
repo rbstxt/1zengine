@@ -133,12 +133,14 @@ mod salvage {
     where
         D: Deserializer<'de>,
     {
-        Ok(number(deserializer)?.map_or(super::DEFAULT_INTERVAL_MS, |value| match value {
-            serde_json::Value::Number(number) => number
-                .as_u64()
-                .map_or(super::DEFAULT_INTERVAL_MS, |value| value),
-            _ => super::DEFAULT_INTERVAL_MS,
-        }))
+        Ok(
+            number(deserializer)?.map_or(super::DEFAULT_INTERVAL_MS, |value| match value {
+                serde_json::Value::Number(number) => number
+                    .as_u64()
+                    .map_or(super::DEFAULT_INTERVAL_MS, |value| value),
+                _ => super::DEFAULT_INTERVAL_MS,
+            }),
+        )
     }
 
     /// `maxCount`: a number is kept as written (an explicit `0` is a real setting — "keep no
@@ -221,10 +223,9 @@ mod salvage {
             .into_iter()
             .filter_map(|(asset_id, size)| {
                 let size = match size {
-                    serde_json::Value::Number(number) => number.as_u64().map_or_else(
-                        || number.as_f64().map(|value| value.max(0.0) as u64),
-                        Some,
-                    )?,
+                    serde_json::Value::Number(number) => number
+                        .as_u64()
+                        .map_or_else(|| number.as_f64().map(|value| value.max(0.0) as u64), Some)?,
                     _ => return None,
                 };
                 Some((asset_id, size.min(usize::MAX as u64) as usize))
@@ -248,7 +249,9 @@ mod salvage {
     /// field of the object, so a truncated file can break one entry's id; that entry alone is
     /// dropped rather than rejecting the rest of the history. Duplicate ids (a hand-edited file)
     /// keep the newest occurrence, so `list_newest_first` stays strictly ordered.
-    pub(super) fn entries<'de, D>(deserializer: D) -> Result<Vec<super::RestorePointEntry>, D::Error>
+    pub(super) fn entries<'de, D>(
+        deserializer: D,
+    ) -> Result<Vec<super::RestorePointEntry>, D::Error>
     where
         D: Deserializer<'de>,
     {
@@ -274,7 +277,10 @@ mod salvage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestorePointConfig {
     /// Interval between automatic restore points in milliseconds (`0` disables auto-save).
-    #[serde(default = "default_interval_ms", deserialize_with = "salvage::interval_ms")]
+    #[serde(
+        default = "default_interval_ms",
+        deserialize_with = "salvage::interval_ms"
+    )]
     pub interval_ms: u64,
     /// Maximum number of retained restore points before eviction.
     #[serde(default = "default_max_count", deserialize_with = "salvage::max_count")]
@@ -330,7 +336,10 @@ pub struct RestorePointEntry {
     /// IndexedDB key in TurboWarp; a restore point without one cannot be addressed, so an entry
     /// that lost its id is dropped rather than guessed.
     pub id: u64,
-    #[serde(default = "salvage::unknown_title", deserialize_with = "salvage::title")]
+    #[serde(
+        default = "salvage::unknown_title",
+        deserialize_with = "salvage::title"
+    )]
     pub title: String,
     /// Creation timestamp in Unix milliseconds.
     #[serde(default, deserialize_with = "salvage::u64_field")]
@@ -482,7 +491,9 @@ impl RestorePointManager {
             return;
         }
         self.next_id = self.next_id.max(entry.id.saturating_add(1));
-        let at = self.entries.partition_point(|existing| existing.id < entry.id);
+        let at = self
+            .entries
+            .partition_point(|existing| existing.id < entry.id);
         self.entries.insert(at, entry);
     }
 
@@ -666,10 +677,12 @@ impl RestorePointManager {
             if auto_kept >= self.config.max_count {
                 delete = true;
             } else {
-                let group = groups.entry(entry.title.clone()).or_insert_with(|| GroupMeta {
-                    total: 0,
-                    subgroups: HashMap::new(),
-                });
+                let group = groups
+                    .entry(entry.title.clone())
+                    .or_insert_with(|| GroupMeta {
+                        total: 0,
+                        subgroups: HashMap::new(),
+                    });
                 if group.total >= MAX_PER_GROUP {
                     delete = true;
                 } else {
@@ -867,7 +880,12 @@ mod tests {
         // a1 would bring the total over the budget, so it evicts itself and the manual point
         // survives even though the configured byte budget is exceeded.
         let (a1, ev2) = mgr.add_snapshot(
-            make_input("P", RestorePointKind::Automatic, 300, &[("shared.svg", 400)]),
+            make_input(
+                "P",
+                RestorePointKind::Automatic,
+                300,
+                &[("shared.svg", 400)],
+            ),
             2_000,
         );
         assert_eq!(ev2, vec![a1]);
@@ -884,7 +902,12 @@ mod tests {
         let mut io = MemoryPlatformIo::with_time(60_000);
         let mut mgr = RestorePointManager::default();
         mgr.add_snapshot(
-            make_input("My Game", RestorePointKind::Manual, 1_024, &[("a.png", 512)]),
+            make_input(
+                "My Game",
+                RestorePointKind::Manual,
+                1_024,
+                &[("a.png", 512)],
+            ),
             io.now_ms(),
         );
 
@@ -943,9 +966,12 @@ mod tests {
             max_bytes: DEFAULT_MAX_BYTES,
         });
 
-        let (m1, ev1) = mgr.add_snapshot(make_input("M1", RestorePointKind::Manual, 100, &[]), 1_000);
-        let (m2, ev2) = mgr.add_snapshot(make_input("M2", RestorePointKind::Manual, 100, &[]), 2_000);
-        let (m3, ev3) = mgr.add_snapshot(make_input("M3", RestorePointKind::Manual, 100, &[]), 3_000);
+        let (m1, ev1) =
+            mgr.add_snapshot(make_input("M1", RestorePointKind::Manual, 100, &[]), 1_000);
+        let (m2, ev2) =
+            mgr.add_snapshot(make_input("M2", RestorePointKind::Manual, 100, &[]), 2_000);
+        let (m3, ev3) =
+            mgr.add_snapshot(make_input("M3", RestorePointKind::Manual, 100, &[]), 3_000);
 
         // TurboWarp never automatically deletes manual restore points
         // (`tw-restore-point-api.js:203-208`), even when max_count is exceeded.

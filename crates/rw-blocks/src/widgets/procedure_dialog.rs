@@ -1,7 +1,7 @@
 use super::*;
-use rw_theme::text::{self, Overflow};
 use crate::definitions::Shape;
 use crate::geometry::{NOTCH_HEIGHT, Outline, STACK_HEIGHT};
+use rw_theme::text::{self, Overflow};
 
 /// `.workspace` uses Scratch Blocks' `startScale: 0.9`.
 // scratch-gui containers/custom-procedures.jsx:155-160
@@ -349,71 +349,71 @@ impl Editor {
                 }
 
                 if !procedure.outputs_enabled {
-                let checkbox = Rect::from_min_size(
-                    content.min + vec2(3.0, card_height + ROW_GAP + 3.0),
-                    Vec2::splat(13.0),
-                );
-                let label_width = rw_theme::text::measure(ui.ctx(), &label, label_style).x;
-                let mut checkbox_target = checkbox.expand(3.0);
-                checkbox_target.extend_with_x(checkbox.right() + 3.0 + label_width);
-                let warp_response = ui
-                    .interact(checkbox_target, id.with("warp"), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if warp_response.clicked() {
-                    procedure.warp = !procedure.warp;
-                }
-                // custom-procedures.jsx:107-112 and custom-procedures.css:14-17 use a
-                // native input. Chromium native_theme_base.cc (0397ac4), GetControlColor
-                // and GetDarkModeControlColor supply its light and dark state colors.
-                let hovered = warp_response.hovered() && ui.rect_contains_pointer(checkbox);
-                let pressed = warp_response.is_pointer_button_down_on();
-                let dark = theme.mode == rw_theme::Mode::Dark;
-                let state = if pressed { 2 } else { usize::from(hovered) };
-                let (background, accents, borders) = if dark {
-                    (
-                        0x3B3B3B,
-                        [0x99C8FF, 0xD1E6FF, 0x61A9FF],
-                        [0x858585, 0xACACAC, 0x6E6E6E],
-                    )
-                } else {
-                    (
-                        0xFFFFFF,
-                        [0x0075FF, 0x005CC8, 0x3793FF],
-                        [0x767676, 0x4F4F4F, 0x8D8D8D],
-                    )
-                };
-                let rgb = |value: u32| {
-                    Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
-                };
-                if procedure.warp {
-                    ui.painter().rect_filled(checkbox, 2, rgb(accents[state]));
-                    // Chromium native_theme_base.cc:605-613, PaintCheckbox.
-                    let point = |x, y| checkbox.min + checkbox.size() * vec2(x, y);
-                    ui.painter().add(egui::Shape::line(
-                        vec![point(0.2, 0.5), point(0.4, 0.7), point(0.8, 0.2)],
-                        Stroke::new(checkbox.height() * 0.16, rgb(background)),
-                    ));
-                } else {
-                    ui.painter().rect(
-                        checkbox,
-                        2,
-                        rgb(background),
-                        Stroke::new(1.0, rgb(borders[state])),
-                        StrokeKind::Inside,
+                    let checkbox = Rect::from_min_size(
+                        content.min + vec2(3.0, card_height + ROW_GAP + 3.0),
+                        Vec2::splat(13.0),
                     );
-                }
-                render::paint_text(
-                    ui.painter(),
-                    // The `<label>`'s inline line box puts the 16px text one pixel below the
-                    // 13px control's centre: in the reference capture the control spans
-                    // y 479..491 and the text ink y 480..491.
-                    // scratch-gui components/custom-procedures/custom-procedures.css:20-23
-                    checkbox.right_center() + vec2(3.0, 1.0 + checkbox_growth / 2.0),
-                    Align2::LEFT_CENTER,
-                    &label,
-                    label_style,
-                    theme.ui_modal_foreground,
-                );
+                    let label_width = rw_theme::text::measure(ui.ctx(), &label, label_style).x;
+                    let mut checkbox_target = checkbox.expand(3.0);
+                    checkbox_target.extend_with_x(checkbox.right() + 3.0 + label_width);
+                    let warp_response = ui
+                        .interact(checkbox_target, id.with("warp"), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if warp_response.clicked() {
+                        procedure.warp = !procedure.warp;
+                    }
+                    // custom-procedures.jsx:107-112 and custom-procedures.css:14-17 use a
+                    // native input. Chromium native_theme_base.cc (0397ac4), GetControlColor
+                    // and GetDarkModeControlColor supply its light and dark state colors.
+                    let hovered = warp_response.hovered() && ui.rect_contains_pointer(checkbox);
+                    let pressed = warp_response.is_pointer_button_down_on();
+                    let dark = theme.mode == rw_theme::Mode::Dark;
+                    let state = if pressed { 2 } else { usize::from(hovered) };
+                    let (background, accents, borders) = if dark {
+                        (
+                            0x3B3B3B,
+                            [0x99C8FF, 0xD1E6FF, 0x61A9FF],
+                            [0x858585, 0xACACAC, 0x6E6E6E],
+                        )
+                    } else {
+                        (
+                            0xFFFFFF,
+                            [0x0075FF, 0x005CC8, 0x3793FF],
+                            [0x767676, 0x4F4F4F, 0x8D8D8D],
+                        )
+                    };
+                    let rgb = |value: u32| {
+                        Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
+                    };
+                    if procedure.warp {
+                        ui.painter().rect_filled(checkbox, 2, rgb(accents[state]));
+                        // Chromium native_theme_base.cc:605-613, PaintCheckbox.
+                        let point = |x, y| checkbox.min + checkbox.size() * vec2(x, y);
+                        ui.painter().add(egui::Shape::line(
+                            vec![point(0.2, 0.5), point(0.4, 0.7), point(0.8, 0.2)],
+                            Stroke::new(checkbox.height() * 0.16, rgb(background)),
+                        ));
+                    } else {
+                        ui.painter().rect(
+                            checkbox,
+                            2,
+                            rgb(background),
+                            Stroke::new(1.0, rgb(borders[state])),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    render::paint_text(
+                        ui.painter(),
+                        // The `<label>`'s inline line box puts the 16px text one pixel below the
+                        // 13px control's centre: in the reference capture the control spans
+                        // y 479..491 and the text ink y 480..491.
+                        // scratch-gui components/custom-procedures/custom-procedures.css:20-23
+                        checkbox.right_center() + vec2(3.0, 1.0 + checkbox_growth / 2.0),
+                        Align2::LEFT_CENTER,
+                        &label,
+                        label_style,
+                        theme.ui_modal_foreground,
+                    );
                 }
 
                 // The borderless OK button sits 1px inside the Cancel box on their
@@ -423,17 +423,17 @@ impl Editor {
                     content.top() + card_height + ROW_GAP + checkbox_height + ROW_GAP;
                 if procedure.outputs_enabled {
                     for (row_index, (label, text)) in [
-                        (
-                            "Outputs (comma-separated)",
-                            &mut procedure.output_text,
-                        ),
+                        ("Outputs (comma-separated)", &mut procedure.output_text),
                         ("Locals", &mut procedure.locals_text),
                     ]
                     .into_iter()
                     .enumerate()
                     {
                         let row = Rect::from_min_size(
-                            pos2(content.left(), button_top + row_index as f32 * (28.0 + ROW_GAP)),
+                            pos2(
+                                content.left(),
+                                button_top + row_index as f32 * (28.0 + ROW_GAP),
+                            ),
                             vec2(content.width(), 28.0),
                         );
                         render::paint_text(
@@ -551,9 +551,7 @@ impl Editor {
         } else {
             8.0
         };
-        let width =
-            (lead + fields.iter().sum::<f32>() + fields.len() as f32 * 8.0)
-                .max(64.0);
+        let width = (lead + fields.iter().sum::<f32>() + fields.len() as f32 * 8.0).max(64.0);
         let height = STACK_HEIGHT + NOTCH_HEIGHT;
         let scaled_size = vec2(width, height) * scale;
         let painter = ui.painter().with_clip_rect(preview);
@@ -758,7 +756,11 @@ impl Editor {
                 );
                 render::paint_media(&painter, "icons/remove.svg", delete);
                 let button = ui
-                    .interact(delete.intersect(preview), id.with(("remove", index)), Sense::click())
+                    .interact(
+                        delete.intersect(preview),
+                        id.with(("remove", index)),
+                        Sense::click(),
+                    )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 // Upstream removes on mousedown, before the editor loses focus.
                 // scratch-blocks core/field_textinput_removable.js:69-70,

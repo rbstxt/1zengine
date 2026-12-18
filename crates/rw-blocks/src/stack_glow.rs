@@ -234,7 +234,9 @@ impl StackGlow {
             *cached = None;
             return None;
         }
-        let visible_bounds = bounds.expand2(bounds.size() * filter.margin()).intersect(clip);
+        let visible_bounds = bounds
+            .expand2(bounds.size() * filter.margin())
+            .intersect(clip);
         if !visible_bounds.is_positive() {
             *cached = None;
             return None;
@@ -265,9 +267,13 @@ impl StackGlow {
                         *at == block.at && Arc::ptr_eq(measure, &block.measure)
                     })
                 && prev.blocks.len() == visible.len()
-                && prev.blocks.iter().zip(&visible).all(|((at, measure), block)| {
-                    *at == block.at && Arc::ptr_eq(measure, &block.measure)
-                })
+                && prev
+                    .blocks
+                    .iter()
+                    .zip(&visible)
+                    .all(|((at, measure), block)| {
+                        *at == block.at && Arc::ptr_eq(measure, &block.measure)
+                    })
         });
         if let Some(prev) = previous {
             prev.translation = translation;
@@ -652,7 +658,6 @@ fn rasterize_paths<'a>(
             rasterize_triangle(mask, width, points);
         }
     }
-
 }
 
 fn rasterize_triangle(mask: &mut [f32], width: usize, [a, b, c]: [Pos2; 3]) {
@@ -831,8 +836,16 @@ mod tests {
             row[32..].fill(1.0);
         }
         blur_gaussian_box3(&mut mask, width, box_radius_for_sigma(4.0));
-        assert!(mask[32 * width + 50] > 0.99, "面の中は 1 のまま: {}", mask[32 * width + 50]);
-        assert!(mask[32 * width + 14] < 0.01, "遠くは 0 のまま: {}", mask[32 * width + 14]);
+        assert!(
+            mask[32 * width + 50] > 0.99,
+            "面の中は 1 のまま: {}",
+            mask[32 * width + 50]
+        );
+        assert!(
+            mask[32 * width + 14] < 0.01,
+            "遠くは 0 のまま: {}",
+            mask[32 * width + 14]
+        );
         let edge = mask[32 * width + 32];
         assert!((0.3..0.7).contains(&edge), "境目は半分程度: {edge}");
     }

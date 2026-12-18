@@ -102,11 +102,14 @@ pub fn show(
         0.25,
         super::action_menu::css_ease,
     );
-    let card_bg = theme.ui_white.lerp_to_gamma(theme.drop_highlight, raised_alpha);
+    let card_bg = theme
+        .ui_white
+        .lerp_to_gamma(theme.drop_highlight, raised_alpha);
     let card_bg = crate::drop_zones::DropZones::background(
         ui.ctx(),
         crate::drop_zones::DropZone::StageSelector,
-        !state.modals.any_modal_open() && crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), rect),
+        !state.modals.any_modal_open()
+            && crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), rect),
         card_bg,
     );
     let painter = ui.painter().with_clip_rect(rect);
@@ -330,7 +333,9 @@ pub fn show(
             "Choose a Backdrop",
         ),
         main_icon: rw_theme::gui_asset!("components/action-menu/icon--backdrop.svg"),
-        main_action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Backdrop },
+        main_action: rw_core::Command::OpenLibrary {
+            kind: rw_core::LibraryKind::Backdrop,
+        },
         more: vec![
             MoreButton {
                 title: rw_i18n::t("gui.stageSelector.addBackdropFromFile", "Upload Backdrop"),
@@ -353,7 +358,9 @@ pub fn show(
                     "Choose a Backdrop",
                 ),
                 icon: rw_theme::gui_asset!("components/action-menu/icon--search.svg"),
-                action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Backdrop },
+                action: rw_core::Command::OpenLibrary {
+                    kind: rw_core::LibraryKind::Backdrop,
+                },
             },
         ],
         tooltip_place: if rw_i18n::is_rtl() {
@@ -402,7 +409,9 @@ pub fn show(
             Stroke::new(2.0, theme.looks_secondary),
             StrokeKind::Outside,
         );
-        if ui.ctx().input(|i| i.pointer.button_released(PointerButton::Primary))
+        if ui
+            .ctx()
+            .input(|i| i.pointer.button_released(PointerButton::Primary))
             && let Some(asset) = dragging_asset
             && let Some(stage_id) = stage_id.as_deref()
         {
@@ -597,7 +606,8 @@ mod grayscale_label {
             pos2(max.x.ceil(), max.y.ceil()),
         );
         let size = [tile.width() as usize, tile.height() as usize];
-        if size.contains(&0) || size.into_iter().max()? > painter.ctx().input(|i| i.max_texture_side)
+        if size.contains(&0)
+            || size.into_iter().max()? > painter.ctx().input(|i| i.max_texture_side)
         {
             return None;
         }
@@ -853,7 +863,9 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|cs| match &cs.shape {
-                egui::epaint::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                egui::epaint::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                }
                 _ => None,
             })
             .collect();
@@ -867,7 +879,10 @@ mod tests {
         });
         out.drop_without_applying_deltas();
 
-        assert!(saw_thumb_border, "Expected 64x48 backdrop thumbnail border at (1204, 509)");
+        assert!(
+            saw_thumb_border,
+            "Expected 64x48 backdrop thumbnail border at (1204, 509)"
+        );
         assert!(texts.iter().any(|(t, _)| t == "Stage"));
         let (_, backdrops_rect) = texts
             .iter()
@@ -978,7 +993,10 @@ mod tests {
             "31x46 texture fallback should keep its ratio, got {tall_texture:?}"
         );
         let fallback = fitted_thumbnail_rect(content, Vec2::ZERO, None);
-        assert_eq!(fallback, content, "degenerate size should return the content box");
+        assert_eq!(
+            fallback, content,
+            "degenerate size should return the content box"
+        );
         // Signed, zero and negative ratios must also fall back instead of panicking.
         assert_eq!(
             fitted_thumbnail_rect(content, Vec2::ZERO, Some(0.0)),

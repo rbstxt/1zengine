@@ -230,10 +230,7 @@ pub fn show(ctx: &Context, rt: &mut dyn Runtime, theme: &Theme, editor: bool) ->
             // The content box ends with the popup's 24px bottom padding.
             ui.allocate_rect(
                 Rect::from_min_size(
-                    pos2(
-                        origin.x,
-                        origin.y + layout.body_height - BODY_PAD_Y,
-                    ),
+                    pos2(origin.x, origin.y + layout.body_height - BODY_PAD_Y),
                     vec2(ui.available_width(), BODY_PAD_Y),
                 ),
                 Sense::hover(),
@@ -322,7 +319,10 @@ fn fields(
     );
     let content = Rect::from_min_size(
         pos2(origin.x + BODY_PAD_X, origin.y),
-        vec2(ui.available_width() - BODY_PAD_X * 2.0, layout.fields_height),
+        vec2(
+            ui.available_width() - BODY_PAD_X * 2.0,
+            layout.fields_height,
+        ),
     );
     let mut y = content.top() + BODY_PAD_Y + PARAGRAPH_MARGIN;
 

@@ -25,7 +25,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-pub use decode::{DEFAULT_SAMPLE_RATE, DecodeError, DecodedSound, decode_audio, decode_audio_or_empty};
+pub use decode::{
+    DEFAULT_SAMPLE_RATE, DecodeError, DecodedSound, decode_audio, decode_audio_or_empty,
+};
 pub use effects::{
     DECAY_DURATION_SECS, DECAY_WAIT_SECS, DEFAULT_EFFECT_VALUE, DEFAULT_VOLUME, LoudnessEstimator,
     MAX_PAN, MAX_PITCH, MAX_PITCH_UNLIMITED, MAX_VOLUME, MIN_PAN, MIN_PITCH, MIN_PITCH_UNLIMITED,
@@ -272,7 +274,8 @@ impl NativeAudioEngine {
         if !self.is_voice_playing(voice_id) {
             callback(voice_id);
         } else {
-            self.completion_callbacks.insert(voice_id, Box::new(callback));
+            self.completion_callbacks
+                .insert(voice_id, Box::new(callback));
         }
     }
 
@@ -574,7 +577,12 @@ mod tests {
     }
 
     /// Build a minimal valid Scratch-style mono 4-bit IMA ADPCM WAV fixture.
-    fn make_ima_adpcm_wav(sample_rate: u32, predictor: i16, step_index: u8, nibbles: &[u8]) -> Vec<u8> {
+    fn make_ima_adpcm_wav(
+        sample_rate: u32,
+        predictor: i16,
+        step_index: u8,
+        nibbles: &[u8],
+    ) -> Vec<u8> {
         let block_size = 4 + nibbles.len();
         let samples_per_block = (1 + nibbles.len() * 2) as u16;
         let data_bytes = block_size as u32;

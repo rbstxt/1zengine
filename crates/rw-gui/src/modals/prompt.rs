@@ -690,54 +690,54 @@ mod tests {
                 _ => 0,
             }
         }
-        let count_line_segments =
-            |shapes: &[egui::epaint::ClippedShape]| -> usize {
-                shapes.iter().map(|cs| count_dashes(&cs.shape)).sum()
-            };
-
-        let run_prompt = |enabled: bool, can_add: bool, cloud_selected: bool| -> (bool, usize, f32) {
-            let ctx = egui::Context::default();
-            let theme = Theme::default();
-            theme.install(&ctx);
-            let mut rt = NullRuntime::default();
-            // A standalone editor has no cloud server (available=false) but still lets you create
-            // cloud variables, like the reference playground (`playground/render-gui.jsx:10`).
-            let mut state = AppState {
-                can_use_cloud_variables: false,
-                cloud_variables_enabled: enabled,
-                ..Default::default()
-            };
-            let mut prompt = make_variable_prompt(cloud_selected);
-            if let PromptKind::Variable {
-                can_add_cloud_variable,
-                ..
-            } = &mut prompt.kind
-            {
-                *can_add_cloud_variable = can_add;
-            }
-            state.modals.prompt = Some(prompt);
-            state.modals.open(rw_core::ModalKind::Prompt);
-            let mut dashes = 0;
-            // Run 2 frames so anchored egui::Modal completes its sizing pass and paints.
-            for _ in 0..2 {
-                let mut out = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        show(ui.ctx(), &mut state, &mut rt, &theme);
-                    },
-                );
-                dashes = count_line_segments(&out.shapes);
-                out.textures_delta.clear();
-            }
-            let height = ctx
-                .memory(|m| m.area_rect(egui::Id::unique("prompt-modal")))
-                .map_or(0.0, |r| r.height());
-            let cloud_selected = state.modals.prompt.as_ref().unwrap().cloud_selected;
-            (cloud_selected, dashes, height)
+        let count_line_segments = |shapes: &[egui::epaint::ClippedShape]| -> usize {
+            shapes.iter().map(|cs| count_dashes(&cs.shape)).sum()
         };
+
+        let run_prompt =
+            |enabled: bool, can_add: bool, cloud_selected: bool| -> (bool, usize, f32) {
+                let ctx = egui::Context::default();
+                let theme = Theme::default();
+                theme.install(&ctx);
+                let mut rt = NullRuntime::default();
+                // A standalone editor has no cloud server (available=false) but still lets you create
+                // cloud variables, like the reference playground (`playground/render-gui.jsx:10`).
+                let mut state = AppState {
+                    can_use_cloud_variables: false,
+                    cloud_variables_enabled: enabled,
+                    ..Default::default()
+                };
+                let mut prompt = make_variable_prompt(cloud_selected);
+                if let PromptKind::Variable {
+                    can_add_cloud_variable,
+                    ..
+                } = &mut prompt.kind
+                {
+                    *can_add_cloud_variable = can_add;
+                }
+                state.modals.prompt = Some(prompt);
+                state.modals.open(rw_core::ModalKind::Prompt);
+                let mut dashes = 0;
+                // Run 2 frames so anchored egui::Modal completes its sizing pass and paints.
+                for _ in 0..2 {
+                    let mut out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            show(ui.ctx(), &mut state, &mut rt, &theme);
+                        },
+                    );
+                    dashes = count_line_segments(&out.shapes);
+                    out.textures_delta.clear();
+                }
+                let height = ctx
+                    .memory(|m| m.area_rect(egui::Id::unique("prompt-modal")))
+                    .map_or(0.0, |r| r.height());
+                let cloud_selected = state.modals.prompt.as_ref().unwrap().cloud_selected;
+                (cloud_selected, dashes, height)
+            };
 
         // No cloud server: the checkbox still renders (prompt.jsx:116-133).
         let (_, on_dashes, on_height) = run_prompt(true, true, false);
@@ -821,9 +821,15 @@ mod tests {
                 "second label is right-aligned by justify-content: space-between, got {local_col:?}"
             );
             let lines = |value: &str, wrap: f32| {
-                text::layout(ctx, value, style, Overflow::Wrap(wrap)).lines.len()
+                text::layout(ctx, value, style, Overflow::Wrap(wrap))
+                    .lines
+                    .len()
             };
-            assert_eq!(lines(global, wrap), 1, "For all sprites must stay on one line");
+            assert_eq!(
+                lines(global, wrap),
+                1,
+                "For all sprites must stay on one line"
+            );
             assert_eq!(
                 lines(local, wrap),
                 1,
@@ -857,7 +863,10 @@ mod tests {
                 (global_col.right() - local_col.left()).abs() <= 12.5,
                 "half columns keep the 12px gap"
             );
-            assert!(wrap < content.width() / 2.0, "wrapped columns get half the row width");
+            assert!(
+                wrap < content.width() / 2.0,
+                "wrapped columns get half the row width"
+            );
         });
     }
 }

@@ -1123,9 +1123,16 @@ fn popover(
                 mk("left-right", target.rotation_style == LEFT_RIGHT),
                 mk("dont-rotate", target.rotation_style == DONT_ROTATE),
             ];
-            if let Some(clicked) =
-                toggle_buttons(ui, buttons_rect, &buttons, 20.0, disabled, theme, None, false)
-            {
+            if let Some(clicked) = toggle_buttons(
+                ui,
+                buttons_rect,
+                &buttons,
+                20.0,
+                disabled,
+                theme,
+                None,
+                false,
+            ) {
                 let style = [ALL_AROUND, LEFT_RIGHT, DONT_ROTATE][clicked];
                 rt.send(raw(
                     "postSpriteInfo",

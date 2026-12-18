@@ -48,7 +48,12 @@ impl WebRuntime {
         })
     }
 
-    fn call_fn(&self, func: Option<&js_sys::Function>, name: &str, arg: &JsValue) -> Option<JsValue> {
+    fn call_fn(
+        &self,
+        func: Option<&js_sys::Function>,
+        name: &str,
+        arg: &JsValue,
+    ) -> Option<JsValue> {
         let f = func?;
         match f.call1(&self.host, arg) {
             Ok(value) => Some(value),
@@ -162,14 +167,7 @@ fn decode_binary_batch(bytes: &[u8], out: &mut Vec<Event>) {
                     Some(width),
                     Some(height),
                     Some(rgba),
-                ) = (
-                    r.string(),
-                    r.u32(),
-                    r.string(),
-                    r.u32(),
-                    r.u32(),
-                    r.bytes(),
-                )
+                ) = (r.string(), r.u32(), r.string(), r.u32(), r.u32(), r.bytes())
                 else {
                     break;
                 };

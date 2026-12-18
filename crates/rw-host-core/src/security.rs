@@ -535,7 +535,11 @@ impl SecurityPolicy {
         decision
     }
 
-    fn evaluate_inner(&self, capability: &SecurityCapability, check_once: bool) -> SecurityDecision {
+    fn evaluate_inner(
+        &self,
+        capability: &SecurityCapability,
+        check_once: bool,
+    ) -> SecurityDecision {
         let base = match capability {
             SecurityCapability::LoadExtension { url } => {
                 if url.is_empty() {
@@ -660,7 +664,9 @@ impl SecurityPolicy {
             },
         };
 
-        if check_once && base == SecurityDecision::PromptUser && self.once_allowed.contains(capability)
+        if check_once
+            && base == SecurityDecision::PromptUser
+            && self.once_allowed.contains(capability)
         {
             return SecurityDecision::Allow;
         }

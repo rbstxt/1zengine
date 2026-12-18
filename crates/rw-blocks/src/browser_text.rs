@@ -36,7 +36,9 @@ pub(crate) fn call(
 
 #[cfg(target_arch = "wasm32")]
 fn set(target: &JsValue, name: &str, value: impl Into<JsValue>) -> Option<()> {
-    Reflect::set(target, &name.into(), &value.into()).ok()?.then_some(())
+    Reflect::set(target, &name.into(), &value.into())
+        .ok()?
+        .then_some(())
 }
 
 /// Expose the flyout draw inputs to the browser parity suite when it installs
@@ -194,7 +196,11 @@ pub(crate) fn paint_opaque_label(
                 format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
             };
             set(&context, "fillStyle", css_color(background))?;
-            call(&context, "fillRect", [0.into(), 0.into(), w.into(), h.into()])?;
+            call(
+                &context,
+                "fillRect",
+                [0.into(), 0.into(), w.into(), h.into()],
+            )?;
             call(
                 &context,
                 "setTransform",
@@ -217,8 +223,14 @@ pub(crate) fn paint_opaque_label(
                 )?;
                 line_top += line.height;
             }
-            let data = call(&context, "getImageData", [0.into(), 0.into(), w.into(), h.into()])?;
-            let pixels = property(&data, "data")?.dyn_into::<Uint8ClampedArray>().ok()?;
+            let data = call(
+                &context,
+                "getImageData",
+                [0.into(), 0.into(), w.into(), h.into()],
+            )?;
+            let pixels = property(&data, "data")?
+                .dyn_into::<Uint8ClampedArray>()
+                .ok()?;
             let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels.to_vec());
             ctx.load_texture("block category label", image, TextureOptions::NEAREST)
         }

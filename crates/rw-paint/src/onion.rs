@@ -231,8 +231,7 @@ impl OnionSkins {
                 layer.texture = None;
             }
             if layer.texture.is_none()
-                && let Some((image, bounds, scale)) =
-                    layer.render(board, project_fonts, zoom, dpr)
+                && let Some((image, bounds, scale)) = layer.render(board, project_fonts, zoom, dpr)
             {
                 let texture = ui
                     .ctx()
@@ -335,8 +334,8 @@ impl Layer {
                 .collect();
             (rgba, size, bounds, scale)
         } else {
-            let bitmap = bitmap::Bitmap::import(&bytes, center, self.asset.bitmap_resolution, board)
-                .ok()?;
+            let bitmap =
+                bitmap::Bitmap::import(&bytes, center, self.asset.bitmap_resolution, board).ok()?;
             let pixels = bitmap.pixels();
             (
                 pixels.as_raw().clone(),

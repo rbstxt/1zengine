@@ -164,7 +164,8 @@ impl Theme {
         visuals.indent_has_left_vline = false;
 
         // scratch-gui css/units.css:4,19 ($space: 8px, $form-radius: 4px)
-        style.spacing.menu_margin = egui::Margin::symmetric(metrics::SPACE as i8, metrics::FORM_RADIUS as i8);
+        style.spacing.menu_margin =
+            egui::Margin::symmetric(metrics::SPACE as i8, metrics::FORM_RADIUS as i8);
         style.interaction.tooltip_delay = 0.4; // Standard browser title tooltip hover delay (400ms)
         // TurboWarp has no default transition: menus, context menus, popups, modals, tooltips and
         // tab switches appear on the frame they are opened, and hover/selected fills change
@@ -238,7 +239,10 @@ mod tests {
                 let ctx = Context::default();
                 theme.apply(&ctx);
                 let style = ctx.global_style();
-                assert_eq!(style.visuals.selection.bg_fill, theme.text_selection_background);
+                assert_eq!(
+                    style.visuals.selection.bg_fill,
+                    theme.text_selection_background
+                );
                 assert_ne!(style.visuals.selection.bg_fill, theme.looks_transparent);
             }
         }

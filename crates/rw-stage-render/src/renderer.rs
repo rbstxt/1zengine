@@ -152,12 +152,8 @@ impl QuadTexCoord {
         // Horizontal/vertical stage mapping, the same viewport transform the shader's
         // `u_projectionMatrix` produces (`RenderWebGL.js:468-478`).
         let to_fb = |local: [f64; 2]| {
-            let world_x = (local[0] * m[0] as f64)
-                + (local[1] * m[4] as f64)
-                + (m[12] as f64);
-            let world_y = (local[0] * m[1] as f64)
-                + (local[1] * m[5] as f64)
-                + (m[13] as f64);
+            let world_x = (local[0] * m[0] as f64) + (local[1] * m[4] as f64) + (m[12] as f64);
+            let world_y = (local[0] * m[1] as f64) + (local[1] * m[5] as f64) + (m[13] as f64);
             [
                 (world_x - x_left) / stage_w * width,
                 (y_top - world_y) / stage_h * height,
@@ -323,7 +319,13 @@ impl StageRenderer {
                     is_relative,
                     min_in_group,
                 } => {
-                    self.set_drawable_order(*drawable_id, *order, group, *is_relative, *min_in_group);
+                    self.set_drawable_order(
+                        *drawable_id,
+                        *order,
+                        group,
+                        *is_relative,
+                        *min_in_group,
+                    );
                 }
                 DrawableCommand::PenClear { pen_skin_id } => self.pen_clear(*pen_skin_id),
                 DrawableCommand::PenPoint {
@@ -720,7 +722,13 @@ impl StageRenderer {
         let id = self.next_skin_id;
         self.next_skin_id += 1;
         let mut skin = SvgSkin::new(id);
-        skin.set_rasterized(natural_size, viewbox_origin, rotation_center, image, mip_scale);
+        skin.set_rasterized(
+            natural_size,
+            viewbox_origin,
+            rotation_center,
+            image,
+            mip_scale,
+        );
         self.skins.insert(id, Skin::Svg(Box::new(skin)));
         id
     }
@@ -776,10 +784,22 @@ impl StageRenderer {
         mip_scale: f64,
     ) {
         if let Some(Skin::Svg(skin)) = self.skins.get_mut(&skin_id) {
-            skin.set_rasterized(natural_size, viewbox_origin, rotation_center, image, mip_scale);
+            skin.set_rasterized(
+                natural_size,
+                viewbox_origin,
+                rotation_center,
+                image,
+                mip_scale,
+            );
         } else {
             let mut skin = SvgSkin::new(skin_id);
-            skin.set_rasterized(natural_size, viewbox_origin, rotation_center, image, mip_scale);
+            skin.set_rasterized(
+                natural_size,
+                viewbox_origin,
+                rotation_center,
+                image,
+                mip_scale,
+            );
             self.skins.insert(skin_id, Skin::Svg(Box::new(skin)));
         }
         self.skin_was_altered(skin_id);
@@ -1054,7 +1074,10 @@ impl StageRenderer {
     /// Stamp a drawable (ignoring its visibility flag, matching Scratch!) onto the pen layer.
     /// Exact port of `RenderWebGL.penStamp` (`scratch-render src/RenderWebGL.js:1932-1992`).
     pub fn pen_stamp(&mut self, pen_skin_id: SkinId, stamp_drawable_id: DrawableId) {
-        let Some(stamp_skin_id) = self.drawables.get(&stamp_drawable_id).and_then(|d| d.skin_id())
+        let Some(stamp_skin_id) = self
+            .drawables
+            .get(&stamp_drawable_id)
+            .and_then(|d| d.skin_id())
         else {
             return;
         };
@@ -1082,7 +1105,11 @@ impl StageRenderer {
         }
 
         let (pen_w, pen_h, quality) = match self.skins.get(&pen_skin_id) {
-            Some(Skin::Pen(p)) => (p.buffer_size()[0], p.buffer_size()[1], p.render_quality() as f64),
+            Some(Skin::Pen(p)) => (
+                p.buffer_size()[0],
+                p.buffer_size()[1],
+                p.render_quality() as f64,
+            ),
             _ => return,
         };
 
@@ -1131,10 +1158,11 @@ impl StageRenderer {
                 let world_x = ((px as f64 + 0.5) - half_w) / quality;
 
                 let d = (world_x * m[3] as f64) + (world_y * m[7] as f64) + (m[15] as f64);
-                let mut u =
-                    0.5 - (((world_x * m[0] as f64) + (world_y * m[4] as f64) + (m[12] as f64)) / d);
-                let mut v =
-                    (((world_x * m[1] as f64) + (world_y * m[5] as f64) + (m[13] as f64)) / d) + 0.5;
+                let mut u = 0.5
+                    - (((world_x * m[0] as f64) + (world_y * m[4] as f64) + (m[12] as f64)) / d);
+                let mut v = (((world_x * m[1] as f64) + (world_y * m[5] as f64) + (m[13] as f64))
+                    / d)
+                    + 0.5;
                 if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
                     continue;
                 }
@@ -1203,7 +1231,13 @@ impl StageRenderer {
             Some(ids) => ids.to_vec(),
             None => self.draw_list.clone(),
         };
-        is_touching_drawables(&ctx, drawable_id, &list, &mut self.drawables, &mut self.skins)
+        is_touching_drawables(
+            &ctx,
+            drawable_id,
+            &list,
+            &mut self.drawables,
+            &mut self.skins,
+        )
     }
 
     /// Check if `drawable_id` (optionally masked to `mask3b`) is touching `color3b`
@@ -1818,7 +1852,8 @@ impl GpuStageRenderer {
         viewport_width: u32,
         viewport_height: u32,
     ) {
-        self.skin_cache.retain(|sid, _| stage.skins.contains_key(sid));
+        self.skin_cache
+            .retain(|sid, _| stage.skins.contains_key(sid));
 
         let proj = stage.projection_matrix().to_cols_array_2d();
         let bg = stage.background_color4f();

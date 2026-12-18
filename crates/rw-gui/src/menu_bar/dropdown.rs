@@ -450,16 +450,14 @@ pub(crate) fn show(
                 };
                 let surface = (style == MenuStyle::Language)
                     .then(|| label_text::Surface::new(color, row_bg, inner));
-                paint_entry(ui, &painter, item, entry, style, color, tint, center_y, surface);
+                paint_entry(
+                    ui, &painter, item, entry, style, color, tint, center_y, surface,
+                );
             }
 
             let mut scrollbar_interacted = false;
             if let Some(track) = scrollbar_track {
-                let sb_resp = ui.interact(
-                    track,
-                    id.with("scrollbar"),
-                    Sense::click_and_drag(),
-                );
+                let sb_resp = ui.interact(track, id.with("scrollbar"), Sense::click_and_drag());
                 let total_h = inner.height() + layout.max_scroll;
                 let thumb_h = (inner.height() * (inner.height() / total_h.max(1.0)))
                     .clamp(24.0, inner.height());
@@ -467,7 +465,8 @@ pub(crate) fn show(
                 if sb_resp.dragged() || sb_resp.clicked() {
                     scrollbar_interacted = true;
                     if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                        let ratio = ((pos.y - inner.top() - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
+                        let ratio =
+                            ((pos.y - inner.top() - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
                         *scroll = ratio * layout.max_scroll;
                     }
                 }
@@ -571,7 +570,10 @@ fn paint_entry(
     match style {
         MenuStyle::Plain => {
             let (pos, align) = if rtl {
-                (Pos2::new(item.right() - 10.0, center_y), Align2::RIGHT_CENTER)
+                (
+                    Pos2::new(item.right() - 10.0, center_y),
+                    Align2::RIGHT_CENTER,
+                )
             } else {
                 (Pos2::new(item.left() + 10.0, center_y), Align2::LEFT_CENTER)
             };

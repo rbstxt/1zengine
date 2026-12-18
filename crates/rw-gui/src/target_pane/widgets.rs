@@ -371,9 +371,9 @@ pub fn buffered_input(
             let len = state.value.chars().count();
             edit_state
                 .cursor
-                .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
-                    len,
-                ))));
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(len),
+                )));
             egui::TextEdit::store_state(ui.ctx(), id, edit_state);
         }
         ui.ctx().request_repaint();
@@ -392,9 +392,9 @@ pub fn buffered_input(
             let len = state.value.chars().count();
             edit_state
                 .cursor
-                .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
-                    len,
-                ))));
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(len),
+                )));
             egui::TextEdit::store_state(ui.ctx(), id, edit_state);
         }
         ui.ctx().request_repaint();
@@ -429,7 +429,10 @@ pub fn buffered_input(
     } else {
         input.hint_text(placeholder)
     };
-    let response = ui.put(rect, input.id(id).width(rect.width()).interactive(!disabled));
+    let response = ui.put(
+        rect,
+        input.id(id).width(rect.width()).interactive(!disabled),
+    );
 
     if response.changed() {
         if state.value.contains(['\r', '\n']) {
@@ -610,8 +613,14 @@ pub fn toggle_buttons(
         let left_border = !rtl || i == 0;
         let right_border = rtl || last;
         let inner_b = Rect::from_min_max(
-            Pos2::new(b.left() + if left_border { 1.0 } else { 0.0 }, b.top() + 1.0),
-            Pos2::new(b.right() - if right_border { 1.0 } else { 0.0 }, b.bottom() - 1.0),
+            Pos2::new(
+                b.left() + if left_border { 1.0 } else { 0.0 },
+                b.top() + 1.0,
+            ),
+            Pos2::new(
+                b.right() - if right_border { 1.0 } else { 0.0 },
+                b.bottom() - 1.0,
+            ),
         );
         // CSS paints the pressed background under the translucent border
         // (scratch-gui components/toggle-buttons/toggle-buttons.css:13,69-81).
@@ -647,7 +656,10 @@ pub fn toggle_buttons(
         focus_painter.rect_stroke(
             Rect::from_min_max(
                 b.min - Vec2::new(if rtl && i != 0 { 1.0 } else { 0.0 }, 0.0),
-                Pos2::new(b.right() + if !rtl && !last { 1.0 } else { 0.0 }, b.bottom()),
+                Pos2::new(
+                    b.right() + if !rtl && !last { 1.0 } else { 0.0 },
+                    b.bottom(),
+                ),
             ),
             CornerRadius {
                 nw: if i == 0 { 4 } else { 0 },
@@ -785,16 +797,16 @@ pub fn show_context_menu_ext(
 /// `components/menu/menu.css:12`'s shadow with the same model.
 pub(crate) fn erf(x: f32) -> f32 {
     const A: [f32; 6] = [
-        0.070_523_076,  // Abramowitz & Stegun 7.1.26 a1 = 0.0705230784
-        0.042_282_01,   // a2 = 0.0422820123
-        0.009_270_527,  // a3 = 0.0092705272
+        0.070_523_076,   // Abramowitz & Stegun 7.1.26 a1 = 0.0705230784
+        0.042_282_01,    // a2 = 0.0422820123
+        0.009_270_527,   // a3 = 0.0092705272
         0.000_152_014_3, // a4 = 0.0001520143
         0.000_276_567_2, // a5 = 0.0002765672
         0.000_043_063_8, // a6 = 0.0000430638
     ];
     let ax = x.abs();
-    let poly = 1.0
-        + ax * (A[0] + ax * (A[1] + ax * (A[2] + ax * (A[3] + ax * (A[4] + ax * A[5])))));
+    let poly =
+        1.0 + ax * (A[0] + ax * (A[1] + ax * (A[2] + ax * (A[3] + ax * (A[4] + ax * A[5])))));
     let value = 1.0 - 1.0 / poly.powi(16);
     if x < 0.0 { -value } else { value }
 }
@@ -881,8 +893,8 @@ fn show_context_menu_inner(
         .map(|(_, layout, _)| layout.size.x)
         .fold(0.0_f32, f32::max);
     let width = (text_width + item_padding.x * 2.0).max(130.0 - border * 2.0);
-    let height = items.iter().map(|(_, _, height)| height).sum::<f32>()
-        + 2.0 * (menu_padding + border);
+    let height =
+        items.iter().map(|(_, _, height)| height).sum::<f32>() + 2.0 * (menu_padding + border);
     let screen = ctx.content_rect();
     let clamped_x = menu
         .pos
@@ -942,7 +954,8 @@ fn show_context_menu_inner(
                         } else {
                             theme.text_primary
                         };
-                        let y = rect.top() + item_padding.y + if item.bordered { border } else { 0.0 };
+                        let y =
+                            rect.top() + item_padding.y + if item.bordered { border } else { 0.0 };
                         let pos = if rtl {
                             Pos2::new(rect.right() - item_padding.x - layout.size.x, y)
                         } else {
@@ -1047,10 +1060,10 @@ pub fn draw_tooltip(ui: &Ui, rect: Rect, text: &str, place: TooltipPlace, theme:
     painter.add(shadow.as_shape(body, CornerRadius::same(4)));
 
     // 矢印（端の中央にアンカーした 8x8 の 45 度回転正方形）
-    let arrow_y = rect
-        .center()
-        .y
-        .clamp(body.top() + 8.0, (body.bottom() - 8.0).max(body.top() + 8.0));
+    let arrow_y = rect.center().y.clamp(
+        body.top() + 8.0,
+        (body.bottom() - 8.0).max(body.top() + 8.0),
+    );
     let center = match place {
         TooltipPlace::Left => Pos2::new(body.right(), arrow_y),
         TooltipPlace::Right => Pos2::new(body.left(), arrow_y),
@@ -1110,7 +1123,10 @@ pub fn is_dragging_backpack_item(ctx: &egui::Context) -> bool {
     ctx.data(|d| {
         d.get_temp::<DragPreview>(drag_preview_id())
             .and_then(|p| p.source)
-            .is_some_and(|src| src.uri().is_some_and(|u| u.starts_with("bytes://backpack/")))
+            .is_some_and(|src| {
+                src.uri()
+                    .is_some_and(|u| u.starts_with("bytes://backpack/"))
+            })
     })
 }
 
@@ -1450,8 +1466,8 @@ mod tests {
             assert_eq!(band.stroke.width, 1.0);
             assert_eq!(band.stroke_kind, StrokeKind::Inside);
             let d = k as f32 - 0.5 - 1.0;
-            let a = (alpha * 0.5 * (1.0 - erf(d / (sigma * std::f32::consts::SQRT_2))) * 255.0)
-                .round();
+            let a =
+                (alpha * 0.5 * (1.0 - erf(d / (sigma * std::f32::consts::SQRT_2))) * 255.0).round();
             assert_eq!(band.stroke.color, Color32::from_black_alpha(a as u8));
             let want = over_white[k - 1];
             assert!(
@@ -1495,7 +1511,9 @@ mod tests {
 
         // 1. Focus input and type "42".
         let mut focus_in = egui::RawInput::default();
-        focus_in.events.push(egui::Event::PointerMoved(rect.center()));
+        focus_in
+            .events
+            .push(egui::Event::PointerMoved(rect.center()));
         focus_in.events.push(egui::Event::PointerButton {
             pos: rect.center(),
             button: egui::PointerButton::Primary,
@@ -1574,7 +1592,11 @@ mod tests {
                 },
                 "",
             );
-            assert_eq!(submitted.submitted.as_deref(), Some("-33"), "{key:?} {modifiers:?}");
+            assert_eq!(
+                submitted.submitted.as_deref(),
+                Some("-33"),
+                "{key:?} {modifiers:?}"
+            );
             assert_eq!(run(field, egui::RawInput::default(), "-33").submitted, None);
         }
     }

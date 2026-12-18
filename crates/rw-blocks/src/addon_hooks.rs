@@ -379,9 +379,7 @@ impl Editor {
                 } else {
                     self.set_flyout_open(now, false, speed);
                 }
-            } else if (held || self.drag.is_some())
-                && !inside
-                && !self.flyout_lock.unwrap_or(false)
+            } else if (held || self.drag.is_some()) && !inside && !self.flyout_lock.unwrap_or(false)
             {
                 // A drag that left the palette without a leaving event still arms the deferred
                 // close, which is what userscript.js:84-87 does for the scrollbar case.
@@ -478,12 +476,18 @@ impl Editor {
         set("progress", JsValue::from(f64::from(self.flyout_progress)));
         // The progress above was computed at `flyout_clock`; publish how far into the transition
         // that instant is and which transition it belongs to (see `advance_flyout_slide`).
-        set("slideElapsedMs", JsValue::from(self.flyout_elapsed * 1000.0));
+        set(
+            "slideElapsedMs",
+            JsValue::from(self.flyout_elapsed * 1000.0),
+        );
         set("slideSeq", JsValue::from(self.flyout_seq as f64));
         set("sliding", JsValue::from(self.flyout_slide.is_some()));
         set("open", JsValue::from(self.flyout_visible));
         set("locked", JsValue::from(self.flyout_lock.unwrap_or(false)));
-        set("categorySelected", JsValue::from(self.flyout_category_selected));
+        set(
+            "categorySelected",
+            JsValue::from(self.flyout_category_selected),
+        );
         if self.hide_flyout_active && self.flyout_settings.is_some_and(|(t, _, _)| t.shows_lock()) {
             // `.sa-lock-object { transform: translate(calc(var(--sa-flyout-width) - 15px - 32px),
             // 3px) }` with `--sa-flyout-width: 250px` (hide-flyout/style.css:3-4, 63-68).
@@ -586,7 +590,12 @@ impl Editor {
 
     #[cfg(test)]
     pub(crate) fn slid_flyout(&self, flyout: Rect) -> Rect {
-        self.slid_flyout_frame(flyout, rw_i18n::is_rtl(), self.hide_flyout_active, self.flyout_progress)
+        self.slid_flyout_frame(
+            flyout,
+            rw_i18n::is_rtl(),
+            self.hide_flyout_active,
+            self.flyout_progress,
+        )
     }
 
     /// Port of the modified-click routing shared by `find-bar/userscript.js:748-824` and
@@ -613,9 +622,7 @@ impl Editor {
         if !trigger {
             return false;
         }
-        let Some(settings) = self.addon_settings.clone() else {
-            return false;
-        };
+        let settings = self.addon_settings.clone();
         let Some(pointer) = response
             .interact_pointer_pos()
             .filter(|point| workspace.contains(*point))
@@ -625,7 +632,10 @@ impl Editor {
         let world = self.view(workspace).world(pointer);
         let viewport = self.viewport(workspace, self.view(workspace));
         let Some(block_id) = self.layout.hit_in(world, viewport).map(|b| b.id.clone()) else {
-            if settings.enabled("middle-click-popup") {
+            if settings
+                .as_deref()
+                .is_some_and(|settings| settings.enabled("middle-click-popup"))
+            {
                 self.insert_at = Some(pointer);
                 self.press = None;
                 return true;
@@ -633,13 +643,29 @@ impl Editor {
             return false;
         };
 
-        if settings.enabled("jump-to-def") && self.jump_to_definition_of(&block_id) {
+        if settings
+            .as_deref()
+            .is_some_and(|settings| settings.enabled("jump-to-def"))
+            && self.jump_to_definition_of(&block_id)
+        {
+            self.press = None;
+            return true;
+        }
+        if settings
+            .as_deref()
+            .is_some_and(|settings| settings.enabled("jump-to-def"))
+            && self.hook_jump_to_definition(&block_id, workspace)
+        {
             self.press = None;
             return true;
         }
 
-        let find_bar = settings.enabled("find-bar");
-        let jump_to_def = settings.enabled("jump-to-def");
+        let find_bar = settings
+            .as_deref()
+            .is_some_and(|settings| settings.enabled("find-bar"));
+        let jump_to_def = settings
+            .as_deref()
+            .is_some_and(|settings| settings.enabled("jump-to-def"));
         let mut cursor = Some(block_id.as_str());
         let mut visited = BTreeSet::new();
         while let Some(id) = cursor
@@ -658,7 +684,8 @@ impl Editor {
                         .get("VARIABLE")
                         .and_then(|field| field.id.clone())
                         .map(FindFocus::Variable),
-                    "event_whenbroadcastreceived" | "event_broadcastandwait"
+                    "event_whenbroadcastreceived"
+                    | "event_broadcastandwait"
                     | "event_broadcast" => Some(FindFocus::Block(id.to_owned())),
                     _ => None,
                 };
@@ -669,6 +696,40 @@ impl Editor {
                 }
             }
             cursor = surround_parent(&self.workspace, id);
+        }
+        false
+    }
+
+    /// 埋め込み側の opcode に対する jump-to-def。Scratch と同じく statement input の親だけをたどる。
+    fn hook_jump_to_definition(&self, start_block_id: &str, workspace: Rect) -> bool {
+        let Some(hooks) = self.hooks.clone() else {
+            return false;
+        };
+        let mut cursor = Some(start_block_id.to_owned());
+        let mut visited = BTreeSet::new();
+        while let Some(id) = cursor {
+            if !visited.insert(id.clone()) {
+                break;
+            }
+            let handled = {
+                let Some(model_block) = self.workspace.blocks.get(&id) else {
+                    break;
+                };
+                let Some(block) = self.layout.block(&id) else {
+                    break;
+                };
+                hooks.jump_to_definition(BlockView {
+                    id: &id,
+                    opcode: &model_block.opcode,
+                    position: block.at,
+                    screen_rect: self.view(workspace).rect(block.bounds),
+                    field: None,
+                })
+            };
+            if handled {
+                return true;
+            }
+            cursor = surround_parent(&self.workspace, &id).map(str::to_owned);
         }
         false
     }
@@ -741,7 +802,13 @@ impl Editor {
         rt: &mut dyn Runtime,
     ) {
         if !settings.enabled("middle-click-popup") {
-            tools.show_insert(ctx, settings, self.workspace_rect, &[], |_, _, _, _, _, _| {});
+            tools.show_insert(
+                ctx,
+                settings,
+                self.workspace_rect,
+                &[],
+                |_, _, _, _, _, _| {},
+            );
             return;
         }
         if let Some(at) = self.insert_at.take() {
@@ -765,8 +832,13 @@ impl Editor {
                 }
                 roots.insert(key.clone(), id);
                 let definition = definitions::definition(&self.definitions, &block.opcode);
-                let (parts, label, aliases) =
-                    build_block_choice(&self.flyout.workspace, &self.flyout.layout, id, definition, &key);
+                let (parts, label, aliases) = build_block_choice(
+                    &self.flyout.workspace,
+                    &self.flyout.layout,
+                    id,
+                    definition,
+                    &key,
+                );
                 // scratch-gui addons/middle-click-popup/BlockRenderer.js:136-145.
                 let preview_height: f32 = if placed.measure.outline.shape.reporter() {
                     48.0
@@ -807,10 +879,12 @@ impl Editor {
                 let root = roots[&choice.opcode];
                 let mut preview = model::Workspace::default();
                 let mut ids = 0;
-                let Some(id) = preview.import(&self.flyout.workspace, root, Pos2::ZERO, false, || {
-                    ids += 1;
-                    ids.to_string()
-                }) else {
+                let Some(id) =
+                    preview.import(&self.flyout.workspace, root, Pos2::ZERO, false, || {
+                        ids += 1;
+                        ids.to_string()
+                    })
+                else {
                     return;
                 };
                 apply_insert_args(&mut preview, &id, args);
@@ -965,9 +1039,7 @@ impl Editor {
                             for placed in &s.blocks {
                                 if let Some(b) = self.workspace.blocks.get(&placed.id)
                                     && b.opcode == "procedures_call"
-                                    && b.mutation
-                                        .as_ref()
-                                        .and_then(|m| m.attr("proccode"))
+                                    && b.mutation.as_ref().and_then(|m| m.attr("proccode"))
                                         == Some(proccode)
                                 {
                                     locs.push(Location::Block {
@@ -1004,13 +1076,12 @@ impl Editor {
                                     } else {
                                         placed.id.clone()
                                     };
-                                    broadcast_uses
-                                        .entry(field.text.clone())
-                                        .or_default()
-                                        .push(Location::Block {
+                                    broadcast_uses.entry(field.text.clone()).or_default().push(
+                                        Location::Block {
                                             target: target_id.to_owned(),
                                             block: target_block,
-                                        });
+                                        },
+                                    );
                                 } else if let Some(var_id) = &field.id
                                     && self.workspace.variables.contains_key(var_id)
                                 {
@@ -1175,7 +1246,9 @@ impl Editor {
             while let Some(socket) = parents.get(root) {
                 root = socket.parent();
                 if matches!(socket, model::Socket::Input(..))
-                    && self.workspace.blocks[base].shape(&self.definitions).reporter()
+                    && self.workspace.blocks[base]
+                        .shape(&self.definitions)
+                        .reporter()
                 {
                     base = root;
                 }
@@ -1213,9 +1286,9 @@ impl Editor {
 
     /// 対象のワークスペースが、切り替えキャッシュに残っているか。
     pub fn target_cached(&self, target: &str) -> bool {
-        self.target_cache.iter().any(|entry| {
-            entry.target == target && Some(entry.palette) == self.palette_signature
-        })
+        self.target_cache
+            .iter()
+            .any(|entry| entry.target == target && Some(entry.palette) == self.palette_signature)
     }
 
     /// 変数一覧のような全対象共通の状態が変わったとき、古い対象を捨てる。
@@ -1248,7 +1321,8 @@ pub(crate) fn surround_parent<'a>(
     }
 }
 
-fn is_event_hat(opcode: &str) -> bool {    matches!(
+fn is_event_hat(opcode: &str) -> bool {
+    matches!(
         opcode,
         "event_whenflagclicked"
             | "event_whenkeypressed"
@@ -1263,9 +1337,15 @@ fn is_event_hat(opcode: &str) -> bool {    matches!(
 
 fn image_token(source: &str) -> Option<&'static str> {
     if source.ends_with("rotate-right.svg") {
-        Some(rw_i18n::addon_msg_or("_general/blocks/clockwise", "clockwise"))
+        Some(rw_i18n::addon_msg_or(
+            "_general/blocks/clockwise",
+            "clockwise",
+        ))
     } else if source.ends_with("rotate-left.svg") {
-        Some(rw_i18n::addon_msg_or("_general/blocks/anticlockwise", "anti-clockwise"))
+        Some(rw_i18n::addon_msg_or(
+            "_general/blocks/anticlockwise",
+            "anti-clockwise",
+        ))
     } else if source.ends_with("green-flag.svg") {
         Some(rw_i18n::addon_msg_or("_general/blocks/green-flag", "flag"))
     } else {
@@ -1370,10 +1450,7 @@ fn build_block_choice(
                         parts.push(ChoicePart::Literal(before.to_owned()));
                     }
                     let after = &rest[pct + 1..];
-                    let digits_len = after
-                        .bytes()
-                        .take_while(|b| b.is_ascii_digit())
-                        .count();
+                    let digits_len = after.bytes().take_while(|b| b.is_ascii_digit()).count();
                     if digits_len == 0 {
                         rest = after;
                         continue;
@@ -1409,11 +1486,8 @@ fn build_block_choice(
                                     .get(&arg.name)
                                     .map(|f| f.text.clone())
                                     .unwrap_or_else(|| arg.default_value());
-                                let options = arg
-                                    .choices()
-                                    .into_iter()
-                                    .map(|(lbl, _)| lbl)
-                                    .collect();
+                                let options =
+                                    arg.choices().into_iter().map(|(lbl, _)| lbl).collect();
                                 parts.push(ChoicePart::Input {
                                     name: arg.name.clone(),
                                     default,
@@ -1510,38 +1584,37 @@ impl Editor {
         // `DevTools.js:330` iterates `w.getTopBlocks()`, whose order is `workspace.roots`; the
         // column running-average is order-dependent, so capture this order once, as owned data
         // (the run may span frames while dialogs are open).
-        let bounds: Vec<widgets::CleanUpBounds> = self
-            .layout
-            .scripts
-            .iter()
-            .filter_map(|script| {
-                let root = self.workspace.blocks.get(&script.root)?;
-                // `DevTools.js:338-359`: grow the stack width by each attached comment's right
-                // edge relative to the root block.
-                let width_with_comments = self
-                    .workspace
-                    .comments
-                    .values()
-                    .filter(|comment| {
-                        comment
-                            .block
-                            .as_deref()
-                            .is_some_and(|id| script.blocks.iter().any(|block| block.id == id))
+        let bounds: Vec<widgets::CleanUpBounds> =
+            self.layout
+                .scripts
+                .iter()
+                .filter_map(|script| {
+                    let root = self.workspace.blocks.get(&script.root)?;
+                    // `DevTools.js:338-359`: grow the stack width by each attached comment's right
+                    // edge relative to the root block.
+                    let width_with_comments =
+                        self.workspace
+                            .comments
+                            .values()
+                            .filter(|comment| {
+                                comment.block.as_deref().is_some_and(|id| {
+                                    script.blocks.iter().any(|block| block.id == id)
+                                })
+                            })
+                            .map(|comment| comment.at.x + comment.size.x - root.at.x)
+                            .fold(script.bounds.width(), f32::max);
+                    // `getHeightWidth` (`core/block_render_svg_vertical.js:613-624`) returns the
+                    // distance from the block's own top-left to the stack's bottom-right, so anchor
+                    // at `root.at` (a hat paints above it) to keep `cursorY += height + 72` exact.
+                    Some(widgets::CleanUpBounds {
+                        id: script.root.clone(),
+                        position: root.at,
+                        size: script.bounds.max - root.at,
+                        width_with_comments,
+                        orphan: root.shape(&self.definitions).reporter(),
                     })
-                    .map(|comment| comment.at.x + comment.size.x - root.at.x)
-                    .fold(script.bounds.width(), f32::max);
-                // `getHeightWidth` (`core/block_render_svg_vertical.js:613-624`) returns the
-                // distance from the block's own top-left to the stack's bottom-right, so anchor
-                // at `root.at` (a hat paints above it) to keep `cursorY += height + 72` exact.
-                Some(widgets::CleanUpBounds {
-                    id: script.root.clone(),
-                    position: root.at,
-                    size: script.bounds.max - root.at,
-                    width_with_comments,
-                    orphan: root.shape(&self.definitions).reporter(),
                 })
-            })
-            .collect();
+                .collect();
 
         // Questions, in upstream order: orphaned reporters (`:201-203`), then unused local
         // variables and lists (`:245-283`). Each list page asks about one kind.
@@ -1611,9 +1684,7 @@ impl Editor {
         let mut run = run;
         while run.page < run.pages.len() {
             let message = match &run.pages[run.page] {
-                widgets::CleanUpPage::Orphans(count) => {
-                    widgets::orphaned_reporters_message(*count)
-                }
+                widgets::CleanUpPage::Orphans(count) => widgets::orphaned_reporters_message(*count),
                 widgets::CleanUpPage::Locals { kind, names } => {
                     widgets::unused_locals_message_for(kind, names)
                 }
@@ -1650,11 +1721,7 @@ impl Editor {
                 orphan_reporter: b.orphan,
             })
             .collect();
-        let plan = clean_up(
-            &scripts,
-            run.make_space_root.as_deref(),
-            orphan_action,
-        );
+        let plan = clean_up(&scripts, run.make_space_root.as_deref(), orphan_action);
 
         // The run captured `before` when it started; `finish` diffs against it so the moves, the
         // orphan disposal and the variable deletion all land in one undo entry.
@@ -1912,7 +1979,10 @@ impl Editor {
         // (style.css:84-87). Both variables resolve to `$ui-modal-background`, `$ui-black-transparent`,
         // `$looks-secondary` and `$looks-secondary-dark` (scratch-gui/src/lib/themes/global-styles.css:26-33).
         let (fill, stroke) = if *locked {
-            (theme.editor_dark_mode.primary, theme.editor_dark_mode.primary_variant)
+            (
+                theme.editor_dark_mode.primary,
+                theme.editor_dark_mode.primary_variant,
+            )
         } else {
             (theme.editor_dark_mode.accent, theme.editor_dark_mode.border)
         };
