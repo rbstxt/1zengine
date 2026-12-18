@@ -3328,6 +3328,128 @@ mod tests {
         assert_eq!(runtime.0[2]["blockId"], runtime.0[0]["blockId"]);
     }
 
+    #[test]
+    fn hovered_long_flyout_block_stays_clipped_to_the_flyout() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::default();
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: "<xml/>".into(),
+        });
+        editor.set_toolbox_xml(Some(
+            r##"<xml><category name="Drawing" id="drawing" colour="#123456" secondaryColour="#0E2A40" tertiaryColour="#0A1F30"><block type="wide_test_command"></block></category></xml>"##.into(),
+        ));
+        editor.on_event(&Event::ToolboxUpdate {
+            target: Some("sprite".into()),
+            xml: String::new(),
+            blocks_json: json!([
+                {
+                    "type": "wide_test_command",
+                    "message0": "Queue drawing command with enough words in one row to make the template much wider than the block palette",
+                    "extensions": ["scratch_extension"],
+                    "previousStatement": null,
+                    "nextStatement": null,
+                    "colour": "#123456",
+                    "colourSecondary": "#0E2A40",
+                    "colourTertiary": "#0A1F30"
+                }
+            ])
+            .to_string(),
+        });
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut origin = Pos2::ZERO;
+        let mut frame = |editor: &mut Editor,
+                         runtime: &mut RecordingRuntime,
+                         events: Vec<egui::Event>| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    origin = ui.cursor().min;
+                    editor.show(ui, &mut state, runtime, &theme);
+                },
+            );
+            (output, origin)
+        };
+        let (first, origin) = frame(&mut editor, &mut runtime, vec![]);
+        first.drop_without_applying_deltas();
+
+        let categories = Rect::from_min_max(
+            origin + vec2(1.0, 0.0),
+            origin + vec2(1.0 + CATEGORY_WIDTH, screen.height()),
+        );
+        let flyout = Rect::from_min_max(
+            categories.right_top(),
+            categories.right_bottom() + vec2(FLYOUT_WIDTH, 0.0),
+        );
+        let clip = toolbox::flyout_clip(flyout);
+        let template = editor
+            .flyout
+            .layout
+            .scripts
+            .first()
+            .and_then(|script| script.blocks.first())
+            .expect("wide flyout block is laid out");
+        let block_rect = editor.flyout_view(flyout).rect(template.bounds);
+        assert!(
+            block_rect.right() > clip.right() + 20.0,
+            "test block must be wide enough to overflow: block={block_rect:?}, clip={clip:?}"
+        );
+        let hover = pos2(
+            (block_rect.left() + 24.0).min(clip.right() - 4.0),
+            block_rect.center().y,
+        );
+        assert!(clip.contains(hover));
+        let fview = editor.flyout_view(flyout);
+        let hit = editor
+            .flyout
+            .layout
+            .hit_in(fview.world(hover), editor.viewport(clip, fview))
+            .expect("the hover point is inside the long template");
+        assert_eq!(hit.id, template.id);
+
+        let (hovered, _) = frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(hover)],
+        );
+        let primary = Color32::from_rgb(0x12, 0x34, 0x56);
+        let close = |color: Color32, expected: Color32| {
+            let [r, g, b, _] = color.to_srgba_unmultiplied();
+            let [er, eg, eb, _] = expected.to_srgba_unmultiplied();
+            r.abs_diff(er) <= 1 && g.abs_diff(eg) <= 1 && b.abs_diff(eb) <= 1
+        };
+        let escape = hovered.shapes.iter().any(|clipped| {
+            match (&clipped.shape, clipped.clip_rect.right() > clip.right() + 0.5) {
+                (egui::Shape::Mesh(mesh), true) => mesh.vertices.iter().any(|vertex| {
+                    vertex.pos.x > clip.right() + 0.5 && close(vertex.color, primary)
+                }),
+                _ => false,
+            }
+        });
+        hovered.drop_without_applying_deltas();
+        assert!(
+            !escape,
+            "hovering a long palette block must not paint it outside {clip:?}"
+        );
+    }
+
     /// Bug #19: at high zoom, a block must start following the cursor after `Blockly.DRAG_RADIUS`
     /// **CSS pixels**, not after its zoom-scaled equivalent in workspace units.
     ///
