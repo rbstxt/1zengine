@@ -577,6 +577,39 @@ fn casts_compare_and_math() {
 }
 
 #[test]
+fn empty_boolean_inputs_are_false() {
+    let frame = vec![
+        block(
+            1,
+            Stmt::If {
+                cond: text(""),
+                then: vec![block(2, set("x", num(1.0)))],
+                otherwise: vec![block(3, set("x", num(2.0)))],
+            },
+        ),
+        block(
+            4,
+            set(
+                "not_empty",
+                Expr::Not {
+                    a: Box::new(text("")),
+                },
+            ),
+        ),
+        block(5, set("and_empty", bin(BinaryOp::And, text(""), num(1.0)))),
+    ];
+    let vars = vec![
+        var("x", VarKind::Scalar),
+        var("not_empty", VarKind::Scalar),
+        var("and_empty", VarKind::Scalar),
+    ];
+    let (machine, _) = run(project(vars, vec![], frame), 0.0);
+    assert_eq!(num_of(&machine, "x"), 2.0);
+    assert_eq!(machine.value("not_empty", None), Some(Value::Bool(true)));
+    assert_eq!(machine.value("and_empty", None), Some(Value::Bool(false)));
+}
+
+#[test]
 fn functions_locals_and_repeat_are_frame_local() {
     let functions = vec![func(
         "bump",

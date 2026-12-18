@@ -13,9 +13,9 @@ use crate::definitions::{bool_field, color_field_name, menu_field, param_input, 
 use crate::schema::{
     OP_FRAME, OP_INIT, ProcPart, ROOT_FRAME, ROOT_INIT, TIME_BIT, assign_key, assign_opcode,
     binary_opcode, block_ref, builtin_features, builtin_opcode, call_opcode, clock_key, color_bit,
-    default_expr, effective_num, effective_text, expr_key, format_time_range, function_proccode,
-    hsva_to_hex, is_color_start, is_time_pair, math_key, menu_bit, number_text, parse_proccode,
-    root_function,
+    default_expr, effective_num, effective_text, empty_bool_expr, expr_key, format_time_range,
+    function_proccode, hsva_to_hex, is_color_start, is_empty_bool_expr, is_time_pair, math_key,
+    menu_bit, number_text, parse_proccode, root_function,
 };
 
 pub(crate) type Positions = BTreeMap<String, (f32, f32)>;
@@ -327,7 +327,7 @@ impl Writer<'_> {
                 then,
                 otherwise,
             } => {
-                self.write_required_input(id, "COND", cond);
+                self.write_boolean_input(id, "COND", cond);
                 self.write_statement_input(id, "THEN", then);
                 self.write_statement_input(id, "ELSE", otherwise);
             }
@@ -336,7 +336,7 @@ impl Writer<'_> {
                 self.write_statement_input(id, "BODY", body);
             }
             Stmt::RepeatUntil { cond, body } => {
-                self.write_required_input(id, "COND", cond);
+                self.write_boolean_input(id, "COND", cond);
                 self.write_statement_input(id, "BODY", body);
             }
             Stmt::Return => {}
@@ -474,6 +474,26 @@ impl Writer<'_> {
         self.out.push_str("</value>");
     }
 
+    fn write_boolean_input(&mut self, parent: &str, name: &str, expr: &Expr) {
+        self.out.push_str("<value");
+        push_attr(&mut self.out, "name", name);
+        self.out.push('>');
+        // 本家の真偽入力には既定の影がない。空なら子を書かない。
+        if is_empty_bool_expr(expr) {
+            self.out.push_str("</value>");
+            return;
+        }
+        if is_constant(expr) {
+            // 真偽の定数は本家にないので影にせず、外して空にできる値ブロックとして置く。
+            let shadow = !matches!(expr, Expr::Bool { .. });
+            let kind = if shadow { "s" } else { "a" };
+            self.write_expr(expr, &input_child(parent, name, kind), shadow, &[]);
+        } else {
+            self.write_expr(expr, &input_child(parent, name, "a"), false, &[]);
+        }
+        self.out.push_str("</value>");
+    }
+
     fn write_optional_input(
         &mut self,
         parent: &str,
@@ -535,11 +555,19 @@ impl Writer<'_> {
             }
             Expr::Arg { name } => self.write_field("VALUE", name),
             Expr::Clock { clock } => self.write_field("CLOCK", clock_key(*clock)),
-            Expr::Binary { a, b, .. } => {
-                self.write_required_input(id, "A", a);
-                self.write_required_input(id, "B", b);
+            Expr::Binary { kind, a, b } => {
+                if matches!(kind, BinaryOp::And | BinaryOp::Or) {
+                    self.write_boolean_input(id, "A", a);
+                    self.write_boolean_input(id, "B", b);
+                } else {
+                    self.write_required_input(id, "A", a);
+                    self.write_required_input(id, "B", b);
+                }
             }
-            Expr::Not { a } | Expr::Math { a, .. } | Expr::Length { a } => {
+            Expr::Not { a } => {
+                self.write_boolean_input(id, "A", a);
+            }
+            Expr::Math { a, .. } | Expr::Length { a } => {
                 if let Expr::Math { kind, .. } = expr {
                     self.write_field("KIND", math_key(*kind));
                 }
@@ -902,7 +930,7 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
         sampler.builtin(Builtin::Bezier),
     ];
     let if_block = || Stmt::If {
-        cond: Expr::Bool { value: true },
+        cond: empty_bool_expr(),
         then: Vec::new(),
         otherwise: Vec::new(),
     };
@@ -916,7 +944,7 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
             body: Vec::new(),
         }),
         sampler.stmt(Stmt::RepeatUntil {
-            cond: Expr::Bool { value: false },
+            cond: empty_bool_expr(),
             body: Vec::new(),
         }),
         sampler.stmt(Stmt::Return),
@@ -971,16 +999,8 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
                 value: String::new(),
             },
         ),
-        (
-            BinaryOp::And,
-            Expr::Bool { value: false },
-            Expr::Bool { value: false },
-        ),
-        (
-            BinaryOp::Or,
-            Expr::Bool { value: false },
-            Expr::Bool { value: false },
-        ),
+        (BinaryOp::And, empty_bool_expr(), empty_bool_expr()),
+        (BinaryOp::Or, empty_bool_expr(), empty_bool_expr()),
         (
             BinaryOp::Join,
             Expr::Text {
@@ -1015,7 +1035,7 @@ pub(crate) fn toolbox_xml_with_tmp(project: &Project, show_tmp_variables: bool) 
     }
     for expr in [
         Expr::Not {
-            a: Box::new(Expr::Bool { value: false }),
+            a: Box::new(empty_bool_expr()),
         },
         Expr::Math {
             kind: MathOp::Round,

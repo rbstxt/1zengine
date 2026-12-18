@@ -253,6 +253,17 @@ pub(crate) fn default_expr(param: &Param) -> Expr {
     }
 }
 
+/// 真偽の入力が空のときの式。`.1z` の型を増やさず、Scratch と同じく false になる空文字で表す。
+pub(crate) fn empty_bool_expr() -> Expr {
+    Expr::Text {
+        value: String::new(),
+    }
+}
+
+pub(crate) fn is_empty_bool_expr(expr: &Expr) -> bool {
+    matches!(expr, Expr::Text { value } if value.is_empty())
+}
+
 pub(crate) fn is_time_pair(params: &[Param], index: usize) -> bool {
     params
         .get(index)

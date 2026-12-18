@@ -235,8 +235,9 @@ impl Lowerer {
                     "control_if_else"
                 };
                 let block = self.add_block(opcode, None, false);
-                let cond_input = self.input_bool(cond, &block);
-                self.set_input(&block, "CONDITION", cond_input);
+                if let Some(cond_input) = self.input_bool(cond, &block) {
+                    self.set_input(&block, "CONDITION", cond_input);
+                }
                 if let Some(head) = self.lower_seq(then, &block) {
                     self.set_input(&block, "SUBSTACK", json!([2, head]));
                 }
@@ -256,8 +257,9 @@ impl Lowerer {
             }
             SStmt::RepeatUntil { cond, body } => {
                 let block = self.add_block("control_repeat_until", None, false);
-                let cond_input = self.input_bool(cond, &block);
-                self.set_input(&block, "CONDITION", cond_input);
+                if let Some(cond_input) = self.input_bool(cond, &block) {
+                    self.set_input(&block, "CONDITION", cond_input);
+                }
                 if let Some(head) = self.lower_seq(body, &block) {
                     self.set_input(&block, "SUBSTACK", json!([2, head]));
                 }
@@ -395,9 +397,12 @@ impl Lowerer {
         }
     }
 
-    fn input_bool(&mut self, expr: &SExpr, parent: &str) -> Value {
+    fn input_bool(&mut self, expr: &SExpr, parent: &str) -> Option<Value> {
+        if matches!(expr, SExpr::Text(text) if text.is_empty()) {
+            return None;
+        }
         let id = self.bool_block(expr, parent);
-        json!([2, id])
+        Some(json!([2, id]))
     }
 
     fn bool_block(&mut self, expr: &SExpr, parent: &str) -> String {
@@ -416,16 +421,19 @@ impl Lowerer {
                     "operator_or"
                 };
                 let block = self.add_block(opcode, Some(parent), false);
-                let left = self.input_bool(a, &block);
-                let right = self.input_bool(b, &block);
-                self.set_input(&block, "OPERAND1", left);
-                self.set_input(&block, "OPERAND2", right);
+                if let Some(left) = self.input_bool(a, &block) {
+                    self.set_input(&block, "OPERAND1", left);
+                }
+                if let Some(right) = self.input_bool(b, &block) {
+                    self.set_input(&block, "OPERAND2", right);
+                }
                 block
             }
             SExpr::Not(inner) => {
                 let block = self.add_block("operator_not", Some(parent), false);
-                let input = self.input_bool(inner, &block);
-                self.set_input(&block, "OPERAND", input);
+                if let Some(input) = self.input_bool(inner, &block) {
+                    self.set_input(&block, "OPERAND", input);
+                }
                 block
             }
             SExpr::ListContains { .. } => match self.expr_val(expr, parent) {
@@ -505,8 +513,9 @@ impl Lowerer {
             }
             SExpr::Not(inner) => {
                 let block = self.add_block("operator_not", Some(parent), false);
-                let input = self.input_bool(inner, &block);
-                self.set_input(&block, "OPERAND", input);
+                if let Some(input) = self.input_bool(inner, &block) {
+                    self.set_input(&block, "OPERAND", input);
+                }
                 ExprVal::Block(block)
             }
             SExpr::Math { op, a } => {
@@ -550,22 +559,26 @@ impl Lowerer {
                     | BinaryOp::Sub
                     | BinaryOp::Mul
                     | BinaryOp::Div
-                    | BinaryOp::Mod => self.input_num(a, &block),
+                    | BinaryOp::Mod => Some(self.input_num(a, &block)),
                     BinaryOp::And | BinaryOp::Or => self.input_bool(a, &block),
-                    BinaryOp::LetterOf => self.input_int(a, &block, ""),
-                    _ => self.input_str(a, &block),
+                    BinaryOp::LetterOf => Some(self.input_int(a, &block, "")),
+                    _ => Some(self.input_str(a, &block)),
                 };
                 let right = match op {
                     BinaryOp::Add
                     | BinaryOp::Sub
                     | BinaryOp::Mul
                     | BinaryOp::Div
-                    | BinaryOp::Mod => self.input_num(b, &block),
+                    | BinaryOp::Mod => Some(self.input_num(b, &block)),
                     BinaryOp::And | BinaryOp::Or => self.input_bool(b, &block),
-                    _ => self.input_str(b, &block),
+                    _ => Some(self.input_str(b, &block)),
                 };
-                self.set_input(&block, fields[0], left);
-                self.set_input(&block, fields[1], right);
+                if let Some(left) = left {
+                    self.set_input(&block, fields[0], left);
+                }
+                if let Some(right) = right {
+                    self.set_input(&block, fields[1], right);
+                }
                 ExprVal::Block(block)
             }
         }
@@ -589,5 +602,49 @@ fn mathop_name(op: MathOp) -> &'static str {
         MathOp::Log => "log",
         MathOp::Exp => "e ^",
         MathOp::Exp10 => "10 ^",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repeat_until(blocks: &Map<String, Value>) -> &Value {
+        blocks
+            .values()
+            .find(|block| block["opcode"] == "control_repeat_until")
+            .expect("repeat until がありません")
+    }
+
+    #[test]
+    fn empty_boolean_input_is_omitted() {
+        let blocks =
+            Lowerer::new(Vec::new(), "t".to_owned()).lower_program(&[SStmt::RepeatUntil {
+                cond: SExpr::Text(String::new()),
+                body: Vec::new(),
+            }]);
+        let repeat = repeat_until(&blocks);
+        let has_condition = repeat
+            .get("inputs")
+            .and_then(Value::as_object)
+            .is_some_and(|inputs| inputs.contains_key("CONDITION"));
+        assert!(!has_condition, "空の真偽入力が残っています");
+    }
+
+    #[test]
+    fn explicit_false_boolean_input_becomes_a_false_comparison() {
+        let blocks =
+            Lowerer::new(Vec::new(), "t".to_owned()).lower_program(&[SStmt::RepeatUntil {
+                cond: SExpr::Bool(false),
+                body: Vec::new(),
+            }]);
+        let repeat = repeat_until(&blocks);
+        let id = repeat["inputs"]["CONDITION"][1]
+            .as_str()
+            .expect("条件につながっていません");
+        let condition = blocks.get(id).expect("条件ブロックがありません");
+        assert_eq!(condition["opcode"], "operator_equals");
+        assert_eq!(condition["inputs"]["OPERAND1"], json!([1, [10, "1"]]));
+        assert_eq!(condition["inputs"]["OPERAND2"], json!([1, [10, "2"]]));
     }
 }

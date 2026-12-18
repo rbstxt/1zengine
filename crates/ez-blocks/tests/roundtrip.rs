@@ -552,6 +552,117 @@ fn project_roundtrip_is_exact() {
 }
 
 #[test]
+fn empty_boolean_inputs_roundtrip_as_empty() {
+    let mut project = sample_project();
+    project.init = Vec::new();
+    project.functions = Vec::new();
+    project.frame = vec![
+        Block {
+            id: BlockId(1000),
+            stmt: Stmt::If {
+                cond: text(""),
+                then: Vec::new(),
+                otherwise: Vec::new(),
+            },
+        },
+        Block {
+            id: BlockId(1001),
+            stmt: Stmt::RepeatUntil {
+                cond: text(""),
+                body: Vec::new(),
+            },
+        },
+        Block {
+            id: BlockId(1002),
+            stmt: Stmt::Assign {
+                to: Place {
+                    var: "score".to_owned(),
+                    index: None,
+                },
+                how: Assign::Set,
+                value: binary(
+                    BinaryOp::And,
+                    text(""),
+                    Expr::Not {
+                        a: Box::new(text("")),
+                    },
+                ),
+            },
+        },
+    ];
+    let document = document_for_project(&project, &BTreeMap::new());
+    assert_eq!(
+        document
+            .workspace_xml
+            .matches(r#"<value name="COND"></value>"#)
+            .count(),
+        2
+    );
+    assert!(!document.workspace_xml.contains(r#"type="ez_bool""#));
+    assert_eq!(
+        document
+            .toolbox_xml
+            .matches(r#"<value name="COND"></value>"#)
+            .count(),
+        3
+    );
+    assert!(!document.toolbox_xml.contains(r#"type="ez_bool""#));
+    let (roundtrip, _, _) = roundtrip(&project);
+    assert_eq!(roundtrip, project);
+}
+
+#[test]
+fn explicit_boolean_constants_roundtrip_in_boolean_inputs() {
+    let mut project = sample_project();
+    project.init = Vec::new();
+    project.functions = Vec::new();
+    project.frame = vec![
+        Block {
+            id: BlockId(1000),
+            stmt: Stmt::If {
+                cond: bool_expr(true),
+                then: Vec::new(),
+                otherwise: Vec::new(),
+            },
+        },
+        Block {
+            id: BlockId(1001),
+            stmt: Stmt::RepeatUntil {
+                cond: bool_expr(false),
+                body: Vec::new(),
+            },
+        },
+        Block {
+            id: BlockId(1002),
+            stmt: Stmt::Assign {
+                to: Place {
+                    var: "score".to_owned(),
+                    index: None,
+                },
+                how: Assign::Set,
+                value: binary(
+                    BinaryOp::And,
+                    bool_expr(true),
+                    Expr::Not {
+                        a: Box::new(bool_expr(false)),
+                    },
+                ),
+            },
+        },
+    ];
+    let document = document_for_project(&project, &BTreeMap::new());
+    assert_eq!(
+        document
+            .workspace_xml
+            .matches(r#"type="ez_bool""#)
+            .count(),
+        4
+    );
+    let (roundtrip, _, _) = roundtrip(&project);
+    assert_eq!(roundtrip, project);
+}
+
+#[test]
 fn every_standard_block_roundtrips_with_omitted_and_explicit_arguments() {
     for builtin in Builtin::ALL {
         let omitted = single_builtin_project(builtin, vec![None; builtin.params().len()]);
