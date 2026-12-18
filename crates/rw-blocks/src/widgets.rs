@@ -6289,12 +6289,15 @@ fn image(painter: &Painter, asset: egui::ImageSource<'static>, rect: Rect, flip_
 }
 
 fn inline_corner_radius(height: f32, zoom: f32, is_round: bool) -> f32 {
-    if is_round {
+    let base = if is_round {
         height * 0.5
     } else {
         // Scratch Blocks `TEXT_FIELD_CORNER_RADIUS = 1 * GRID_UNIT = 4wu` (block_render_svg_vertical.js:390).
         geometry::TEXT_FIELD_CORNER_RADIUS * zoom
-    }
+    };
+    // 本家は SVG と CSS の境界の差を埋める 0.5px を足す
+    // (scratch-blocks/core/field_textinput.js:518-520)。
+    base + 0.5 * zoom
 }
 
 fn inline_selection_colors(bg: Color32, fg: Color32) -> (Color32, Color32) {
@@ -6607,8 +6610,9 @@ fn show_inline_field_editor(
             if has_arrow {
                 // scratch-blocks/core/field_textdropdown.js:99, field_dropdown.js:125,129
                 let arrow_size = geometry::FIELD_DROPDOWN_ARROW_SIZE * zoom;
-                let arrow_pad_edge =
-                    (geometry::PADDING + geometry::DROPDOWN_ARROW_PADDING * 0.5) * zoom;
+                // 編集欄の矢印はブロック上の位置計算ではなく、右端から 11px の決め打ち
+                // (scratch-blocks/core/field_textinput.js:256-260)。
+                let arrow_pad_edge = 11.0 * zoom;
                 let arrow_x = if rtl {
                     pill_rect.left() + arrow_pad_edge
                 } else {
