@@ -226,6 +226,26 @@ fn every_block(base: &Project) -> Project {
             body,
         }));
     }
+    frame.push(ids.block(Stmt::If {
+        cond: Expr::Text {
+            value: String::new(),
+        },
+        then: Vec::new(),
+        otherwise: Vec::new(),
+    }));
+    let empty_then = ids.block(Stmt::Clear {
+        list: "items".to_owned(),
+    });
+    let empty_else = ids.block(Stmt::Clear {
+        list: "items".to_owned(),
+    });
+    frame.push(ids.block(Stmt::If {
+        cond: Expr::Text {
+            value: String::new(),
+        },
+        then: vec![empty_then],
+        otherwise: vec![empty_else],
+    }));
     frame.push(ids.block(Stmt::Comment {
         text: "note to self".to_owned(),
     }));

@@ -12,10 +12,11 @@ use crate::BlockSection;
 use crate::definitions::{bool_field, color_field_name, menu_field, param_input, time_field};
 use crate::ops::function_used_in_blocks;
 use crate::schema::{
-    OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_from_key, clock_from_key, color_bit, expr_key,
-    fallback_proccode, function_name_from_proccode, hex_to_hsva, is_color_start, is_time_pair,
-    math_from_key, menu_bit, parse_assign_opcode, parse_binary_opcode, parse_block_ref,
-    parse_builtin_opcode, parse_call_opcode, parse_time_range,
+    OP_FRAME, OP_FUNCTION, OP_INIT, TIME_BIT, assign_from_key, clock_from_key, color_bit,
+    empty_bool_expr, expr_key, fallback_proccode, function_name_from_proccode, hex_to_hsva,
+    is_color_start, is_time_pair, math_from_key, menu_bit, parse_assign_opcode,
+    parse_binary_opcode, parse_block_ref, parse_builtin_opcode, parse_call_opcode,
+    parse_time_range,
 };
 
 #[derive(Clone, Debug)]
@@ -547,7 +548,7 @@ fn parse_stmt(
             list: field(block, "LIST").unwrap_or_default(),
         }),
         "ez_if" | "ez_if_else" => Some(Stmt::If {
-            cond: input_expr(workspace, block, "COND", Expr::Bool { value: false }),
+            cond: input_expr(workspace, block, "COND", empty_bool_expr()),
             then: statement_chain(workspace, block, "THEN", renames, ids),
             otherwise: statement_chain(workspace, block, "ELSE", renames, ids),
         }),
@@ -556,7 +557,7 @@ fn parse_stmt(
             body: statement_chain(workspace, block, "BODY", renames, ids),
         }),
         "ez_repeat_until" => Some(Stmt::RepeatUntil {
-            cond: input_expr(workspace, block, "COND", Expr::Bool { value: false }),
+            cond: input_expr(workspace, block, "COND", empty_bool_expr()),
             body: statement_chain(workspace, block, "BODY", renames, ids),
         }),
         "ez_return" => Some(Stmt::Return),
@@ -981,12 +982,7 @@ pub(crate) fn parse_expr(workspace: &Workspace, block: &WorkspaceBlock) -> Expr 
             clock: ez_core::Clock::Lyric,
         },
         "ez_not" => Expr::Not {
-            a: Box::new(input_expr(
-                workspace,
-                block,
-                "A",
-                Expr::Bool { value: false },
-            )),
+            a: Box::new(input_expr(workspace, block, "A", empty_bool_expr())),
         },
         "ez_round" => Expr::Math {
             kind: ez_core::MathOp::Round,
@@ -1015,7 +1011,7 @@ pub(crate) fn parse_expr(workspace: &Workspace, block: &WorkspaceBlock) -> Expr 
             if let Some(kind) = parse_binary_opcode(opcode) {
                 let boolean = matches!(kind, ez_core::BinaryOp::And | ez_core::BinaryOp::Or);
                 let fallback = if boolean {
-                    Expr::Bool { value: false }
+                    empty_bool_expr()
                 } else {
                     Expr::Num { value: 0.0 }
                 };
