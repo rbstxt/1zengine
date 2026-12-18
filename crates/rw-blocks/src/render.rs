@@ -706,6 +706,7 @@ pub(crate) fn draw(
                     text: Arc::clone(&layout.text),
                     draw_text: has_text && cfg!(target_arch = "wasm32"),
                     view,
+                    solid_offset: layout.solid_offset,
                     rect: clip,
                     format,
                     slot,
@@ -758,10 +759,12 @@ pub(crate) fn draw(
                 } else {
                     (0.0, 1.0)
                 };
-                let p = view.point(pos2(
-                    v.pos[0] + v.normal[0] * offset,
-                    v.pos[1] + v.normal[1] * offset,
-                ));
+                let p = view.point(
+                    pos2(
+                        v.pos[0] + v.normal[0] * offset,
+                        v.pos[1] + v.normal[1] * offset,
+                    ) + layout.solid_offset,
+                );
                 let scale_ch = |c: u8| (f32::from(c) * coverage).round() as u8;
                 mesh.vertices.push(egui::epaint::Vertex {
                     pos: p,
@@ -1366,6 +1369,8 @@ struct Uniform {
     snap_text: f32,
     grid_workspace: [f32; 4],
     grid_flyout: [f32; 4],
+    solid_offset: [f32; 2],
+    _padding: [f32; 2],
 }
 
 #[repr(C)]
@@ -1502,6 +1507,7 @@ struct PaintWorkspace {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     draw_text: bool,
     view: View,
+    solid_offset: Vec2,
     rect: Rect,
     format: wgpu::TextureFormat,
     slot: egui::Id,
@@ -1922,6 +1928,8 @@ impl CallbackTrait for PaintWorkspace {
             snap_text: if snap_text { 1.0 } else { 0.0 },
             grid_workspace,
             grid_flyout,
+            solid_offset: [self.solid_offset.x, self.solid_offset.y],
+            _padding: [0.0, 0.0],
         };
         let view_bgl = &pipelines.view_bgl;
         let draw = gpu

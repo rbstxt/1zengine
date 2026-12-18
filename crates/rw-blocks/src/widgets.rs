@@ -1284,11 +1284,16 @@ impl Editor {
                     ));
                 }
             }
-            let editor_rect = ui.ctx().content_rect();
+            // `.blocklyBlockDragSurface` は toolbox より手前だが、`.injectionDiv` の
+            // `overflow: hidden` でパネルの内側に切られる（core/css.js:152-157,214-223）。
+            let editor_rect = outer.shrink(1.0).intersect(ui.ctx().content_rect());
             if editor_rect.is_positive() {
                 let origin = view.point(drag.at);
-                let drag_painter = ui.ctx().layer_painter(drag_layer);
-                let shadow_painter = drag_painter.with_clip_rect(editor_rect);
+                let drag_painter = ui
+                    .ctx()
+                    .layer_painter(drag_layer)
+                    .with_clip_rect(editor_rect);
+                let shadow_painter = drag_painter.clone();
                 let drag_view = View {
                     origin,
                     zoom: view.zoom,
@@ -1439,7 +1444,7 @@ impl Editor {
         // surface, matching `.blocklyBubbleCanvas` sitting above `.blocklyBlockCanvas`
         // (scratch-blocks core/workspace_svg.js:430-462).
         if self.drag.is_some() {
-            let editor_rect = ui.ctx().content_rect();
+            let editor_rect = outer.shrink(1.0).intersect(ui.ctx().content_rect());
             if editor_rect.is_positive() {
                 let dp = ui.ctx().layer_painter(drag_layer).with_clip_rect(editor_rect);
                 self.draw_drag_comments(ui, &dp, view, rt);
