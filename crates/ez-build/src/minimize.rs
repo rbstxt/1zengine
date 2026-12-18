@@ -1364,6 +1364,12 @@ fn drop_spare_params(defs: &mut [DefInfo]) {
             }
             defs[target].direct_params.remove(k);
             defs[target].arg_ids.remove(k);
+            // 引数の数と proccode の %s の数がずれると、エディターでコードを表示できない。
+            // proccode はどれも「名前 + " %s" の繰り返し」の形。
+            let code = &mut defs[target].proccode;
+            if let Some(rest) = code.strip_suffix(" %s") {
+                *code = rest.to_owned();
+            }
             for def in defs.iter_mut() {
                 visit(&mut def.body, target, &mut |args| {
                     if k < args.len() {
