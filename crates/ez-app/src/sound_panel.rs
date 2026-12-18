@@ -6,31 +6,86 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use egui::{
-    Align2, Color32, CursorIcon, Key, PointerButton, Rect, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2, pos2, vec2,
 };
 use ez_audio::{AudioClip, EditList, EditOp, WaveformPeaks, WaveformWindow};
 #[cfg(target_arch = "wasm32")]
 use ez_audio::{RenderJob, WaveformPeaksBuilder, WaveformPyramidBuilder, WaveformRangeUpdate};
 use ez_core::{Project, Sound, Timeline};
+use rw_gui::target_pane::{
+    action_menu::{self, ActionMenuClick, TooltipPlace},
+    selector_item::{self, ItemOptions},
+};
 #[cfg(not(target_arch = "wasm32"))]
 use rw_native_audio::AudioBackend;
-use rw_theme::Theme;
+use rw_theme::{
+    Mode, TextInput, Theme,
+    text::{self, Overflow, TextStyle},
+};
 
 use crate::{
     archive::Assets,
+    dialog::{self, Answer, Dialog},
     document::{Document, Edit},
     panels::{Panel, PanelContext},
     sound_icons::{SoundIcon, SoundIcons},
-    text,
 };
 
-const LIST_WIDTH: f32 = 224.0;
-const LIST_ROW_H: f32 = 54.0;
-const INFO_H: f32 = 20.0;
-const RULER_H: f32 = 22.0;
-const BEAT_RULER_H: f32 = 16.0;
 const MIN_FRAMES_PER_PIXEL: f64 = 0.02;
+const SPACE: f32 = 8.0;
+const EDITOR_PADDING: f32 = 2.0 * SPACE;
+const ROW_GAP: f32 = 2.0 * SPACE;
+const LABEL_MARGIN: f32 = 8.0;
+const INPUT_HEIGHT: f32 = 32.0;
+const BUTTON_GROUP_MARGIN: f32 = 16.0;
+const BUTTON_RADIUS: u8 = 4;
+const WAVEFORM_MARGIN_Y: f32 = 20.0;
+const WAVEFORM_RADIUS: u8 = 5;
+const WAVEFORM_BG_TINT: Color32 = Color32::from_rgb(207, 99, 207);
+const WAVEFORM_BG_OPACITY: f32 = 0.15;
+const WAVEFORM_FILL: Color32 = Color32::from_rgb(0xDE, 0x91, 0xDE);
+const WAVEFORM_STROKE: Color32 = Color32::from_rgb(0xBD, 0x42, 0xBD);
+const PLAY_BUTTON_SIZE: f32 = 48.0;
+const PLAY_BUTTON_PADDING: f32 = 12.0;
+const PLAY_ICON_HEIGHT: f32 = PLAY_BUTTON_SIZE - 2.0 * PLAY_BUTTON_PADDING;
+const PLAY_ICON_WIDTH: f32 = PLAY_ICON_HEIGHT * 49.0 / 52.0;
+const TOOL_ICON_SIZE: f32 = 24.0;
+const EFFECT_ICON_SIZE: f32 = 20.0;
+const ICON_BUTTON_PAD_Y: f32 = 4.0;
+const ICON_BUTTON_LABEL_GAP: f32 = 2.0;
+const ICON_BUTTON_RADIUS: f32 = 8.0;
+const ICON_BUTTON_DISABLED_OPACITY: f32 = 0.5;
+const UNDO_DISABLED_OPACITY: f32 = 0.25;
+const ROW_HEIGHT_MIN: f32 = 2.0 * ICON_BUTTON_PAD_Y + TOOL_ICON_SIZE + ICON_BUTTON_LABEL_GAP;
+const EFFECT_HEIGHT_MIN: f32 = 2.0 * ICON_BUTTON_PAD_Y + EFFECT_ICON_SIZE + ICON_BUTTON_LABEL_GAP;
+const NAME_INPUT_WIDTH: f32 = 139.0;
+const UNDO_FIRST_WIDTH: f32 = 32.1875;
+const UNDO_SECOND_WIDTH: f32 = 33.1875;
+const TOOL_BUTTON_WIDTH: f32 = 64.0;
+const EFFECT_WIDTH: f32 = 60.0;
+const PLAY_OUTER_WIDTH: f32 = PLAY_BUTTON_SIZE + 2.0 * SPACE + 1.0;
+const INFO_ROW_HEIGHT: f32 = 15.0;
+const FONT_TINY: TextStyle = TextStyle::gui(10.0);
+const FONT_BODY: TextStyle = TextStyle::gui(13.6);
+const SELECTION_ALPHA: u8 = 128;
+const HANDLE_SIZE: f32 = 30.0;
+const LEFT_HANDLE_OFFSET_X: f32 = -25.5;
+const RIGHT_HANDLE_OFFSET_X: f32 = -4.5;
+const TOP_HANDLE_OFFSET_Y: f32 = -26.0;
+const BOTTOM_HANDLE_OFFSET_Y: f32 = -4.0;
+const TILE_SIZE: f32 = 80.0;
+const NARROW_TILE_WIDTH: f32 = 64.0;
+const TILE_MARGIN_Y: f32 = 8.0;
+const TILE_STRIDE: f32 = TILE_SIZE + TILE_MARGIN_Y * 2.0;
+const MAIN_BUTTON: f32 = 44.0;
+const NEW_BUTTONS_PADDING: f32 = 12.0;
+const MENU_FONT: TextStyle = TextStyle::gui(13.6);
+const MENU_MIN_WIDTH: f32 = 130.0;
+const MENU_ITEM_PAD_X: f32 = 12.0;
+const MENU_ITEM_PAD_Y: f32 = 8.0;
+const MENU_PADDING: f32 = 5.0;
+const ADVANCED_MENU_WIDTH: f32 = 484.0;
 #[cfg(target_arch = "wasm32")]
 const PEAK_CHUNK_FRAMES: usize = 32_768;
 #[cfg(target_arch = "wasm32")]
@@ -56,6 +111,15 @@ fn web_work_done(started_ms: f64, chunks: usize) -> bool {
 
 fn blend_over(background: Color32, foreground: Color32, opacity: f32) -> Color32 {
     let blend = |a, b| (f32::from(a) * (1.0 - opacity) + f32::from(b) * opacity).round() as u8;
+    Color32::from_rgb(
+        blend(background.r(), foreground.r()),
+        blend(background.g(), foreground.g()),
+        blend(background.b(), foreground.b()),
+    )
+}
+
+fn blend_over_floor(background: Color32, foreground: Color32, opacity: f32) -> Color32 {
+    let blend = |a, b| (f32::from(a) * (1.0 - opacity) + f32::from(b) * opacity).floor() as u8;
     Color32::from_rgb(
         blend(background.r(), foreground.r()),
         blend(background.g(), foreground.g()),
@@ -478,13 +542,6 @@ impl DisplaySound {
         frame_seconds(self.frame_count(), self.sample_rate())
     }
 
-    fn clip(&self) -> Option<&AudioClip> {
-        match self {
-            Self::Ready(ready) => Some(ready.clip.as_ref()),
-            Self::Peaks(_) => None,
-        }
-    }
-
     fn waveform_window(&self, start: usize, end: usize, columns: usize) -> Option<WaveformWindow> {
         match self {
             Self::Ready(ready) => {
@@ -877,11 +934,15 @@ enum SoundAction {
     Duplicate(usize),
     Delete(usize),
     SelectAll,
-    Rename(usize),
+    ClearSelection,
+    Rename(usize, String),
     ToggleMusic(usize),
     PlaySelection,
     PlayCursor,
+    PlayToggle,
     StopPreview,
+    Undo,
+    Redo,
     Cut,
     Copy,
     CopyToNew,
@@ -946,19 +1007,32 @@ pub struct SoundPanel {
     drag: Option<DragMode>,
     drag_anchor: usize,
     view: ViewState,
+    wave_width: f32,
     snap_beat: bool,
     show_beat_ruler: bool,
     loop_preview: bool,
-    more_open: bool,
+    advanced_menu: Option<Pos2>,
+    advanced_menu_pass: u64,
+    list_menu: Option<(usize, Pos2)>,
+    list_menu_pass: u64,
     clipboard: Option<Clipboard>,
-    rename_index: Option<usize>,
-    rename_text: String,
+    name_buffer: String,
+    name_input_active: bool,
+    name_input_id: Id,
     pending_delete: Option<usize>,
     insert_silence_seconds: f64,
     gain_db: f64,
     left_gain_db: f64,
     right_gain_db: f64,
     speed_factor: f64,
+    range_start_text: String,
+    range_end_text: String,
+    range_length_text: String,
+    gain_text: String,
+    left_gain_text: String,
+    right_gain_text: String,
+    speed_text: String,
+    silence_text: String,
     status: Option<String>,
     preview_sound: Option<usize>,
     preview_file: Option<String>,
@@ -985,19 +1059,32 @@ impl Default for SoundPanel {
             drag: None,
             drag_anchor: 0,
             view: ViewState::default(),
+            wave_width: 0.0,
             snap_beat: false,
             show_beat_ruler: false,
             loop_preview: false,
-            more_open: false,
+            advanced_menu: None,
+            advanced_menu_pass: 0,
+            list_menu: None,
+            list_menu_pass: 0,
             clipboard: None,
-            rename_index: None,
-            rename_text: String::new(),
+            name_buffer: String::new(),
+            name_input_active: false,
+            name_input_id: Id::unique("sound-panel-name-input"),
             pending_delete: None,
             insert_silence_seconds: 1.0,
             gain_db: 0.0,
             left_gain_db: 0.0,
             right_gain_db: 0.0,
             speed_factor: 1.25,
+            range_start_text: "0.00".to_owned(),
+            range_end_text: "0.00".to_owned(),
+            range_length_text: "0.00".to_owned(),
+            gain_text: "0.0".to_owned(),
+            left_gain_text: "0.0".to_owned(),
+            right_gain_text: "0.0".to_owned(),
+            speed_text: "1.25".to_owned(),
+            silence_text: "1.0".to_owned(),
             status: None,
             preview_sound: None,
             preview_file: None,
@@ -2328,13 +2415,19 @@ fn consume_sound_keys(ctx: &egui::Context) -> Vec<SoundAction> {
             let key = *key;
             let modifiers = *modifiers;
             let command = modifiers.matches_exact(egui::Modifiers::COMMAND);
+            let command_shift =
+                modifiers.matches_exact(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
             let plain = modifiers.matches_exact(egui::Modifiers::NONE);
-            let action = match (key, command, plain) {
-                (Key::X, true, _) => Some(SoundAction::Cut),
-                (Key::C, true, _) => Some(SoundAction::Copy),
-                (Key::V, true, _) => Some(SoundAction::Paste),
-                (Key::A, true, _) => Some(SoundAction::SelectAll),
-                (Key::Delete | Key::Backspace, _, true) => Some(SoundAction::DeleteRange),
+            let action = match (key, command, command_shift, plain) {
+                (Key::X, true, _, _) => Some(SoundAction::Cut),
+                (Key::C, true, _, _) => Some(SoundAction::Copy),
+                (Key::V, true, _, _) => Some(SoundAction::Paste),
+                (Key::A, true, _, _) => Some(SoundAction::SelectAll),
+                (Key::Z, true, _, _) => Some(SoundAction::Undo),
+                (Key::Z, _, true, _) | (Key::Y, true, _, _) => Some(SoundAction::Redo),
+                (Key::Delete | Key::Backspace, _, _, true) => Some(SoundAction::DeleteRange),
+                (Key::Space, _, _, true) => Some(SoundAction::PlayToggle),
+                (Key::Escape, _, _, true) => Some(SoundAction::ClearSelection),
                 _ => None,
             };
             if let Some(action) = action {
@@ -2466,9 +2559,6 @@ impl SoundPanel {
             self.preview.stop();
             self.preview_sound = None;
         }
-        if self.rename_index.is_some() {
-            self.rename_index = None;
-        }
         if self.clipboard.is_some() {
             self.clipboard = None;
         }
@@ -2481,8 +2571,8 @@ impl SoundPanel {
         self.pending_delete = None;
     }
 
-    fn rename_sound(&mut self, document: &mut Document, index: usize) {
-        let value = unique_name(&self.rename_text, |candidate| {
+    fn rename_sound(&mut self, document: &mut Document, index: usize, text: &str) {
+        let value = unique_name(text, |candidate| {
             document
                 .project()
                 .sounds
@@ -2499,9 +2589,14 @@ impl SoundPanel {
             if self.preview_sound == Some(index) {
                 self.preview_name = Some(value.clone());
             }
-            document.edit(SoundRenameEdit { index, value });
+            document.edit(SoundRenameEdit {
+                index,
+                value: value.clone(),
+            });
         }
-        self.rename_index = None;
+        if self.selected == Some(index) {
+            self.name_buffer = value;
+        }
     }
 
     fn toggle_music(&mut self, document: &mut Document, index: usize) {
@@ -2596,23 +2691,115 @@ impl SoundPanel {
         }
     }
 
+    fn apply_edit_op(&mut self, ctx: &mut PanelContext, action: &SoundAction) {
+        let Some(index) = self.selected else { return };
+        let Some(sound) = ctx.document.project().sounds.get(index) else {
+            return;
+        };
+        let Some(ready) = self.current_ready_for(index, sound) else {
+            return;
+        };
+        let len = ready.clip.frame_count();
+        let range = if matches!(action, SoundAction::DeleteRange | SoundAction::Trim) {
+            self.normalized_selection(len)
+        } else {
+            self.effect_range(len)
+        };
+        let Some((start, end)) = range else { return };
+        let op = match action {
+            SoundAction::DeleteRange => EditOp::Delete { start, end },
+            SoundAction::Trim => EditOp::Trim { start, end },
+            SoundAction::Silence => EditOp::Silence { start, end },
+            SoundAction::Gain => EditOp::Gain {
+                start,
+                end,
+                db: self.gain_db as f32,
+            },
+            SoundAction::FadeIn => EditOp::FadeIn { start, end },
+            SoundAction::FadeOut => EditOp::FadeOut { start, end },
+            SoundAction::Normalize => EditOp::Normalize { start, end },
+            SoundAction::Reverse => EditOp::Reverse { start, end },
+            SoundAction::ChannelGain => EditOp::ChannelGain {
+                start,
+                end,
+                left_db: self.left_gain_db as f32,
+                right_db: self.right_gain_db as f32,
+            },
+            SoundAction::Speed => EditOp::Speed {
+                start,
+                end,
+                factor: self.speed_factor as f32,
+            },
+            SoundAction::Faster => EditOp::Speed {
+                start,
+                end,
+                factor: 1.259921,
+            },
+            SoundAction::Slower => EditOp::Speed {
+                start,
+                end,
+                factor: 1.0 / 1.259921,
+            },
+            SoundAction::Louder => EditOp::Gain {
+                start,
+                end,
+                db: 20.0 * 1.25f32.log10(),
+            },
+            SoundAction::Softer => EditOp::Gain {
+                start,
+                end,
+                db: 20.0 * 0.75f32.log10(),
+            },
+            _ => unreachable!(),
+        };
+        self.push_op(ctx.document, index, op);
+    }
+
     fn apply_action(
         &mut self,
         ctx: &mut PanelContext,
         action: SoundAction,
         egui_ctx: &egui::Context,
     ) {
+        if matches!(
+            &action,
+            SoundAction::DeleteRange
+                | SoundAction::Trim
+                | SoundAction::Silence
+                | SoundAction::Gain
+                | SoundAction::FadeIn
+                | SoundAction::FadeOut
+                | SoundAction::Normalize
+                | SoundAction::Reverse
+                | SoundAction::ChannelGain
+                | SoundAction::Speed
+                | SoundAction::Faster
+                | SoundAction::Slower
+                | SoundAction::Louder
+                | SoundAction::Softer
+        ) {
+            self.apply_edit_op(ctx, &action);
+            return;
+        }
         match action {
             SoundAction::Add => request_sound_file(self.inbox.clone(), egui_ctx),
             SoundAction::Select(index) => {
                 self.selected = Some(index);
                 self.cursor = 0;
                 self.selection = None;
-                self.rename_index = None;
+                self.name_input_active = false;
+                egui_ctx.memory_mut(|memory| memory.surrender_focus(self.name_input_id));
+                if let Some(sound) = ctx.document.project().sounds.get(index) {
+                    self.name_buffer.clone_from(&sound.name);
+                }
             }
             SoundAction::Duplicate(index) => self.duplicate_sound(ctx.document, index),
-            SoundAction::Delete(index) => self.pending_delete = Some(index),
-            SoundAction::Rename(index) => self.rename_sound(ctx.document, index),
+            SoundAction::Delete(index) => {
+                self.pending_delete = Some(index);
+                self.advanced_menu = None;
+                self.list_menu = None;
+            }
+            SoundAction::Rename(index, text) => self.rename_sound(ctx.document, index, &text),
             SoundAction::ToggleMusic(index) => self.toggle_music(ctx.document, index),
             SoundAction::PlaySelection => {
                 if let Some(index) = self.selected {
@@ -2624,7 +2811,34 @@ impl SoundPanel {
                     self.play(ctx, index, false);
                 }
             }
+            SoundAction::PlayToggle => {
+                if self.preview.playing() {
+                    self.preview.stop();
+                } else if let Some(index) = self.selected {
+                    let has_selection = ctx
+                        .document
+                        .project()
+                        .sounds
+                        .get(index)
+                        .and_then(|sound| self.current_ready_for(index, sound))
+                        .is_some_and(|ready| {
+                            self.normalized_selection(ready.clip.frame_count())
+                                .is_some()
+                        });
+                    self.play(ctx, index, has_selection);
+                }
+            }
             SoundAction::StopPreview => self.preview.stop(),
+            SoundAction::Undo => {
+                ctx.document.undo();
+            }
+            SoundAction::Redo => {
+                ctx.document.redo();
+            }
+            SoundAction::ClearSelection => {
+                self.selection = None;
+                self.drag = None;
+            }
             SoundAction::Cut => {
                 let Some(index) = self.selected else { return };
                 let Some(sound) = ctx.document.project().sounds.get(index) else {
@@ -2757,82 +2971,6 @@ impl SoundPanel {
                 }
                 self.push_edit_list(ctx.document, index, edits);
             }
-            SoundAction::DeleteRange
-            | SoundAction::Trim
-            | SoundAction::Silence
-            | SoundAction::Gain
-            | SoundAction::FadeIn
-            | SoundAction::FadeOut
-            | SoundAction::Normalize
-            | SoundAction::Reverse
-            | SoundAction::ChannelGain
-            | SoundAction::Speed
-            | SoundAction::Faster
-            | SoundAction::Slower
-            | SoundAction::Louder
-            | SoundAction::Softer => {
-                let Some(index) = self.selected else { return };
-                let Some(sound) = ctx.document.project().sounds.get(index) else {
-                    return;
-                };
-                let Some(ready) = self.current_ready_for(index, sound) else {
-                    return;
-                };
-                let len = ready.clip.frame_count();
-                let range = if matches!(action, SoundAction::DeleteRange | SoundAction::Trim) {
-                    self.normalized_selection(len)
-                } else {
-                    self.effect_range(len)
-                };
-                let Some((start, end)) = range else { return };
-                let op = match action {
-                    SoundAction::DeleteRange => EditOp::Delete { start, end },
-                    SoundAction::Trim => EditOp::Trim { start, end },
-                    SoundAction::Silence => EditOp::Silence { start, end },
-                    SoundAction::Gain => EditOp::Gain {
-                        start,
-                        end,
-                        db: self.gain_db as f32,
-                    },
-                    SoundAction::FadeIn => EditOp::FadeIn { start, end },
-                    SoundAction::FadeOut => EditOp::FadeOut { start, end },
-                    SoundAction::Normalize => EditOp::Normalize { start, end },
-                    SoundAction::Reverse => EditOp::Reverse { start, end },
-                    SoundAction::ChannelGain => EditOp::ChannelGain {
-                        start,
-                        end,
-                        left_db: self.left_gain_db as f32,
-                        right_db: self.right_gain_db as f32,
-                    },
-                    SoundAction::Speed => EditOp::Speed {
-                        start,
-                        end,
-                        factor: self.speed_factor as f32,
-                    },
-                    SoundAction::Faster => EditOp::Speed {
-                        start,
-                        end,
-                        factor: 1.259921,
-                    },
-                    SoundAction::Slower => EditOp::Speed {
-                        start,
-                        end,
-                        factor: 1.0 / 1.259921,
-                    },
-                    SoundAction::Louder => EditOp::Gain {
-                        start,
-                        end,
-                        db: 20.0 * 1.25f32.log10(),
-                    },
-                    SoundAction::Softer => EditOp::Gain {
-                        start,
-                        end,
-                        db: 20.0 * 0.75f32.log10(),
-                    },
-                    _ => unreachable!(),
-                };
-                self.push_op(ctx.document, index, op);
-            }
             SoundAction::InsertSilence => {
                 let Some(index) = self.selected else { return };
                 let Some(sound) = ctx.document.project().sounds.get(index) else {
@@ -2871,43 +3009,21 @@ impl SoundPanel {
                     self.selection = Some((0, ready.clip.frame_count()));
                 }
             }
+            _ => {}
         }
     }
 }
 
-fn format_duration(seconds: f64) -> String {
-    if seconds >= 60.0 {
-        format!("{}:{:04.1}", seconds as usize / 60, seconds % 60.0)
-    } else {
-        format!("{seconds:.2} s")
-    }
-}
-
-fn format_time_reference(seconds: f64) -> String {
+fn format_time(seconds: f64) -> String {
     let minutes = (seconds / 60.0).floor();
-    format!("{:02}:{:05.2}", minutes as i64, seconds - minutes * 60.0)
+    let seconds = seconds % 60.0;
+    format!("{:02}:{:05.2}", minutes as i64, seconds)
 }
 
-fn format_duration_reference(
-    playhead: Option<f64>,
-    trim_start: Option<f64>,
-    trim_end: Option<f64>,
-    duration: f64,
-) -> String {
-    let trim_start = trim_start.unwrap_or(0.0);
-    let trim_end = trim_end.unwrap_or(1.0);
-    let playhead = playhead.unwrap_or(trim_start);
-    let size = {
-        let size = trim_end - trim_start;
-        if size == 0.0 { 1.0 } else { size }
-    };
-    let trim_duration = size * duration;
-    let current = (playhead - trim_start) / size * trim_duration;
-    format!(
-        "{} / {}",
-        format_time_reference(current),
-        format_time_reference(trim_duration)
-    )
+/// 再生する範囲の中での時刻と、範囲の長さ。引数はすべて音の先頭からの秒。
+fn format_playback(playhead: Option<f64>, start: f64, end: f64) -> String {
+    let current = playhead.map_or(0.0, |playhead| (playhead - start).max(0.0));
+    format!("{} / {}", format_time(current), format_time(end - start))
 }
 
 fn format_sound_size(bytes: usize) -> String {
@@ -2916,83 +3032,6 @@ fn format_sound_size(bytes: usize) -> String {
     } else {
         format!("{:.2}KB", bytes as f64 / 1_000.0)
     }
-}
-
-fn nice_time_step(seconds_per_pixel: f64) -> f64 {
-    let want = seconds_per_pixel * 72.0;
-    let mut step = 0.001_f64;
-    while step < want {
-        step *= 10.0;
-    }
-    for candidate in [step / 10.0, step / 5.0, step / 2.0, step] {
-        if candidate >= want {
-            return candidate;
-        }
-    }
-    step
-}
-
-fn paint_small_waveform(
-    painter: &egui::Painter,
-    rect: Rect,
-    ready: Option<&DisplaySound>,
-    color: Color32,
-    center_color: Color32,
-) {
-    painter.rect_filled(rect, 2.0, center_color.gamma_multiply(0.16));
-    painter.line_segment(
-        [rect.left_center(), rect.right_center()],
-        Stroke::new(1.0, center_color.gamma_multiply(0.45)),
-    );
-    let Some(ready) = ready else {
-        return;
-    };
-    let columns = rect.width().floor().max(1.0) as usize;
-    let Some(window) = ready.waveform_window(0, ready.frame_count(), columns.max(1)) else {
-        return;
-    };
-    for channel in window.channels.iter().take(1) {
-        for (x, peak) in channel.iter().enumerate() {
-            let x = rect.left() + x as f32 + 0.5;
-            let half = rect.height() * 0.42;
-            let center = rect.center().y;
-            let min = peak.min.clamp(-1.0, 1.0);
-            let max = peak.max.clamp(-1.0, 1.0);
-            painter.line_segment(
-                [
-                    pos2(x, center - max * half),
-                    pos2(x, (center - min * half).max(center - max * half + 1.0)),
-                ],
-                Stroke::new(1.0, color),
-            );
-        }
-    }
-}
-
-fn themed_button_width(ctx: &egui::Context, label: &str) -> f32 {
-    (text::width(ctx, label, text::NORMAL, false) + 16.0).max(36.0)
-}
-
-fn themed_checkbox_width(ctx: &egui::Context, label: &str) -> f32 {
-    20.0 + text::width(ctx, label, text::NORMAL, false)
-}
-
-fn icon_button_width(ctx: &egui::Context, label: &str) -> f32 {
-    (text::width(ctx, label, text::SMALL, false) + 22.0).max(48.0)
-}
-
-/// 折り返し配置になる行数を幅から見積もる。
-fn wrapped_rows(available: f32, start_x: f32, widths: &[f32], gap: f32) -> usize {
-    let mut rows = 1usize;
-    let mut x = start_x;
-    for &width in widths {
-        if x > start_x && x + width > available {
-            rows += 1;
-            x = start_x;
-        }
-        x += width + gap;
-    }
-    rows
 }
 
 fn nice_beat_step(beats_per_pixel: f64) -> f64 {
@@ -3004,532 +3043,1954 @@ fn nice_beat_step(beats_per_pixel: f64) -> f64 {
     step
 }
 
-impl SoundPanel {
-    /// TurboWarpのアイコンボタン。透明な丸角ボタンに、上のアイコンと小さいラベルを置く。
-    fn icon_button(
-        &mut self,
-        ui: &mut Ui,
-        theme: &Theme,
-        icon: SoundIcon,
-        label: &str,
-        enabled: bool,
-    ) -> bool {
-        let width = text::width(ui.ctx(), label, text::SMALL, false).max(24.0) + 22.0;
-        let (rect, response) = ui.allocate_exact_size(
-            vec2(width.max(48.0), 44.0),
-            if enabled {
-                Sense::click()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RangeField {
+    Start,
+    End,
+    Length,
+}
+
+const EFFECTS: [(SoundIcon, &str); 8] = [
+    (SoundIcon::Faster, "Faster"),
+    (SoundIcon::Slower, "Slower"),
+    (SoundIcon::Louder, "Louder"),
+    (SoundIcon::Softer, "Softer"),
+    (SoundIcon::Mute, "Mute"),
+    (SoundIcon::FadeIn, "Fade in"),
+    (SoundIcon::FadeOut, "Fade out"),
+    (SoundIcon::Reverse, "Reverse"),
+];
+
+fn effect_action(icon: SoundIcon) -> Option<SoundAction> {
+    match icon {
+        SoundIcon::Faster => Some(SoundAction::Faster),
+        SoundIcon::Slower => Some(SoundAction::Slower),
+        SoundIcon::Louder => Some(SoundAction::Louder),
+        SoundIcon::Softer => Some(SoundAction::Softer),
+        SoundIcon::Mute => Some(SoundAction::Silence),
+        SoundIcon::FadeIn => Some(SoundAction::FadeIn),
+        SoundIcon::FadeOut => Some(SoundAction::FadeOut),
+        SoundIcon::Reverse => Some(SoundAction::Reverse),
+        _ => None,
+    }
+}
+
+fn icon_flips_in_rtl(icon: SoundIcon) -> bool {
+    matches!(
+        icon,
+        SoundIcon::Undo
+            | SoundIcon::Redo
+            | SoundIcon::CopyToNew
+            | SoundIcon::Louder
+            | SoundIcon::Softer
+            | SoundIcon::Mute
+    )
+}
+
+#[derive(Clone, Debug)]
+struct Layout {
+    rtl: bool,
+    content: Rect,
+    row1: Rect,
+    name_input: Rect,
+    undo_group: Rect,
+    divider_1_x: f32,
+    tool_rects: [Rect; 3],
+    divider_2_x: f32,
+    delete: Rect,
+    wave_outer: Rect,
+    wave_inner: Rect,
+    row3: Rect,
+    play: Rect,
+    effects: Rect,
+    effect_rects: [Rect; 8],
+    info: Rect,
+    more: Rect,
+}
+
+impl Layout {
+    fn new(
+        editor: Rect,
+        label_width: f32,
+        tool_sizes: [(f32, f32); 4],
+        effect_sizes: [(f32, f32); 8],
+        rtl: bool,
+        name_input_width: f32,
+        more_width: f32,
+    ) -> Self {
+        let content = editor.shrink(EDITOR_PADDING);
+        let row1_height = tool_sizes
+            .iter()
+            .map(|&(_, h)| h)
+            .fold(ROW_HEIGHT_MIN, f32::max);
+        let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), row1_height));
+        let name_offset = label_width + LABEL_MARGIN;
+        let undo_width = UNDO_FIRST_WIDTH + UNDO_SECOND_WIDTH;
+        let tool_group_width = tool_sizes[0].0 + tool_sizes[1].0 + tool_sizes[2].0;
+        let delete_width = tool_sizes[3].0;
+        let reserved = name_offset
+            + undo_width
+            + BUTTON_GROUP_MARGIN * 4.0
+            + 2.0
+            + tool_group_width
+            + delete_width;
+        let input_width = name_input_width.min((content.width() - reserved).max(26.0));
+        let input_top = row1.top() + ((row1_height - INPUT_HEIGHT) / 2.0).round();
+        let name_input = Rect::from_min_size(
+            Pos2::new(content.left() + name_offset, input_top),
+            Vec2::new(input_width, INPUT_HEIGHT),
+        );
+        let undo_group = Rect::from_min_size(
+            Pos2::new(name_input.right() + BUTTON_GROUP_MARGIN, name_input.top()),
+            Vec2::new(undo_width, INPUT_HEIGHT),
+        );
+        let divider_1_x = undo_group.right() + ROW_GAP + 0.5;
+        let tool_group_left = divider_1_x + ROW_GAP + 0.5;
+        let mut tool_rects = [Rect::NOTHING; 3];
+        let mut cursor_x = tool_group_left;
+        let group_height = tool_sizes[..3].iter().map(|&(_, h)| h).fold(0.0, f32::max);
+        let top = row1.top() + ((row1_height - group_height) / 2.0).round();
+        for i in 0..3 {
+            let w = tool_sizes[i].0;
+            tool_rects[i] =
+                Rect::from_min_size(Pos2::new(cursor_x, top), Vec2::new(w, group_height));
+            cursor_x += w;
+        }
+        let divider_2_x = cursor_x + ROW_GAP + 0.5;
+        let delete_top = row1.top() + ((row1_height - tool_sizes[3].1) / 2.0).round();
+        let delete = Rect::from_min_size(
+            Pos2::new(divider_2_x + 0.5, delete_top),
+            Vec2::new(delete_width, tool_sizes[3].1),
+        );
+        let reflect_x = |x: f32| {
+            if rtl {
+                content.right() - (x - content.left())
             } else {
-                Sense::hover()
-            },
-        );
-        if enabled && response.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                x
+            }
+        };
+        let reflect_rect = |rect: Rect| {
+            Rect::from_two_pos(
+                Pos2::new(reflect_x(rect.left()), rect.top()),
+                Pos2::new(reflect_x(rect.right()), rect.bottom()),
+            )
+        };
+        for rect in &mut tool_rects {
+            *rect = reflect_rect(*rect);
         }
-        if enabled && response.is_pointer_button_down_on() {
-            ui.painter()
-                .rect_filled(rect, 8.0, theme.looks_light_transparent);
+
+        let wave_width = content.width();
+        let wave_height = ((wave_width - 2.0) * 160.0 / 600.0 * 64.0).floor() / 64.0 + 2.0;
+        let wave_outer = Rect::from_min_size(
+            Pos2::new(content.left(), row1.bottom() + ROW_GAP + WAVEFORM_MARGIN_Y),
+            Vec2::new(wave_width, wave_height),
+        );
+        let wave_inner = wave_outer.shrink(1.0);
+
+        let effects_width = (content.width() - PLAY_OUTER_WIDTH).max(EFFECT_WIDTH);
+        let effects_origin = Pos2::new(
+            content.left() + PLAY_OUTER_WIDTH,
+            wave_outer.bottom() + WAVEFORM_MARGIN_Y + ROW_GAP,
+        );
+        let mut effect_rects = [Rect::NOTHING; 8];
+        let mut row_items: Vec<(usize, f32, f32)> = Vec::new();
+        let mut row_w = 0.0f32;
+        let mut cursor_y = 0.0f32;
+        let flush_row = |items: &mut Vec<(usize, f32, f32)>, y: &mut f32, rects: &mut [Rect; 8]| {
+            if items.is_empty() {
+                return;
+            }
+            let row_h = items
+                .iter()
+                .map(|&(_, _, h)| h)
+                .fold(EFFECT_HEIGHT_MIN, f32::max);
+            let mut x = 0.0f32;
+            for &(idx, w, _) in items.iter() {
+                let left = if rtl {
+                    effects_origin.x + effects_width - x - w
+                } else {
+                    effects_origin.x + x
+                };
+                rects[idx] = Rect::from_min_size(
+                    Pos2::new(left, effects_origin.y + *y),
+                    Vec2::new(w, row_h),
+                );
+                x += w;
+            }
+            *y += row_h;
+            items.clear();
+        };
+        for (idx, &(w, h)) in effect_sizes.iter().enumerate() {
+            if !row_items.is_empty() && row_w + w > effects_width + 0.01 {
+                flush_row(&mut row_items, &mut cursor_y, &mut effect_rects);
+                row_w = 0.0;
+            }
+            row_items.push((idx, w, h));
+            row_w += w;
         }
-        let opacity = if enabled { 1.0 } else { 0.45 };
-        self.icons.paint(
-            ui,
-            icon,
-            Rect::from_center_size(pos2(rect.center().x, rect.top() + 15.0), vec2(22.0, 22.0)),
-            theme.looks_secondary,
-            opacity,
+        flush_row(&mut row_items, &mut cursor_y, &mut effect_rects);
+
+        let effects_height = cursor_y.max(EFFECT_HEIGHT_MIN);
+        let row3_height = effects_height.max(PLAY_BUTTON_SIZE);
+        let row3 = Rect::from_min_size(
+            Pos2::new(
+                content.left(),
+                wave_outer.bottom() + WAVEFORM_MARGIN_Y + ROW_GAP,
+            ),
+            Vec2::new(content.width(), row3_height),
         );
-        text::paint(
-            ui.painter(),
-            pos2(rect.center().x, rect.bottom() - 8.0),
-            Align2::CENTER_CENTER,
-            label,
-            text::SMALL,
-            false,
-            theme.text_primary.gamma_multiply(opacity),
+        let play_top = (row3.center().y - PLAY_BUTTON_SIZE / 2.0).round();
+        let play = Rect::from_min_size(
+            Pos2::new(row3.left(), play_top),
+            Vec2::splat(PLAY_BUTTON_SIZE),
         );
-        enabled && response.clicked()
+        let effects = Rect::from_min_size(effects_origin, Vec2::new(effects_width, effects_height));
+        let info = Rect::from_min_size(
+            Pos2::new(content.left(), row3.bottom() + ROW_GAP),
+            Vec2::new(content.width(), INFO_ROW_HEIGHT),
+        );
+        let more = reflect_rect(Rect::from_min_size(
+            Pos2::new(content.right() - more_width, info.top()),
+            Vec2::new(more_width, INFO_ROW_HEIGHT),
+        ));
+        Self {
+            rtl,
+            content,
+            row1,
+            name_input: reflect_rect(name_input),
+            undo_group: reflect_rect(undo_group),
+            divider_1_x: reflect_x(divider_1_x),
+            tool_rects,
+            divider_2_x: reflect_x(divider_2_x),
+            delete: reflect_rect(delete),
+            wave_outer,
+            wave_inner,
+            row3,
+            play,
+            effects,
+            effect_rects,
+            info,
+            more,
+        }
     }
 
-    /// TurboWarpの小さい角丸アイコンボタン。
-    fn small_icon_button(
-        &mut self,
-        ui: &mut Ui,
-        theme: &Theme,
-        icon: SoundIcon,
-        label: &str,
-        enabled: bool,
-    ) -> bool {
-        let (rect, response) = ui.allocate_exact_size(
-            vec2(31.0, 31.0),
-            if enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        if enabled && response.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        response.clone().on_hover_text(label);
-        ui.painter().rect(
-            rect,
-            4.0,
-            if enabled && response.is_pointer_button_down_on() {
-                theme.looks_light_transparent
-            } else {
-                theme.input_background
-            },
-            Stroke::new(1.0, theme.ui_black_transparent),
-            StrokeKind::Inside,
-        );
-        self.icons.paint(
-            ui,
-            icon,
-            Rect::from_center_size(rect.center(), vec2(20.0, 20.0)),
-            theme.looks_secondary,
-            if enabled { 1.0 } else { 0.25 },
-        );
-        enabled && response.clicked()
+    fn effect_rect(&self, index: usize) -> Rect {
+        self.effect_rects[index]
     }
 
-    /// rw-themeの書体で描く小さなボタン。本家の小さなボタンに寄せる。
-    fn themed_button(
-        &self,
-        ui: &mut Ui,
-        theme: &Theme,
-        label: &str,
-        enabled: bool,
-    ) -> (bool, Rect) {
-        let width = themed_button_width(ui.ctx(), label);
-        let (rect, response) = ui.allocate_exact_size(
-            vec2(width, 26.0),
-            if enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        if enabled && response.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    fn text_anchor(&self, rect: Rect, start: bool) -> (Pos2, Align2) {
+        if start != self.rtl {
+            (rect.left_center(), Align2::LEFT_CENTER)
+        } else {
+            (rect.right_center(), Align2::RIGHT_CENTER)
         }
-        let pressed = enabled && response.is_pointer_button_down_on();
-        ui.painter().rect(
-            rect,
-            5.0,
-            if pressed {
-                theme.looks_light_transparent
-            } else {
-                theme.input_background
-            },
-            Stroke::new(1.0, theme.ui_black_transparent),
-            StrokeKind::Inside,
-        );
-        text::paint(
-            ui.painter(),
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            text::NORMAL,
-            false,
-            theme
-                .text_primary
-                .gamma_multiply(if enabled { 1.0 } else { 0.45 }),
-        );
-        (enabled && response.clicked(), rect)
     }
+}
 
-    /// rw-themeの書体で描くラベル。
-    fn themed_label(&self, ui: &mut Ui, theme: &Theme, label: &str) {
-        let width = text::width(ui.ctx(), label, text::NORMAL, false);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
-        text::paint(
-            ui.painter(),
-            pos2(rect.left(), rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            text::NORMAL,
-            false,
-            theme.text_primary,
-        );
+fn measure_icon_button(
+    ctx: &egui::Context,
+    title: &str,
+    min_width: f32,
+    icon_size: f32,
+    min_height: f32,
+) -> (f32, f32, text::TextLayout) {
+    let label_layout = text::layout(ctx, title, FONT_TINY, Overflow::Wrap(min_width));
+    let cell_h = min_height
+        .max(2.0 * ICON_BUTTON_PAD_Y + icon_size + ICON_BUTTON_LABEL_GAP + label_layout.size.y);
+    (min_width, cell_h, label_layout)
+}
+
+fn paint_text_opaque(
+    painter: &egui::Painter,
+    position: Pos2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+    background: Color32,
+) {
+    let layout = text::layout(painter.ctx(), value, style, Overflow::Visible);
+    paint_layout_opaque(painter, position, &layout, color, background);
+}
+
+fn paint_layout_opaque(
+    painter: &egui::Painter,
+    position: Pos2,
+    layout: &text::TextLayout,
+    color: Color32,
+    background: Color32,
+) {
+    #[cfg(target_arch = "wasm32")]
+    if text::paint_opaque(
+        painter.ctx(),
+        painter,
+        Rect::from_min_size(position, layout.size),
+        layout,
+        color,
+        background,
+    )
+    .is_some()
+    {
+        return;
     }
+    let _ = background;
+    layout.paint(painter, position, color);
+}
 
-    /// rw-themeの書体で描くチェック箱。
-    fn themed_checkbox(ui: &mut Ui, theme: &Theme, value: &mut bool, label: &str) -> bool {
-        let width = themed_checkbox_width(ui.ctx(), label);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
-        let mut changed = false;
-        if response.clicked() {
-            *value = !*value;
-            changed = true;
-        }
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        let box_rect =
-            Rect::from_min_size(pos2(rect.left(), rect.center().y - 7.0), vec2(14.0, 14.0));
-        ui.painter().rect(
-            box_rect,
-            3.0,
-            if *value {
-                theme.looks_secondary
-            } else {
-                theme.input_background
-            },
-            Stroke::new(1.0, theme.ui_black_transparent),
-            StrokeKind::Inside,
+fn paint_aligned_opaque(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    align: Align2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+    background: Color32,
+) {
+    let layout = text::layout(painter.ctx(), value, style, Overflow::Visible);
+    let mut position = align.anchor_size(anchor, layout.size).min;
+    if align.y() == egui::Align::Center {
+        position.y = position.y.round();
+    }
+    paint_layout_opaque(painter, position, &layout, color, background);
+}
+
+fn paint_divider(painter: &egui::Painter, x: f32, row: Rect, theme: &Theme) {
+    let top = row.top().round();
+    let bottom = row.bottom().round();
+    let x = x.round();
+    let height = bottom - top;
+    if height <= 0.0 {
+        return;
+    }
+    let Some((count, dash, gap)) = dashes(1.0, height) else {
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(x, top), Vec2::new(1.0, height)),
+            0.0,
+            theme.ui_black_transparent,
         );
-        if *value {
-            let center_y = box_rect.center().y;
-            ui.painter().line_segment(
-                [
-                    pos2(box_rect.left() + 3.0, center_y),
-                    pos2(box_rect.center().x - 1.0, box_rect.bottom() - 3.0),
-                ],
-                Stroke::new(2.0, Color32::WHITE),
+        return;
+    };
+    let mut mesh = egui::Mesh::default();
+    let mut quad = |lo: f32, hi: f32, coverage: f32| {
+        if hi <= lo || coverage <= 0.0 {
+            return;
+        }
+        let color = theme
+            .ui_black_transparent
+            .gamma_multiply(coverage.clamp(0.0, 1.0));
+        let min = Pos2::new(x, top + lo);
+        let max = Pos2::new(x + 1.0, top + hi);
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(min, color);
+        mesh.colored_vertex(Pos2::new(max.x, min.y), color);
+        mesh.colored_vertex(max, color);
+        mesh.colored_vertex(Pos2::new(min.x, max.y), color);
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    };
+    let step = dash + gap;
+    for i in 0..count {
+        let from_dash = i as f32 * step;
+        let to_dash = (from_dash + dash).min(height);
+        if to_dash <= from_dash {
+            continue;
+        }
+        let first = from_dash.ceil();
+        let last = to_dash.floor();
+        quad(from_dash, first.min(to_dash), first - from_dash);
+        quad(first.max(from_dash), last.max(from_dash), 1.0);
+        quad(last.max(from_dash), to_dash, to_dash - last);
+    }
+    if !mesh.vertices.is_empty() {
+        painter.add(mesh);
+    }
+}
+
+fn dashes(thickness: f32, length: f32) -> Option<(usize, f32, f32)> {
+    let (dash_ratio, gap_ratio) = if thickness >= 3.0 {
+        (2.0, 1.0)
+    } else {
+        (3.0, 2.0)
+    };
+    let dash = thickness * dash_ratio;
+    let gap = thickness * gap_ratio;
+    if length <= dash * 2.0 {
+        return None;
+    }
+    let two_dashes_with_gap = 2.0 * dash + gap;
+    if length <= two_dashes_with_gap {
+        let multiplier = length / two_dashes_with_gap;
+        return Some((2, dash * multiplier, gap * multiplier));
+    }
+    let available = length + gap;
+    let min_dashes = (available / (dash + gap)).floor();
+    let min_gap = (length - min_dashes * dash) / (min_dashes - 1.0);
+    let max_gap = (length - (min_dashes + 1.0) * dash) / min_dashes;
+    if max_gap <= 0.0 || (min_gap - gap).abs() < (max_gap - gap).abs() {
+        Some((min_dashes as usize, dash, min_gap))
+    } else {
+        Some((min_dashes as usize + 1, dash, max_gap))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_icon_button(
+    icons: &mut SoundIcons,
+    ui: &Ui,
+    rect: Rect,
+    icon: SoundIcon,
+    label_layout: &text::TextLayout,
+    enabled: bool,
+    flip: bool,
+    id: Id,
+    theme: &Theme,
+    icon_size: f32,
+) -> bool {
+    let response = ui.interact(
+        rect,
+        id,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let painter = ui.painter();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    if pressed {
+        painter.rect_filled(rect, ICON_BUTTON_RADIUS, theme.looks_light_transparent);
+    }
+    let opacity = if enabled {
+        1.0
+    } else {
+        ICON_BUTTON_DISABLED_OPACITY
+    };
+    let center = Pos2::new(
+        rect.center().x,
+        rect.top() + ICON_BUTTON_PAD_Y + icon_size / 2.0,
+    );
+    icons.paint(
+        ui,
+        icon,
+        Rect::from_center_size(center, Vec2::splat(icon_size)),
+        theme.looks_secondary,
+        opacity,
+        flip,
+        false,
+    );
+    let color = theme.text_primary.gamma_multiply(opacity);
+    let mut top = rect.top() + ICON_BUTTON_PAD_Y + icon_size + ICON_BUTTON_LABEL_GAP;
+    for line in &label_layout.lines {
+        let x = rect.center().x - line.width / 2.0;
+        if pressed {
+            text::paint_baseline(
+                painter,
+                Pos2::new(x, top + line.baseline),
+                &line.text,
+                FONT_TINY,
+                color,
             );
-            ui.painter().line_segment(
-                [
-                    pos2(box_rect.center().x - 1.0, box_rect.bottom() - 3.0),
-                    pos2(box_rect.right() - 3.0, box_rect.top() + 3.0),
-                ],
-                Stroke::new(2.0, Color32::WHITE),
+        } else {
+            paint_text_opaque(
+                painter,
+                Pos2::new(x, top),
+                &line.text,
+                FONT_TINY,
+                color,
+                theme.assets_background,
             );
         }
-        text::paint(
-            ui.painter(),
-            pos2(box_rect.right() + 6.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            text::NORMAL,
-            false,
-            theme.text_primary,
-        );
-        changed
+        top += line.height;
     }
+    enabled && response.clicked()
+}
 
-    /// TurboWarpの大きい丸い再生ボタン。
-    fn play_button(&mut self, ui: &mut Ui, theme: &Theme, playing: bool, enabled: bool) -> bool {
-        let (rect, response) = ui.allocate_exact_size(
-            vec2(52.0, 52.0),
-            if enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        if enabled && response.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+fn draw_small_button(
+    ui: &Ui,
+    rect: Rect,
+    label: &str,
+    enabled: bool,
+    primary: bool,
+    theme: &Theme,
+    id: Id,
+) -> bool {
+    let response = ui.interact(
+        rect,
+        id,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let fill = if primary {
+        if pressed || response.hovered() {
+            theme.looks_secondary_dark
+        } else {
+            theme.looks_secondary
         }
-        response
-            .clone()
-            .on_hover_text(if playing { "Stop" } else { "Play" });
-        let center = rect.center();
-        let color = if enabled {
+    } else if pressed {
+        theme.looks_light_transparent
+    } else {
+        theme.input_background
+    };
+    let border = if primary {
+        theme.looks_secondary
+    } else {
+        theme.ui_black_transparent
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(BUTTON_RADIUS),
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let color = if primary {
+        Color32::WHITE
+    } else {
+        theme
+            .text_primary
+            .gamma_multiply(if enabled { 1.0 } else { 0.5 })
+    };
+    text::paint_aligned(
+        ui.painter(),
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FONT_TINY,
+        color,
+    );
+    enabled && response.clicked()
+}
+
+fn draw_text_input(
+    ui: &mut Ui,
+    theme: &Theme,
+    id: Id,
+    value: &mut String,
+    rect: Rect,
+) -> (bool, bool) {
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.spacing_mut().item_spacing = Vec2::ZERO;
+    let response = child.add(
+        TextInput::singleline(value, theme)
+            .width(rect.width())
+            .id(id),
+    );
+    let focused = response.has_focus();
+    let enter = focused && child.ctx().input(|i| i.key_pressed(Key::Enter));
+    if enter {
+        response.surrender_focus();
+    }
+    (enter || response.lost_focus(), focused)
+}
+
+fn draw_checkbox_row(ui: &Ui, rect: Rect, label: &str, value: bool, theme: &Theme, id: Id) -> bool {
+    let response = ui.interact(rect, id, Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let box_rect = Rect::from_min_size(
+        Pos2::new(rect.left(), rect.center().y - 7.0),
+        Vec2::splat(14.0),
+    );
+    ui.painter().rect(
+        box_rect,
+        CornerRadius::same(3),
+        if value {
             theme.looks_secondary
         } else {
-            theme.looks_secondary.gamma_multiply(0.45)
-        };
-        ui.painter().circle_filled(center, 24.0, color);
-        let icon = if playing {
-            SoundIcon::Stop
-        } else {
-            SoundIcon::Play
-        };
-        self.icons.paint(
-            ui,
-            icon,
-            Rect::from_center_size(center, vec2(23.0, 23.0)),
-            theme.looks_secondary,
-            1.0,
+            theme.input_background
+        },
+        Stroke::new(1.0, theme.ui_black_transparent),
+        StrokeKind::Inside,
+    );
+    if value {
+        let center_y = box_rect.center().y;
+        ui.painter().line_segment(
+            [
+                Pos2::new(box_rect.left() + 3.0, center_y),
+                Pos2::new(box_rect.center().x - 1.0, box_rect.bottom() - 3.0),
+            ],
+            Stroke::new(2.0, Color32::WHITE),
         );
-        enabled && response.clicked()
+        ui.painter().line_segment(
+            [
+                Pos2::new(box_rect.center().x - 1.0, box_rect.bottom() - 3.0),
+                Pos2::new(box_rect.right() - 3.0, box_rect.top() + 3.0),
+            ],
+            Stroke::new(2.0, Color32::WHITE),
+        );
     }
+    text::paint_aligned(
+        ui.painter(),
+        Pos2::new(box_rect.right() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FONT_BODY,
+        theme.text_primary,
+    );
+    response.clicked()
+}
 
+fn draw_action_row(ui: &Ui, rect: Rect, label: &str, enabled: bool, theme: &Theme, id: Id) -> bool {
+    let response = ui.interact(
+        rect,
+        id,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(BUTTON_RADIUS),
+            theme.looks_secondary,
+        );
+    }
+    let color = if enabled && response.hovered() {
+        Color32::WHITE
+    } else {
+        theme
+            .text_primary
+            .gamma_multiply(if enabled { 1.0 } else { 0.5 })
+    };
+    text::paint_aligned(
+        ui.painter(),
+        Pos2::new(rect.left() + MENU_ITEM_PAD_X, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        MENU_FONT,
+        color,
+    );
+    enabled && response.clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_labeled_input_row(
+    ui: &mut Ui,
+    theme: &Theme,
+    row: Rect,
+    label: &str,
+    label_width: f32,
+    text: &mut String,
+    input_id: Id,
+    button_label: &str,
+    button_id: Id,
+    enabled: bool,
+) -> (bool, bool) {
+    text::paint_aligned(
+        ui.painter(),
+        Pos2::new(row.left(), row.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FONT_BODY,
+        theme.text_primary,
+    );
+    let button_w = 50.0;
+    let input_left = row.left() + label_width;
+    let input_w = (row.right() - button_w - 6.0 - input_left).max(40.0);
+    let input_rect = Rect::from_min_size(
+        Pos2::new(input_left, row.center().y - INPUT_HEIGHT / 2.0),
+        Vec2::new(input_w, INPUT_HEIGHT),
+    );
+    let (submitted, _) = draw_text_input(ui, theme, input_id, text, input_rect);
+    let button_rect = Rect::from_center_size(
+        Pos2::new(row.right() - button_w / 2.0, row.center().y),
+        Vec2::new(button_w, 26.0),
+    );
+    let clicked = draw_small_button(
+        ui,
+        button_rect,
+        button_label,
+        enabled,
+        true,
+        theme,
+        button_id,
+    );
+    (submitted, clicked)
+}
+
+fn parse_number(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+fn release_advanced_focus(ctx: &egui::Context) {
+    let advanced = [
+        Id::unique("sound-adv-start"),
+        Id::unique("sound-adv-end"),
+        Id::unique("sound-adv-length"),
+        Id::unique("sound-adv-gain"),
+        Id::unique("sound-adv-left-gain"),
+        Id::unique("sound-adv-right-gain"),
+        Id::unique("sound-adv-speed"),
+        Id::unique("sound-adv-silence"),
+    ];
+    if let Some(focused) = ctx.memory(|memory| memory.focused())
+        && advanced.contains(&focused)
+    {
+        ctx.memory_mut(|memory| memory.surrender_focus(focused));
+    }
+}
+
+fn sample_waveform_curve(start: Pos2, controls: &[Pos2], end: Pos2) -> Vec<Pos2> {
+    const STEPS: usize = 8;
+    let mut out = Vec::with_capacity(controls.len() * STEPS + 2);
+    out.push(start);
+    let mut previous = start;
+    for (i, &control) in controls.iter().enumerate() {
+        let next = controls.get(i + 1).copied().unwrap_or(end);
+        let end_point = Pos2::new((control.x + next.x) * 0.5, (control.y + next.y) * 0.5);
+        for step in 1..=STEPS {
+            let t = step as f32 / STEPS as f32;
+            let mt = 1.0 - t;
+            let x = mt * mt * previous.x + 2.0 * mt * t * control.x + t * t * end_point.x;
+            let y = mt * mt * previous.y + 2.0 * mt * t * control.y + t * t * end_point.y;
+            out.push(Pos2::new(x, y));
+        }
+        previous = end_point;
+    }
+    out
+}
+
+fn paint_waveform_window(painter: &egui::Painter, inner: Rect, window: &WaveformWindow) {
+    let columns = window.channels.first().map_or(0, Vec::len);
+    if columns == 0 || inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return;
+    }
+    let mut values = Vec::with_capacity(columns);
+    for column in 0..columns {
+        let mut peak = 0.0f32;
+        for channel in &window.channels {
+            if let Some(range) = channel.get(column) {
+                peak = peak.max(range.max.abs()).max(range.min.abs());
+            }
+        }
+        let rms = peak / std::f32::consts::SQRT_2;
+        values.push((rms / 0.55).max(0.0).sqrt());
+    }
+    if values.len() == 1 {
+        let first = values[0];
+        values.push(first);
+    }
+    let n = values.len();
+    let center = inner.center().y;
+    let half = inner.height() * 0.5;
+    let x_at = |index: usize| {
+        if n <= 1 {
+            0.0
+        } else {
+            inner.width() * index as f32 / (n - 1) as f32
+        }
+    };
+    let top_controls: Vec<Pos2> = values
+        .iter()
+        .enumerate()
+        .map(|(index, &value)| {
+            Pos2::new(inner.left() + x_at(index), center - half * value.min(1.2))
+        })
+        .collect();
+    let bottom_controls: Vec<Pos2> = values
+        .iter()
+        .enumerate()
+        .map(|(index, &value)| {
+            Pos2::new(inner.left() + x_at(index), center + half * value.min(1.2))
+        })
+        .collect();
+    let left_center = Pos2::new(inner.left(), center);
+    let right_center = Pos2::new(inner.right(), center);
+    let top = sample_waveform_curve(left_center, &top_controls, right_center);
+    let bottom = sample_waveform_curve(left_center, &bottom_controls, right_center);
+    if top.len() < 2 || bottom.len() != top.len() {
+        return;
+    }
+    let clipped = painter.with_clip_rect(inner);
+    let mut mesh = egui::Mesh::default();
+    for (top_point, bottom_point) in top.iter().zip(&bottom) {
+        mesh.colored_vertex(*top_point, WAVEFORM_FILL);
+        mesh.colored_vertex(*bottom_point, WAVEFORM_FILL);
+    }
+    for index in 0..top.len() - 1 {
+        let base = (index * 2) as u32;
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base + 2, base + 1, base + 3);
+    }
+    clipped.add(mesh);
+    clipped.add(egui::Shape::line(top, Stroke::new(1.0, WAVEFORM_STROKE)));
+    clipped.add(egui::Shape::line(bottom, Stroke::new(1.0, WAVEFORM_STROKE)));
+}
+
+#[derive(Clone, Debug)]
+struct MenuItem {
+    label: String,
+    dangerous: bool,
+    bordered: bool,
+}
+
+impl SoundPanel {
     fn list_ui(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
         ctx: &mut PanelContext,
         actions: &mut Vec<SoundAction>,
-    ) {
-        ui.painter()
-            .rect_filled(rect, 0.0, ctx.theme.assets_background);
-        ui.painter().line_segment(
-            [rect.right_top(), rect.right_bottom()],
-            Stroke::new(1.0, ctx.theme.ui_black_transparent),
-        );
-        let header_widths = [
-            themed_button_width(ui.ctx(), "Duplicate"),
-            themed_button_width(ui.ctx(), "Delete"),
-            themed_button_width(ui.ctx(), "Set as music"),
-        ];
-        let header_rows = wrapped_rows(rect.width(), 10.0, &header_widths, 6.0);
-        let header_h = 4.0 + header_rows as f32 * 26.0 + (header_rows - 1) as f32 * 6.0 + 4.0;
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
-        ui.scope_builder(UiBuilder::new().max_rect(header), |ui| {
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(10.0);
-                let selected = self.selected;
-                ui.add_enabled_ui(selected.is_some(), |ui| {
-                    if self
-                        .themed_button(ui, ctx.theme, "Duplicate", selected.is_some())
-                        .0
-                        && let Some(index) = selected
-                    {
-                        actions.push(SoundAction::Duplicate(index));
-                    }
-                    if self
-                        .themed_button(ui, ctx.theme, "Delete", selected.is_some())
-                        .0
-                        && let Some(index) = selected
-                    {
-                        actions.push(SoundAction::Delete(index));
-                    }
-                    let music = selected
-                        .is_some_and(|index| ctx.document.project().timeline.music == Some(index));
-                    if self
-                        .themed_button(
+    ) -> Option<(usize, Pos2)> {
+        let theme = ctx.theme;
+        ui.painter().rect_filled(rect, 0.0, theme.ui_tertiary);
+        if rect.width() < 20.0 || rect.height() < 20.0 {
+            return None;
+        }
+        let sound_icon = self.icons.source(SoundIcon::Sound, theme.looks_secondary);
+        let items: Vec<(String, String, bool)> = ctx
+            .document
+            .project()
+            .sounds
+            .iter()
+            .enumerate()
+            .map(|(index, sound)| {
+                let duration = self.display_for(index, sound).map_or_else(
+                    || "--".to_owned(),
+                    |ready| format!("{:.2}", ready.duration_seconds()),
+                );
+                let details = if ctx.document.project().timeline.music == Some(index) {
+                    format!("{duration} - Music")
+                } else {
+                    duration
+                };
+                (sound.name.clone(), details, self.selected == Some(index))
+            })
+            .collect();
+        let row_count = items.len();
+        let narrow = rect.width() <= rw_gui::asset_list::NARROW_WIDTH + 1.0;
+        let tile_width = if narrow { NARROW_TILE_WIDTH } else { TILE_SIZE };
+        let virtual_rows = row_count + 1;
+        let mut menu_request = None;
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt("sound-list")
+            .auto_shrink([false, false]);
+        ui.scope_builder(
+            UiBuilder::new().id_salt("sound-list-pane").max_rect(rect),
+            |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                scroll.show_rows(ui, TILE_STRIDE, virtual_rows, |ui, range| {
+                    let painter = ui.painter().with_clip_rect(rect);
+                    for row_index in range {
+                        let (row_rect, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), TILE_STRIDE),
+                            Sense::hover(),
+                        );
+                        if row_index >= row_count {
+                            continue;
+                        }
+                        let tile_rect = Rect::from_center_size(
+                            Pos2::new(
+                                row_rect.center().x,
+                                row_rect.top() + TILE_MARGIN_Y + TILE_SIZE * 0.5,
+                            ),
+                            vec2(tile_width, TILE_SIZE),
+                        );
+                        let (name, details, is_selected) = &items[row_index];
+                        let item_options = ItemOptions {
+                            name: name.as_str(),
+                            details: Some(details.as_str()),
+                            number: Some(row_index + 1),
+                            selected: *is_selected,
+                            show_delete: true,
+                            thumbnail: None,
+                            placeholder: Some(sound_icon.clone()),
+                            has_preview: true,
+                            background_tint: None,
+                            collage: None,
+                            thumbnail_backdrop: None,
+                            thumbnail_checkerboard: false,
+                            hover_fill: None,
+                            pane_background: Some(theme.ui_tertiary),
+                        };
+                        let item_id = Id::unique(("sound-tile", row_index));
+                        let item = selector_item::draw(
                             ui,
-                            ctx.theme,
-                            if music { "Unset music" } else { "Set as music" },
-                            selected.is_some(),
-                        )
-                        .0
-                        && let Some(index) = selected
-                    {
-                        actions.push(SoundAction::ToggleMusic(index));
+                            &painter,
+                            tile_rect,
+                            item_id,
+                            &item_options,
+                            theme,
+                        );
+                        if item.delete_clicked {
+                            actions.push(SoundAction::Delete(row_index));
+                        } else if item.response.secondary_clicked() {
+                            actions.push(SoundAction::Select(row_index));
+                            if let Some(pos) = item
+                                .response
+                                .interact_pointer_pos()
+                                .or_else(|| ui.ctx().pointer_interact_pos())
+                            {
+                                menu_request = Some((row_index, pos));
+                            }
+                        } else if item.response.clicked() {
+                            actions.push(SoundAction::Select(row_index));
+                        }
                     }
                 });
-            });
-        });
-
-        let list_rect = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max);
-        ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
-            if ctx.document.project().sounds.is_empty() {
-                // 音が無いときはスクロールバー自体を出さない。
-                ui.add_space(12.0);
-                text::paint(
-                    ui.painter(),
-                    pos2(list_rect.left() + 12.0, list_rect.top() + 22.0),
-                    Align2::LEFT_CENTER,
-                    "Add a WAV or MP3 file",
-                    text::SMALL,
-                    false,
-                    ctx.theme.text_primary_transparent,
-                );
-                return;
-            }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let width = (list_rect.width() - 10.0).max(40.0);
-                for (index, sound) in ctx.document.project().sounds.iter().enumerate() {
-                    let (row_rect, response) =
-                        ui.allocate_exact_size(vec2(width, LIST_ROW_H), Sense::click());
-                    let selected = self.selected == Some(index);
-                    if selected {
-                        ui.painter().rect_filled(
-                            row_rect.expand(3.0),
-                            10.0,
-                            ctx.theme.looks_transparent,
-                        );
-                    }
-                    let card_fill = if selected || response.hovered() {
-                        ctx.theme.ui_white
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    ui.painter().rect(
-                        row_rect,
-                        8.0,
-                        card_fill,
-                        Stroke::new(
-                            if selected || response.hovered() {
-                                2.0
-                            } else {
-                                1.0
-                            },
-                            if selected || response.hovered() {
-                                ctx.theme.looks_secondary
-                            } else {
-                                ctx.theme.ui_black_transparent
-                            },
-                        ),
-                        StrokeKind::Inside,
-                    );
-                    if response.clicked() {
-                        actions.push(SoundAction::Select(index));
-                    }
-                    if response.double_clicked() {
-                        self.rename_index = Some(index);
-                        self.rename_text = sound.name.clone();
-                    }
-
-                    let name_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 8.0, row_rect.top() + 5.0),
-                        vec2(row_rect.width() - 16.0, 20.0),
-                    );
-                    if self.rename_index == Some(index) {
-                        let edit = ui.put(
-                            name_rect,
-                            egui::TextEdit::singleline(&mut self.rename_text)
-                                .desired_width(name_rect.width()),
-                        );
-                        if edit.lost_focus() || ui.input(|input| input.key_pressed(Key::Enter)) {
-                            actions.push(SoundAction::Rename(index));
-                        }
-                    } else {
-                        text::paint(
-                            ui.painter(),
-                            name_rect.left_center(),
-                            Align2::LEFT_CENTER,
-                            &sound.name,
-                            text::NORMAL,
-                            selected,
-                            ctx.theme.text_primary,
-                        );
-                    }
-                    if ctx.document.project().timeline.music == Some(index) {
-                        let badge = Rect::from_min_size(
-                            pos2(row_rect.right() - 34.0, row_rect.top() + 4.0),
-                            vec2(26.0, 17.0),
-                        );
-                        ui.painter()
-                            .rect_filled(badge, 3.0, ctx.theme.sound_primary);
-                        text::paint(
-                            ui.painter(),
-                            badge.center(),
-                            Align2::CENTER_CENTER,
-                            "Music",
-                            text::SMALL,
-                            true,
-                            Color32::WHITE,
-                        );
-                    }
-
-                    let info_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 8.0, row_rect.top() + 27.0),
-                        vec2(86.0, 20.0),
-                    );
-                    let wave_rect = Rect::from_min_max(
-                        pos2(info_rect.right() + 6.0, row_rect.top() + 28.0),
-                        pos2(row_rect.right() - 8.0, row_rect.bottom() - 5.0),
-                    );
-                    let ready = self.display_for(index, sound);
-                    let duration = ready.as_ref().map_or_else(
-                        || "--".to_owned(),
-                        |ready| format_duration(ready.duration_seconds()),
-                    );
-                    text::paint(
-                        ui.painter(),
-                        info_rect.left_center(),
-                        Align2::LEFT_CENTER,
-                        &duration,
-                        text::SMALL,
-                        false,
-                        ctx.theme.text_primary_transparent,
-                    );
-                    paint_small_waveform(
-                        ui.painter(),
-                        wave_rect,
-                        ready.as_ref(),
-                        ctx.theme.sound_primary,
-                        ctx.theme.text_primary_transparent,
-                    );
-                    if let Some(message) = self.cache_message(index, sound) {
-                        text::paint(
-                            ui.painter(),
-                            wave_rect.center(),
-                            Align2::CENTER_CENTER,
-                            &message,
-                            text::SMALL,
-                            false,
-                            ctx.theme.text_primary_transparent,
-                        );
-                    }
-                }
-            });
-        });
-
-        let button_rect = Rect::from_center_size(
-            pos2(rect.right() - 34.0, rect.bottom() - 34.0),
-            vec2(46.0, 46.0),
-        );
-        let add = ui.interact(
-            button_rect,
-            egui::Id::unique("sound_add_button"),
-            Sense::click(),
-        );
-        if add.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        ui.painter().circle_filled(
-            button_rect.center(),
-            23.0,
-            if add.is_pointer_button_down_on() {
-                ctx.theme.looks_secondary_dark
-            } else {
-                ctx.theme.looks_secondary
             },
         );
-        self.icons.paint(
-            ui,
-            SoundIcon::AddSound,
-            Rect::from_center_size(button_rect.center(), vec2(20.0, 20.0)),
-            ctx.theme.looks_secondary,
-            1.0,
+        let main_rect = Rect::from_center_size(
+            Pos2::new(
+                rect.center().x,
+                rect.bottom() - NEW_BUTTONS_PADDING - MAIN_BUTTON * 0.5,
+            ),
+            Vec2::splat(MAIN_BUTTON),
         );
-        if add.clicked() {
-            actions.push(SoundAction::Add);
+        let place = if rw_i18n::is_rtl() {
+            TooltipPlace::Left
+        } else {
+            TooltipPlace::Right
+        };
+        match action_menu::show_visual(
+            ui,
+            Id::unique("sound-add-menu"),
+            main_rect,
+            "Upload Sound",
+            rw_theme::gui_asset!("components/action-menu/icon--file-upload.svg"),
+            0,
+            |_| "",
+            |_| rw_theme::gui_asset!("components/action-menu/icon--file-upload.svg"),
+            place,
+            theme,
+        ) {
+            Some(ActionMenuClick::Main) => actions.push(SoundAction::Add),
+            Some(ActionMenuClick::More(_)) | None => {}
+        }
+        menu_request
+    }
+
+    fn editor_ui(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        ctx: &mut PanelContext,
+        actions: &mut Vec<SoundAction>,
+    ) {
+        let theme = ctx.theme;
+        let Some(index) = self.selected else {
+            text::paint_aligned(
+                ui.painter(),
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "Add a WAV or MP3 file",
+                FONT_BODY,
+                theme.text_primary_transparent,
+            );
+            return;
+        };
+        let Some(sound) = ctx.document.project().sounds.get(index).cloned() else {
+            text::paint_aligned(
+                ui.painter(),
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "No sounds",
+                FONT_BODY,
+                theme.text_primary_transparent,
+            );
+            return;
+        };
+        let name = sound.name.clone();
+        let file = sound.file.clone();
+        let view_key = (index, ctx.document_generation, file.clone());
+        if self.view.sound.as_ref() != Some(&view_key) {
+            self.view.sound = Some(view_key);
+            self.cursor = 0;
+            self.selection = None;
+            self.view.frames_per_pixel = 128.0;
+            self.view.start = 0.0;
+            self.name_buffer.clone_from(&name);
+            self.name_input_active = false;
+        }
+        let ready = self.display_for(index, &sound);
+        let current_ready = self.current_ready_for(index, &sound);
+        let message = self.cache_message(index, &sound);
+        let has_ready = current_ready.is_some();
+        let has_selection = current_ready.as_ref().is_some_and(|ready| {
+            self.normalized_selection(ready.clip.frame_count())
+                .is_some()
+        });
+        if !self.name_input_active
+            && !ui.memory(|memory| memory.has_focus(self.name_input_id))
+            && self.name_buffer != name
+        {
+            self.name_buffer.clone_from(&name);
+        }
+        let label = "Sound";
+        let label_width = text::measure(ui.ctx(), label, FONT_TINY.bold()).x;
+        let tool_labels = ["Copy", "Paste", "Copy to New", "Delete"];
+        let mut tool_sizes = [(TOOL_BUTTON_WIDTH, ROW_HEIGHT_MIN); 4];
+        let mut tool_layouts = Vec::with_capacity(4);
+        for (i, title) in tool_labels.iter().enumerate() {
+            let (w, h, layout) = measure_icon_button(
+                ui.ctx(),
+                title,
+                TOOL_BUTTON_WIDTH,
+                TOOL_ICON_SIZE,
+                ROW_HEIGHT_MIN,
+            );
+            tool_sizes[i] = (w, h);
+            tool_layouts.push(layout);
+        }
+        let mut effect_sizes = [(EFFECT_WIDTH, EFFECT_HEIGHT_MIN); 8];
+        let mut effect_layouts = Vec::with_capacity(8);
+        for (i, (_, title)) in EFFECTS.iter().enumerate() {
+            let (w, h, layout) = measure_icon_button(
+                ui.ctx(),
+                title,
+                EFFECT_WIDTH,
+                EFFECT_ICON_SIZE,
+                EFFECT_HEIGHT_MIN,
+            );
+            effect_sizes[i] = (w, h);
+            effect_layouts.push(layout);
+        }
+        let more_width = text::measure_width(ui.ctx(), "More", FONT_TINY) + 12.0;
+        let layout = Layout::new(
+            rect,
+            label_width,
+            tool_sizes,
+            effect_sizes,
+            rw_i18n::is_rtl(),
+            NAME_INPUT_WIDTH,
+            more_width,
+        );
+        if layout.content.width() < 100.0 || layout.content.height() < 100.0 {
+            return;
+        }
+        if let Some(ready) = &ready
+            && self.view.frames_per_pixel == 128.0
+            && self.view.start == 0.0
+        {
+            self.view
+                .fit(ready.frame_count(), layout.wave_inner.width());
+        }
+        let painter = ui.painter().clone();
+        let color = if theme.mode == Mode::Dark {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
+        let (anchor, align) = layout.text_anchor(layout.row1, true);
+        paint_aligned_opaque(
+            &painter,
+            anchor,
+            align,
+            label,
+            FONT_TINY.bold(),
+            color,
+            theme.assets_background,
+        );
+        if let Some(action) = self.draw_name_input(ui, &layout, theme, index, &name) {
+            actions.push(action);
+        }
+        if let Some(action) = self.draw_undo_group(
+            ui,
+            &layout,
+            theme,
+            ctx.document.can_undo(),
+            ctx.document.can_redo(),
+        ) {
+            actions.push(action);
+        }
+        let has_clipboard = self.clipboard.is_some();
+        if let Some(action) = self.draw_tool_group(
+            ui,
+            &layout,
+            theme,
+            &tool_layouts[..3],
+            has_ready,
+            has_clipboard,
+        ) {
+            actions.push(action);
+        }
+        if let Some(action) =
+            self.draw_delete_button(ui, &layout, theme, &tool_layouts[3], has_selection)
+        {
+            actions.push(action);
+        }
+        paint_divider(&painter, layout.divider_1_x, layout.undo_group, theme);
+        paint_divider(&painter, layout.divider_2_x, layout.tool_rects[0], theme);
+
+        let timeline = ctx.document.project().timeline.clone();
+        self.waveform_ui(
+            ui,
+            &layout,
+            ready.as_ref(),
+            message.as_deref(),
+            &timeline,
+            theme,
+        );
+
+        paint_divider(&painter, layout.effects.left() - 0.5, layout.row3, theme);
+        let playing = self.preview.playing();
+        if self.draw_play_button(ui, &layout, theme, playing, has_ready) {
+            actions.push(if playing {
+                SoundAction::StopPreview
+            } else if has_selection {
+                SoundAction::PlaySelection
+            } else {
+                SoundAction::PlayCursor
+            });
+        }
+        if let Some(action) = self.draw_effects(ui, &layout, theme, &effect_layouts, has_ready) {
+            actions.push(action);
+        }
+
+        let (info_left, info_right) = if let Some(message) = message.clone() {
+            (message, String::new())
+        } else if let Some(ready) = &ready {
+            let len = ready.frame_count();
+            let duration = ready.duration_seconds();
+            let (start, end) =
+                self.normalized_selection(len)
+                    .map_or((0.0, duration), |(start, end)| {
+                        let seconds = |frame| frame as f64 / len.max(1) as f64 * duration;
+                        (seconds(start), seconds(end))
+                    });
+            let left = format_playback(self.preview.position(), start, end);
+            let channels = if ready.channel_count() == 2 {
+                "Stereo"
+            } else {
+                "Mono"
+            };
+            let right = ctx.document.assets().get(&file).map_or_else(
+                || channels.to_owned(),
+                |bytes| format!("{} ({})", channels, format_sound_size(bytes.len())),
+            );
+            (left, right)
+        } else {
+            (String::new(), String::new())
+        };
+        if !info_left.is_empty() {
+            let (anchor, align) = layout.text_anchor(layout.info, true);
+            paint_aligned_opaque(
+                &painter,
+                anchor,
+                align,
+                &info_left,
+                FONT_BODY.bold(),
+                color,
+                theme.assets_background,
+            );
+        }
+        if !info_right.is_empty() {
+            if layout.rtl {
+                paint_aligned_opaque(
+                    &painter,
+                    Pos2::new(layout.more.right() + SPACE, layout.info.center().y),
+                    Align2::LEFT_CENTER,
+                    &info_right,
+                    FONT_BODY,
+                    color,
+                    theme.assets_background,
+                );
+            } else {
+                paint_aligned_opaque(
+                    &painter,
+                    Pos2::new(layout.more.left() - SPACE, layout.info.center().y),
+                    Align2::RIGHT_CENTER,
+                    &info_right,
+                    FONT_BODY,
+                    color,
+                    theme.assets_background,
+                );
+            }
+        }
+        let more_hit = layout.more.expand2(vec2(4.0, 2.0));
+        let more_response = ui.interact(more_hit, Id::unique("sound-more"), Sense::click());
+        if more_response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if more_response.is_pointer_button_down_on() {
+            painter.rect_filled(
+                layout.more,
+                CornerRadius::same(BUTTON_RADIUS),
+                theme.looks_light_transparent,
+            );
+        }
+        text::paint_aligned(
+            &painter,
+            layout.more.right_center(),
+            Align2::RIGHT_CENTER,
+            "More",
+            FONT_TINY,
+            theme.text_primary.gamma_multiply(0.75),
+        );
+        if more_response.clicked() {
+            if self.advanced_menu.is_some() {
+                self.advanced_menu = None;
+                release_advanced_focus(ui.ctx());
+            } else {
+                self.sync_advanced_inputs(ready.as_ref());
+                self.advanced_menu =
+                    Some(Pos2::new(layout.more.left(), layout.more.bottom() + 4.0));
+                self.advanced_menu_pass = ui.ctx().cumulative_pass_nr();
+                self.list_menu = None;
+            }
         }
     }
 
-    fn paint_time_ruler(
-        &self,
-        painter: &egui::Painter,
-        rect: Rect,
-        len: usize,
-        sample_rate: u32,
+    fn draw_name_input(
+        &mut self,
+        ui: &mut Ui,
+        layout: &Layout,
         theme: &Theme,
-    ) {
-        painter.rect_filled(rect, 0.0, theme.ui_secondary);
+        index: usize,
+        current_name: &str,
+    ) -> Option<SoundAction> {
+        let mut input_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(layout.name_input)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        input_ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let response = input_ui.add(
+            TextInput::singleline(&mut self.name_buffer, theme)
+                .width(layout.name_input.width())
+                .right_aligned(layout.rtl)
+                .id(self.name_input_id),
+        );
+        let focused = response.has_focus();
+        let escape = focused && ui.ctx().input(|input| input.key_pressed(Key::Escape));
+        if escape {
+            self.name_buffer = current_name.to_owned();
+            self.name_input_active = false;
+            response.surrender_focus();
+            return None;
+        }
+        let enter = focused && ui.ctx().input(|input| input.key_pressed(Key::Enter));
+        if enter {
+            response.surrender_focus();
+        }
+        let submit = enter || response.lost_focus();
+        self.name_input_active = focused;
+        submit.then(|| SoundAction::Rename(index, self.name_buffer.clone()))
+    }
+
+    fn draw_undo_group(
+        &mut self,
+        ui: &mut Ui,
+        layout: &Layout,
+        theme: &Theme,
+        can_undo: bool,
+        can_redo: bool,
+    ) -> Option<SoundAction> {
+        let rect = layout.undo_group;
+        let split = if layout.rtl {
+            rect.right() - UNDO_FIRST_WIDTH
+        } else {
+            rect.left() + UNDO_FIRST_WIDTH
+        };
+        let left = Rect::from_min_max(rect.min, Pos2::new(split, rect.bottom()));
+        let right = Rect::from_min_max(Pos2::new(split, rect.top()), rect.max);
+        let (first, second) = if layout.rtl {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let r1 = ui.interact(
+            first,
+            Id::unique("sound_undo"),
+            if can_undo {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let r2 = ui.interact(
+            second,
+            Id::unique("sound_redo"),
+            if can_redo {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if can_undo && r1.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if can_redo && r2.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let painter = ui.painter().clone();
+        let left_corner = CornerRadius {
+            nw: BUTTON_RADIUS,
+            ne: 0,
+            sw: BUTTON_RADIUS,
+            se: 0,
+        };
+        let right_corner = CornerRadius {
+            nw: 0,
+            ne: BUTTON_RADIUS,
+            sw: 0,
+            se: BUTTON_RADIUS,
+        };
+        let (first_corner, second_corner) = if layout.rtl {
+            (right_corner, left_corner)
+        } else {
+            (left_corner, right_corner)
+        };
+        painter.rect(
+            rect,
+            CornerRadius::same(BUTTON_RADIUS),
+            theme.ui_white,
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+        if can_undo && r1.is_pointer_button_down_on() {
+            painter.rect(
+                first,
+                first_corner,
+                theme.looks_transparent,
+                Stroke::NONE,
+                StrokeKind::Inside,
+            );
+        }
+        if can_redo && r2.is_pointer_button_down_on() {
+            painter.rect(
+                second,
+                second_corner,
+                theme.looks_transparent,
+                Stroke::NONE,
+                StrokeKind::Inside,
+            );
+        }
+        painter.rect(
+            rect,
+            CornerRadius::same(BUTTON_RADIUS),
+            Color32::TRANSPARENT,
+            Stroke::new(1.0, theme.ui_black_transparent),
+            StrokeKind::Inside,
+        );
         painter.line_segment(
-            [rect.left_bottom(), rect.right_bottom()],
+            [
+                Pos2::new(
+                    split + if layout.rtl { -0.5 } else { 0.5 },
+                    rect.top() + 1.0,
+                ),
+                Pos2::new(
+                    split + if layout.rtl { -0.5 } else { 0.5 },
+                    rect.bottom() - 1.0,
+                ),
+            ],
             Stroke::new(1.0, theme.ui_black_transparent),
         );
-        if len == 0 {
-            return;
-        }
-        let start_seconds = frame_seconds(self.view.start.floor() as usize, sample_rate);
-        let visible_seconds =
-            f64::from(rect.width()) * self.view.frames_per_pixel / f64::from(sample_rate.max(1));
-        let end_seconds = start_seconds + visible_seconds;
-        let step = nice_time_step(self.view.frames_per_pixel / f64::from(sample_rate.max(1)));
-        let first = (start_seconds / step).floor().max(0.0) as i64;
-        for tick in first.. {
-            let seconds = tick as f64 * step;
-            if seconds > end_seconds + step {
-                break;
-            }
-            let frame = seconds * f64::from(sample_rate.max(1));
-            let x = rect.left() + ((frame - self.view.start) / self.view.frames_per_pixel) as f32;
-            if x < rect.left() - 1.0 || x > rect.right() + 1.0 {
-                continue;
-            }
-            painter.line_segment(
-                [pos2(x, rect.bottom() - 5.0), pos2(x, rect.bottom())],
-                Stroke::new(1.0, theme.text_primary_transparent),
-            );
-            text::paint(
-                painter,
-                pos2(x + 3.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                format!("{seconds:.3}")
-                    .trim_end_matches('0')
-                    .trim_end_matches('.'),
-                text::SMALL,
+        let size = Vec2::new(20.0, 18.8125);
+        let offset = if layout.rtl { -0.5 } else { 0.5 };
+        for (icon, icon_rect, enabled) in [
+            (SoundIcon::Undo, first, can_undo),
+            (SoundIcon::Redo, second, can_redo),
+        ] {
+            let x = icon_rect.center().x + if icon == SoundIcon::Undo { offset } else { 0.0 };
+            self.icons.paint(
+                ui,
+                icon,
+                Rect::from_center_size(Pos2::new(x, icon_rect.center().y), size),
+                theme.looks_secondary,
+                if enabled { 1.0 } else { UNDO_DISABLED_OPACITY },
+                layout.rtl && icon_flips_in_rtl(icon),
                 false,
-                theme.text_primary_transparent,
             );
+        }
+        if r1.clicked() {
+            Some(SoundAction::Undo)
+        } else if r2.clicked() {
+            Some(SoundAction::Redo)
+        } else {
+            None
+        }
+    }
+
+    fn draw_tool_group(
+        &mut self,
+        ui: &mut Ui,
+        layout: &Layout,
+        theme: &Theme,
+        label_layouts: &[text::TextLayout],
+        has_ready: bool,
+        has_clipboard: bool,
+    ) -> Option<SoundAction> {
+        let buttons = [
+            (SoundIcon::Copy, has_ready, SoundAction::Copy),
+            (
+                SoundIcon::Paste,
+                has_ready && has_clipboard,
+                SoundAction::Paste,
+            ),
+            (SoundIcon::CopyToNew, has_ready, SoundAction::CopyToNew),
+        ];
+        let mut action = None;
+        for (i, (icon, enabled, act)) in buttons.into_iter().enumerate() {
+            let rect = layout.tool_rects[i];
+            if draw_icon_button(
+                &mut self.icons,
+                ui,
+                rect,
+                icon,
+                &label_layouts[i],
+                enabled,
+                layout.rtl && icon_flips_in_rtl(icon),
+                Id::unique(("sound_tool", i)),
+                theme,
+                TOOL_ICON_SIZE,
+            ) {
+                action = action.or(Some(act));
+            }
+        }
+        action
+    }
+
+    fn draw_delete_button(
+        &mut self,
+        ui: &mut Ui,
+        layout: &Layout,
+        theme: &Theme,
+        label_layout: &text::TextLayout,
+        enabled: bool,
+    ) -> Option<SoundAction> {
+        if draw_icon_button(
+            &mut self.icons,
+            ui,
+            layout.delete,
+            SoundIcon::Delete,
+            label_layout,
+            enabled,
+            false,
+            Id::unique("sound_delete"),
+            theme,
+            TOOL_ICON_SIZE,
+        ) {
+            Some(SoundAction::DeleteRange)
+        } else {
+            None
+        }
+    }
+
+    fn draw_play_button(
+        &mut self,
+        ui: &mut Ui,
+        layout: &Layout,
+        theme: &Theme,
+        playing: bool,
+        enabled: bool,
+    ) -> bool {
+        let rect = layout.play;
+        let response = ui.interact(rect, Id::unique("sound_play"), Sense::click());
+        if enabled && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let painter = ui.painter().clone();
+        let color = if enabled {
+            theme.looks_secondary
+        } else {
+            theme.looks_secondary.gamma_multiply(0.45)
+        };
+        painter.circle_filled(rect.center(), PLAY_BUTTON_SIZE / 2.0, color);
+        let icon = if playing {
+            SoundIcon::Stop
+        } else {
+            SoundIcon::Play
+        };
+        let icon_rect = if playing {
+            Rect::from_center_size(rect.center(), Vec2::splat(PLAY_ICON_HEIGHT))
+        } else {
+            Rect::from_center_size(rect.center(), Vec2::new(PLAY_ICON_WIDTH, PLAY_ICON_HEIGHT))
+        };
+        self.icons.paint(
+            ui,
+            icon,
+            icon_rect,
+            theme.looks_secondary,
+            if enabled { 1.0 } else { 0.45 },
+            false,
+            false,
+        );
+        enabled && response.clicked()
+    }
+
+    fn draw_effects(
+        &mut self,
+        ui: &mut Ui,
+        layout: &Layout,
+        theme: &Theme,
+        label_layouts: &[text::TextLayout],
+        has_ready: bool,
+    ) -> Option<SoundAction> {
+        let mut action = None;
+        for (i, (icon, _)) in EFFECTS.iter().enumerate() {
+            let Some(act) = effect_action(*icon) else {
+                continue;
+            };
+            let rect = layout.effect_rect(i);
+            if draw_icon_button(
+                &mut self.icons,
+                ui,
+                rect,
+                *icon,
+                &label_layouts[i],
+                has_ready,
+                layout.rtl && icon_flips_in_rtl(*icon),
+                Id::unique(("sound_effect", i)),
+                theme,
+                EFFECT_ICON_SIZE,
+            ) {
+                action = action.or(Some(act));
+            }
+        }
+        action
+    }
+
+    fn waveform_ui(
+        &mut self,
+        ui: &mut Ui,
+        layout: &Layout,
+        ready: Option<&DisplaySound>,
+        message: Option<&str>,
+        timeline: &Timeline,
+        theme: &Theme,
+    ) {
+        let inner = layout.wave_inner;
+        self.wave_width = inner.width();
+        let len = ready.map_or(0, DisplaySound::frame_count);
+        let rate = ready.map_or(1, DisplaySound::sample_rate);
+        if len > 0 {
+            self.view.clamp(len.max(1), inner.width());
+        }
+        if ui.rect_contains_pointer(layout.wave_outer) {
+            let (zoom_delta, wheel, modifiers, pointer) = ui.input(|input| {
+                (
+                    input.zoom_delta(),
+                    input.smooth_scroll_delta,
+                    input.modifiers,
+                    input.pointer.hover_pos(),
+                )
+            });
+            let mut zoom = zoom_delta as f64;
+            if !modifiers.shift && wheel.y != 0.0 {
+                zoom *= 1.001_f64.powf(f64::from(wheel.y));
+            }
+            if zoom != 1.0 && len > 0 {
+                let x = pointer.map_or(inner.center().x, |pos| pos.x);
+                let ratio = f64::from((x - inner.left()) / inner.width().max(1.0)).clamp(0.0, 1.0);
+                let anchor =
+                    self.view.start + ratio * f64::from(inner.width()) * self.view.frames_per_pixel;
+                self.view.frames_per_pixel /= zoom;
+                self.view.clamp(len.max(1), inner.width());
+                let visible = f64::from(inner.width()) * self.view.frames_per_pixel;
+                self.view.start = anchor - ratio * visible;
+                self.view.clamp(len.max(1), inner.width());
+            }
+            let horizontal = if modifiers.shift {
+                wheel.x + wheel.y
+            } else {
+                wheel.x
+            };
+            if horizontal != 0.0 && len > 0 {
+                self.view.start += f64::from(horizontal) * self.view.frames_per_pixel;
+                self.view.clamp(len.max(1), inner.width());
+            }
+            if zoom != 1.0 || horizontal != 0.0 {
+                ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
+            }
+        }
+
+        let hit_rect = layout.wave_outer.expand2(vec2(2.0, HANDLE_SIZE * 0.5));
+        let response = ui.interact(
+            hit_rect,
+            Id::unique("sound-waveform"),
+            Sense::click_and_drag(),
+        );
+        if response.secondary_clicked()
+            && let Some(pos) = response
+                .interact_pointer_pos()
+                .or_else(|| ui.ctx().pointer_interact_pos())
+        {
+            self.sync_advanced_inputs(ready);
+            self.advanced_menu = Some(pos);
+            self.advanced_menu_pass = ui.ctx().cumulative_pass_nr();
+            self.list_menu = None;
+        }
+        if let Some(handles) = self.selection_handle_rects(inner) {
+            for (handle_index, (side, handle_rect)) in handles.into_iter().enumerate() {
+                let handle_response = ui.interact(
+                    handle_rect,
+                    Id::unique(("sound-handle", handle_index)),
+                    Sense::click_and_drag(),
+                );
+                if handle_response.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if handle_response.drag_started() {
+                    self.drag = Some(match side {
+                        WaveSide::Start => DragMode::StartEdge,
+                        WaveSide::End => DragMode::EndEdge,
+                    });
+                }
+                if handle_response.dragged()
+                    && let Some(pos) = handle_response.interact_pointer_pos()
+                {
+                    self.apply_drag_position(inner, len, rate, timeline, pos);
+                }
+                if handle_response.drag_stopped() {
+                    let pos = handle_response
+                        .interact_pointer_pos()
+                        .or_else(|| ui.input(|input| input.pointer.latest_pos()));
+                    if let Some(pos) = pos {
+                        self.apply_drag_position(inner, len, rate, timeline, pos);
+                    }
+                    self.drag = None;
+                }
+            }
+        }
+        let pointer_frame = |pos: Pos2, panel: &SoundPanel| {
+            let frame = panel.frame_at_x(inner, pos.x, len);
+            panel.snap_frame(frame, rate, timeline, len)
+        };
+        if response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+            && self.handle_hit(inner, pos).is_none()
+        {
+            let frame = pointer_frame(pos, self);
+            self.cursor = frame;
+            self.selection = None;
+        }
+        if response.drag_started()
+            && let Some(pos) = ui.input(|input| input.pointer.press_origin())
+        {
+            let frame = pointer_frame(pos, self);
+            let mode = if let Some(side) = self.handle_hit(inner, pos) {
+                match side {
+                    WaveSide::Start => Some(DragMode::StartEdge),
+                    WaveSide::End => Some(DragMode::EndEdge),
+                }
+            } else if inner.contains(pos) {
+                Some(DragMode::Select)
+            } else {
+                None
+            };
+            if let Some(mode) = mode {
+                self.drag = Some(mode);
+                self.drag_anchor = frame;
+                if mode == DragMode::Select {
+                    self.selection = Some((frame, frame));
+                    self.cursor = frame;
+                }
+            }
+        }
+        if response.dragged()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            self.apply_drag_position(inner, len, rate, timeline, pos);
+        }
+        if response.drag_stopped() {
+            let pos = response
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|input| input.pointer.latest_pos()));
+            if let Some(pos) = pos {
+                self.apply_drag_position(inner, len, rate, timeline, pos);
+            }
+            if let Some((start, end)) = self.selection
+                && start == end
+            {
+                self.selection = None;
+            }
+            self.drag = None;
+        }
+        if let Some(pos) = ui.input(|input| input.pointer.hover_pos())
+            && (self.handle_hit(inner, pos).is_some() || inner.contains(pos))
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let playhead = self.preview.position();
+        self.paint_waveform(ui, layout, ready, playhead, message, timeline, theme);
+    }
+
+    fn selection_handle_rects(&self, inner: Rect) -> Option<[(WaveSide, Rect); 4]> {
+        let (start, end) = self.selection?;
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let x0 =
+            inner.left() + ((start as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
+        let x1 =
+            inner.left() + ((end as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
+        let top = inner.top() + TOP_HANDLE_OFFSET_Y;
+        let bottom = inner.bottom() + BOTTOM_HANDLE_OFFSET_Y;
+        Some([
+            (
+                WaveSide::Start,
+                Rect::from_min_size(
+                    Pos2::new(x0 + LEFT_HANDLE_OFFSET_X, top),
+                    Vec2::splat(HANDLE_SIZE),
+                ),
+            ),
+            (
+                WaveSide::Start,
+                Rect::from_min_size(
+                    Pos2::new(x0 + LEFT_HANDLE_OFFSET_X, bottom),
+                    Vec2::splat(HANDLE_SIZE),
+                ),
+            ),
+            (
+                WaveSide::End,
+                Rect::from_min_size(
+                    Pos2::new(x1 + RIGHT_HANDLE_OFFSET_X, top),
+                    Vec2::splat(HANDLE_SIZE),
+                ),
+            ),
+            (
+                WaveSide::End,
+                Rect::from_min_size(
+                    Pos2::new(x1 + RIGHT_HANDLE_OFFSET_X, bottom),
+                    Vec2::splat(HANDLE_SIZE),
+                ),
+            ),
+        ])
+    }
+
+    fn handle_hit(&self, inner: Rect, pos: Pos2) -> Option<WaveSide> {
+        let (start, end) = self.selection?;
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let x0 =
+            inner.left() + ((start as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
+        let x1 =
+            inner.left() + ((end as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
+        let top = inner.top() + TOP_HANDLE_OFFSET_Y;
+        let bottom = inner.bottom() + BOTTOM_HANDLE_OFFSET_Y;
+        let left_line = Rect::from_min_max(
+            Pos2::new(x0 - 1.0, inner.top()),
+            Pos2::new(x0 + 1.0, inner.bottom()),
+        );
+        let right_line = Rect::from_min_max(
+            Pos2::new(x1 - 1.0, inner.top()),
+            Pos2::new(x1 + 1.0, inner.bottom()),
+        );
+        let left_top = Rect::from_min_size(
+            Pos2::new(x0 + LEFT_HANDLE_OFFSET_X, top),
+            Vec2::splat(HANDLE_SIZE),
+        );
+        let left_bottom = Rect::from_min_size(
+            Pos2::new(x0 + LEFT_HANDLE_OFFSET_X, bottom),
+            Vec2::splat(HANDLE_SIZE),
+        );
+        let right_top = Rect::from_min_size(
+            Pos2::new(x1 + RIGHT_HANDLE_OFFSET_X, top),
+            Vec2::splat(HANDLE_SIZE),
+        );
+        let right_bottom = Rect::from_min_size(
+            Pos2::new(x1 + RIGHT_HANDLE_OFFSET_X, bottom),
+            Vec2::splat(HANDLE_SIZE),
+        );
+        if left_line.contains(pos) || left_top.contains(pos) || left_bottom.contains(pos) {
+            Some(WaveSide::Start)
+        } else if right_line.contains(pos) || right_top.contains(pos) || right_bottom.contains(pos)
+        {
+            Some(WaveSide::End)
+        } else {
+            None
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_waveform(
+        &mut self,
+        ui: &Ui,
+        layout: &Layout,
+        ready: Option<&DisplaySound>,
+        playhead: Option<f64>,
+        message: Option<&str>,
+        timeline: &Timeline,
+        theme: &Theme,
+    ) {
+        let painter = ui.painter().clone();
+        let wave_bg = blend_over(
+            theme.assets_background,
+            WAVEFORM_BG_TINT,
+            WAVEFORM_BG_OPACITY,
+        );
+        let [r, g, b, a] = theme.ui_black_transparent.to_srgba_unmultiplied();
+        let wave_border = blend_over_floor(
+            wave_bg,
+            Color32::from_rgb(r, g, b),
+            (f32::from(a) / 255.0).max(WAVEFORM_BG_OPACITY),
+        );
+        painter.rect(
+            layout.wave_outer,
+            CornerRadius::same(WAVEFORM_RADIUS),
+            wave_bg,
+            Stroke::new(1.0, wave_border),
+            StrokeKind::Inside,
+        );
+        let inner = layout.wave_inner;
+        if let Some(ready) = ready {
+            let len = ready.frame_count();
+            let columns = inner.width().floor().max(1.0) as usize;
+            if len > 0 {
+                let start = self.view.start.floor().max(0.0) as usize;
+                let end = (self.view.start + f64::from(inner.width()) * self.view.frames_per_pixel)
+                    .ceil()
+                    .max(0.0) as usize;
+                if let Some(window) = ready.waveform_window(start, end.min(len), columns) {
+                    paint_waveform_window(&painter, inner, &window);
+                }
+            }
+            if self.show_beat_ruler {
+                self.paint_beat_ruler(
+                    &painter.with_clip_rect(inner),
+                    inner,
+                    ready.sample_rate(),
+                    timeline,
+                    theme,
+                );
+            }
+            if let Some((start, end)) = self.normalized_selection(len) {
+                let x0 = inner.left()
+                    + ((start as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
+                let x1 = inner.left()
+                    + ((end as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
+                let clipped = painter.with_clip_rect(inner);
+                let selection = Color32::from_rgba_unmultiplied(
+                    theme.looks_secondary.r(),
+                    theme.looks_secondary.g(),
+                    theme.looks_secondary.b(),
+                    SELECTION_ALPHA,
+                );
+                clipped.rect_filled(
+                    Rect::from_min_max(Pos2::new(x0, inner.top()), Pos2::new(x1, inner.bottom())),
+                    0.0,
+                    selection,
+                );
+                clipped.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(x0 - 1.0, inner.top()),
+                        Pos2::new(x0 + 1.0, inner.bottom()),
+                    ),
+                    0.0,
+                    theme.looks_secondary,
+                );
+                clipped.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(x1 - 1.0, inner.top()),
+                        Pos2::new(x1 + 1.0, inner.bottom()),
+                    ),
+                    0.0,
+                    theme.looks_secondary,
+                );
+                let top_y = inner.top() + TOP_HANDLE_OFFSET_Y;
+                let bottom_y = inner.bottom() + BOTTOM_HANDLE_OFFSET_Y;
+                let accent = theme.looks_secondary;
+                self.icons.paint(
+                    ui,
+                    SoundIcon::Handle,
+                    Rect::from_min_size(
+                        Pos2::new(x0 + LEFT_HANDLE_OFFSET_X, top_y),
+                        Vec2::splat(HANDLE_SIZE),
+                    ),
+                    accent,
+                    1.0,
+                    false,
+                    true,
+                );
+                self.icons.paint(
+                    ui,
+                    SoundIcon::Handle,
+                    Rect::from_min_size(
+                        Pos2::new(x0 + LEFT_HANDLE_OFFSET_X, bottom_y),
+                        Vec2::splat(HANDLE_SIZE),
+                    ),
+                    accent,
+                    1.0,
+                    false,
+                    false,
+                );
+                self.icons.paint(
+                    ui,
+                    SoundIcon::Handle,
+                    Rect::from_min_size(
+                        Pos2::new(x1 + RIGHT_HANDLE_OFFSET_X, top_y),
+                        Vec2::splat(HANDLE_SIZE),
+                    ),
+                    accent,
+                    1.0,
+                    true,
+                    true,
+                );
+                self.icons.paint(
+                    ui,
+                    SoundIcon::Handle,
+                    Rect::from_min_size(
+                        Pos2::new(x1 + RIGHT_HANDLE_OFFSET_X, bottom_y),
+                        Vec2::splat(HANDLE_SIZE),
+                    ),
+                    accent,
+                    1.0,
+                    true,
+                    false,
+                );
+            }
+            if let Some(seconds) = playhead {
+                let frame = seconds * f64::from(ready.sample_rate().max(1));
+                let x =
+                    inner.left() + ((frame - self.view.start) / self.view.frames_per_pixel) as f32;
+                if x >= inner.left() && x <= inner.right() {
+                    painter.with_clip_rect(inner).rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(x, inner.top()),
+                            Pos2::new(x + 1.0, inner.bottom()),
+                        ),
+                        0.0,
+                        theme.looks_secondary,
+                    );
+                }
+            }
+        }
+        if let Some(message) = message {
+            if ready.is_none() {
+                text::paint_aligned(
+                    &painter,
+                    inner.center(),
+                    Align2::CENTER_CENTER,
+                    message,
+                    FONT_BODY,
+                    theme.text_primary_transparent,
+                );
+            } else {
+                text::paint_aligned(
+                    &painter.with_clip_rect(inner),
+                    Pos2::new(inner.center().x, inner.top() + 16.0),
+                    Align2::CENTER_CENTER,
+                    message,
+                    FONT_TINY,
+                    theme.text_primary_transparent,
+                );
+            }
         }
     }
 
@@ -3541,11 +5002,6 @@ impl SoundPanel {
         timeline: &Timeline,
         theme: &Theme,
     ) {
-        painter.rect_filled(rect, 0.0, theme.ui_tertiary);
-        painter.line_segment(
-            [rect.left_bottom(), rect.right_bottom()],
-            Stroke::new(1.0, theme.ui_black_transparent),
-        );
         if timeline.bpm <= 0.0 || !timeline.bpm.is_finite() {
             return;
         }
@@ -3570,16 +5026,15 @@ impl SoundPanel {
             }
             painter.line_segment(
                 [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                Stroke::new(1.0, theme.sound_primary.gamma_multiply(0.65)),
+                Stroke::new(1.0, theme.looks_secondary.gamma_multiply(0.55)),
             );
-            text::paint(
+            text::paint_aligned(
                 painter,
-                pos2(x + 2.0, rect.center().y),
+                pos2(x + 2.0, rect.top() + 8.0),
                 Align2::LEFT_CENTER,
-                &format!("{beat:.0}"),
-                text::SMALL,
-                false,
-                theme.text_primary_transparent,
+                format!("{beat:.0}"),
+                FONT_TINY,
+                theme.text_primary,
             );
         }
     }
@@ -3606,7 +5061,7 @@ impl SoundPanel {
         len: usize,
         sample_rate: u32,
         timeline: &Timeline,
-        pos: egui::Pos2,
+        pos: Pos2,
     ) {
         let Some(mode) = self.drag else {
             return;
@@ -3638,884 +5093,558 @@ impl SoundPanel {
         }
     }
 
-    fn paint_waveform(
-        &self,
-        painter: &egui::Painter,
-        rect: Rect,
-        ready: &DisplaySound,
-        playhead: Option<f64>,
-        theme: &Theme,
-    ) {
-        let wave_bg = blend_over(theme.assets_background, theme.sound_primary, 0.15);
-        painter.rect(
-            rect,
-            5.0,
-            wave_bg,
-            Stroke::new(1.0, theme.ui_black_transparent),
-            StrokeKind::Inside,
-        );
-        let len = ready.frame_count();
-        if len == 0 {
-            return;
-        }
-        if let Some((start, end)) = self.normalized_selection(len) {
-            let x0 = rect.left()
-                + ((start as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
-            let x1 =
-                rect.left() + ((end as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
-            let selection = Rect::from_min_max(
-                pos2(x0.max(rect.left()), rect.top()),
-                pos2(x1.min(rect.right()), rect.bottom()),
-            );
-            if selection.width() > 0.0 {
-                painter.rect_filled(
-                    selection,
-                    0.0,
-                    Color32::from_rgba_unmultiplied(
-                        theme.looks_secondary.r(),
-                        theme.looks_secondary.g(),
-                        theme.looks_secondary.b(),
-                        128,
-                    ),
-                );
-            }
-        }
+    fn sync_range_texts(&mut self, len: usize, rate: u32) {
+        let (start, end) = self.normalized_selection(len).unwrap_or((0, len));
+        self.range_start_text = format!("{:.2}", frame_seconds(start, rate));
+        self.range_end_text = format!("{:.2}", frame_seconds(end, rate));
+        self.range_length_text = format!("{:.2}", frame_seconds(end.saturating_sub(start), rate));
+    }
 
-        let channels = ready.channel_count();
-        let lane_h = rect.height() / channels as f32;
-        let width = rect.width().floor().max(1.0) as usize;
-        if self.view.frames_per_pixel <= 1.0
-            && let Some(clip) = ready.clip()
-        {
-            let start = self.view.start.floor().max(0.0) as usize;
-            let end = (self.view.start + f64::from(rect.width()) * self.view.frames_per_pixel)
-                .ceil() as usize;
-            for channel in 0..channels {
-                let center = rect.top() + lane_h * (channel as f32 + 0.5);
-                let half = lane_h * 0.42;
-                if let Some(samples) = clip.channel(channel) {
-                    let end = end.min(samples.len());
-                    let mut points = Vec::new();
-                    for (offset, sample) in samples
-                        .get(start..end)
-                        .unwrap_or_default()
-                        .iter()
-                        .enumerate()
-                    {
-                        let frame = start + offset;
-                        let x = rect.left()
-                            + ((frame as f64 - self.view.start) / self.view.frames_per_pixel)
-                                as f32;
-                        let sample = sample.clamp(-1.0, 1.0);
-                        points.push(pos2(x, center - sample * half));
-                    }
-                    if points.len() >= 2 {
-                        painter.add(egui::Shape::line(
-                            points,
-                            Stroke::new(1.0, theme.sound_tertiary),
-                        ));
-                    }
-                }
-            }
+    fn sync_advanced_inputs(&mut self, ready: Option<&DisplaySound>) {
+        self.gain_text = format!("{:.1}", self.gain_db);
+        self.left_gain_text = format!("{:.1}", self.left_gain_db);
+        self.right_gain_text = format!("{:.1}", self.right_gain_db);
+        self.speed_text = format!("{:.2}", self.speed_factor);
+        self.silence_text = format!("{:.2}", self.insert_silence_seconds);
+        if let Some(ready) = ready {
+            self.sync_range_texts(ready.frame_count(), ready.sample_rate());
         } else {
-            let start = self.view.start.floor().max(0.0) as usize;
-            let end = (self.view.start + f64::from(rect.width()) * self.view.frames_per_pixel)
-                .ceil() as usize;
-            if let Some(window) = ready.waveform_window(start, end, width) {
-                for (channel, peaks) in window.channels.iter().enumerate().take(channels) {
-                    let center = rect.top() + lane_h * (channel as f32 + 0.5);
-                    let half = lane_h * 0.42;
-                    painter.line_segment(
-                        [pos2(rect.left(), center), pos2(rect.right(), center)],
-                        Stroke::new(1.0, theme.ui_black_transparent),
-                    );
-                    for (column, peak) in peaks.iter().enumerate() {
-                        let x = rect.left() + column as f32 + 0.5;
-                        let min = peak.min.clamp(-1.0, 1.0);
-                        let max = peak.max.clamp(-1.0, 1.0);
-                        let top = center - max * half;
-                        let bottom = (center - min * half).max(top + 0.7);
-                        painter.line_segment(
-                            [pos2(x, top), pos2(x, bottom)],
-                            Stroke::new(1.0, theme.sound_tertiary),
-                        );
-                    }
-                }
-            }
+            self.range_start_text = "0.00".to_owned();
+            self.range_end_text = "0.00".to_owned();
+            self.range_length_text = "0.00".to_owned();
         }
-        for channel in 1..channels {
-            let y = rect.top() + lane_h * channel as f32;
-            painter.line_segment(
-                [pos2(rect.left(), y), pos2(rect.right(), y)],
-                Stroke::new(1.0, theme.ui_black_transparent),
-            );
-        }
+    }
 
-        let cursor_x = rect.left()
-            + ((self.cursor as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
-        if cursor_x >= rect.left() && cursor_x <= rect.right() {
-            painter.line_segment(
-                [pos2(cursor_x, rect.top()), pos2(cursor_x, rect.bottom())],
-                Stroke::new(1.0, theme.text_primary),
-            );
-        }
-        if let Some(seconds) = playhead {
-            let frame = seconds * f64::from(ready.sample_rate().max(1));
-            let x = rect.left() + ((frame - self.view.start) / self.view.frames_per_pixel) as f32;
-            if x >= rect.left() && x <= rect.right() {
-                painter.line_segment(
-                    [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                    Stroke::new(1.5, theme.error_primary),
+    fn apply_range_field(&mut self, field: RangeField, len: usize, rate: u32, timeline: &Timeline) {
+        let duration = frame_seconds(len, rate);
+        let (current_start, current_end) = self.normalized_selection(len).unwrap_or((0, len));
+        let current_start_s = frame_seconds(current_start, rate);
+        let current_end_s = frame_seconds(current_end, rate);
+        let parse =
+            |text: &str, fallback: f64| parse_number(text).unwrap_or(fallback).clamp(0.0, duration);
+        let (mut start_s, mut end_s) = match field {
+            RangeField::Start => {
+                let start = parse(&self.range_start_text, current_start_s);
+                (start, start + (current_end_s - current_start_s).max(0.0))
+            }
+            RangeField::End => (current_start_s, parse(&self.range_end_text, current_end_s)),
+            RangeField::Length => {
+                let length = parse(
+                    &self.range_length_text,
+                    (current_end_s - current_start_s).max(0.0),
                 );
+                (current_start_s, current_start_s + length)
             }
+        };
+        if end_s < start_s {
+            std::mem::swap(&mut start_s, &mut end_s);
         }
+        let mut start_frame = seconds_frame(start_s, rate, len);
+        let mut end_frame = seconds_frame(end_s, rate, len);
+        start_frame = self.snap_frame(start_frame, rate, timeline, len);
+        end_frame = self.snap_frame(end_frame, rate, timeline, len);
+        if end_frame < start_frame {
+            std::mem::swap(&mut start_frame, &mut end_frame);
+        }
+        self.selection = Some((start_frame, end_frame));
+        self.cursor = start_frame;
+        self.sync_range_texts(len, rate);
     }
 
-    fn waveform_ui(
-        &mut self,
-        ui: &mut Ui,
-        rect: Rect,
-        ready: &DisplaySound,
-        timeline: &Timeline,
-        theme: &Theme,
-    ) {
-        let len = ready.frame_count();
-        let rate = ready.sample_rate();
-        if len > 0 && self.view.sound.is_none() {
-            self.view.fit(len, rect.width());
-        }
-        self.view.clamp(len.max(1), rect.width());
-
-        if ui.rect_contains_pointer(rect) {
-            let (zoom_delta, wheel, modifiers, pointer) = ui.input(|input| {
-                (
-                    input.zoom_delta(),
-                    input.smooth_scroll_delta,
-                    input.modifiers,
-                    input.pointer.hover_pos(),
-                )
-            });
-            let mut zoom = zoom_delta as f64;
-            if !modifiers.shift && wheel.y != 0.0 {
-                zoom *= 1.001_f64.powf(f64::from(wheel.y));
-            }
-            if zoom != 1.0 {
-                let x = pointer.map_or(rect.center().x, |pos| pos.x);
-                let ratio = f64::from((x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-                let anchor =
-                    self.view.start + ratio * f64::from(rect.width()) * self.view.frames_per_pixel;
-                self.view.frames_per_pixel /= zoom;
-                self.view.clamp(len.max(1), rect.width());
-                let visible = f64::from(rect.width()) * self.view.frames_per_pixel;
-                self.view.start = anchor - ratio * visible;
-                self.view.clamp(len.max(1), rect.width());
-            }
-            let horizontal = if modifiers.shift {
-                wheel.x + wheel.y
-            } else {
-                wheel.x
-            };
-            if horizontal != 0.0 {
-                self.view.start += f64::from(horizontal) * self.view.frames_per_pixel;
-                self.view.clamp(len.max(1), rect.width());
-            }
-            if zoom != 1.0 || horizontal != 0.0 {
-                ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
-            }
-        }
-
-        let response = ui.allocate_rect(rect, Sense::click_and_drag());
-        let pointer_frame = |pos: egui::Pos2, panel: &SoundPanel| {
-            let frame = panel.frame_at_x(rect, pos.x, len);
-            panel.snap_frame(frame, rate, timeline, len)
-        };
-        if response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let frame = pointer_frame(pos, self);
-            self.cursor = frame;
-            self.selection = None;
-        }
-        if response.drag_started()
-            && let Some(pos) = ui.input(|input| input.pointer.press_origin())
-        {
-            let frame = pointer_frame(pos, self);
-            let mut mode = DragMode::Select;
-            if let Some((start, end)) = self.normalized_selection(len) {
-                let start_x = rect.left()
-                    + ((start as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
-                let end_x = rect.left()
-                    + ((end as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
-                if (pos.x - start_x).abs() <= 6.0 {
-                    mode = DragMode::StartEdge;
-                } else if (pos.x - end_x).abs() <= 6.0 {
-                    mode = DragMode::EndEdge;
-                }
-            }
-            self.drag = Some(mode);
-            self.drag_anchor = frame;
-            if mode == DragMode::Select {
-                self.selection = Some((frame, frame));
-                self.cursor = frame;
-            }
-        }
-        if response.dragged()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            self.apply_drag_position(rect, len, rate, timeline, pos);
-        }
-        if response.drag_stopped() {
-            let pos = response
-                .interact_pointer_pos()
-                .or_else(|| ui.input(|input| input.pointer.latest_pos()));
-            if let Some(pos) = pos {
-                self.apply_drag_position(rect, len, rate, timeline, pos);
-            }
-            if let Some((start, end)) = self.selection
-                && start == end
-            {
-                self.selection = None;
-            }
-            self.drag = None;
-        }
+    fn fit_selection(&mut self, len: usize, width: f32) {
         if let Some((start, end)) = self.normalized_selection(len) {
-            let start_x = rect.left()
-                + ((start as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
-            let end_x =
-                rect.left() + ((end as f64 - self.view.start) / self.view.frames_per_pixel) as f32;
-            if let Some(pos) = ui.input(|input| input.pointer.hover_pos())
-                && ((pos.x - start_x).abs() <= 6.0 || (pos.x - end_x).abs() <= 6.0)
-            {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-            }
-            let _ = PointerButton::Primary;
+            let width = width.max(1.0);
+            let span = (end - start).max(1) as f64;
+            self.view.frames_per_pixel = (span / f64::from(width)).max(MIN_FRAMES_PER_PIXEL);
+            let visible = f64::from(width) * self.view.frames_per_pixel;
+            self.view.start = start as f64 - (visible - span) / 2.0;
+            self.view.clamp(len, width);
         }
-
-        let playhead = self.preview.position();
-        self.paint_waveform(ui.painter(), rect, ready, playhead, theme);
     }
 
-    fn editor_ui(
-        &mut self,
-        ui: &mut Ui,
-        rect: Rect,
-        ctx: &mut PanelContext,
-        actions: &mut Vec<SoundAction>,
-    ) {
-        ui.painter()
-            .rect_filled(rect, 0.0, ctx.theme.assets_background);
-        let Some(index) = self.selected else {
-            text::paint(
-                ui.painter(),
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "Choose a sound from the list",
-                text::NORMAL,
-                false,
-                ctx.theme.text_primary_transparent,
-            );
-            return;
-        };
-        let Some((name, file)) = ctx
-            .document
-            .project()
-            .sounds
-            .get(index)
-            .map(|sound| (sound.name.clone(), sound.file.clone()))
-        else {
-            text::paint(
-                ui.painter(),
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "No sounds",
-                text::NORMAL,
-                false,
-                ctx.theme.text_primary_transparent,
-            );
-            return;
-        };
-        let view_key = (index, ctx.document_generation, file.clone());
-        if self.view.sound.as_ref() != Some(&view_key) {
-            self.view.sound = Some(view_key);
-            self.cursor = 0;
-            self.selection = None;
-            self.view.frames_per_pixel = 128.0;
-            self.view.start = 0.0;
+    fn show_simple_menu(
+        ui: &Ui,
+        id: Id,
+        pos: Pos2,
+        items: &[MenuItem],
+        theme: &Theme,
+        open_pass: u64,
+    ) -> (Option<usize>, bool) {
+        if items.is_empty() {
+            return (None, false);
         }
-
-        let Some(sound) = ctx.document.project().sounds.get(index) else {
-            return;
+        let ctx = ui.ctx().clone();
+        let layouts: Vec<text::TextLayout> = items
+            .iter()
+            .map(|item| {
+                text::layout(
+                    &ctx,
+                    &item.label,
+                    MENU_FONT,
+                    Overflow::Ellipsis(250.0 - 2.0 * MENU_ITEM_PAD_X),
+                )
+            })
+            .collect();
+        let text_width = layouts
+            .iter()
+            .map(|layout| layout.size.x)
+            .fold(0.0_f32, f32::max);
+        let width = (text_width + 2.0 * MENU_ITEM_PAD_X).max(MENU_MIN_WIDTH - 2.0);
+        let heights: Vec<f32> = items
+            .iter()
+            .zip(&layouts)
+            .map(|(item, layout)| {
+                layout.size.y + 2.0 * MENU_ITEM_PAD_Y + f32::from(u8::from(item.bordered))
+            })
+            .collect();
+        let height = heights.iter().sum::<f32>() + 2.0 * (MENU_PADDING + 1.0);
+        let screen = ctx.content_rect();
+        let x = pos
+            .x
+            .min((screen.right() - width - 4.0).max(screen.left() + 4.0))
+            .max(screen.left() + 4.0);
+        let y = if pos.y + height > screen.bottom() {
+            (pos.y - height).max(screen.top())
+        } else {
+            pos.y.max(screen.top())
         };
-        let ready = self.display_for(index, sound);
-        let current_ready = self.current_ready_for(index, sound);
-        let message = self.cache_message(index, sound);
-        let has_selection = current_ready.as_ref().is_some_and(|ready| {
-            self.normalized_selection(ready.clip.frame_count())
-                .is_some()
-        });
-        if let Some(ready) = &ready
-            && self.view.frames_per_pixel == 128.0
-            && self.view.start == 0.0
-        {
-            let wave_width = (rect.width() - 12.0).max(1.0);
-            self.view.fit(ready.frame_count(), wave_width);
-        }
-
-        let name_width = (rect.width() * 0.32).clamp(80.0, 140.0);
-        let toolbar_widths = [
-            text::width(ui.ctx(), "Sound", text::NORMAL, false),
-            name_width + 8.0,
-            62.0 + 16.0,
-            icon_button_width(ui.ctx(), "Copy")
-                + icon_button_width(ui.ctx(), "Paste")
-                + icon_button_width(ui.ctx(), "Copy to New"),
-            16.0 + icon_button_width(ui.ctx(), "Delete"),
-            themed_button_width(ui.ctx(), "More"),
-        ];
-        let toolbar_rows = wrapped_rows(rect.width(), 12.0, &toolbar_widths, 6.0);
-        let toolbar_h = 7.0 + toolbar_rows as f32 * 44.0 + (toolbar_rows - 1) as f32 * 6.0 + 7.0;
-        let toolbar =
-            Rect::from_min_size(rect.min, vec2(rect.width(), toolbar_h.min(rect.height())));
-        ui.painter()
-            .rect_filled(toolbar, 0.0, ctx.theme.assets_background);
-        ui.scope_builder(UiBuilder::new().max_rect(toolbar), |ui| {
-            ui.add_space(7.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(12.0);
-                self.themed_label(ui, ctx.theme, "Sound");
-                let (name_rect, name_response) =
-                    ui.allocate_exact_size(vec2(name_width, 32.0), Sense::click());
-                ui.painter().rect(
-                    name_rect,
-                    4.0,
-                    ctx.theme.input_background,
-                    Stroke::new(1.0, ctx.theme.ui_black_transparent),
+        let mut selected = None;
+        let area = egui::Area::new(id.with("area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(x.round(), y.round()))
+            .show(&ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+                let painter = ui.painter().clone();
+                painter.rect_filled(
+                    rect.expand(3.0),
+                    CornerRadius::same(7),
+                    theme.shadow.gamma_multiply(0.35),
+                );
+                painter.rect(
+                    rect,
+                    CornerRadius::same(4),
+                    theme.ui_white,
+                    Stroke::new(1.0, theme.ui_black_transparent),
                     StrokeKind::Inside,
                 );
-                if self.rename_index == Some(index) {
-                    let edit = ui.put(
-                        name_rect.shrink2(vec2(5.0, 2.0)),
-                        egui::TextEdit::singleline(&mut self.rename_text)
-                            .desired_width(name_rect.width() - 10.0)
-                            .frame(egui::Frame::NONE),
+                let mut cursor_y = rect.top() + MENU_PADDING + 1.0;
+                for (index, (item, layout)) in items.iter().zip(&layouts).enumerate() {
+                    let item_height = heights[index];
+                    let item_rect = Rect::from_min_size(
+                        pos2(rect.left() + 1.0, cursor_y),
+                        vec2(width - 2.0, item_height),
                     );
-                    if edit.lost_focus() || ui.input(|input| input.key_pressed(Key::Enter)) {
-                        actions.push(SoundAction::Rename(index));
-                    }
-                } else {
-                    text::paint(
-                        &ui.painter()
-                            .with_clip_rect(name_rect.shrink2(vec2(6.0, 0.0))),
-                        pos2(name_rect.left() + 6.0, name_rect.center().y),
-                        Align2::LEFT_CENTER,
-                        &name,
-                        text::NORMAL,
-                        false,
-                        ctx.theme.text_primary,
-                    );
-                    if name_response.double_clicked() {
-                        self.rename_index = Some(index);
-                        self.rename_text = name.clone();
-                    }
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    if self.small_icon_button(
-                        ui,
-                        ctx.theme,
-                        SoundIcon::Undo,
-                        "Undo",
-                        ctx.document.can_undo(),
-                    ) {
-                        ctx.document.undo();
-                    }
-                    if self.small_icon_button(
-                        ui,
-                        ctx.theme,
-                        SoundIcon::Redo,
-                        "Redo",
-                        ctx.document.can_redo(),
-                    ) {
-                        ctx.document.redo();
-                    }
-                });
-                ui.add_space(16.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    for (icon, label, action, enabled) in [
-                        (
-                            SoundIcon::Copy,
-                            "Copy",
-                            SoundAction::Copy,
-                            current_ready.is_some(),
-                        ),
-                        (
-                            SoundIcon::Paste,
-                            "Paste",
-                            SoundAction::Paste,
-                            current_ready.is_some() && self.clipboard.is_some(),
-                        ),
-                        (
-                            SoundIcon::CopyToNew,
-                            "Copy to New",
-                            SoundAction::CopyToNew,
-                            current_ready.is_some(),
-                        ),
-                    ] {
-                        if self.icon_button(ui, ctx.theme, icon, label, enabled) {
-                            actions.push(action);
-                        }
-                    }
-                });
-                ui.add_space(16.0);
-                if self.icon_button(ui, ctx.theme, SoundIcon::Delete, "Delete", has_selection) {
-                    actions.push(SoundAction::DeleteRange);
-                }
-                let (more_clicked, more_rect) = self.themed_button(ui, ctx.theme, "More", true);
-                if more_clicked {
-                    self.more_open = !self.more_open;
-                }
-                if self.more_open {
-                    let mut close_more = false;
-                    let area = egui::Area::new(egui::Id::unique("sound-more-menu"))
-                        .fixed_pos(pos2(more_rect.left(), more_rect.bottom() + 4.0))
-                        .constrain(true)
-                        .order(egui::Order::Foreground)
-                        .show(ui.ctx(), |ui| {
-                            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                ui.set_min_width(190.0);
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        self.themed_label(ui, ctx.theme, "Silence length");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.insert_silence_seconds)
-                                                .speed(0.05)
-                                                .range(0.0..=600.0)
-                                                .suffix("s"),
-                                        );
-                                        if self.themed_button(ui, ctx.theme, "Insert", true).0 {
-                                            actions.push(SoundAction::InsertSilence);
-                                            close_more = true;
-                                        }
-                                    });
-                                    ui.horizontal(|ui| {
-                                        self.themed_label(ui, ctx.theme, "Volume");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.gain_db)
-                                                .speed(0.1)
-                                                .range(-120.0..=60.0)
-                                                .suffix("dB"),
-                                        );
-                                        if self.themed_button(ui, ctx.theme, "Apply", true).0 {
-                                            actions.push(SoundAction::Gain);
-                                            close_more = true;
-                                        }
-                                    });
-                                    for (label, act) in [
-                                        ("Trim", SoundAction::Trim),
-                                        ("Cut", SoundAction::Cut),
-                                        ("Mute", SoundAction::Silence),
-                                        ("Normalize", SoundAction::Normalize),
-                                        ("Swap channels", SoundAction::SwapChannels),
-                                    ] {
-                                        ui.horizontal(|ui| {
-                                            if self.themed_button(ui, ctx.theme, label, true).0 {
-                                                actions.push(act);
-                                                close_more = true;
-                                            }
-                                        });
-                                    }
-                                    ui.horizontal(|ui| {
-                                        self.themed_label(ui, ctx.theme, "Left");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.left_gain_db)
-                                                .speed(0.1)
-                                                .range(-120.0..=60.0)
-                                                .suffix("dB"),
-                                        );
-                                        self.themed_label(ui, ctx.theme, "Right");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.right_gain_db)
-                                                .speed(0.1)
-                                                .range(-120.0..=60.0)
-                                                .suffix("dB"),
-                                        );
-                                        if self
-                                            .themed_button(
-                                                ui,
-                                                ctx.theme,
-                                                "Apply channel volume",
-                                                true,
-                                            )
-                                            .0
-                                        {
-                                            actions.push(SoundAction::ChannelGain);
-                                            close_more = true;
-                                        }
-                                    });
-                                    ui.horizontal(|ui| {
-                                        self.themed_label(ui, ctx.theme, "Speed");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.speed_factor)
-                                                .speed(0.01)
-                                                .range(0.05..=20.0)
-                                                .suffix("\u{00d7}"),
-                                        );
-                                        if self.themed_button(ui, ctx.theme, "Apply", true).0 {
-                                            actions.push(SoundAction::Speed);
-                                            close_more = true;
-                                        }
-                                    });
-                                });
-                            });
-                        });
-                    let outside_click = ui.input(|input| {
-                        input.pointer.primary_pressed()
-                            && input.pointer.hover_pos().is_some_and(|pos| {
-                                !area.response.rect.contains(pos) && !more_rect.contains(pos)
-                            })
-                    });
-                    if close_more || outside_click {
-                        self.more_open = false;
-                    }
-                }
-            });
-        });
-
-        let (info_left, info_right) = if let Some(message) = message.clone() {
-            (message, String::new())
-        } else {
-            ready
-                .as_ref()
-                .map_or((String::new(), String::new()), |ready| {
-                    let len = ready.frame_count();
-                    let duration = ready.duration_seconds();
-                    let (trim_start, trim_end) =
-                        self.normalized_selection(len)
-                            .map_or((None, None), |(start, end)| {
-                                (
-                                    Some(start as f64 / len.max(1) as f64),
-                                    Some(end as f64 / len.max(1) as f64),
-                                )
-                            });
-                    let left = format_duration_reference(
-                        self.preview.position(),
-                        trim_start,
-                        trim_end,
-                        duration,
-                    );
-                    let channels = if ready.channel_count() == 2 {
-                        "Stereo"
-                    } else {
-                        "Mono"
-                    };
-                    let right = ctx.document.assets().get(&file).map_or_else(
-                        || channels.to_owned(),
-                        |bytes| format!("{} ({})", channels, format_sound_size(bytes.len())),
-                    );
-                    (left, right)
-                })
-        };
-
-        let mut top = toolbar.bottom();
-        let time_ruler = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), RULER_H));
-        if let Some(ready) = &ready {
-            self.paint_time_ruler(
-                &ui.painter().with_clip_rect(time_ruler),
-                time_ruler,
-                ready.frame_count(),
-                ready.sample_rate(),
-                ctx.theme,
-            );
-        } else {
-            ui.painter()
-                .rect_filled(time_ruler, 0.0, ctx.theme.ui_secondary);
-        }
-        top = time_ruler.bottom();
-        if self.show_beat_ruler {
-            let beat_ruler =
-                Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), BEAT_RULER_H));
-            if let Some(ready) = &ready {
-                self.paint_beat_ruler(
-                    &ui.painter().with_clip_rect(beat_ruler),
-                    beat_ruler,
-                    ready.sample_rate(),
-                    &ctx.document.project().timeline,
-                    ctx.theme,
-                );
-            } else {
-                ui.painter()
-                    .rect_filled(beat_ruler, 0.0, ctx.theme.ui_tertiary);
-            }
-            top = beat_ruler.bottom();
-        }
-        let control_widths: Vec<f32> = std::iter::once(52.0 + 8.0)
-            .chain(
-                [
-                    "Faster", "Slower", "Louder", "Softer", "Mute", "Fade in", "Fade out",
-                    "Reverse",
-                ]
-                .iter()
-                .map(|label| icon_button_width(ui.ctx(), label)),
-            )
-            .chain(std::iter::once(
-                4.0 + themed_checkbox_width(ui.ctx(), "Loop"),
-            ))
-            .collect();
-        let control_rows = wrapped_rows(rect.width(), 10.0, &control_widths, 6.0);
-        let control_h = 6.0 + control_rows as f32 * 52.0 + (control_rows - 1) as f32 * 6.0 + 6.0;
-        let numeric_has_selection = ready
-            .as_ref()
-            .is_some_and(|ready| self.normalized_selection(ready.frame_count()).is_some());
-        let numeric_widths: Vec<f32> = if ready.is_none() {
-            vec![themed_button_width(ui.ctx(), "All")]
-        } else if numeric_has_selection {
-            vec![
-                text::width(ui.ctx(), "Start", text::NORMAL, false),
-                72.0,
-                text::width(ui.ctx(), "End", text::NORMAL, false),
-                72.0,
-                text::width(ui.ctx(), "Length", text::NORMAL, false),
-                72.0,
-                themed_button_width(ui.ctx(), "All"),
-                themed_button_width(ui.ctx(), "Fit selection"),
-                themed_checkbox_width(ui.ctx(), "Snap to beats"),
-                themed_checkbox_width(ui.ctx(), "Beat ruler"),
-            ]
-        } else {
-            vec![
-                text::width(ui.ctx(), "No selection", text::NORMAL, false),
-                themed_button_width(ui.ctx(), "All"),
-                themed_button_width(ui.ctx(), "Fit selection"),
-                themed_checkbox_width(ui.ctx(), "Snap to beats"),
-                themed_checkbox_width(ui.ctx(), "Beat ruler"),
-            ]
-        };
-        // 範囲を選ぶ前から同じ行数を取り、上のボタンの位置を変えない。
-        let numeric_height_widths: Vec<f32> = if ready.is_some() {
-            vec![
-                text::width(ui.ctx(), "Start", text::NORMAL, false),
-                72.0,
-                text::width(ui.ctx(), "End", text::NORMAL, false),
-                72.0,
-                text::width(ui.ctx(), "Length", text::NORMAL, false),
-                72.0,
-                themed_button_width(ui.ctx(), "All"),
-                themed_button_width(ui.ctx(), "Fit selection"),
-                themed_checkbox_width(ui.ctx(), "Snap to beats"),
-                themed_checkbox_width(ui.ctx(), "Beat ruler"),
-            ]
-        } else {
-            numeric_widths.clone()
-        };
-        let numeric_rows = wrapped_rows(rect.width(), 8.0, &numeric_height_widths, 6.0);
-        let numeric_h = 4.0 + numeric_rows as f32 * 26.0 + (numeric_rows - 1) as f32 * 6.0 + 4.0;
-        let bottom_reserved = control_h + numeric_h + INFO_H + 18.0;
-        let controls_top = (rect.bottom() - bottom_reserved).max(top + 48.0);
-        let controls_rect = Rect::from_min_max(
-            pos2(rect.left(), controls_top),
-            pos2(rect.right(), controls_top + control_h),
-        );
-        ui.painter()
-            .rect_filled(controls_rect, 0.0, ctx.theme.assets_background);
-        ui.painter().hline(
-            controls_rect.left()..=controls_rect.right(),
-            controls_rect.top(),
-            Stroke::new(1.0, ctx.theme.ui_black_transparent),
-        );
-        ui.scope_builder(UiBuilder::new().max_rect(controls_rect), |ui| {
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(10.0);
-                let playing = self.preview.playing();
-                if self.play_button(ui, ctx.theme, playing, current_ready.is_some()) {
-                    actions.push(if playing {
-                        SoundAction::StopPreview
-                    } else if has_selection {
-                        SoundAction::PlaySelection
-                    } else {
-                        SoundAction::PlayCursor
-                    });
-                }
-                ui.add_space(8.0);
-                let has_ready = current_ready.is_some();
-                for (icon, label, action) in [
-                    (SoundIcon::Faster, "Faster", SoundAction::Faster),
-                    (SoundIcon::Slower, "Slower", SoundAction::Slower),
-                    (SoundIcon::Louder, "Louder", SoundAction::Louder),
-                    (SoundIcon::Softer, "Softer", SoundAction::Softer),
-                    (SoundIcon::Mute, "Mute", SoundAction::Silence),
-                    (SoundIcon::FadeIn, "Fade in", SoundAction::FadeIn),
-                    (SoundIcon::FadeOut, "Fade out", SoundAction::FadeOut),
-                    (SoundIcon::Reverse, "Reverse", SoundAction::Reverse),
-                ] {
-                    if self.icon_button(ui, ctx.theme, icon, label, has_ready) {
-                        actions.push(action);
-                    }
-                }
-                ui.add_space(4.0);
-                Self::themed_checkbox(ui, ctx.theme, &mut self.loop_preview, "Loop");
-            });
-        });
-
-        let numeric_rect = Rect::from_min_max(
-            pos2(rect.left(), controls_rect.bottom()),
-            pos2(rect.right(), controls_rect.bottom() + numeric_h),
-        );
-        ui.painter()
-            .rect_filled(numeric_rect, 0.0, ctx.theme.ui_secondary);
-        ui.scope_builder(UiBuilder::new().max_rect(numeric_rect), |ui| {
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(8.0);
-                if let Some(ready) = &ready {
-                    let len = ready.frame_count();
-                    let rate = ready.sample_rate();
-                    let duration = ready.duration_seconds();
-                    if let Some((start, end)) = self.normalized_selection(len) {
-                        let mut start_seconds = frame_seconds(start, rate);
-                        let mut end_seconds = frame_seconds(end, rate);
-                        let mut length_seconds = frame_seconds(end - start, rate);
-                        self.themed_label(ui, ctx.theme, "Start");
-                        let start_changed = ui
-                            .add(
-                                egui::DragValue::new(&mut start_seconds)
-                                    .speed(0.01)
-                                    .range(0.0..=duration)
-                                    .suffix("s"),
-                            )
-                            .changed();
-                        self.themed_label(ui, ctx.theme, "End");
-                        let end_changed = ui
-                            .add(
-                                egui::DragValue::new(&mut end_seconds)
-                                    .speed(0.01)
-                                    .range(0.0..=duration)
-                                    .suffix("s"),
-                            )
-                            .changed();
-                        self.themed_label(ui, ctx.theme, "Length");
-                        let length_changed = ui
-                            .add(
-                                egui::DragValue::new(&mut length_seconds)
-                                    .speed(0.01)
-                                    .range(0.0..=duration)
-                                    .suffix("s"),
-                            )
-                            .changed();
-                        if start_changed || end_changed || length_changed {
-                            let mut next_start = seconds_frame(start_seconds, rate, len);
-                            let mut next_end = if length_changed {
-                                seconds_frame(start_seconds + length_seconds, rate, len)
+                    let response = ui.interact(item_rect, id.with(("item", index)), Sense::click());
+                    if response.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        painter.rect_filled(
+                            item_rect,
+                            0.0,
+                            if item.dangerous {
+                                theme.error_primary
                             } else {
-                                seconds_frame(end_seconds, rate, len)
-                            };
-                            next_start = self.snap_frame(
-                                next_start,
-                                rate,
-                                &ctx.document.project().timeline,
-                                len,
-                            );
-                            next_end = self.snap_frame(
-                                next_end,
-                                rate,
-                                &ctx.document.project().timeline,
-                                len,
-                            );
-                            if next_end < next_start {
-                                std::mem::swap(&mut next_start, &mut next_end);
-                            }
-                            self.selection = Some((next_start, next_end));
-                            self.cursor = next_start;
-                        }
+                                theme.looks_secondary
+                            },
+                        );
+                    }
+                    if item.bordered {
+                        painter.line_segment(
+                            [
+                                pos2(item_rect.left(), item_rect.top() + 0.5),
+                                pos2(item_rect.right(), item_rect.top() + 0.5),
+                            ],
+                            Stroke::new(1.0, theme.ui_black_transparent),
+                        );
+                    }
+                    let color = if response.hovered() {
+                        Color32::WHITE
                     } else {
-                        self.themed_label(ui, ctx.theme, "No selection");
+                        theme.text_primary
+                    };
+                    let top =
+                        item_rect.top() + MENU_ITEM_PAD_Y + if item.bordered { 1.0 } else { 0.0 };
+                    layout.paint(
+                        &painter,
+                        pos2(item_rect.left() + MENU_ITEM_PAD_X, top),
+                        color,
+                    );
+                    if response.clicked() {
+                        selected = Some(index);
                     }
-                    if self.themed_button(ui, ctx.theme, "All", true).0 {
-                        self.view.fit(len, rect.width() - 12.0);
-                    }
-                    if self
-                        .themed_button(ui, ctx.theme, "Fit selection", has_selection)
-                        .0
-                        && let Some((start, end)) = self.normalized_selection(len)
-                    {
-                        let width = (rect.width() - 12.0).max(1.0);
-                        let span = (end - start).max(1) as f64;
-                        self.view.frames_per_pixel =
-                            (span / f64::from(width)).max(MIN_FRAMES_PER_PIXEL);
-                        let visible = f64::from(width) * self.view.frames_per_pixel;
-                        self.view.start = start as f64 - (visible - span) / 2.0;
-                        self.view.clamp(len, width);
-                    }
-                    Self::themed_checkbox(ui, ctx.theme, &mut self.snap_beat, "Snap to beats");
-                    Self::themed_checkbox(ui, ctx.theme, &mut self.show_beat_ruler, "Beat ruler");
+                    cursor_y += item_height;
                 }
             });
-        });
-
-        let info_rect = Rect::from_min_size(
-            pos2(rect.left(), numeric_rect.bottom()),
-            vec2(rect.width(), INFO_H),
-        );
-        ui.painter()
-            .rect_filled(info_rect, 0.0, ctx.theme.assets_background);
-        let info_clip = ui
-            .painter()
-            .with_clip_rect(info_rect.shrink2(vec2(10.0, 0.0)));
-        if !info_left.is_empty() {
-            text::paint(
-                &info_clip,
-                pos2(info_rect.left() + 10.0, info_rect.center().y),
-                Align2::LEFT_CENTER,
-                &info_left,
-                text::SMALL,
-                false,
-                ctx.theme.text_primary_transparent,
-            );
-        }
-        if !info_right.is_empty() {
-            text::paint(
-                &info_clip,
-                pos2(info_rect.right() - 10.0, info_rect.center().y),
-                Align2::RIGHT_CENTER,
-                &info_right,
-                text::SMALL,
-                false,
-                ctx.theme.text_primary_transparent,
-            );
-        }
-
-        let wave_rect = Rect::from_min_max(
-            pos2(rect.left() + 6.0, top + 4.0),
-            pos2(rect.right() - 6.0, controls_top - 4.0),
-        );
-        if wave_rect.height() > 8.0 {
-            if let Some(ready) = &ready {
-                self.waveform_ui(
-                    ui,
-                    wave_rect,
-                    ready,
-                    &ctx.document.project().timeline,
-                    ctx.theme,
-                );
-            } else {
-                ui.painter().rect_filled(
-                    wave_rect,
-                    0.0,
-                    ctx.theme.sound_tertiary.gamma_multiply(0.25),
-                );
-                text::paint(
-                    ui.painter(),
-                    wave_rect.center(),
-                    Align2::CENTER_CENTER,
-                    message.as_deref().unwrap_or("Loading sound"),
-                    text::NORMAL,
-                    false,
-                    ctx.theme.text_primary_transparent,
-                );
+        let menu_rect = area.response.rect;
+        let pass = ctx.cumulative_pass_nr();
+        let mut close = selected.is_some();
+        if pass > open_pass {
+            let pressed_outside = ctx.input(|input| {
+                input.pointer.any_click()
+                    && input
+                        .pointer
+                        .interact_pos()
+                        .map(|pos| !menu_rect.expand(2.0).contains(pos))
+                        .unwrap_or(false)
+            });
+            if pressed_outside || ctx.input(|input| input.key_pressed(Key::Escape)) {
+                close = true;
             }
         }
+        (selected, close)
+    }
+
+    fn advanced_menu_ui(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &mut PanelContext,
+        actions: &mut Vec<SoundAction>,
+    ) -> bool {
+        let Some(pos) = self.advanced_menu else {
+            return false;
+        };
+        let theme = ctx.theme;
+        let index = self.selected;
+        let sound = index.and_then(|index| ctx.document.project().sounds.get(index).cloned());
+        let timeline = ctx.document.project().timeline.clone();
+        let ready_info = match (index, sound.as_ref()) {
+            (Some(index), Some(sound)) => self
+                .current_ready_for(index, sound)
+                .map(|ready| (ready.clip.frame_count(), ready.clip.sample_rate())),
+            _ => None,
+        };
+        let has_selection =
+            ready_info.is_some_and(|(len, _)| self.normalized_selection(len).is_some());
+        let wave_width = self.wave_width.max(1.0);
+        let open_pass = self.advanced_menu_pass;
+        let width = ADVANCED_MENU_WIDTH;
+        let height = 283.0;
+        let screen = ui.ctx().content_rect();
+        let x = pos
+            .x
+            .min((screen.right() - width - 4.0).max(screen.left() + 4.0))
+            .max(screen.left() + 4.0);
+        let y = if pos.y + height > screen.bottom() - 4.0 {
+            (pos.y - height).max(screen.top() + 4.0)
+        } else {
+            pos.y.max(screen.top() + 4.0)
+        };
+        let egui_ctx = ui.ctx().clone();
+        let mut close = false;
+        let area = egui::Area::new(Id::unique("sound-advanced-menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(x.round(), y.round()))
+            .show(&egui_ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+                let painter = ui.painter().clone();
+                painter.rect_filled(
+                    rect.expand(3.0),
+                    CornerRadius::same(7),
+                    theme.shadow.gamma_multiply(0.35),
+                );
+                painter.rect(
+                    rect,
+                    CornerRadius::same(4),
+                    theme.ui_white,
+                    Stroke::new(1.0, theme.ui_black_transparent),
+                    StrokeKind::Inside,
+                );
+                let left_x = rect.left() + 8.0;
+                let left_w = 170.0;
+                let right_x = left_x + left_w + 12.0;
+                let right_w = rect.right() - 8.0 - right_x;
+                let mut y = rect.top() + 8.0;
+                for (label, id) in [
+                    ("Beat ruler", "sound-adv-beat-ruler"),
+                    ("Snap to beats", "sound-adv-snap"),
+                    ("Loop", "sound-adv-loop"),
+                ] {
+                    let row = Rect::from_min_size(pos2(left_x, y), vec2(left_w, 26.0));
+                    let value = match id {
+                        "sound-adv-beat-ruler" => self.show_beat_ruler,
+                        "sound-adv-snap" => self.snap_beat,
+                        _ => self.loop_preview,
+                    };
+                    if draw_checkbox_row(ui, row, label, value, theme, Id::unique(id)) {
+                        match id {
+                            "sound-adv-beat-ruler" => self.show_beat_ruler = !self.show_beat_ruler,
+                            "sound-adv-snap" => self.snap_beat = !self.snap_beat,
+                            _ => self.loop_preview = !self.loop_preview,
+                        }
+                    }
+                    y += 26.0;
+                }
+                y += 4.0;
+                painter.line_segment(
+                    [pos2(left_x, y), pos2(left_x + left_w, y)],
+                    Stroke::new(1.0, theme.ui_black_transparent),
+                );
+                y += 5.0;
+                for (label, action, enabled, id) in [
+                    ("Trim", SoundAction::Trim, has_selection, "sound-adv-trim"),
+                    ("Cut", SoundAction::Cut, has_selection, "sound-adv-cut"),
+                    (
+                        "Normalize",
+                        SoundAction::Normalize,
+                        ready_info.is_some(),
+                        "sound-adv-normalize",
+                    ),
+                    (
+                        "Swap channels",
+                        SoundAction::SwapChannels,
+                        ready_info.is_some(),
+                        "sound-adv-swap",
+                    ),
+                ] {
+                    let row = Rect::from_min_size(pos2(left_x, y), vec2(left_w, 28.0));
+                    if draw_action_row(ui, row, label, enabled, theme, Id::unique(id)) {
+                        actions.push(action);
+                        close = true;
+                    }
+                    y += 28.0;
+                }
+                y += 4.0;
+                painter.line_segment(
+                    [pos2(left_x, y), pos2(left_x + left_w, y)],
+                    Stroke::new(1.0, theme.ui_black_transparent),
+                );
+                y += 5.0;
+                for (label, id, is_fit_selection) in [
+                    ("Fit all", "sound-adv-fit-all", false),
+                    ("Fit selection", "sound-adv-fit-selection", true),
+                ] {
+                    let row = Rect::from_min_size(pos2(left_x, y), vec2(left_w, 28.0));
+                    let enabled = ready_info.is_some() && (!is_fit_selection || has_selection);
+                    if draw_action_row(ui, row, label, enabled, theme, Id::unique(id))
+                        && let Some((len, _)) = ready_info
+                    {
+                        if is_fit_selection {
+                            self.fit_selection(len, wave_width);
+                        } else {
+                            self.view.fit(len, wave_width);
+                        }
+                    }
+                    y += 28.0;
+                }
+
+                let mut y = rect.top() + 8.0;
+                text::paint_aligned(
+                    &painter,
+                    pos2(right_x, y + 10.0),
+                    Align2::LEFT_CENTER,
+                    "Range (seconds)",
+                    FONT_TINY.bold(),
+                    theme.text_primary,
+                );
+                y += 20.0;
+                for (label, field, id) in [
+                    ("Start", RangeField::Start, "sound-adv-start"),
+                    ("End", RangeField::End, "sound-adv-end"),
+                    ("Length", RangeField::Length, "sound-adv-length"),
+                ] {
+                    let row = Rect::from_min_size(pos2(right_x, y), vec2(right_w, 34.0));
+                    text::paint_aligned(
+                        &painter,
+                        pos2(row.left(), row.center().y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        FONT_BODY,
+                        theme.text_primary,
+                    );
+                    let input_rect = Rect::from_min_size(
+                        pos2(row.left() + 52.0, row.center().y - INPUT_HEIGHT / 2.0),
+                        vec2(96.0, INPUT_HEIGHT),
+                    );
+                    let text = match field {
+                        RangeField::Start => &mut self.range_start_text,
+                        RangeField::End => &mut self.range_end_text,
+                        RangeField::Length => &mut self.range_length_text,
+                    };
+                    let (submitted, _) =
+                        draw_text_input(ui, theme, Id::unique(id), text, input_rect);
+                    if submitted && let Some((len, rate)) = ready_info {
+                        self.apply_range_field(field, len, rate, &timeline);
+                    }
+                    y += 34.0;
+                }
+                y += 4.0;
+                painter.line_segment(
+                    [pos2(right_x, y), pos2(right_x + right_w, y)],
+                    Stroke::new(1.0, theme.ui_black_transparent),
+                );
+                y += 5.0;
+
+                let gain_row = Rect::from_min_size(pos2(right_x, y), vec2(right_w, 34.0));
+                let (submitted, clicked) = draw_labeled_input_row(
+                    ui,
+                    theme,
+                    gain_row,
+                    "Gain (dB)",
+                    72.0,
+                    &mut self.gain_text,
+                    Id::unique("sound-adv-gain"),
+                    "Apply",
+                    Id::unique("sound-adv-gain-apply"),
+                    ready_info.is_some(),
+                );
+                if submitted {
+                    if let Some(value) = parse_number(&self.gain_text) {
+                        self.gain_db = value.clamp(-120.0, 60.0);
+                    }
+                    self.gain_text = format!("{:.1}", self.gain_db);
+                }
+                if clicked {
+                    if let Some(value) = parse_number(&self.gain_text) {
+                        self.gain_db = value.clamp(-120.0, 60.0);
+                    }
+                    self.gain_text = format!("{:.1}", self.gain_db);
+                    actions.push(SoundAction::Gain);
+                    close = true;
+                }
+                y += 34.0;
+
+                let channel_row = Rect::from_min_size(pos2(right_x, y), vec2(right_w, 34.0));
+                text::paint_aligned(
+                    &painter,
+                    pos2(channel_row.left(), channel_row.center().y),
+                    Align2::LEFT_CENTER,
+                    "L / R (dB)",
+                    FONT_BODY,
+                    theme.text_primary,
+                );
+                let left_input = Rect::from_min_size(
+                    pos2(
+                        channel_row.left() + 72.0,
+                        channel_row.center().y - INPUT_HEIGHT / 2.0,
+                    ),
+                    vec2(64.0, INPUT_HEIGHT),
+                );
+                let right_input = Rect::from_min_size(
+                    pos2(left_input.right() + 4.0, left_input.top()),
+                    vec2(64.0, INPUT_HEIGHT),
+                );
+                let (left_submit, _) = draw_text_input(
+                    ui,
+                    theme,
+                    Id::unique("sound-adv-left-gain"),
+                    &mut self.left_gain_text,
+                    left_input,
+                );
+                let (right_submit, _) = draw_text_input(
+                    ui,
+                    theme,
+                    Id::unique("sound-adv-right-gain"),
+                    &mut self.right_gain_text,
+                    right_input,
+                );
+                if left_submit || right_submit {
+                    if let Some(value) = parse_number(&self.left_gain_text) {
+                        self.left_gain_db = value.clamp(-120.0, 60.0);
+                    }
+                    if let Some(value) = parse_number(&self.right_gain_text) {
+                        self.right_gain_db = value.clamp(-120.0, 60.0);
+                    }
+                    self.left_gain_text = format!("{:.1}", self.left_gain_db);
+                    self.right_gain_text = format!("{:.1}", self.right_gain_db);
+                }
+                let channel_apply = Rect::from_center_size(
+                    pos2(channel_row.right() - 25.0, channel_row.center().y),
+                    vec2(50.0, 26.0),
+                );
+                if draw_small_button(
+                    ui,
+                    channel_apply,
+                    "Apply",
+                    ready_info.is_some(),
+                    true,
+                    theme,
+                    Id::unique("sound-adv-channel-apply"),
+                ) {
+                    if let Some(value) = parse_number(&self.left_gain_text) {
+                        self.left_gain_db = value.clamp(-120.0, 60.0);
+                    }
+                    if let Some(value) = parse_number(&self.right_gain_text) {
+                        self.right_gain_db = value.clamp(-120.0, 60.0);
+                    }
+                    self.left_gain_text = format!("{:.1}", self.left_gain_db);
+                    self.right_gain_text = format!("{:.1}", self.right_gain_db);
+                    actions.push(SoundAction::ChannelGain);
+                    close = true;
+                }
+                y += 34.0;
+
+                let speed_row = Rect::from_min_size(pos2(right_x, y), vec2(right_w, 34.0));
+                let (submitted, clicked) = draw_labeled_input_row(
+                    ui,
+                    theme,
+                    speed_row,
+                    "Speed",
+                    72.0,
+                    &mut self.speed_text,
+                    Id::unique("sound-adv-speed"),
+                    "Apply",
+                    Id::unique("sound-adv-speed-apply"),
+                    ready_info.is_some(),
+                );
+                if submitted {
+                    if let Some(value) = parse_number(&self.speed_text) {
+                        self.speed_factor = value.clamp(0.05, 20.0);
+                    }
+                    self.speed_text = format!("{:.2}", self.speed_factor);
+                }
+                if clicked {
+                    if let Some(value) = parse_number(&self.speed_text) {
+                        self.speed_factor = value.clamp(0.05, 20.0);
+                    }
+                    self.speed_text = format!("{:.2}", self.speed_factor);
+                    actions.push(SoundAction::Speed);
+                    close = true;
+                }
+                y += 34.0;
+
+                let silence_row = Rect::from_min_size(pos2(right_x, y), vec2(right_w, 34.0));
+                let (submitted, clicked) = draw_labeled_input_row(
+                    ui,
+                    theme,
+                    silence_row,
+                    "Silence (s)",
+                    72.0,
+                    &mut self.silence_text,
+                    Id::unique("sound-adv-silence"),
+                    "Insert",
+                    Id::unique("sound-adv-silence-apply"),
+                    ready_info.is_some(),
+                );
+                if submitted {
+                    if let Some(value) = parse_number(&self.silence_text) {
+                        self.insert_silence_seconds = value.clamp(0.0, 600.0);
+                    }
+                    self.silence_text = format!("{:.2}", self.insert_silence_seconds);
+                }
+                if clicked {
+                    if let Some(value) = parse_number(&self.silence_text) {
+                        self.insert_silence_seconds = value.clamp(0.0, 600.0);
+                    }
+                    self.silence_text = format!("{:.2}", self.insert_silence_seconds);
+                    actions.push(SoundAction::InsertSilence);
+                    close = true;
+                }
+            });
+        let menu_rect = area.response.rect;
+        let pass = egui_ctx.cumulative_pass_nr();
+        if pass > open_pass {
+            let pressed_outside = egui_ctx.input(|input| {
+                input.pointer.any_click()
+                    && input
+                        .pointer
+                        .interact_pos()
+                        .map(|pos| !menu_rect.expand(2.0).contains(pos))
+                        .unwrap_or(false)
+            });
+            if pressed_outside || egui_ctx.input(|input| input.key_pressed(Key::Escape)) {
+                close = true;
+            }
+        }
+        close
     }
 
     pub fn stop_preview(&mut self) {
@@ -4526,44 +5655,42 @@ impl SoundPanel {
         let Some(index) = self.pending_delete else {
             return;
         };
-        let Some((name, used)) = ctx.document.project().sounds.get(index).map(|sound| {
-            (
-                sound.name.clone(),
-                ctx.document.project().timeline.music == Some(index),
-            )
-        }) else {
+        let project = ctx.document.project();
+        let Some(sound) = project.sounds.get(index) else {
             self.pending_delete = None;
             return;
         };
-        let mut open = true;
-        let mut cancel = false;
-        let mut confirm = false;
-        egui::Window::new("Delete Sound")
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .show(ui.ctx(), |ui| {
-                if used {
-                    ui.label(
-                        "This sound is used as the project music. Deleting it will unset the music.",
-                    );
-                }
-                self.themed_label(ui, ctx.theme, &format!("Delete {name}?"));
-                ui.horizontal(|ui| {
-                    if self.themed_button(ui, ctx.theme, "Cancel", true).0 {
-                        cancel = true;
-                    }
-                    if self.themed_button(ui, ctx.theme, "Delete", true).0 {
-                        confirm = true;
-                    }
-                });
-            });
-        if confirm {
-            self.delete_sound(ctx.document, index);
-        } else if cancel || !open {
-            self.pending_delete = None;
+        let message = if project.timeline.music == Some(index) {
+            format!("\"{}\" is the project music. Delete it?", sound.name)
+        } else {
+            format!("Delete \"{}\"?", sound.name)
+        };
+        let answer = dialog::show(
+            ui.ctx(),
+            ctx.theme,
+            &Dialog {
+                id: "delete-sound",
+                title: "Delete Sound",
+                confirm: "Delete",
+                cancel: true,
+            },
+            |body| {
+                body.text(&message);
+                true
+            },
+        );
+        match answer {
+            Some(Answer::Confirm) => self.delete_sound(ctx.document, index),
+            Some(Answer::Cancel) => self.pending_delete = None,
+            None => {}
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaveSide {
+    Start,
+    End,
 }
 
 impl Panel for SoundPanel {
@@ -4587,16 +5714,87 @@ impl Panel for SoundPanel {
                 _ => self.selected = Some(0),
             }
         }
+        if self
+            .pending_delete
+            .is_some_and(|index| index >= sound_count)
+        {
+            self.pending_delete = None;
+        }
 
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, ctx.theme.ui_secondary);
-        let list_width = LIST_WIDTH.min((rect.width() * 0.45).max(150.0));
-        let list_rect = Rect::from_min_size(rect.min, vec2(list_width, rect.height()));
-        let editor_rect = Rect::from_min_max(pos2(rect.left() + list_width, rect.top()), rect.max);
+        rw_gui::asset_list::draw_sound_wrapper(ui.painter(), rect, ctx.theme, rw_i18n::is_rtl());
+        let left_width = rw_gui::asset_list::selector_width_for(
+            ui.ctx(),
+            rw_gui::asset_list::AssetKind::Sounds,
+            rect.width(),
+        );
+        let list_rect = Rect::from_min_size(rect.min, vec2(left_width, rect.height()));
+        let editor_rect =
+            Rect::from_min_max(pos2(rect.left() + left_width + 1.0, rect.top()), rect.max);
+        rw_gui::asset_list::draw_detail_border(ui.painter(), editor_rect, ctx.theme);
 
-        let mut actions = consume_sound_keys(&egui_ctx);
-        self.list_ui(ui, list_rect, ctx, &mut actions);
+        let mut actions = Vec::new();
+        let modal_open = self.pending_delete.is_some();
+        let menu_open = self.advanced_menu.is_some() || self.list_menu.is_some();
+        if !modal_open && !menu_open {
+            actions.extend(consume_sound_keys(&egui_ctx));
+        }
+        if let Some((index, pos)) = self.list_ui(ui, list_rect, ctx, &mut actions) {
+            self.list_menu = Some((index, pos));
+            self.list_menu_pass = egui_ctx.cumulative_pass_nr();
+            self.advanced_menu = None;
+            release_advanced_focus(&egui_ctx);
+        }
         self.editor_ui(ui, editor_rect, ctx, &mut actions);
+
+        if let Some((index, pos)) = self.list_menu {
+            let music = ctx.document.project().timeline.music == Some(index);
+            let items = vec![
+                MenuItem {
+                    label: "duplicate".to_owned(),
+                    dangerous: false,
+                    bordered: false,
+                },
+                MenuItem {
+                    label: if music {
+                        "unset music".to_owned()
+                    } else {
+                        "set as music".to_owned()
+                    },
+                    dangerous: false,
+                    bordered: false,
+                },
+                MenuItem {
+                    label: "delete".to_owned(),
+                    dangerous: true,
+                    bordered: true,
+                },
+            ];
+            let (clicked, close) = Self::show_simple_menu(
+                ui,
+                Id::unique("sound-list-menu"),
+                pos,
+                &items,
+                ctx.theme,
+                self.list_menu_pass,
+            );
+            if let Some(choice) = clicked {
+                match choice {
+                    0 => actions.push(SoundAction::Duplicate(index)),
+                    1 => actions.push(SoundAction::ToggleMusic(index)),
+                    2 => actions.push(SoundAction::Delete(index)),
+                    _ => {}
+                }
+            }
+            if clicked.is_some() || close {
+                self.list_menu = None;
+            }
+        }
+        if self.advanced_menu.is_some() && self.advanced_menu_ui(ui, ctx, &mut actions) {
+            self.advanced_menu = None;
+            release_advanced_focus(&egui_ctx);
+        }
+
         for action in actions {
             self.apply_action(ctx, action, &egui_ctx);
         }
@@ -4615,16 +5813,14 @@ impl Panel for SoundPanel {
                     .and_then(|sound| self.cache_message(index, sound))
             })
         });
-        // 状態が無いときは帯自体を描かない（横スクロールバーに見える）。
         if let Some(status) = status {
             ui.painter().rect_filled(strip, 0.0, ctx.theme.ui_tertiary);
-            text::paint(
+            text::paint_aligned(
                 ui.painter(),
                 pos2(strip.left() + 8.0, strip.center().y),
                 Align2::LEFT_CENTER,
                 &status,
-                text::SMALL,
-                false,
+                FONT_TINY,
                 ctx.theme.text_primary_transparent,
             );
         }
