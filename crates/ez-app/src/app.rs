@@ -1227,7 +1227,8 @@ impl EditorApp {
             self.blocks_panel.publish_find_settings(ui.ctx());
             let tabs_end = x + overlap;
             let find_x = tabs_end + rw_theme::REM;
-            let find_width = (strip.right() - find_x - 8.0).min(16.0 * rw_theme::REM);
+            // userstyle.css の 16em は tab-list の 0.8rem 基準なので 204.8px まで。
+            let find_width = (strip.right() - find_x).min(16.0 * 0.8 * rw_theme::REM);
             if find_width >= 96.0 {
                 let height = 32.0_f32.min(strip.height() - 4.0);
                 let find_rect = Rect::from_min_size(
