@@ -611,6 +611,7 @@ pub struct CostumeListState {
     rubber_base: BTreeSet<usize>,
     scroll_offset: f32,
     scroll_target: Option<f32>,
+    keys_active: bool,
 }
 
 impl CostumeListState {
@@ -627,6 +628,7 @@ impl CostumeListState {
         self.rubber_base.clear();
         self.scroll_offset = 0.0;
         self.scroll_target = None;
+        self.keys_active = false;
     }
 }
 
@@ -809,6 +811,29 @@ fn tile_menu(
     show_context_menu_local(ui, id, theme)
 }
 
+/// egui の `consume_key` は余分な Shift/Alt を無視するので、ここでは完全一致で消費する。
+fn consume_exact_key(
+    input: &mut egui::InputState,
+    modifiers: egui::Modifiers,
+    key: egui::Key,
+) -> bool {
+    let mut count = 0usize;
+    input.events.retain(|event| {
+        let matches = matches!(
+            event,
+            egui::Event::Key {
+                key: event_key,
+                modifiers: event_modifiers,
+                pressed: true,
+                ..
+            } if *event_key == key && event_modifiers.matches_exact(modifiers)
+        );
+        count += usize::from(matches);
+        !matches
+    });
+    count > 0
+}
+
 /// セレクタ列を描く。タイル自体は rw-gui の sprite-selector-item 移植を使う。
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -859,43 +884,58 @@ pub fn show(
         .collect();
     let modifiers = ui.ctx().input(|input| input.modifiers);
     let text_editing = ui.ctx().text_edit_focused();
-    if !text_editing {
-        if ui.ctx().input(|input| input.key_pressed(egui::Key::Escape)) && state.selection.len() > 1
-        {
-            let keep = selected
-                .filter(|index| state.selection.contains(index))
-                .or_else(|| state.selection.iter().next().copied());
-            state.selection = keep.into_iter().collect();
-            outcome.selected = keep;
-        }
-        if modifiers.command && ui.ctx().input(|input| input.key_pressed(egui::Key::A)) {
-            state.selection = order.iter().copied().collect();
-        }
-        if modifiers.command && ui.ctx().input(|input| input.key_pressed(egui::Key::G)) {
-            outcome.group_selection = !state.selection.is_empty();
-        }
-        let step = if ui
+    // 一覧の独自ショートカットは、最後に一覧を選んだときだけにする。
+    // 絵を編集中の Ctrl+A/Ctrl+G/Escape と取り合わないよう、使ったキーは消費する。
+    if ui.ctx().input(|input| input.pointer.primary_pressed()) {
+        state.keys_active = ui
             .ctx()
-            .input(|input| input.key_pressed(egui::Key::ArrowUp))
-        {
-            Some(-1)
-        } else if ui
-            .ctx()
-            .input(|input| input.key_pressed(egui::Key::ArrowDown))
-        {
-            Some(1)
-        } else {
-            None
-        };
-        if modifiers.alt
-            && let Some(step) = step
-            && !state.selection.is_empty()
-        {
-            outcome.move_request = Some(MoveRequest {
-                moving: state.selection.clone(),
-                command: MoveCommand::Step(step),
-            });
-        }
+            .input(|input| input.pointer.interact_pos())
+            .is_some_and(|pos| rect.contains(pos));
+    }
+    if !text_editing && state.keys_active {
+        ui.ctx().input_mut(|input| {
+            if state.selection.len() > 1
+                && consume_exact_key(input, egui::Modifiers::NONE, egui::Key::Escape)
+            {
+                let keep = selected
+                    .filter(|index| state.selection.contains(index))
+                    .or_else(|| state.selection.iter().next().copied());
+                state.selection = keep.into_iter().collect();
+                outcome.selected = keep;
+            }
+            if !order.is_empty() && consume_exact_key(input, egui::Modifiers::COMMAND, egui::Key::A)
+            {
+                state.selection = order.iter().copied().collect();
+            }
+            if !state.selection.is_empty()
+                && consume_exact_key(input, egui::Modifiers::COMMAND, egui::Key::G)
+            {
+                outcome.group_selection = true;
+            }
+            if !state.selection.is_empty()
+                && (consume_exact_key(input, egui::Modifiers::NONE, egui::Key::Delete)
+                    || consume_exact_key(input, egui::Modifiers::NONE, egui::Key::Backspace))
+            {
+                outcome.delete = selected
+                    .filter(|index| state.selection.contains(index))
+                    .or_else(|| state.selection.iter().next().copied());
+            }
+            if !state.selection.is_empty() {
+                let step = if consume_exact_key(input, egui::Modifiers::ALT, egui::Key::ArrowUp) {
+                    Some(-1)
+                } else if consume_exact_key(input, egui::Modifiers::ALT, egui::Key::ArrowDown) {
+                    Some(1)
+                } else {
+                    None
+                };
+                if let Some(step) = step {
+                    outcome.move_request = Some(MoveRequest {
+                        moving: state.selection.clone(),
+                        command: MoveCommand::Step(step),
+                    });
+                }
+            }
+        });
     }
 
     let scroll_rect = Rect::from_min_max(

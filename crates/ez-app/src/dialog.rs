@@ -104,7 +104,7 @@ impl Body<'_> {
                 value,
                 rect.shrink2(vec2(INPUT_PADDING_X, 0.0)),
                 TextStyle::gui(14.0),
-                self.theme.text_primary,
+                self.theme.text_primary_transparent,
             )
             .id(id)
             .background(self.theme.input_background),

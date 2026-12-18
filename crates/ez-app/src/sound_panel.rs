@@ -2417,17 +2417,20 @@ fn consume_sound_keys(ctx: &egui::Context) -> Vec<SoundAction> {
             let command = modifiers.matches_exact(egui::Modifiers::COMMAND);
             let command_shift =
                 modifiers.matches_exact(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+            let shift = modifiers.matches_exact(egui::Modifiers::SHIFT);
             let plain = modifiers.matches_exact(egui::Modifiers::NONE);
-            let action = match (key, command, command_shift, plain) {
-                (Key::X, true, _, _) => Some(SoundAction::Cut),
-                (Key::C, true, _, _) => Some(SoundAction::Copy),
-                (Key::V, true, _, _) => Some(SoundAction::Paste),
-                (Key::A, true, _, _) => Some(SoundAction::SelectAll),
-                (Key::Z, true, _, _) => Some(SoundAction::Undo),
-                (Key::Z, _, true, _) | (Key::Y, true, _, _) => Some(SoundAction::Redo),
-                (Key::Delete | Key::Backspace, _, _, true) => Some(SoundAction::DeleteRange),
-                (Key::Space, _, _, true) => Some(SoundAction::PlayToggle),
-                (Key::Escape, _, _, true) => Some(SoundAction::ClearSelection),
+            let action = match (key, command, command_shift, shift, plain) {
+                (Key::X, true, _, _, _) => Some(SoundAction::Cut),
+                (Key::C, true, _, _, _) => Some(SoundAction::Copy),
+                (Key::V, true, _, _, _) => Some(SoundAction::Paste),
+                (Key::A, true, _, _, _) => Some(SoundAction::SelectAll),
+                (Key::Z, true, _, _, _) => Some(SoundAction::Undo),
+                (Key::Z, _, true, _, _) | (Key::Y, true, _, _, _) => Some(SoundAction::Redo),
+                // sound-editor.jsx: Shift+Delete は選択の外を消す。既存の Trim と同じ編集。
+                (Key::Delete | Key::Backspace, _, _, true, _) => Some(SoundAction::Trim),
+                (Key::Delete | Key::Backspace, _, _, _, true) => Some(SoundAction::DeleteRange),
+                (Key::Space, _, _, _, true) => Some(SoundAction::PlayToggle),
+                (Key::Escape, _, _, _, true) => Some(SoundAction::ClearSelection),
                 _ => None,
             };
             if let Some(action) = action {
@@ -4101,7 +4104,7 @@ impl SoundPanel {
             color,
             theme.assets_background,
         );
-        if let Some(action) = self.draw_name_input(ui, &layout, theme, index, &name) {
+        if let Some(action) = self.draw_name_input(ui, &layout, theme, index) {
             actions.push(action);
         }
         if let Some(action) = self.draw_undo_group(
@@ -4257,7 +4260,6 @@ impl SoundPanel {
         layout: &Layout,
         theme: &Theme,
         index: usize,
-        current_name: &str,
     ) -> Option<SoundAction> {
         let mut input_ui = ui.new_child(
             UiBuilder::new()
@@ -4272,12 +4274,20 @@ impl SoundPanel {
                 .id(self.name_input_id),
         );
         let focused = response.has_focus();
-        let escape = focused && ui.ctx().input(|input| input.key_pressed(Key::Escape));
-        if escape {
-            self.name_buffer = current_name.to_owned();
-            self.name_input_active = false;
-            response.surrender_focus();
-            return None;
+        // 本家の BufferedInput は Escape を特別扱いしない。egui では focus が外れて
+        // blur 確定になるため、入力中は Escape のイベントを取り除く。
+        if focused {
+            ui.ctx().input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::Escape,
+                            ..
+                        }
+                    )
+                });
+            });
         }
         let enter = focused && ui.ctx().input(|input| input.key_pressed(Key::Enter));
         if enter {
@@ -5736,7 +5746,7 @@ impl Panel for SoundPanel {
         let mut actions = Vec::new();
         let modal_open = self.pending_delete.is_some();
         let menu_open = self.advanced_menu.is_some() || self.list_menu.is_some();
-        if !modal_open && !menu_open {
+        if sound_count > 0 && !modal_open && !menu_open {
             actions.extend(consume_sound_keys(&egui_ctx));
         }
         if let Some((index, pos)) = self.list_ui(ui, list_rect, ctx, &mut actions) {
