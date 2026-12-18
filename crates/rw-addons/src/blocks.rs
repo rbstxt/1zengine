@@ -1045,6 +1045,9 @@ impl BlockAddons {
                 self.carousel = None;
                 self.show_find_results = true;
                 self.focus_find = true;
+                // 消したパスでも入力欄が focus を持って描かれるようにし、web の隠し input が
+                // 1フレームだけ canvas へ戻って次の Escape を逃さないようにする。
+                ctx.memory_mut(|memory| memory.request_focus(id));
                 self.pending_escape_stage = 1;
             } else {
                 self.show_find_results = false;
@@ -4138,8 +4141,16 @@ mod tests {
         assert!(!ctx.memory(|memory| memory.has_focus(focus_id)));
 
         // 文字があるときの1回目は消すだけで、web の文字入力 focus を切らない。
-        run_frame(&mut addons, vec![key(Key::F, Modifiers::COMMAND)]);
-        run_frame(&mut addons, vec![egui::Event::Text("ti".into())]);
+        assert!(
+            run_frame(
+                &mut addons,
+                vec![
+                    key(Key::F, Modifiers::COMMAND),
+                    egui::Event::Text("ti".into()),
+                ],
+            ),
+            "opening and typing in one frame must keep the hidden web text input focused"
+        );
         assert_eq!(addons.find_query, "ti");
         assert!(
             run_frame(&mut addons, vec![key(Key::Escape, Modifiers::NONE)]),
