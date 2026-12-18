@@ -18,8 +18,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   WGPU_BACKEND: vulkan
-  # サンプルの区間ごとに1つずつ選んだ時刻（秒）。
-  TIMES: "1.02,2.52,4.27,5.52,7.52,9.02"
+  # 線、粒子、Spline、明滅、終わりを確かめる時刻（秒）。
+  TIMES: "0.35,1.75,3.75,6.00,8.50,10.50"
 jobs:
   compare:
     runs-on: ubuntu-latest
