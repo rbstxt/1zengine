@@ -111,7 +111,7 @@ pub struct EditorApp {
     files: Files,
     exporter: Exporter,
     archive: Box<dyn ArchiveFormat>,
-    blocks_panel: Box<dyn Panel>,
+    blocks_panel: Box<BlocksPanel>,
     costumes_panel: CostumesPanel,
     sound_panel: SoundPanel,
     left_tab: LeftTab,
