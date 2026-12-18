@@ -845,6 +845,7 @@ pub fn show(
     visible: &[usize],
     selected: Option<usize>,
     theme: &Theme,
+    keys_enabled: bool,
 ) -> ListOutcome {
     let mut outcome = ListOutcome::default();
     let rect = ui.max_rect();
@@ -892,7 +893,7 @@ pub fn show(
             .input(|input| input.pointer.interact_pos())
             .is_some_and(|pos| rect.contains(pos));
     }
-    if !text_editing && state.keys_active {
+    if keys_enabled && !text_editing && state.keys_active {
         ui.ctx().input_mut(|input| {
             if state.selection.len() > 1
                 && consume_exact_key(input, egui::Modifiers::NONE, egui::Key::Escape)

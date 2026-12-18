@@ -1814,6 +1814,10 @@ impl Panel for CostumesPanel {
             Rect::from_min_max(pos2(rect.left() + left_width + 1.0, rect.top()), rect.max);
         rw_gui::asset_list::draw_detail_border(ui.painter(), editor_rect, ctx.theme);
 
+        let modal_open = self.pending_delete.is_some()
+            || self.pending_batch_delete.is_some()
+            || self.batch_rename.is_some()
+            || self.group_rename.is_some();
         let outcome = ui
             .scope_builder(
                 UiBuilder::new()
@@ -1829,6 +1833,7 @@ impl Panel for CostumesPanel {
                         &visible,
                         self.selected,
                         ctx.theme,
+                        !modal_open,
                     )
                 },
             )
