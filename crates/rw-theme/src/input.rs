@@ -196,6 +196,8 @@ pub struct TextInput<'a> {
     centered: bool,
     right_aligned: bool,
     interactive: bool,
+    /// `true` のとき Escape を入力欄へ渡し、egui の focus 移動へ使わせない。
+    capture_escape: bool,
     /// Whether an unfocused single-line value truncates with a CSS ellipsis.
     ///
     /// `.input-form` sets `text-overflow: ellipsis` (scratch-gui components/forms/input.css:26-34).
@@ -231,6 +233,12 @@ impl<'a> TextInput<'a> {
         self
     }
 
+    /// ブラウザーの input と同じく、Escape では focus を外さない入力にする。
+    pub fn capture_escape(mut self) -> Self {
+        self.capture_escape = true;
+        self
+    }
+
     /// Use this inside a compound control that paints its own frame.
     pub fn unframed(
         value: &'a mut dyn egui::TextBuffer,
@@ -261,6 +269,7 @@ impl<'a> TextInput<'a> {
             centered: false,
             right_aligned: false,
             interactive: true,
+            capture_escape: false,
             // Preserves the historical behaviour of every unframed caller; a block field opts out
             // with `clip_overflow` because `.blocklyHtmlInput` sets no `text-overflow`
             // (scratch-blocks core/css.js:721-735).
@@ -849,6 +858,11 @@ impl Widget for TextInput<'_> {
             .char_limit(self.char_limit)
             .align(align)
             .layouter(&mut layouter);
+        if self.capture_escape {
+            let mut filter = edit.get_event_filter();
+            filter.escape = true;
+            edit = edit.event_filter(filter);
+        }
         if let Some(width) = self.width {
             edit = edit.desired_width(width);
         }

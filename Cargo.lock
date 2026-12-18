@@ -1015,6 +1015,7 @@ dependencies = [
  "ez-core",
  "ez-file",
  "ez-vm",
+ "rw-addons",
  "rw-blocks",
  "rw-bridge",
  "rw-core",

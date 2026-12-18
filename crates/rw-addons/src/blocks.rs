@@ -1045,6 +1045,9 @@ impl BlockAddons {
                 self.carousel = None;
                 self.show_find_results = true;
                 self.focus_find = true;
+                // 消したパスでも入力欄が focus を持って描かれるようにし、web の隠し input が
+                // 1フレームだけ canvas へ戻って次の Escape を逃さないようにする。
+                ctx.memory_mut(|memory| memory.request_focus(id));
                 self.pending_escape_stage = 1;
             } else {
                 self.show_find_results = false;
@@ -1122,8 +1125,8 @@ impl BlockAddons {
         let rtl = rw_i18n::is_rtl();
         let wrapper_rect = ui.max_rect();
 
-        // egui's Context::begin_pass surrenders focus on Key::Escape before widgets run, so we
-        // track `find_was_focused` from the previous frame to handle two-stage Escape reliably.
+        // focus 確定前の最初のパスでは、egui が Escape を focus 移動へ先に適用することがある。
+        // その場合も二段階操作がずれないよう、直前の focus を `find_was_focused` に残す。
         let had_focus = ui.memory(|m| m.has_focus(id)) || self.find_was_focused;
         // Stage 1: non-empty query -> clear query, keep focus & dropdown open (shows full list).
         // Stage 2: empty query -> close dropdown & surrender focus.
@@ -1167,7 +1170,8 @@ impl BlockAddons {
                             modifiers,
                             ..
                         } = event
-                        && modifiers.matches_exact(Modifiers::COMMAND)
+                        && (modifiers.matches_exact(Modifiers::COMMAND)
+                            || modifiers.matches_exact(Modifiers::CTRL))
                     {
                         matched = true;
                         false
@@ -1178,6 +1182,9 @@ impl BlockAddons {
                 matched
             });
         if shortcut_find {
+            // このパスで入力欄が focus を持って描かれるようにし、web では同じフレームの
+            // IME output で隠し input へ移す。描画後の request_focus だけだと1フレーム抜ける。
+            ui.memory_mut(|memory| memory.request_focus(id));
             self.focus_find = true;
             self.select_all_find = true;
             self.selected_find = None;
@@ -1316,6 +1323,7 @@ impl BlockAddons {
                 .add(
                     TextInput::unframed(query, text_rect, input_style, theme.text_primary)
                         .id(id)
+                        .capture_escape()
                         .width(text_rect.width().max(1.0))
                         .right_aligned(rtl)
                         .background(theme.input_background),
@@ -4074,6 +4082,90 @@ mod tests {
         let after_second = run_frame(&mut addons, true);
         assert!(!addons.show_find_results, "2nd Escape must close dropdown");
         assert!(after_second.is_none());
+    }
+
+    #[test]
+    fn find_bar_escape_keeps_web_text_focus_until_the_closing_press() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut settings = SettingsStore::default();
+        settings.force_enabled("find-bar");
+        let items = vec![dummy_item("title", "function", FindKind::Block)];
+        let mut addons = BlockAddons::default();
+        let area = Rect::from_min_size(pos2(320.0, 54.0), vec2(204.8, 32.0));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        let key = |key: Key, modifiers: Modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let run_frame = |addons: &mut BlockAddons, events: Vec<egui::Event>| {
+            rw_theme::begin_frame_popups(&ctx, false);
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| {
+                    addons.pre_handle_find_escape(ui.ctx(), &settings, true);
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                    addons.show_find_themed(&mut child, &settings, &theme, &items, true);
+                },
+            );
+            let ime = output.platform_output.ime.is_some();
+            output.drop_without_applying_deltas();
+            ime
+        };
+        let focus_id = find_input_id();
+
+        // Cmd+F のパスで入力欄を描く時点で focus させ、web の IME output を同じパスへ出す。
+        assert!(
+            run_frame(&mut addons, vec![key(Key::F, Modifiers::COMMAND)]),
+            "Cmd+F frame must keep the hidden web text input focused"
+        );
+        assert!(addons.show_find_results);
+        assert!(ctx.memory(|memory| memory.has_focus(focus_id)));
+
+        // 空なら find-bar/userscript.js:122-131 と同じく1回の Escape で閉じる。
+        run_frame(&mut addons, vec![]);
+        run_frame(&mut addons, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(
+            !addons.show_find_results,
+            "empty find bar must close on the first Escape"
+        );
+        assert!(!ctx.memory(|memory| memory.has_focus(focus_id)));
+
+        // 文字があるときの1回目は消すだけで、web の文字入力 focus を切らない。
+        assert!(
+            run_frame(
+                &mut addons,
+                vec![
+                    key(Key::F, Modifiers::COMMAND),
+                    egui::Event::Text("ti".into()),
+                ],
+            ),
+            "opening and typing in one frame must keep the hidden web text input focused"
+        );
+        assert_eq!(addons.find_query, "ti");
+        assert!(
+            run_frame(&mut addons, vec![key(Key::Escape, Modifiers::NONE)]),
+            "clearing the query must not turn off IME output for a frame"
+        );
+        assert!(addons.find_query.is_empty());
+        assert!(addons.show_find_results);
+        assert!(ctx.memory(|memory| memory.has_focus(focus_id)));
+
+        run_frame(&mut addons, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(
+            !addons.show_find_results,
+            "second Escape must close after the text is empty"
+        );
+        assert!(!ctx.memory(|memory| memory.has_focus(focus_id)));
     }
 
     /// scratch-gui inserts addon menu items at fixed points

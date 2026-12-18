@@ -3,11 +3,16 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use egui::{Align2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use ez_blocks::{BlockSection, BlocksEditor, BlocksEvent};
 use ez_core::{Block, BlockId, Builtin, Project, Stmt};
 use ez_timeline::TrackId;
+use rw_addons::{
+    SettingsStore,
+    blocks::{BlockAddons, FindItem, Location},
+};
 use rw_theme::Theme;
 
 use crate::{
@@ -83,6 +88,9 @@ pub struct BlocksPanel {
     group_was_open: bool,
     positions: BlockPositions,
     positions_dirty: bool,
+    find_settings: Arc<SettingsStore>,
+    find_addons: BlockAddons,
+    find_items: Option<(u64, u64, Rc<Vec<FindItem>>)>,
 }
 
 impl BlocksPanel {
@@ -125,6 +133,82 @@ impl BlocksPanel {
             group_was_open: false,
             positions: BlockPositions::new(),
             positions_dirty: true,
+            find_settings: Arc::new({
+                let mut settings = SettingsStore::default();
+                // rw-blocks のアドオン機構へ渡すのはこの2つだけに絞る。
+                settings.force_enabled("find-bar,jump-to-def");
+                settings
+            }),
+            find_addons: BlockAddons::default(),
+            find_items: None,
+        }
+    }
+
+    /// rw-blocks が参照するアドオン設定をこのフレームの Context へ置く。
+    pub fn publish_find_settings(&self, ctx: &egui::Context) {
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("rw-active-addons"),
+                Arc::clone(&self.find_settings),
+            );
+        });
+    }
+
+    /// Code タブの見出しにある検索欄。選ばれた位置はブロック側へそのまま渡す。
+    pub fn find_bar_ui(
+        &mut self,
+        ui: &mut Ui,
+        document: &Document,
+        generation: u64,
+        theme: &Theme,
+        allow_shortcuts: bool,
+    ) {
+        if let Some(focus) = self.editor.take_find_focus() {
+            self.find_addons.focus_find_on(focus);
+        }
+        self.find_addons
+            .pre_handle_find_escape(ui.ctx(), &self.find_settings, allow_shortcuts);
+        let items = self.cached_find_items(document, generation);
+        let history = self.find_addons.find_history(ui.ctx(), &self.find_settings);
+        if let Some(location) = history {
+            self.reveal_find_location(location);
+        }
+        let chosen = self.find_addons.show_find_themed(
+            ui,
+            &self.find_settings,
+            theme,
+            &items,
+            allow_shortcuts,
+        );
+        if let Some(location) = chosen {
+            self.reveal_find_location(location);
+        }
+    }
+
+    fn cached_find_items(&mut self, document: &Document, generation: u64) -> Rc<Vec<FindItem>> {
+        if self
+            .find_items
+            .as_ref()
+            .is_some_and(|(cached_generation, _, _)| *cached_generation != generation)
+        {
+            // 開き直した作品の位置を古い履歴へ混ぜない。
+            self.find_addons = BlockAddons::default();
+        }
+        let revision = document.revision();
+        if let Some((cached_generation, cached_revision, items)) = &self.find_items
+            && *cached_generation == generation
+            && *cached_revision == revision
+        {
+            return items.clone();
+        }
+        let items = Rc::new(ez_blocks::find_items(document.project()));
+        self.find_items = Some((generation, revision, items.clone()));
+        items
+    }
+
+    fn reveal_find_location(&mut self, location: Location) {
+        if self.editor.reveal_find_location(&location) {
+            self.positions_dirty = true;
         }
     }
 
@@ -327,6 +411,10 @@ impl BlocksPanel {
                         *ctx.timeline_reveal = Some(id);
                         self.selection_from_editor = Some(block);
                     }
+                }
+                BlocksEvent::JumpedToDefinition { source, definition } => {
+                    self.find_addons.visit(source);
+                    self.find_addons.visit(definition);
                 }
             }
         }

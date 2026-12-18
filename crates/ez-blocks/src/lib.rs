@@ -5,6 +5,7 @@
 mod convert;
 mod definitions;
 mod expand;
+pub mod find;
 mod ops;
 mod schema;
 mod xml_read;
@@ -23,6 +24,7 @@ pub use convert::{
     WorkspaceDocument, document_for_project, document_for_section, project_from_section_workspace,
     project_from_workspace,
 };
+pub use find::find_items;
 pub use ops::{
     EditError, create_function, create_variable, delete_function, delete_variable, rename_function,
     rename_variable,
@@ -68,6 +70,11 @@ pub enum BlocksEvent {
     Selected(Option<BlockId>),
     /// 拍の範囲入力にフォーカスが移った。
     TimeRangeFocused { block: BlockId, param: String },
+    /// 呼び出しから定義へ移った。検索の履歴へ移り元と先を残す。
+    JumpedToDefinition {
+        source: rw_addons::blocks::Location,
+        definition: rw_addons::blocks::Location,
+    },
 }
 
 // 範囲のドラッグ中は木の構造が変わらない。入れ子の添字だけをたどる。
@@ -177,6 +184,8 @@ pub struct BlocksEditor {
     selected: Option<BlockId>,
     last_field: Option<(String, String)>,
     reveal_pending: Option<BlockId>,
+    /// 検索から来た内部 id の表示要求。`reveal_pending` と違い、本家と同じ積み木単位でそろえる。
+    reveal_find_pending: Option<String>,
     section_switch_pending: bool,
     pending_events: Vec<BlocksEvent>,
     show_tmp_variables: bool,
@@ -187,6 +196,7 @@ pub struct BlocksEditor {
     report_evaluator: Option<ReportEvaluator>,
     temporary_section: Option<usize>,
     hooks_openable: Arc<std::sync::Mutex<BTreeMap<usize, bool>>>,
+    jump_requests: Arc<std::sync::Mutex<Vec<(usize, String)>>>,
 }
 
 /// 値ブロックの結果表示で式を計算する側。ステージの VM を使い回すためにある。
@@ -197,8 +207,10 @@ impl BlocksEditor {
         let mut editor = Editor::new(format);
         let hooks_openable: Arc<std::sync::Mutex<BTreeMap<usize, bool>>> =
             Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let jump_requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         editor.set_hooks(Some(Arc::new(EzHooks {
             openable: hooks_openable.clone(),
+            jump_requests: jump_requests.clone(),
         })));
         editor.set_external_history(true);
         editor.set_procedure_outputs_enabled(true);
@@ -223,6 +235,7 @@ impl BlocksEditor {
             selected: None,
             last_field: None,
             reveal_pending: None,
+            reveal_find_pending: None,
             section_switch_pending: false,
             pending_events: Vec::new(),
             show_tmp_variables: false,
@@ -233,6 +246,7 @@ impl BlocksEditor {
             report_evaluator: None,
             temporary_section: None,
             hooks_openable,
+            jump_requests,
         };
         this.reload();
         this
@@ -472,6 +486,46 @@ impl BlocksEditor {
         }
     }
 
+    /// 修飾クリックで検索欄へ送る指定を取り出す。
+    pub fn take_find_focus(&mut self) -> Option<rw_addons::blocks::FindFocus> {
+        self.editor.take_find_focus()
+    }
+
+    /// 検索で選んだ位置を開く。1zengine では target が編集する section を指す。
+    pub fn reveal_find_location(&mut self, location: &rw_addons::blocks::Location) -> bool {
+        let rw_addons::blocks::Location::Block { target, block } = location else {
+            return false;
+        };
+        if block.is_empty() {
+            return false;
+        }
+        let Some(section) = section_from_target_id(target) else {
+            return false;
+        };
+        if let BlockSection::Function(index) = section
+            && self
+                .project
+                .functions
+                .get(index)
+                .is_some_and(|function| function.role != FunctionRole::User)
+        {
+            if !self
+                .project
+                .functions
+                .get(index)
+                .is_some_and(is_openable_function)
+            {
+                return false;
+            }
+            self.temporary_section = Some(index);
+        }
+        if !self.set_section(section) {
+            return false;
+        }
+        self.reveal_find_pending = Some(block.clone());
+        true
+    }
+
     /// 標準ブロックの時間範囲を、開始拍と長さで書き換える。
     pub fn set_time_range(&mut self, block: BlockId, param: &str, start: f64, length: f64) -> bool {
         if !set_time_range_in_blocks(&mut self.project.init, block, param, start, length)
@@ -589,11 +643,10 @@ impl BlocksEditor {
                     }
                 }
                 "ez_go_to_function_definition" => {
-                    if let Some(index) = block_id
-                        .as_deref()
-                        .and_then(|block| self.call_function_index(block))
+                    if let Some(block) = block_id
+                        && let Some(index) = self.call_function_index(&block)
                     {
-                        self.open_function(index, false);
+                        self.open_function_jump(index, block, &mut events);
                     }
                 }
                 _ => {
@@ -608,6 +661,16 @@ impl BlocksEditor {
                     }
                 }
             }
+        }
+
+        let jumps = std::mem::take(
+            &mut *self
+                .jump_requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for (index, source_block) in jumps {
+            self.open_function_jump(index, source_block, &mut events);
         }
 
         let selected = self
@@ -639,10 +702,33 @@ impl BlocksEditor {
         if self.section_switch_pending {
             // 新しい対象の配置とスクロール範囲ができてから合わせる。
             self.section_switch_pending = false;
-        } else if let Some(reveal) = self.reveal_pending {
-            let internal = self.internal_id(reveal);
-            if self.editor.focus_block_start(&internal) {
-                self.reveal_pending = None;
+        } else {
+            let pending = if let Some(internal) = &self.reveal_find_pending {
+                Some((internal.clone(), true))
+            } else {
+                self.reveal_pending
+                    .map(|reveal| (self.internal_id(reveal), false))
+            };
+            if let Some((internal, from_find)) = pending {
+                let internal = if from_find {
+                    parse_block_ref(&internal)
+                        .map(|block| self.internal_id(block))
+                        .unwrap_or(internal)
+                } else {
+                    internal
+                };
+                let focused = if from_find {
+                    self.editor.focus_block(&internal)
+                } else {
+                    self.editor.focus_block_start(&internal)
+                };
+                if focused {
+                    if from_find {
+                        self.reveal_find_pending = None;
+                    } else {
+                        self.reveal_pending = None;
+                    }
+                }
             }
         }
 
@@ -664,7 +750,27 @@ impl BlocksEditor {
             .map(|_| index)
     }
 
-    fn open_function(&mut self, index: usize, edit: bool) {
+    /// 呼び出し元から関数定義へ移り、find-bar の履歴へ残せるようにイベントへ載せる。
+    fn open_function_jump(
+        &mut self,
+        index: usize,
+        source_block: String,
+        events: &mut Vec<BlocksEvent>,
+    ) {
+        let source = rw_addons::blocks::Location::Block {
+            target: self.section.target_id(),
+            block: source_block,
+        };
+        let definition = rw_addons::blocks::Location::Block {
+            target: BlockSection::Function(index).target_id(),
+            block: schema::root_function(index),
+        };
+        if self.open_function(index, false) {
+            events.push(BlocksEvent::JumpedToDefinition { source, definition });
+        }
+    }
+
+    fn open_function(&mut self, index: usize, edit: bool) -> bool {
         if self
             .project
             .functions
@@ -674,13 +780,14 @@ impl BlocksEditor {
             self.temporary_section = Some(index);
         }
         if !self.set_section(BlockSection::Function(index)) {
-            return;
+            return false;
         }
         if edit {
             self.pending_function_edit = Some(index);
         } else {
             self.pending_function_focus = Some(index);
         }
+        true
     }
 
     fn workspace_report(&mut self, clicked: &str) -> Option<(String, String)> {
@@ -793,7 +900,13 @@ impl BlocksEditor {
                 continue;
             }
             let root = schema::root_function(index);
-            if self.editor.focus_block_start(&root) {
+            let focused = if edit {
+                self.editor.focus_block_start(&root)
+            } else {
+                // jump-to-def は本家と同じく、積み木の先頭を基準に画面へ入れる。
+                self.editor.focus_block(&root)
+            };
+            if focused {
                 if edit {
                     self.editor.edit_procedure_definition(&root);
                     self.pending_function_edit = None;
@@ -1017,6 +1130,17 @@ fn section_targets(project: &Project) -> Vec<Target> {
     targets
 }
 
+fn section_from_target_id(target: &str) -> Option<BlockSection> {
+    match target {
+        TARGET_INIT => Some(BlockSection::Init),
+        TARGET_FRAME => Some(BlockSection::Frame),
+        _ => target
+            .strip_prefix(TARGET_FUNCTION_PREFIX)
+            .and_then(|index| index.parse::<usize>().ok())
+            .map(BlockSection::Function),
+    }
+}
+
 fn section_valid(project: &Project, section: BlockSection, temporary: Option<usize>) -> bool {
     match section {
         BlockSection::Init | BlockSection::Frame => true,
@@ -1130,9 +1254,31 @@ impl Runtime for CaptureRuntime {
 
 struct EzHooks {
     openable: Arc<std::sync::Mutex<BTreeMap<usize, bool>>>,
+    jump_requests: Arc<std::sync::Mutex<Vec<(usize, String)>>>,
 }
 
 impl Hooks for EzHooks {
+    fn jump_to_definition(&self, block: BlockView<'_>) -> bool {
+        let Some(index) = parse_call_opcode(block.opcode) else {
+            return false;
+        };
+        let openable = self
+            .openable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&index)
+            .copied()
+            .unwrap_or(false);
+        if !openable {
+            return false;
+        }
+        self.jump_requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((index, block.id.to_owned()));
+        true
+    }
+
     fn context_menu(&self, block: Option<BlockView<'_>>, items: &mut Vec<MenuItem>) {
         if let Some(block) = &block
             && let Some((builtin, bits)) = parse_builtin_opcode(block.opcode)

@@ -637,6 +637,10 @@ impl Editor {
             self.press = None;
             return true;
         }
+        if settings.enabled("jump-to-def") && self.hook_jump_to_definition(&block_id, workspace) {
+            self.press = None;
+            return true;
+        }
 
         let find_bar = settings.enabled("find-bar");
         let jump_to_def = settings.enabled("jump-to-def");
@@ -669,6 +673,40 @@ impl Editor {
                 }
             }
             cursor = surround_parent(&self.workspace, id);
+        }
+        false
+    }
+
+    /// 埋め込み側の opcode に対する jump-to-def。Scratch と同じく statement input の親だけをたどる。
+    fn hook_jump_to_definition(&self, start_block_id: &str, workspace: Rect) -> bool {
+        let Some(hooks) = self.hooks.clone() else {
+            return false;
+        };
+        let mut cursor = Some(start_block_id.to_owned());
+        let mut visited = BTreeSet::new();
+        while let Some(id) = cursor {
+            if !visited.insert(id.clone()) {
+                break;
+            }
+            let handled = {
+                let Some(model_block) = self.workspace.blocks.get(&id) else {
+                    break;
+                };
+                let Some(block) = self.layout.block(&id) else {
+                    break;
+                };
+                hooks.jump_to_definition(BlockView {
+                    id: &id,
+                    opcode: &model_block.opcode,
+                    position: block.at,
+                    screen_rect: self.view(workspace).rect(block.bounds),
+                    field: None,
+                })
+            };
+            if handled {
+                return true;
+            }
+            cursor = surround_parent(&self.workspace, &id).map(str::to_owned);
         }
         false
     }
@@ -1167,7 +1205,7 @@ impl Editor {
         let Some(block) = self.layout.block(id) else {
             return false;
         };
-        if self.scroll_view_rect.is_positive() {
+        if self.workspace_rect.is_positive() {
             let parents = self.workspace.parents();
             let mut root = id;
             let mut base = id;
@@ -1193,10 +1231,13 @@ impl Editor {
             let anchor = view.point(pos2(root_x, base.at.y));
             let bounds = Rect::from_min_size(anchor, block.measure.outline.size);
             // find-bar/blockly/Utils.js:19-20,95-104 uses 32 CSS px and a 4px tolerance.
+            // scratch-blocks/core/workspace_svg.js:2094-2147 の viewWidth は toolbox（分類欄と
+            // flyout）を除く。ここでの同じ範囲は、flyout を除いて実際にブロックが見える
+            // `workspace_rect` であり、分類欄だけを除く `scroll_view_rect` ではない。
             let offset = vec2(32.0, 32.0);
-            let destination = self.scroll_view_rect.min + offset;
+            let destination = self.workspace_rect.min + offset;
             let visible =
-                Rect::from_min_max(destination - vec2(4.0, 4.0), self.scroll_view_rect.max);
+                Rect::from_min_max(destination - vec2(4.0, 4.0), self.workspace_rect.max);
             if !visible.contains_rect(bounds) {
                 // Utils.js:102–109 and core/workspace_svg.js:2165–2174:
                 // the content origin cancels when the scrollbar offset becomes a translation.

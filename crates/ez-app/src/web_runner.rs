@@ -5,6 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use wasm_bindgen::{JsCast, JsValue};
 
 static UNSAVED_CHANGES: AtomicBool = AtomicBool::new(false);
+static CODE_FIND_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_code_find_active(active: bool) {
+    CODE_FIND_ACTIVE.store(active, Ordering::Relaxed);
+}
 
 pub(crate) fn set_unsaved_changes(dirty: bool) {
     UNSAVED_CHANGES.store(dirty, Ordering::Relaxed);
@@ -125,10 +130,16 @@ fn install_shortcut_default_guard(window: &web_sys::Window) {
         let key = event.key();
         let lower = key.to_ascii_lowercase();
         let command = event.ctrl_key() || event.meta_key();
+        let find_bar = command
+            && lower == "f"
+            && !event.shift_key()
+            && !event.alt_key()
+            && CODE_FIND_ACTIVE.load(Ordering::Relaxed);
         let overlaps_browser = matches!(
             key.as_str(),
             " " | "Spacebar" | "Home" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
-        ) || command && matches!(lower.as_str(), "o" | "s" | "y" | "z");
+        ) || command && matches!(lower.as_str(), "o" | "s" | "y" | "z")
+            || find_bar;
         if overlaps_browser {
             event.prevent_default();
         }
