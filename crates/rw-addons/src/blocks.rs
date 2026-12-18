@@ -1167,7 +1167,8 @@ impl BlockAddons {
                             modifiers,
                             ..
                         } = event
-                        && modifiers.matches_exact(Modifiers::COMMAND)
+                        && (modifiers.matches_exact(Modifiers::COMMAND)
+                            || modifiers.matches_exact(Modifiers::CTRL))
                     {
                         matched = true;
                         false
