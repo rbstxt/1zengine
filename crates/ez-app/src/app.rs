@@ -420,7 +420,11 @@ impl EditorApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let actions = shortcuts::consume(ctx, self.left_tab == LeftTab::Costumes);
+        // 音エディターがある間は、本家と同じくSpaceとundo/redoを波形の編集へ渡す。
+        let sound_editor_keys =
+            self.left_tab == LeftTab::Sounds && !self.document.project().sounds.is_empty();
+        let actions =
+            shortcuts::consume(ctx, self.left_tab == LeftTab::Costumes, sound_editor_keys);
         let end_seconds = self.end_seconds();
         if actions.toggle_play {
             self.transport.toggle(end_seconds);
@@ -662,12 +666,14 @@ impl EditorApp {
         }
         ui.painter()
             .rect_filled(input_rect.shrink(1.0), 3.0, background);
-        ui.painter().rect_stroke(
-            input_rect,
-            4.0,
-            Stroke::new(1.0, self.theme.ui_black_transparent),
-            egui::StrokeKind::Inside,
-        );
+        if !focused {
+            chrome::dashed_rounded_rect(
+                ui.painter(),
+                input_rect,
+                4.0,
+                self.theme.ui_black_transparent,
+            );
+        }
 
         let content = input_rect.shrink2(vec2(9.0, 6.0));
         if !content.is_positive() {
@@ -686,8 +692,9 @@ impl EditorApp {
             text_color,
         )
         .id(id)
-        .hint_text("Untitled")
-        .hint_color(self.theme.ui_white_dim)
+        .hint_text_styled("Untitled", TextStyle::gui(0.8 * rw_theme::REM).italic())
+        .hint_color(self.theme.menu_bar_foreground)
+        .hint_alpha(0.8)
         .hint_when_focused()
         .char_limit(100);
         let input = if focused {
@@ -696,6 +703,20 @@ impl EditorApp {
             input
         };
         let response = ui.add(input);
+        if focused {
+            // ブラウザーの input では Escape を押しても focus は外れない。
+            ui.ctx().input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::Escape,
+                            ..
+                        }
+                    )
+                });
+            });
+        }
         if response.changed() {
             self.document
                 .edit_grouped(TITLE_GROUP, Swap::new(project_name, title));
@@ -1146,7 +1167,7 @@ impl EditorApp {
             if selected {
                 theme.looks_secondary
             } else {
-                theme.text_primary
+                theme.text_primary_transparent
             },
         );
         response.clicked()

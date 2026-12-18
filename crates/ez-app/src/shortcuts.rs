@@ -110,12 +110,19 @@ fn action_if_enabled(
     modifiers: Modifiers,
     text_input_active: bool,
     preserve_editor_keys: bool,
+    preserve_sound_keys: bool,
 ) -> Option<ShortcutAction> {
     if text_input_active {
         return None;
     }
     let action = action_for_key(key, modifiers)?;
-    if preserve_editor_keys && canvas_action(action) {
+    if (preserve_editor_keys && canvas_action(action))
+        || (preserve_sound_keys
+            && matches!(
+                action,
+                ShortcutAction::TogglePlay | ShortcutAction::Undo | ShortcutAction::Redo
+            ))
+    {
         None
     } else {
         Some(action)
@@ -124,7 +131,12 @@ fn action_if_enabled(
 
 /// このフレームのショートカットを取り出し、ほかの欄へ渡さないように消費する。
 /// `preserve_editor_keys` の間は、キャンバスが使う矢印とSpaceを残す。
-pub fn consume(ctx: &Context, preserve_editor_keys: bool) -> ShortcutActions {
+/// `preserve_sound_keys` の間はSpaceとundo/redoを残し、音エディターへ渡す。
+pub fn consume(
+    ctx: &Context,
+    preserve_editor_keys: bool,
+    preserve_sound_keys: bool,
+) -> ShortcutActions {
     let text_input_active = ctx.text_edit_focused();
     ctx.input_mut(|input| {
         let mut actions = ShortcutActions::default();
@@ -135,7 +147,13 @@ pub fn consume(ctx: &Context, preserve_editor_keys: bool) -> ShortcutActions {
                     modifiers,
                     pressed: true,
                     ..
-                } => action_if_enabled(*key, *modifiers, text_input_active, preserve_editor_keys),
+                } => action_if_enabled(
+                    *key,
+                    *modifiers,
+                    text_input_active,
+                    preserve_editor_keys,
+                    preserve_sound_keys,
+                ),
                 _ => None,
             };
             if let Some(action) = action {
@@ -192,8 +210,8 @@ mod tests {
             (Key::S, Modifiers::COMMAND),
             (Key::ArrowLeft, Modifiers::NONE),
         ] {
-            assert_eq!(action_if_enabled(key, modifiers, true, false), None);
-            assert!(action_if_enabled(key, modifiers, false, false).is_some());
+            assert_eq!(action_if_enabled(key, modifiers, true, false, false), None);
+            assert!(action_if_enabled(key, modifiers, false, false, false).is_some());
         }
     }
 
@@ -206,16 +224,38 @@ mod tests {
             (Key::ArrowLeft, Modifiers::SHIFT),
             (Key::ArrowRight, Modifiers::SHIFT),
         ] {
-            assert_eq!(action_if_enabled(key, modifiers, false, true), None);
-            assert!(action_if_enabled(key, modifiers, false, false).is_some());
+            assert_eq!(action_if_enabled(key, modifiers, false, true, false), None);
+            assert!(action_if_enabled(key, modifiers, false, false, false).is_some());
         }
         assert_eq!(
-            action_if_enabled(Key::Z, Modifiers::COMMAND, false, true),
+            action_if_enabled(Key::Z, Modifiers::COMMAND, false, true, false),
             Some(ShortcutAction::Undo)
         );
         assert_eq!(
-            action_if_enabled(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT, false, true),
+            action_if_enabled(
+                Key::Z,
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                false,
+                true,
+                false
+            ),
             Some(ShortcutAction::Redo)
+        );
+    }
+
+    #[test]
+    fn sound_editor_keeps_space_and_undo() {
+        assert_eq!(
+            action_if_enabled(Key::Space, Modifiers::NONE, false, false, true),
+            None
+        );
+        assert_eq!(
+            action_if_enabled(Key::ArrowLeft, Modifiers::NONE, false, false, true),
+            Some(ShortcutAction::StepFrameBackward)
+        );
+        assert_eq!(
+            action_if_enabled(Key::Z, Modifiers::COMMAND, false, false, true),
+            None
         );
     }
 }

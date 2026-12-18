@@ -1,6 +1,7 @@
 //! TurboWarp の見た目に合わせた、エディター外枠の小さな部品。
 //! 寸法は rw-gui と scratch-gui の CSS に合わせる。
 
+use egui::emath::GuiRounding;
 use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use rw_theme::Theme;
 
@@ -206,6 +207,89 @@ pub fn paint_stage_icon(ui: &Ui, icon: StageIcon, rect: Rect, tint: Option<Color
     image.paint_at(ui, rect);
 }
 
+/// Blink の1px dashed borderに合わせた角丸の破線。3px塗りと2px空きを周長へ合わせる。
+pub(crate) fn dashed_rounded_rect(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    color: Color32,
+) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    let rect = rect.round_to_pixels(painter.pixels_per_point());
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    const DASH_LENGTH: f32 = 3.0;
+    const PREFERRED_GAP: f32 = 2.0;
+    const ARC_SEGMENTS: u32 = 8;
+
+    let arc = |points: &mut Vec<Pos2>, center: Pos2, from: f32, to: f32| {
+        for step in 1..=ARC_SEGMENTS {
+            let angle = from + (to - from) * (step as f32 / ARC_SEGMENTS as f32);
+            points.push(Pos2::new(
+                center.x + radius * angle.cos(),
+                center.y + radius * angle.sin(),
+            ));
+        }
+    };
+    let mut points = Vec::with_capacity(4 * (ARC_SEGMENTS as usize + 2));
+    points.push(Pos2::new(rect.left() + radius, rect.top()));
+    points.push(Pos2::new(rect.right() - radius, rect.top()));
+    arc(
+        &mut points,
+        Pos2::new(rect.right() - radius, rect.top() + radius),
+        -FRAC_PI_2,
+        0.0,
+    );
+    points.push(Pos2::new(rect.right(), rect.bottom() - radius));
+    arc(
+        &mut points,
+        Pos2::new(rect.right() - radius, rect.bottom() - radius),
+        0.0,
+        FRAC_PI_2,
+    );
+    points.push(Pos2::new(rect.left() + radius, rect.bottom()));
+    arc(
+        &mut points,
+        Pos2::new(rect.left() + radius, rect.bottom() - radius),
+        FRAC_PI_2,
+        PI,
+    );
+    points.push(Pos2::new(rect.left(), rect.top() + radius));
+    arc(
+        &mut points,
+        Pos2::new(rect.left() + radius, rect.top() + radius),
+        PI,
+        PI + FRAC_PI_2,
+    );
+
+    let perimeter = 2.0 * (rect.width() + rect.height() - 4.0 * radius) + 2.0 * PI * radius;
+    let fewer = (perimeter / (DASH_LENGTH + PREFERRED_GAP)).floor();
+    let more = fewer + 1.0;
+    let wider = (perimeter - fewer * DASH_LENGTH) / fewer;
+    let narrower = (perimeter - more * DASH_LENGTH) / more;
+    let gap = if narrower <= 0.0 || (wider - PREFERRED_GAP).abs() < (narrower - PREFERRED_GAP).abs()
+    {
+        wider
+    } else {
+        narrower
+    };
+
+    let corner_centers = rect.shrink(radius);
+    let inset = |point: Pos2| point + (corner_centers.clamp(point) - point).normalized();
+    let mut quads = Vec::new();
+    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), DASH_LENGTH, gap) {
+        let egui::Shape::LineSegment { points: [a, b], .. } = shape else {
+            continue;
+        };
+        quads.push(egui::Shape::convex_polygon(
+            vec![a, b, inset(b), inset(a)],
+            color,
+            Stroke::NONE,
+        ));
+    }
+    painter.extend(quads);
+}
+
 pub struct DropdownResult {
     pub clicked: Option<MenuAction>,
     pub rect: Rect,
@@ -249,10 +333,11 @@ pub fn show_dropdown(
                 sw: 8,
                 se: 8,
             };
-            ui.painter().rect_filled(
-                rect.translate(Vec2::new(0.0, 3.0)),
-                corner,
-                theme.shadow.gamma_multiply(0.45),
+            // menu.css:12 の `box-shadow: 0 8px 8px 0 $shadow`。
+            ui.painter().add(
+                rw_theme::shadows::DROPDOWN
+                    .egui(theme.shadow)
+                    .as_shape(rect, corner),
             );
             ui.painter()
                 .rect_filled(rect, corner, theme.menu_bar_background);
