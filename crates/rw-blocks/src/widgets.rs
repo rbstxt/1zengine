@@ -6529,8 +6529,8 @@ fn show_inline_field_editor(
     let max_pad = ((pill_rect.width() * 0.25).floor() as i32).clamp(1, 64);
     let side_pad = ((geometry::EDITABLE_FIELD_PADDING * zoom).round() as i32).clamp(2, max_pad) as i8;
     let arrow_pad = if has_arrow {
-        (((geometry::DROPDOWN_ARROW_PADDING + geometry::FIELD_DROPDOWN_ARROW_SIZE) * zoom).round()
-            as i32)
+        let arrow_padding = geometry::BlockMetrics::from(shape_scale).dropdown_arrow_padding;
+        (((arrow_padding + geometry::FIELD_DROPDOWN_ARROW_SIZE) * zoom).round() as i32)
             .clamp(8, max_pad.max(8)) as i8
     } else {
         side_pad

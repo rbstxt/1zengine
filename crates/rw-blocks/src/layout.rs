@@ -2564,9 +2564,12 @@ impl Measure {
                             let arrow_x = if input_text {
                                 field_left + field_width
                                     - FIELD_DROPDOWN_ARROW_SIZE
-                                    - DROPDOWN_ARROW_PADDING * 0.5
+                                    - m.dropdown_arrow_padding * 0.5
                             } else {
-                                field_left + base + DROPDOWN_ARROW_PADDING * 0.5 + box_padding * 0.5
+                                field_left
+                                    + base
+                                    + m.dropdown_arrow_padding * 0.5
+                                    + box_padding * 0.5
                             };
                             decorations.push(Visual::Image {
                                 source: "dropdown-arrow.svg".into(),
