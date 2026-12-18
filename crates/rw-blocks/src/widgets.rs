@@ -7545,10 +7545,10 @@ mod tests {
 
     #[test]
     fn inline_corner_radius_matches_scratch_blocks() {
-        // Round pill: radius = height / 2 + 0.5px (NUMBER_FIELD_CORNER_RADIUS).
+        // 丸い欄の半径は高さの半分に 0.5px を足す。
         assert!((inline_corner_radius(32.0, 1.0, true) - 16.5).abs() < 1e-4);
         assert!((inline_corner_radius(64.0, 2.0, true) - 33.0).abs() < 1e-4);
-        // Rectangular / square-input field: radius = 4wu + 0.5px (TEXT_FIELD_CORNER_RADIUS).
+        // 四角い欄の半径は TEXT_FIELD_CORNER_RADIUS の 4wu に 0.5px を足す。
         assert!((inline_corner_radius(32.0, 1.0, false) - 4.5).abs() < 1e-4);
         assert!((inline_corner_radius(64.0, 2.0, false) - 9.0).abs() < 1e-4);
     }

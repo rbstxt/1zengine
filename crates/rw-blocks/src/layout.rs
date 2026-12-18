@@ -2541,18 +2541,18 @@ impl Measure {
                                 border: palette.get("colourPickerStroke"),
                             });
                         }
+                        // 影の短い文字は FIELD_WIDTH の半分より左へ寄らない
+                        // (scratch-blocks/core/field.js:684-689)。
+                        let center_width = if input_text && !menu && shadow_field {
+                            field_width.max(m.field_width)
+                        } else {
+                            field_width
+                        };
                         decorations.push(Visual::Text {
                             text: display.into_owned(),
                             // scratch-blocks/core/field.js:251, block_render_svg_vertical.js:378
                             at: pos2(
-                                field_left
-                                    + (if input_text && !menu && shadow_field {
-                                        field_width.max(m.field_width)
-                                    } else {
-                                        field_width
-                                    } - text_width
-                                        - arrow)
-                                        / 2.0,
+                                field_left + (center_width - text_width - arrow) / 2.0,
                                 cy + FIELD_TOP_PADDING,
                             ),
                             size: text_style.size,
